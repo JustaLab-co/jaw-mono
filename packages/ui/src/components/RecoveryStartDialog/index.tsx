@@ -33,7 +33,8 @@ import type { RecoveryStartDialogProps } from './types';
 
 /** Names are resolved and shown from mainnet: a recovery is account-level, on every network. */
 const NAME_CHAIN_ID = 1;
-const LOOKUP_DEBOUNCE_MS = 400;
+/** How long typing has to pause before the lookup runs; Enter or leaving the field runs it at once. */
+const LOOKUP_DEBOUNCE_MS = 700;
 
 type AccountLookup =
   | { state: 'idle' }
@@ -42,9 +43,12 @@ type AccountLookup =
   | { state: 'failed' }
   | { state: 'found'; address: Address; name: string | null; networks: RecoveryChainConfig[] };
 
-/** A hex address or something that reads as an ENS name: the inputs worth looking up. */
+/**
+ * A hex address or a complete-looking name (a label, a dot, a suffix of two or more characters):
+ * the inputs worth looking up. A half-typed `name.j` is not one yet.
+ */
 function lookupable(query: string): boolean {
-  return isAddress(query, { strict: false }) || query.includes('.');
+  return isAddress(query, { strict: false }) || /^[^.\s]+(\.[^.\s]+)*\.[^.\s]{2,}$/.test(query);
 }
 
 /**
@@ -57,7 +61,7 @@ function useRecoveryAccount(
   apiKey: string | undefined,
   mainnetRpcUrl: string,
   immediate: boolean
-): AccountLookup {
+): { lookup: AccountLookup; settleNow: () => void } {
   const query = input.trim().toLowerCase();
   const [settled, setSettled] = useState(immediate ? query : '');
   useEffect(() => {
@@ -68,6 +72,7 @@ function useRecoveryAccount(
     const timer = setTimeout(() => setSettled(query), LOOKUP_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [query, immediate]);
+  const settleNow = () => setSettled(query);
 
   const [lookup, setLookup] = useState<AccountLookup>({ state: 'idle' });
   useEffect(() => {
@@ -99,9 +104,10 @@ function useRecoveryAccount(
     };
   }, [settled, apiKey, mainnetRpcUrl]);
 
-  // While the text is ahead of the last lookup, what is on screen answers older text.
-  if (query !== settled && lookupable(query)) return { state: 'looking' };
-  return lookup;
+  // While the user is still typing, nothing answers yet: no spinner per keystroke, and no result or
+  // error left over from older text.
+  if (query !== settled) return { lookup: { state: 'idle' }, settleNow };
+  return { lookup, settleNow };
 }
 
 /**
@@ -137,7 +143,7 @@ export const RecoveryStartDialog = ({
   const [step, setStep] = useState<'find' | 'review'>(account ? 'review' : 'find');
   const [query, setQuery] = useState('');
 
-  const lookup = useRecoveryAccount(account ?? query, apiKey, mainnetRpcUrl, !!account);
+  const { lookup, settleNow } = useRecoveryAccount(account ?? query, apiKey, mainnetRpcUrl, !!account);
   const found = lookup.state === 'found' ? lookup : null;
   const reverse = useReverseIdentity(found?.address, NAME_CHAIN_ID, mainnetRpcUrl);
   const name = found ? (found.name ?? reverse.name) : null;
@@ -189,6 +195,10 @@ export const RecoveryStartDialog = ({
           id={inputId}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onBlur={settleNow}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') settleNow();
+          }}
           placeholder="Name or address"
           // `md:text-body` too: the Input primitive ships `md:text-sm`, and tailwind-merge keeps a
           // modifier-prefixed class in its own group, so the bare role loses above 768px.

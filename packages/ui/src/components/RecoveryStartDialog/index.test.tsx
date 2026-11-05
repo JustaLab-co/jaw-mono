@@ -69,7 +69,8 @@ async function open(props: { account?: Address } = {}) {
 }
 
 /** Type into the account field and let the lookup run. */
-async function type(value: string) {
+/** Types `value`, then waits `pause` ms: long enough by default for the lookup to run. */
+async function type(value: string, pause = 800) {
   const input = container.querySelector('input') as HTMLInputElement;
   // React tracks the value it last set, so the native setter is what makes it see a change.
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -78,7 +79,7 @@ async function type(value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(pause);
   });
 }
 
@@ -134,6 +135,37 @@ describe('finding the account to recover', () => {
     expect(container.textContent).toContain('Recovery isn’t set up for this account');
     expect(container.textContent).not.toContain('Recovery on');
     expect(button('Continue')?.disabled).toBe(true);
+  });
+
+  it('waits for a pause before looking anything up, and shows nothing while typing', async () => {
+    await open();
+    await type('angelo.justan.id', 300);
+
+    expect(resolveEnsToAddress).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="status"]')).toBeNull();
+
+    await type('angelo.justan.id');
+    expect(resolveEnsToAddress).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not look up a name that is not complete yet', async () => {
+    await open();
+    await type('angelotest23.j');
+
+    expect(resolveEnsToAddress).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('No account found for this name.');
+  });
+
+  it('looks up at once on Enter, without waiting for the pause', async () => {
+    await open();
+    await type('angelo.justan.id', 0);
+    const input = container.querySelector('input') as HTMLInputElement;
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(resolveEnsToAddress).toHaveBeenCalledWith('angelo.justan.id', 1, 'https://rpc');
   });
 
   it('says when a name points nowhere', async () => {
