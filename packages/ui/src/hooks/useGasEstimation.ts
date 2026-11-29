@@ -274,6 +274,9 @@ export function useGasEstimation({
       ),
     [assetsOut, feeTokens]
   );
+  // The outflow the last run was started for. A new outflow is pending from the render it lands
+  // in, not from the effect after it, or that render would still offer a token the batch drains.
+  const [estimatedOutflowKey, setEstimatedOutflowKey] = useState(outflowKey);
 
   // Re-run estimation when a token joins the list, the coin included, since the preselection
   // reads its balance. Stable when only estimates change (preventing infinite loops).
@@ -324,6 +327,7 @@ export function useGasEstimation({
   // -------------------------------------------------------------------------
 
   const estimateGas = useCallback(async () => {
+    setEstimatedOutflowKey(outflowKey);
     // Validation - keep loading state true while waiting for account
     if (!account) {
       // Don't set loading to false here - we're still waiting for prerequisites
@@ -658,7 +662,7 @@ export function useGasEstimation({
     gasFeeLoading,
     gasEstimationError,
     tokenEstimates,
-    estimatingTokenCosts,
+    estimatingTokenCosts: estimatingTokenCosts || estimatedOutflowKey !== outflowKey,
     selectedFeeToken,
     setSelectedFeeToken: pickFeeToken,
     isPayingWithErc20,
