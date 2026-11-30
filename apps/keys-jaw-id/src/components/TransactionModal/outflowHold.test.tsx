@@ -13,6 +13,8 @@ type DialogProps = {
   estimatingTokenCosts: boolean;
   isPayingWithErc20: boolean;
   selectedFeeToken: FeeTokenOption | null;
+  feeTokens?: FeeTokenOption[];
+  assetPreviewError?: boolean;
 };
 /** What the dialog received on each commit. */
 let commits: DialogProps[] = [];
@@ -96,6 +98,7 @@ vi.mock('../../hooks', () => ({
 }));
 
 const { TransactionModal } = await import('./index');
+const { SimulationRefusedError } = await import('@jaw.id/ui');
 
 const usdcEstimate: TokenEstimate = {
   tokenAddress: USDC,
@@ -119,6 +122,21 @@ const usdcConfirmable = (p: DialogProps) =>
   p.isPayingWithErc20 &&
   !!p.selectedFeeToken?.gasCostMaxFormatted &&
   !!p.selectedFeeToken?.isSelectable;
+
+const renderModal = () =>
+  act(async () => {
+    root.render(
+      <TransactionModal
+        transactionRequest={{
+          method: 'wallet_sendCalls',
+          transactions: [{ to: USDC, data: '0xa9059cbb', value: '0x0', chainId: 8453 }],
+          chainId: 8453,
+        }}
+        chain={{ id: 8453, rpcUrl: 'https://rpc.example' } as Chain}
+        apiKey="test-key"
+      />
+    );
+  });
 
 async function flush() {
   for (let i = 0; i < 10; i++) await act(() => new Promise((r) => setTimeout(r, 0)));
@@ -186,5 +204,36 @@ describe('TransactionModal with the real preview and estimate', () => {
 
     expect(commits.filter(usdcConfirmable)).toEqual([]);
     expect(commits.at(-1)?.isPayingWithErc20).toBe(false);
+  });
+});
+
+describe('TransactionModal when the preview fails', () => {
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['the node refuses the batch', () => new SimulationRefusedError(), 0],
+    // Three attempts, 3s and 10s apart, all timing out.
+    ['the last retry times out', () => new Error('timeout'), 13_000],
+  ])('%s: USDC is not offered and Confirm stays closed on it', async (_, failure, retryWindow) => {
+    estimateErc20.mockResolvedValue([usdcEstimate]);
+    simulate.mockImplementation(() => Promise.reject(failure()));
+    await renderModal();
+    await advance(0);
+    tokenList.resolve(TOKENS);
+    await advance(retryWindow);
+    await advance(0);
+
+    expect(simulate).toHaveBeenCalledTimes(retryWindow ? 3 : 1);
+    const failed = commits.filter((p) => p.assetPreviewError);
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.filter(usdcConfirmable)).toEqual([]);
+    expect(commits.at(-1)?.feeTokens?.find((t) => t.symbol === 'USDC')?.isSelectable).toBe(false);
   });
 });

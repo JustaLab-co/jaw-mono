@@ -243,6 +243,7 @@ export const TransactionModal = ({
     onFeeTokensUpdate: setFeeTokens,
     // Under a permission the preview reads the granter, and another account pays the fee.
     assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
+    previewFailed: assetPreviewError && !permissionId,
   });
 
   // The estimate counts no outflow until the preview has run, so an ERC-20 the batch drains can
