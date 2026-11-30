@@ -1,0 +1,805 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.LifiGate",
+  "declarations": [
+    {
+      "name": "LifiGate.Call",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.casesOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Call → Sort u} → (t : LifiGate.Call) → ((chain to : Nat) → (reads : Bool) → motive { chain := chain, to := to, reads := reads }) → motive t",
+      "typeHash": "bde613b6b68c0b29ad34ba40aaae5c422fecdf5a311d43804d679e98841c1f13",
+      "valueHash": "c322cd5fb07903e17ea8921721f5e0d13a69f1f1508af2e6413da2378b79ce1a"
+    },
+    {
+      "name": "LifiGate.Call.chain",
+      "kind": "definition",
+      "type": "LifiGate.Call → Nat",
+      "typeHash": "3d943b318d9eda7430d6297251fce79b27931cc85a091d6ae98d5376598cfaf5",
+      "valueHash": "37a4eff0536fb3ec3d454694a0a25b024fdd3f6a77baa99c07c165bc704c822b"
+    },
+    {
+      "name": "LifiGate.Call.ctorIdx",
+      "kind": "definition",
+      "type": "LifiGate.Call → Nat",
+      "typeHash": "065c7335212da8306181ab001b40349a81922ff9da77d4a301203fe22e046494",
+      "valueHash": "3534e928358103c3f53c51ab3de530a7763d7d05371166cebce1ac3d7ed348ed"
+    },
+    {
+      "name": "LifiGate.Call.mk",
+      "kind": "constructor",
+      "type": "Nat → Nat → Bool → LifiGate.Call",
+      "typeHash": "a8a27fd67ac62dbd77bcd0d0041d7e5aca683c751ca532eaab474065f221970d",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {chain to : Nat} {reads : Bool} {chain_1 to_1 : Nat} {reads_1 : Bool}, { chain := chain, to := to, reads := reads } = { chain := chain_1, to := to_1, reads := reads_1 } → chain = chain_1 ∧ to = to_1 ∧ reads = reads_1",
+      "typeHash": "8b60d725c6d3bc8d6ac126d1a1eb94d6f029a94d32d65193994aaab0c2a341ea",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (chain to : Nat) (reads : Bool) (chain_1 to_1 : Nat) (reads_1 : Bool), ({ chain := chain, to := to, reads := reads } = { chain := chain_1, to := to_1, reads := reads_1 }) = (chain = chain_1 ∧ to = to_1 ∧ reads = reads_1)",
+      "typeHash": "f4b6d1ae63f2cf77bbd2615483091f94977dcaa262c818ade90fe4ac1fe1ee9a",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {chain to : Nat} → {reads : Bool} → {chain' to' : Nat} → {reads' : Bool} → { chain := chain, to := to, reads := reads } = { chain := chain', to := to', reads := reads' } → (chain = chain' → to = to' → reads = reads' → P) → P",
+      "typeHash": "ae0f5d09eed3a8012a194abb754a9410eb87d225bc008a122daceb1ea582d441",
+      "valueHash": "bd825623cc01e3ed06b45dbb7c16f207d8dd81dbffbed01e6c3ea6b574b2e5e0"
+    },
+    {
+      "name": "LifiGate.Call.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (chain to : Nat) (reads : Bool), sizeOf { chain := chain, to := to, reads := reads } = 1 + sizeOf chain + sizeOf to + sizeOf reads",
+      "typeHash": "61bd6b42c8c279f149f843a4d93a1eea4163f9821146e8aa6b1545e5a3222bbf",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : LifiGate.Call} → t = t' → LifiGate.Call.noConfusionType P t t'",
+      "typeHash": "dc40a3e1a804ac7310c61732728eb4d20db34cb4570e5ff6253f4bfdf85731b1",
+      "valueHash": "e5ccaabbe49b4f0a8ab5ed311cad3548f5a93284c465a73f2063d8079a169e43"
+    },
+    {
+      "name": "LifiGate.Call.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → LifiGate.Call → LifiGate.Call → Sort u",
+      "typeHash": "9f3ed84e00f056dbb809fb5cf2c4f51a3de10ef6729b425f29700b238fd5d446",
+      "valueHash": "c5593777b5c7cad0d275fd48ce573d3b23e72f250e6a34e006af159a4e499d9c"
+    },
+    {
+      "name": "LifiGate.Call.reads",
+      "kind": "definition",
+      "type": "LifiGate.Call → Bool",
+      "typeHash": "dcadc853dd0cdb83a699f6f5c525c00ae5d91e2f41d701faf0a0d057e54715b8",
+      "valueHash": "daa003a61fecf32538e44d3942e444f3e20381e2c6a590ec8894fa7b2d751401"
+    },
+    {
+      "name": "LifiGate.Call.rec",
+      "kind": "recursor",
+      "type": "{motive : LifiGate.Call → Sort u} → ((chain to : Nat) → (reads : Bool) → motive { chain := chain, to := to, reads := reads }) → (t : LifiGate.Call) → motive t",
+      "typeHash": "b669e6c711b54b3e30e54354932b0ec6eb3f476c55e13d87d0a1ceb125e82553",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Call.recOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Call → Sort u} → (t : LifiGate.Call) → ((chain to : Nat) → (reads : Bool) → motive { chain := chain, to := to, reads := reads }) → motive t",
+      "typeHash": "bde613b6b68c0b29ad34ba40aaae5c422fecdf5a311d43804d679e98841c1f13",
+      "valueHash": "155bd387fabd216fbdf82ec10c776cb04a3e09c8438c9e067c6b1fea6a88a4c7"
+    },
+    {
+      "name": "LifiGate.Call.to",
+      "kind": "definition",
+      "type": "LifiGate.Call → Nat",
+      "typeHash": "3d943b318d9eda7430d6297251fce79b27931cc85a091d6ae98d5376598cfaf5",
+      "valueHash": "00508314ea8a579afacdcce569cd7449cde29c8aca90549ce9c0cecba0e8ebe9"
+    },
+    {
+      "name": "LifiGate.Chain",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.casesOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Chain → Sort u} → (t : LifiGate.Chain) → ((diamond : Option Nat) → (synced : Nat) → motive { diamond := diamond, synced := synced }) → motive t",
+      "typeHash": "76f19d324ab3d1b0c9f486060e32e89b62a859325964170754a89a0c9d397865",
+      "valueHash": "e79a15afeacd9f7934ee2c5e06422c51f0a686f7f211627804a57b621dda7d28"
+    },
+    {
+      "name": "LifiGate.Chain.ctorIdx",
+      "kind": "definition",
+      "type": "LifiGate.Chain → Nat",
+      "typeHash": "66a8325bbc844f56aa2eee8fc76c9a4bb1336366c5599c0a92583bd5e87d55ab",
+      "valueHash": "472f434effaa872ff0db12054628eeacd7ba5f69059ffb488c60e1fb317edd0a"
+    },
+    {
+      "name": "LifiGate.Chain.diamond",
+      "kind": "definition",
+      "type": "LifiGate.Chain → Option Nat",
+      "typeHash": "f1ad12117ae3befde5f568592870fbb617b9af52f61e2395f9099d0e4d892bee",
+      "valueHash": "ef6d05e34d810e856167c077f3d5f8627a12655219ed84d07d93b1a64088684d"
+    },
+    {
+      "name": "LifiGate.Chain.mk",
+      "kind": "constructor",
+      "type": "Option Nat → Nat → LifiGate.Chain",
+      "typeHash": "6f5c09e283c79938ef2877bd3092141117b2f23c6e9b0c77d79ffe9c80d30cd9",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {diamond : Option Nat} {synced : Nat} {diamond_1 : Option Nat} {synced_1 : Nat}, { diamond := diamond, synced := synced } = { diamond := diamond_1, synced := synced_1 } → diamond = diamond_1 ∧ synced = synced_1",
+      "typeHash": "6049f5383db2ce6bf105c98c6ef23a56279fbea7b309cc14687a5a8f6eab424b",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (diamond : Option Nat) (synced : Nat) (diamond_1 : Option Nat) (synced_1 : Nat), ({ diamond := diamond, synced := synced } = { diamond := diamond_1, synced := synced_1 }) = (diamond = diamond_1 ∧ synced = synced_1)",
+      "typeHash": "e48c37f48b81344362e97a6af635283c01af92e292a36594de3ebada7a663f79",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {diamond : Option Nat} → {synced : Nat} → {diamond' : Option Nat} → {synced' : Nat} → { diamond := diamond, synced := synced } = { diamond := diamond', synced := synced' } → (diamond = diamond' → synced = synced' → P) → P",
+      "typeHash": "305fdb72d52967358491067862cccc459dbddddf3eb25b98d6a31867217e48bd",
+      "valueHash": "7ed4a410f6d2ade27a3af94b85b37cb23d3b444d50646f24ff82205849da14a0"
+    },
+    {
+      "name": "LifiGate.Chain.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (diamond : Option Nat) (synced : Nat), sizeOf { diamond := diamond, synced := synced } = 1 + sizeOf diamond + sizeOf synced",
+      "typeHash": "962f73feb8e84fc2ac5e29f1f445730d5057bab09e8392ce18effcc61b3fcf19",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : LifiGate.Chain} → t = t' → LifiGate.Chain.noConfusionType P t t'",
+      "typeHash": "1fa8964d98d3fcd1c4ed9cd8feeac43f7d0e9f353eca8f54efb184ead399e3af",
+      "valueHash": "ab8aa9c67ed0e260b8f8c56ddca9e86814bcadfff62ac939497984206abeac41"
+    },
+    {
+      "name": "LifiGate.Chain.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → LifiGate.Chain → LifiGate.Chain → Sort u",
+      "typeHash": "605d9e9a354486f3dd3f5c3ee216291c9dc91483003b998747aa9229aad0c62b",
+      "valueHash": "a41fcdd6f57e828420a938d2db6e09abdd67567968509439d21a02f52aaeb7aa"
+    },
+    {
+      "name": "LifiGate.Chain.rec",
+      "kind": "recursor",
+      "type": "{motive : LifiGate.Chain → Sort u} → ((diamond : Option Nat) → (synced : Nat) → motive { diamond := diamond, synced := synced }) → (t : LifiGate.Chain) → motive t",
+      "typeHash": "b8a6f69871c3a420ca4453e4c3153e7b91edf8b375fc624471a4a242b58f46c8",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Chain.recOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Chain → Sort u} → (t : LifiGate.Chain) → ((diamond : Option Nat) → (synced : Nat) → motive { diamond := diamond, synced := synced }) → motive t",
+      "typeHash": "76f19d324ab3d1b0c9f486060e32e89b62a859325964170754a89a0c9d397865",
+      "valueHash": "977e8311cca4b7ee803c4f04de0687a66013d22d9038401d16ec1a033a23fb5a"
+    },
+    {
+      "name": "LifiGate.Chain.synced",
+      "kind": "definition",
+      "type": "LifiGate.Chain → Nat",
+      "typeHash": "8e209e227d377678d12937ed5c957f8c881e7e06cdd587070eba82cb684f1bdb",
+      "valueHash": "618f23498fe22397cfb20d5275cfdc4744472028e99d6c0f85095229226b1b2b"
+    },
+    {
+      "name": "LifiGate.Dialog",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.blockReason",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "11a6f5cbabadc8c44bde4ee67d2b9a527fd767fe5c1f33ad3c37c6787bc66e64"
+    },
+    {
+      "name": "LifiGate.Dialog.casesOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Dialog → Sort u} → (t : LifiGate.Dialog) → ((processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool) → (owner : Option Nat) → (live : Option LifiGate.Table) → motive { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live }) → motive t",
+      "typeHash": "18fa8014b149eb070f45d26d04028803004dd9b00150544c82471cf9ebc60ffd",
+      "valueHash": "3c32d4aa4eabf87aa119aabd913a3641493a03b9e4c606817d6d0f5f072201d2"
+    },
+    {
+      "name": "LifiGate.Dialog.ctorIdx",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Nat",
+      "typeHash": "fcf69674892bc209fa27663f838f8fff720685312c0fe4a49c239a3a08bfd844",
+      "valueHash": "05d05286cd8dc753d862c6d6de8f4010718695ccdb79210e72554523b83a98e1"
+    },
+    {
+      "name": "LifiGate.Dialog.erc20CannotPay",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "43d9a2e8632d6ba4dd3c776b56d94c9943cf4b312b6719ae6a4fa30119f7233f"
+    },
+    {
+      "name": "LifiGate.Dialog.feePending",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "d944f044a07260f88201a3336beddf15de214c0a7394c19a40692a19df4a34ca"
+    },
+    {
+      "name": "LifiGate.Dialog.live",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Option LifiGate.Table",
+      "typeHash": "608c2b2ad964868f5dc8db4efc7df4ab985ce3095933213d873a808e2756dbf3",
+      "valueHash": "aef00c02c8b1613aa01abac11f6f6fe245159f8d993f97c2e8c019de317df3a5"
+    },
+    {
+      "name": "LifiGate.Dialog.mk",
+      "kind": "constructor",
+      "type": "Bool → Bool → Bool → Bool → Bool → Bool → Bool → Bool → Option Nat → Option LifiGate.Table → LifiGate.Dialog",
+      "typeHash": "afc1a1d3cfb16c61fcd4c013a5fe5ef2391f2e411da460f3124f265c6e3b7bb4",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool} {owner : Option Nat} {live : Option LifiGate.Table} {processing_1 feePending_1 verdictPending_1 blockReason_1 erc20CannotPay_1 permissionBlocks_1 settled_1 tokensChecked_1 : Bool} {owner_1 : Option Nat} {live_1 : Option LifiGate.Table}, { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live } = { processing := processing_1, feePending := feePending_1, verdictPending := verdictPending_1, blockReason := blockReason_1, erc20CannotPay := erc20CannotPay_1, permissionBlocks := permissionBlocks_1, settled := settled_1, tokensChecked := tokensChecked_1, owner := owner_1, live := live_1 } → processing = processing_1 ∧ feePending = feePending_1 ∧ verdictPending = verdictPending_1 ∧ blockReason = blockReason_1 ∧ erc20CannotPay = erc20CannotPay_1 ∧ permissionBlocks = permissionBlocks_1 ∧ settled = settled_1 ∧ tokensChecked = tokensChecked_1 ∧ owner = owner_1 ∧ live = live_1",
+      "typeHash": "7bceb5f62ae2f957519a72642455bbc3ae5b227f37ceafc471d83e6e318e867e",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool) (owner : Option Nat) (live : Option LifiGate.Table) (processing_1 feePending_1 verdictPending_1 blockReason_1 erc20CannotPay_1 permissionBlocks_1 settled_1 tokensChecked_1 : Bool) (owner_1 : Option Nat) (live_1 : Option LifiGate.Table), ({ processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live } = { processing := processing_1, feePending := feePending_1, verdictPending := verdictPending_1, blockReason := blockReason_1, erc20CannotPay := erc20CannotPay_1, permissionBlocks := permissionBlocks_1, settled := settled_1, tokensChecked := tokensChecked_1, owner := owner_1, live := live_1 }) = (processing = processing_1 ∧ feePending = feePending_1 ∧ verdictPending = verdictPending_1 ∧ blockReason = blockReason_1 ∧ erc20CannotPay = erc20CannotPay_1 ∧ permissionBlocks = permissionBlocks_1 ∧ settled = settled_1 ∧ tokensChecked = tokensChecked_1 ∧ owner = owner_1 ∧ live = live_1)",
+      "typeHash": "33195578ea19048edf6977967f10bfd8e81541188dc0605dd55dee5c31cd498e",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool} → {owner : Option Nat} → {live : Option LifiGate.Table} → {processing' feePending' verdictPending' blockReason' erc20CannotPay' permissionBlocks' settled' tokensChecked' : Bool} → {owner' : Option Nat} → {live' : Option LifiGate.Table} → { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live } = { processing := processing', feePending := feePending', verdictPending := verdictPending', blockReason := blockReason', erc20CannotPay := erc20CannotPay', permissionBlocks := permissionBlocks', settled := settled', tokensChecked := tokensChecked', owner := owner', live := live' } → (processing = processing' → feePending = feePending' → verdictPending = verdictPending' → blockReason = blockReason' → erc20CannotPay = erc20CannotPay' → permissionBlocks = permissionBlocks' → settled = settled' → tokensChecked = tokensChecked' → owner = owner' → live = live' → P) → P",
+      "typeHash": "8a6c98d20e8e1cb44819bf3cf6933d135c620e23406c2ba0c6a850074d434a87",
+      "valueHash": "3447d37543a13225056ca1a7d4e251b02d75cf0e8c1b1428d7410295ec305fa6"
+    },
+    {
+      "name": "LifiGate.Dialog.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool) (owner : Option Nat) (live : Option LifiGate.Table), sizeOf { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live } = 1 + sizeOf processing + sizeOf feePending + sizeOf verdictPending + sizeOf blockReason + sizeOf erc20CannotPay + sizeOf permissionBlocks + sizeOf settled + sizeOf tokensChecked + sizeOf owner + sizeOf live",
+      "typeHash": "b73ef8c580cba952239e1c89d729f24146b5498c402c0458b185e87dcec8f51d",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : LifiGate.Dialog} → t = t' → LifiGate.Dialog.noConfusionType P t t'",
+      "typeHash": "34e2fb2f4466cbdb9f5d7df96291a59fdfb369dc6e59801bc13656feb7adbf30",
+      "valueHash": "70d2888800d9dc64aee8784d2c4108d81e016e649eabf6dc48d94f3dab47f08c"
+    },
+    {
+      "name": "LifiGate.Dialog.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → LifiGate.Dialog → LifiGate.Dialog → Sort u",
+      "typeHash": "1664c7f5fa98e328b1eaf00a11d45d72489145f1b90f5def143e87b9688f482d",
+      "valueHash": "bff96c90896f4228a89fbf42e265d25382895225233f976343fd218bcd36dd8c"
+    },
+    {
+      "name": "LifiGate.Dialog.owner",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Option Nat",
+      "typeHash": "40f06df964c82a328c09d1a07c5519ade2918ad361789973166ae8d2111c66f3",
+      "valueHash": "ef51606ecdc5167bb6ee53a50ac29a6aefe83018951e55704d30fc26f37c88c6"
+    },
+    {
+      "name": "LifiGate.Dialog.permissionBlocks",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "3d87ca4da12aece55d084f8da4d7816467dc81b18294102cddaf3b57857e8357"
+    },
+    {
+      "name": "LifiGate.Dialog.processing",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "9203f3e9f39cb0e4e6d47cbba78c8c1e6ea9a4a6713e53e70ce574f98cd45618"
+    },
+    {
+      "name": "LifiGate.Dialog.rec",
+      "kind": "recursor",
+      "type": "{motive : LifiGate.Dialog → Sort u} → ((processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool) → (owner : Option Nat) → (live : Option LifiGate.Table) → motive { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live }) → (t : LifiGate.Dialog) → motive t",
+      "typeHash": "410c6c6366d78eab75fd4c00e17a691a5dc5db58cb643f1cbf9d9fd5e5971989",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Dialog.recOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Dialog → Sort u} → (t : LifiGate.Dialog) → ((processing feePending verdictPending blockReason erc20CannotPay permissionBlocks settled tokensChecked : Bool) → (owner : Option Nat) → (live : Option LifiGate.Table) → motive { processing := processing, feePending := feePending, verdictPending := verdictPending, blockReason := blockReason, erc20CannotPay := erc20CannotPay, permissionBlocks := permissionBlocks, settled := settled, tokensChecked := tokensChecked, owner := owner, live := live }) → motive t",
+      "typeHash": "18fa8014b149eb070f45d26d04028803004dd9b00150544c82471cf9ebc60ffd",
+      "valueHash": "203d908e16660d5134d2dad793f6e2bcb091663df996f8f7bc6f82ca7dfd52b3"
+    },
+    {
+      "name": "LifiGate.Dialog.settled",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "e111183b18ea5573a63f43c83908e76c76ddb915901ca9c73764c9333ccc562b"
+    },
+    {
+      "name": "LifiGate.Dialog.tokensChecked",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "3c6c1193dd820e736e09a7b28dd49ada6600d48cdabf6430e2cb46341fbf0dfe"
+    },
+    {
+      "name": "LifiGate.Dialog.verdictPending",
+      "kind": "definition",
+      "type": "LifiGate.Dialog → Bool",
+      "typeHash": "112c2d880fe3fdda43a2dc931bf0028b368b91900d4386488c971a751973349a",
+      "valueHash": "56098d972ab91c94a07cb46668659b456ed3a8fadceac3c63373fe4ab6ce799a"
+    },
+    {
+      "name": "LifiGate.Read",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.casesOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → (t : LifiGate.Read) → motive LifiGate.Read.swap → motive LifiGate.Read.unreadable → motive t",
+      "typeHash": "ae58bbd389e2354fdab28ded010518cf2494b69f91b6567a95e78982e64df461",
+      "valueHash": "625c84febe5e236ccf6967cb660663c5d7c9b4714cf8b5c343278530fc226d70"
+    },
+    {
+      "name": "LifiGate.Read.ctorElim",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → (ctorIdx : Nat) → (t : LifiGate.Read) → ctorIdx = t.ctorIdx → LifiGate.Read.ctorElimType ctorIdx → motive t",
+      "typeHash": "1fa977a11060f0e947aa97d4e433a7d5c37886ef5117c01dbee9bda3e89f5e00",
+      "valueHash": "ca6653887ceb8a05d5a0a12134215594c994e504ae45393551463f8e20f28b23"
+    },
+    {
+      "name": "LifiGate.Read.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "e262dd0fd09de137d14a52d83e81a80c56593c25a47d9df6b93048ae5d62d77a",
+      "valueHash": "0c3d1850c6db4e5dbd8a667c20c13198fc48a81a6f5c2a27974f884aa8ae4851"
+    },
+    {
+      "name": "LifiGate.Read.ctorIdx",
+      "kind": "definition",
+      "type": "LifiGate.Read → Nat",
+      "typeHash": "d07131598a67a4caba66b89fddb254cdd76d982482bc08aeb1db73ad8bdf2637",
+      "valueHash": "dea57a3c9e876df54cb5a8c42cef7e73fba952d0dfe4573d1667970037a36128"
+    },
+    {
+      "name": "LifiGate.Read.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : LifiGate.Read} → x = y → LifiGate.Read.noConfusionType P x y",
+      "typeHash": "5577cb6786c3e889198bf49cbfaf743905dbbd29625c32c90ecb721bd43b1931",
+      "valueHash": "b4fd69d2612b2f66bbc9ca90b62297390425d6e6f9f962d4f9d58c046ebf1a39"
+    },
+    {
+      "name": "LifiGate.Read.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → LifiGate.Read → LifiGate.Read → Sort v✝",
+      "typeHash": "fe6743bc25a601e724c5c607da0befa67ee5708c3b7fef3d2a6d8d6a6ea24c0d",
+      "valueHash": "79be6604e7d2036513609fea7dd5c3955a0e000168ddc9f6252e81f7dd79fa37"
+    },
+    {
+      "name": "LifiGate.Read.ofNat",
+      "kind": "definition",
+      "type": "Nat → LifiGate.Read",
+      "typeHash": "6b524f8beafbfe22d2af92848ec0b66dec172369831ce494b7f32e6147110c8d",
+      "valueHash": "727cf6bd9da47cfd22d2a24e1186a76a0674f453ad8525f748ecb6608f0366f0"
+    },
+    {
+      "name": "LifiGate.Read.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : LifiGate.Read), LifiGate.Read.ofNat x.ctorIdx = x",
+      "typeHash": "a8489ecafc544e7b51d24aa00085991809d1c833a988f4e8705664137ae10969",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.rec",
+      "kind": "recursor",
+      "type": "{motive : LifiGate.Read → Sort u} → motive LifiGate.Read.swap → motive LifiGate.Read.unreadable → (t : LifiGate.Read) → motive t",
+      "typeHash": "a034d665efdbc0ecbf5d3d85cbaca6c3c52584332d05a501b5309ab70a3fc62b",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.recOn",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → (t : LifiGate.Read) → motive LifiGate.Read.swap → motive LifiGate.Read.unreadable → motive t",
+      "typeHash": "ae58bbd389e2354fdab28ded010518cf2494b69f91b6567a95e78982e64df461",
+      "valueHash": "625c84febe5e236ccf6967cb660663c5d7c9b4714cf8b5c343278530fc226d70"
+    },
+    {
+      "name": "LifiGate.Read.swap",
+      "kind": "constructor",
+      "type": "LifiGate.Read",
+      "typeHash": "602e8182afd696297146ec94562180d402e741cbc3eb9fe72218075855acabeb",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.swap.elim",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → (t : LifiGate.Read) → t.ctorIdx = 0 → motive LifiGate.Read.swap → motive t",
+      "typeHash": "c9bab4eba8f0560ef12a1a0cc14baa7f5e6ba26cc0b1ff3640c935778bddddd7",
+      "valueHash": "aa1277064b804d43a94d3cfd1406caac79dcb6204b1db42a49b0b5ee69370106"
+    },
+    {
+      "name": "LifiGate.Read.swap.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf LifiGate.Read.swap = 1",
+      "typeHash": "05c0f4e6c2261b6d15351aacdd46eb0e93556d64b28869340a37b15efc73b432",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.unreadable",
+      "kind": "constructor",
+      "type": "LifiGate.Read",
+      "typeHash": "602e8182afd696297146ec94562180d402e741cbc3eb9fe72218075855acabeb",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Read.unreadable.elim",
+      "kind": "definition",
+      "type": "{motive : LifiGate.Read → Sort u} → (t : LifiGate.Read) → t.ctorIdx = 1 → motive LifiGate.Read.unreadable → motive t",
+      "typeHash": "a4c2415be5c1e1d84e43552fe44830abcd54c7e7c0197cb12ec577c990cf9540",
+      "valueHash": "8defa28174ec36f76da6762d56c98811717e226dc5bc2e231f33e90d477494e2"
+    },
+    {
+      "name": "LifiGate.Read.unreadable.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf LifiGate.Read.unreadable = 1",
+      "typeHash": "f2f44886c15c02d1169532b1a6d67306e6c51d89cb766b5c939590d7fffb9c57",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.Table",
+      "kind": "definition",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "cd0a01ac1c3addc54e4499152156fcaaa51fece429ecd649674a0b14ce3084d9"
+    },
+    {
+      "name": "LifiGate.batches",
+      "kind": "definition",
+      "type": "List (List LifiGate.Call)",
+      "typeHash": "ac4e7f08ebc69248a0d9281c05f7ced5d2fd8ec34e224341249d9d462ddc81e3",
+      "valueHash": "40add4ca254e3a67f2dd370007d16fa7c1439e2557f19ba52201454e9d74b80a"
+    },
+    {
+      "name": "LifiGate.blocks_only_unread",
+      "kind": "theorem",
+      "type": "∀ (snap : LifiGate.Table) (d : LifiGate.Dialog) (calls : List LifiGate.Call), ¬LifiGate.unreadLifi snap calls → LifiGate.lifiBlocked snap d calls = false",
+      "typeHash": "5b16b44952835d4ab468ae494fa7db960f03192ceb34250dfff08f34a98bc50f",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.bools",
+      "kind": "definition",
+      "type": "List Bool",
+      "typeHash": "42f0537e0978a7f01e5b11d68589707594dd57acf16301381fd6228a3e28c115",
+      "valueHash": "1a7bddd19dd49c494491ea39178a9a4cfa311f2c1cb59595a9828066f14dfb0d"
+    },
+    {
+      "name": "LifiGate.callSet",
+      "kind": "definition",
+      "type": "List LifiGate.Call",
+      "typeHash": "cd646d38166b26e9d4de627fcedff6d83574d368a2dd6f1ffb0f859f0dc09f7a",
+      "valueHash": "04be90b273b38be7ca7ec311565bd20bedf534b2f05582612510ae3ce9b30efe"
+    },
+    {
+      "name": "LifiGate.canConfirm",
+      "kind": "definition",
+      "type": "LifiGate.Table → LifiGate.Dialog → List LifiGate.Call → Bool",
+      "typeHash": "5a4e4e47c8da4a1b97c5f7a3cfc9f84b896ed010f31d29d97438ab5d6b748cdb",
+      "valueHash": "ed627c21f9f9b3466a09955c892d0bf35824c688d7a6e476050bc2ce6ab9b8a3"
+    },
+    {
+      "name": "LifiGate.contractsOf",
+      "kind": "definition",
+      "type": "LifiGate.Table → LifiGate.Dialog → LifiGate.Table",
+      "typeHash": "150b5ee9a861418278b380d48c9c99b57a1381e66eb504a3c7ba23e36e400651",
+      "valueHash": "7f05ff251c1444b04389d72b50bfb31c9e91829f74d8031b46c5067d8c1e2bd4"
+    },
+    {
+      "name": "LifiGate.contractsOf.match_1",
+      "kind": "definition",
+      "type": "(motive : Option LifiGate.Table → Sort u_1) → (x : Option LifiGate.Table) → (Unit → motive none) → ((live : LifiGate.Table) → motive (some live)) → motive x",
+      "typeHash": "7326924bfd9654920bff17552b6c0e2c4285499dd2fd768414050d0b43f446f7",
+      "valueHash": "7c9066d614ae5ba81630f2ad39ee076347abfbc93a37f26de2f21d30c4e581e8"
+    },
+    {
+      "name": "LifiGate.dialogs",
+      "kind": "definition",
+      "type": "List LifiGate.Dialog",
+      "typeHash": "28847c6dc054de0b29993e6f05b46121163be94930bbd1e410fcb1635f610b30",
+      "valueHash": "a45e7acb92ce0239eb4b2bafde56e93469fb30e78bd7a5d1f598e1c6d12d2e33"
+    },
+    {
+      "name": "LifiGate.gate_sound",
+      "kind": "theorem",
+      "type": "∀ (snap : LifiGate.Table) (d : LifiGate.Dialog) (calls : List LifiGate.Call), LifiGate.unreadLifi snap calls → LifiGate.canConfirm snap d calls = false",
+      "typeHash": "d795582a5d1d5ee8affe61a9932593efbc4866076b8da72256babed3f55abd9c",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.instDecidableEqCall",
+      "kind": "definition",
+      "type": "DecidableEq LifiGate.Call",
+      "typeHash": "2e633e1df13bde22bee7997f5365eef04d6b031814521acba7fb93efe23aed84",
+      "valueHash": "1b6b175c2cf17b68cdc86d76be5b8611a85dda7bc814fed5f52e12e791f21346"
+    },
+    {
+      "name": "LifiGate.instDecidableEqCall.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : LifiGate.Call) → Decidable (x = x_1)",
+      "typeHash": "f7e8a28c66a4471e9c68a03fd4019ad315540b18a7da9ca626158787a97db546",
+      "valueHash": "f802410e0ae94c5f2bd08c51e5989a6221f032ca58a368ee7456b728d8a668cd"
+    },
+    {
+      "name": "LifiGate.instDecidableEqCall.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : LifiGate.Call → LifiGate.Call → Sort u_1) → (x x_1 : LifiGate.Call) → ((a a_1 : Nat) → (a_2 : Bool) → (b b_1 : Nat) → (b_2 : Bool) → motive { chain := a, to := a_1, reads := a_2 } { chain := b, to := b_1, reads := b_2 }) → motive x x_1",
+      "typeHash": "b416672fe0dc47a82269bad27faad98bba7300272891f9725601f939bf78768c",
+      "valueHash": "ee731e3b5363ce143b39e75aa01738229bfa668f799a3b905cdcaf734e09af5e"
+    },
+    {
+      "name": "LifiGate.instDecidableEqChain",
+      "kind": "definition",
+      "type": "DecidableEq LifiGate.Chain",
+      "typeHash": "3a8ea373024bc9fa14f4d0dcd975c0a53e31993cd23a06c125a130061e7f9d56",
+      "valueHash": "3a9c7e3d065845e5b4c3078e57920b1bd72e633bdd9473a9a7ee3388e6064e1f"
+    },
+    {
+      "name": "LifiGate.instDecidableEqChain.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : LifiGate.Chain) → Decidable (x = x_1)",
+      "typeHash": "54eed6f93126d93ed6a107c23b6f7dae140676ac3aec8293d024f082778f2558",
+      "valueHash": "f9b84b78191c5bb30852fb2372a512812fd928efa718ea36426ffe445fe1e0b0"
+    },
+    {
+      "name": "LifiGate.instDecidableEqChain.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : LifiGate.Chain → LifiGate.Chain → Sort u_1) → (x x_1 : LifiGate.Chain) → ((a : Option Nat) → (a_1 : Nat) → (b : Option Nat) → (b_1 : Nat) → motive { diamond := a, synced := a_1 } { diamond := b, synced := b_1 }) → motive x x_1",
+      "typeHash": "756f1652e704b7b88adff95ca17b2f100329899f60e88afab6c7eb9f95296ec9",
+      "valueHash": "7bbea07f3cf77ba66d9ba60bc352413dfcfc8e9a87d6bbcddf2ce93f337955c2"
+    },
+    {
+      "name": "LifiGate.instDecidableEqRead",
+      "kind": "definition",
+      "type": "DecidableEq LifiGate.Read",
+      "typeHash": "0d0f92973c94926c701c485ac9eba649545b46b2b6b403e4b7a5f6cb2ef574a6",
+      "valueHash": "1c4ec1a79c2b26126aaa279967f2581bb641aa271fa70dab0de3f0f7d2446196"
+    },
+    {
+      "name": "LifiGate.instDecidableUnreadLifi",
+      "kind": "definition",
+      "type": "(snap : LifiGate.Table) → (calls : List LifiGate.Call) → Decidable (LifiGate.unreadLifi snap calls)",
+      "typeHash": "e475514bdd6df7312b8a9714f607d938edb1d45848b1f8f41137cc9c68d2a377",
+      "valueHash": "ed98852d4f4b4e78c1f70944ba5999f88ff19248515504db73ed21c1e34ab659"
+    },
+    {
+      "name": "LifiGate.instReprCall",
+      "kind": "definition",
+      "type": "Repr LifiGate.Call",
+      "typeHash": "3296f3600ce5cb9bd390d75c8592da2b0deaacbf26ca6f9377e95585c8196796",
+      "valueHash": "262cef97cf96abbc023a0132ff573df9cb535d2756a7aa74dc2a6dacacc7b381"
+    },
+    {
+      "name": "LifiGate.instReprCall.repr",
+      "kind": "definition",
+      "type": "LifiGate.Call → Nat → Format",
+      "typeHash": "d70c844b975ca38c57621895669abf693c002d521ddae398a911814ec60fd376",
+      "valueHash": "f570d8158964ebe48433aa0b6e3a2f9207aab65862d735e67745afad7c68fc6f"
+    },
+    {
+      "name": "LifiGate.instReprChain",
+      "kind": "definition",
+      "type": "Repr LifiGate.Chain",
+      "typeHash": "0138e33986c600e9d1a84ef77b7451e50a1b6e0084da4f8776fb174fc55df13f",
+      "valueHash": "93d5c47400800f3674473fddd34016beffb4364d9e8f2678bcfbe093ac1e3419"
+    },
+    {
+      "name": "LifiGate.instReprChain.repr",
+      "kind": "definition",
+      "type": "LifiGate.Chain → Nat → Format",
+      "typeHash": "62196b03b8b844b11abf7e7e267eab5fe12fceb14fda08c0af412db7162170f3",
+      "valueHash": "d7235065f3096c75398246e5f050e69ed2ccc145fa671e0348475c1825210680"
+    },
+    {
+      "name": "LifiGate.instReprRead",
+      "kind": "definition",
+      "type": "Repr LifiGate.Read",
+      "typeHash": "86312ce0b28bbc0e81fbdf676d36fca86b99520622f5a6c9ab30f88eba9fa7e8",
+      "valueHash": "bb2c5b834c5c71139ab5b4625fb89bd6f587772b9acb6a64bed4928fd48bf310"
+    },
+    {
+      "name": "LifiGate.instReprRead.repr",
+      "kind": "definition",
+      "type": "LifiGate.Read → Nat → Format",
+      "typeHash": "48b1996191379fab8815f75749c06a247d8a1ebc4346718bca3779d5f96dda2c",
+      "valueHash": "22ffc79f70f2e433ba1256dff4216e2e535acb00170624994e20d83c3060a5c5"
+    },
+    {
+      "name": "LifiGate.instReprRead.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : LifiGate.Read → Sort u_1) → (x : LifiGate.Read) → (Unit → motive LifiGate.Read.swap) → (Unit → motive LifiGate.Read.unreadable) → motive x",
+      "typeHash": "fe4b73d4615a24f5add2a64469c5c87e766b7c6b64bb2cbb402314a3d58fb5f7",
+      "valueHash": "dd0bbaab437b44e9bab95dc8f84d8b38bc28aa76e2cf36f64c4b2e342f942091"
+    },
+    {
+      "name": "LifiGate.lifiBlocked",
+      "kind": "definition",
+      "type": "LifiGate.Table → LifiGate.Dialog → List LifiGate.Call → Bool",
+      "typeHash": "5a4e4e47c8da4a1b97c5f7a3cfc9f84b896ed010f31d29d97438ab5d6b748cdb",
+      "valueHash": "6aec99acd9280383896d486646f20888f7038bcf1e81b9b2e05244f312d09552"
+    },
+    {
+      "name": "LifiGate.lifiBlocks",
+      "kind": "definition",
+      "type": "LifiGate.Table → List LifiGate.Call → Bool",
+      "typeHash": "c4d97e90bc7391101a3e8ea46a8ef0dc974b52ee8fc04d72ad41333b891c706c",
+      "valueHash": "7c3bef3d740517b6796fe2d5678198acbce04665e71624a8adb778c98891de22"
+    },
+    {
+      "name": "LifiGate.lives",
+      "kind": "definition",
+      "type": "List (Option LifiGate.Table)",
+      "typeHash": "26e0d75cde63d1c5455566628577f16ec6ca1f3e563c5c488e88bc68ea5bd90f",
+      "valueHash": "c5074317593d12b05755cf1a23043cd0722a65eec51135c0a54c3770dd90181b"
+    },
+    {
+      "name": "LifiGate.no_alias",
+      "kind": "theorem",
+      "type": "∀ (t : LifiGate.Table) (c : LifiGate.Call), LifiGate.readLifiCall t c ≠ none → ∃ ch, t c.chain = some ch ∧ ch.diamond = some c.to",
+      "typeHash": "d360c1c668f5f46ff7dd837c55a65a8d412ac76cfea0d8fca9ce404aad757a92",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.openings",
+      "kind": "definition",
+      "type": "List (LifiGate.Dialog × List LifiGate.Call)",
+      "typeHash": "de789feee59b158390bc5101a6e5c28086915251b1d97c711db59ca3711601f5",
+      "valueHash": "da1d8f4e1dde8878871e0d673ae778a6453aef786064dcd16286dcda85b45b60"
+    },
+    {
+      "name": "LifiGate.overlay",
+      "kind": "definition",
+      "type": "LifiGate.Table → LifiGate.Table → LifiGate.Table",
+      "typeHash": "2858ad3d60e7bc0e654b54b58fa5941a86744cfc2d87edf4ca48cef6958d1220",
+      "valueHash": "d60cc4c14c42e2da6c1bde2e9e0ee0864d6cb799d3316d681c8efe1b99c6fefa"
+    },
+    {
+      "name": "LifiGate.overlay.match_1",
+      "kind": "definition",
+      "type": "(motive : Option LifiGate.Chain → Sort u_1) → (x : Option LifiGate.Chain) → ((l : LifiGate.Chain) → motive (some l)) → (Unit → motive none) → motive x",
+      "typeHash": "4df9fb2e2d7106a4cae3e0a807e3473d3458e41cc2a84e819ac678ee007731d7",
+      "valueHash": "c54a52af278f5714eb2e4e44e81029b0e387dc96a5f712b52b70d4f8f871e2cd"
+    },
+    {
+      "name": "LifiGate.overlay.match_3",
+      "kind": "definition",
+      "type": "(motive : Option LifiGate.Chain → Sort u_1) → (x : Option LifiGate.Chain) → (Unit → motive none) → ((c : LifiGate.Chain) → motive (some c)) → motive x",
+      "typeHash": "4264663ac5d8fdb1902e33f2ad97cddbf22ef3b28a4dfc387ed73cc9a182f450",
+      "valueHash": "828a8779283923863e7989271a237d654b4c32edb4968d58c3ba613686c58aa8"
+    },
+    {
+      "name": "LifiGate.overlay.match_3.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : Option LifiGate.Chain → Sort u_1) (h_1 : Unit → motive none) (h_2 : (c : LifiGate.Chain) → motive (some c)), (match none with | none => h_1 () | some c => h_2 c) = h_1 ()",
+      "typeHash": "779b151307689fb5ee7807bbe3249b321eca8a5b35635ef7ebd18df4415c9c8e",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.overlay.match_3.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : Option LifiGate.Chain → Sort u_1) (c : LifiGate.Chain) (h_1 : Unit → motive none) (h_2 : (c : LifiGate.Chain) → motive (some c)), (match some c with | none => h_1 () | some c => h_2 c) = h_2 c",
+      "typeHash": "02a63596255ba38c3f820dbdd7fb8db0c40148048146806dca1ddd8099cfb8f1",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.overlay.match_3.splitter",
+      "kind": "definition",
+      "type": "(motive : Option LifiGate.Chain → Sort u_1) → (x : Option LifiGate.Chain) → (Unit → motive none) → ((c : LifiGate.Chain) → motive (some c)) → motive x",
+      "typeHash": "4264663ac5d8fdb1902e33f2ad97cddbf22ef3b28a4dfc387ed73cc9a182f450",
+      "valueHash": "97d092ff3808f19752c1fd9f577bdc13d0c97decc583500582b84889b04448de"
+    },
+    {
+      "name": "LifiGate.overlay_keeps_diamond",
+      "kind": "theorem",
+      "type": "∀ (snap live : LifiGate.Table) (id : Nat), Option.map (fun x => x.diamond) (LifiGate.overlay snap live id) = Option.map (fun x => x.diamond) (snap id)",
+      "typeHash": "49d92645ea1ad12f85181f26f24ac1fa380b25678d4c131358d32560b6aa317c",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.readLifiCall",
+      "kind": "definition",
+      "type": "LifiGate.Table → LifiGate.Call → Option LifiGate.Read",
+      "typeHash": "5f47d7654c44195942597b067e19004f96e278de11dddf31e0b9f18bac5cb8c1",
+      "valueHash": "d8650962e80b991690a5dcbc4665097fdad0f614552ea3ca77a0800f11180640"
+    },
+    {
+      "name": "LifiGate.readLifiCall.match_1",
+      "kind": "definition",
+      "type": "(motive : Option Nat → Sort u_1) → (x : Option Nat) → (Unit → motive none) → ((d : Nat) → motive (some d)) → motive x",
+      "typeHash": "2cdf4ced9687966b94d06fde64a0339e5b208dae934365f8feb27252401206ef",
+      "valueHash": "540fd71fd3e652aa04ad7d8241c19cdf946cd8505fcb6981f1a458b1e998b5e3"
+    },
+    {
+      "name": "LifiGate.readLifiCall.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : Option Nat → Sort u_1) (h_1 : Unit → motive none) (h_2 : (d : Nat) → motive (some d)), (match none with | none => h_1 () | some d => h_2 d) = h_1 ()",
+      "typeHash": "0908fd9496da06096dadb3768095fb978b73649cc55c5a5528fb01bd39f8dab8",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.readLifiCall.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : Option Nat → Sort u_1) (d : Nat) (h_1 : Unit → motive none) (h_2 : (d : Nat) → motive (some d)), (match some d with | none => h_1 () | some d => h_2 d) = h_2 d",
+      "typeHash": "18663dcfef09e5c0011994e46974537d06a28efd70df02d20ee0e619eb38e791",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.readLifiCall.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : Option Nat → Sort u_1) → (x : Option Nat) → (Unit → motive none) → ((d : Nat) → motive (some d)) → motive x",
+      "typeHash": "2cdf4ced9687966b94d06fde64a0339e5b208dae934365f8feb27252401206ef",
+      "valueHash": "86139bfaa72563e7c078e44958ea3396b58ae5b2fd24621713689515d547e7db"
+    },
+    {
+      "name": "LifiGate.read_contractsOf",
+      "kind": "theorem",
+      "type": "∀ (snap : LifiGate.Table) (d : LifiGate.Dialog) (c : LifiGate.Call), LifiGate.readLifiCall (LifiGate.contractsOf snap d) c = LifiGate.readLifiCall snap c",
+      "typeHash": "51f87aa47cba87ae6abf7fb73d1dd12797bcdc2d5eb8c567baba87018feda2cd",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.read_overlay",
+      "kind": "theorem",
+      "type": "∀ (snap live : LifiGate.Table) (c : LifiGate.Call), LifiGate.readLifiCall (LifiGate.overlay snap live) c = LifiGate.readLifiCall snap c",
+      "typeHash": "92ddf93d602e2d27e4a5c63b406eac5a4878f85ac169ca19f03339d9376ea831",
+      "valueHash": null
+    },
+    {
+      "name": "LifiGate.snap",
+      "kind": "definition",
+      "type": "LifiGate.Table",
+      "typeHash": "23ffa6b61267f6954fedf98a4d3ac83f24d1df6a30c310b6e39c8d647d845d4c",
+      "valueHash": "6c3464d84987dd810240c42ea33e42dc0cd8fd0141a14473563c4717bdb7c67c"
+    },
+    {
+      "name": "LifiGate.unreadLifi",
+      "kind": "definition",
+      "type": "LifiGate.Table → List LifiGate.Call → Prop",
+      "typeHash": "158441a135f93b6df27329d9b3b647c2e27042b0c65c2e1f1aafa5a30461604c",
+      "valueHash": "75e711a86394966d03c9c79d4e8dc71748bfe08b7e19976dfa81e84549c2f2cb"
+    }
+  ]
+}
