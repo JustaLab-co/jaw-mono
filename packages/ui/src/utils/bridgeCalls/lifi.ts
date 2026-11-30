@@ -9,6 +9,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
+import { isPinnedHandler } from './across';
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
@@ -128,9 +129,11 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     return undefined;
   }
   // LI.FI names non-EVM chains, Solana among them, by ids of its own, and pays them through a sentinel
-  // receiver. A bridge reads only to a chain in the table, where the recipient is an EVM address.
+  // receiver. A bridge reads only to a chain in the table, where the recipient is an EVM address. Tokens
+  // paid to an Across handler with no instructions are anyone's to take.
   const destinationChainId = Number(bridge.destinationChainId);
   if (!contracts.chain(destinationChainId) || isAddressEqual(bridge.receiver, NON_EVM_ADDRESS)) return undefined;
+  if (isPinnedHandler(contracts, bridge.receiver)) return undefined;
   const base = {
     kind: 'deposit',
     provider: 'lifi',

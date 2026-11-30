@@ -333,9 +333,14 @@ function payoutOf(
 function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undefined {
   const { recipient, outputToken, message, destinationChainId } = fields;
   if (message !== '0x' || !Number.isSafeInteger(destinationChainId)) return undefined;
-  const handlers = Object.values(contracts.chains).flatMap(({ across }) => (across ? [across.multicallHandler] : []));
-  if (handlers.some((handler) => isAddressEqual(handler, recipient))) return undefined;
+  if (isPinnedHandler(contracts, recipient)) return undefined;
   return { recipient, received: outputToken };
+}
+
+export function isPinnedHandler(contracts: BridgeContracts, address: Address): boolean {
+  return Object.values(contracts.chains).some(
+    ({ across }) => across && isAddressEqual(across.multicallHandler, address)
+  );
 }
 
 function addressOf(word: Hex): Address {

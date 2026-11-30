@@ -300,6 +300,7 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
 describe('readLifiCall, on a bridge call it does not read', () => {
   const across = baseArbitrumAcrossMcp;
   const polymer = baseArbitrumPolymerMcp;
+  const HANDLER = contracts.chain(across.toChainId)!.across!.multicallHandler;
   const swappedTo = (token: string) => (a: Args) => ({
     steps: a.steps.map((s, i) => (i === a.steps.length - 1 ? { ...s, receivingAssetId: token } : s)),
   });
@@ -365,6 +366,19 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       }),
     ],
     ["LI.FI's non-EVM receiver over Polymer", polymer, (a: Args) => ({ bridge: { ...a.bridge, receiver: NON_EVM } })],
+    [
+      'a pinned Across handler as the receiver',
+      across,
+      (a: Args) => ({
+        bridge: { ...a.bridge, receiver: HANDLER },
+        terms: { ...a.terms, receiverAddress: word(HANDLER) },
+      }),
+    ],
+    [
+      'a pinned Across handler as the receiver over Polymer',
+      polymer,
+      (a: Args) => ({ bridge: { ...a.bridge, receiver: HANDLER } }),
+    ],
     [
       'a Polymer bridge of another token than USDC',
       polymer,
