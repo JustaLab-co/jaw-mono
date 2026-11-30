@@ -385,8 +385,13 @@ export class PasskeyManager {
         });
     }
 
-    /** Keep this call's fields marked, and give up on them all after MAX_FAILED_SENDS. */
+    /**
+     * Keep this call's fields marked, and give up on them all after
+     * MAX_FAILED_SENDS. Nothing is kept for a passkey removed while the update
+     * was in flight (removeAccount, clearAll).
+     */
     private countFailedSend(credentialId: string, fields: Set<AuthenticatorField>): void {
+        if (!this.getAccountByCredentialId(credentialId)) return;
         const current = this.unsentAuthenticatorInfo()[credentialId];
         const failedSends = (current?.failedSends ?? 0) + 1;
         this.writeUnsentAuthenticatorInfo(

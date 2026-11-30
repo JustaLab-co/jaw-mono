@@ -1024,6 +1024,26 @@ describe('PasskeyManager', () => {
                 expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
             });
 
+            it.each([
+                ['the account is removed', (m: PasskeyManager) => m.removeAccount(mockCredentialId)],
+                ['all stored data is cleared', (m: PasskeyManager) => m.clearAll()],
+            ])('is forgotten when %s while it is in flight, even if it then fails', async (_, forget) => {
+                manager.addAccountToList(stored());
+                let failSlow: () => void = () => undefined;
+                vi.mocked(utils.updatePasskeyInBackend).mockImplementationOnce(
+                    () => new Promise<void>((_resolve, reject) => (failSlow = () => reject(refused(503))))
+                );
+                const slow = manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+                forget(manager);
+                failSlow();
+                await slow;
+
+                manager.addAccountToList(stored({ prfSupported: true }));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
+
             it('reads the status of a server error that came back without a result', async () => {
                 manager.addAccountToList(stored());
                 const axiosLike = Object.assign(new Error('Request failed'), { response: { status: 404 } });

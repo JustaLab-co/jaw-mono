@@ -137,7 +137,7 @@ To check a proof, as the JAW passkey server does:
 
 - Verify `signature` (ES256, DER-encoded) over `authenticatorData || SHA-256(clientDataJSON)` with the public key you stored for this credential.
 - `clientDataJSON.type` is `webauthn.get`.
-- `clientDataJSON.challenge`, base64url-decoded, is the UTF-8 string `jaw.id/passkey-update/v1:<unix ms>:<32 lowercase hex>`, and its time is recent (the JAW server accepts up to 5 minutes old and 5 minutes ahead, for device clocks that run fast). Refusing any other challenge matters: the same passkey signs transactions and messages over a 32-byte hash, and those assertions are public on-chain.
+- `clientDataJSON.challenge`, base64url-decoded, is the UTF-8 string `jaw.id/passkey-update/v1:<unix ms>:<32 lowercase hex>`, and its time is recent (the JAW server accepts up to 5 minutes old and 2 minutes ahead, for device clocks that run fast). Refusing any other challenge matters: the same passkey signs transactions and messages over a 32-byte hash, and those assertions are public on-chain.
 - `clientDataJSON.origin` is one of your pages, served over https on the passkey's rpId or a subdomain of it. The first 32 bytes of `authenticatorData` are the SHA-256 of the rpId.
 - The user presence flag (bit 0 of byte 32 of `authenticatorData`) is set.
 - Take `backupEligible` (bit 3) and `backupState` (bit 4) from the signed `authenticatorData` rather than from the body.
