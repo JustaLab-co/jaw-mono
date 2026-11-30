@@ -155,8 +155,12 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     // Across pays the swapped amount, at least `minAmount`, times the multiplier.
     const floor = (bridge.minAmount * across.outputAmountMultiplier) / 10n ** 18n;
     if (!output || !refundTo || !deposited || !receiver || across.message !== '0x' || floor === 0n) return undefined;
-    // A deadline in Across's relative range is not a date, and would show as one in 1970.
-    if (across.fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
+    // A deadline in Across's relative range is not a date, and would show as one in 1970. The SpokePool
+    // takes a deadline already past and no relayer can fill it: the tokens come back only after it expires.
+    // The pool reverts a quote time after the block, so a deadline at or before the quote is always past.
+    if (across.fillDeadline <= MAX_RELATIVE_TIME_SECONDS || across.fillDeadline <= across.quoteTimestamp) {
+      return undefined;
+    }
     if (!isAddressEqual(deposited, bridge.sendingAssetId) || !isAddressEqual(receiver, bridge.receiver)) {
       return undefined;
     }

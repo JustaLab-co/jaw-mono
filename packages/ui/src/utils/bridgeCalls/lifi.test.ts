@@ -285,10 +285,18 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
     }
   );
 
-  it('given an Across fill deadline one second past the relative range, then it shows it', () => {
+  it('given an Across fill deadline one second past the relative range and the quote, then it shows it', () => {
     const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
-    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({ terms: { ...a.terms, fillDeadline } }));
+    const quoteTimestamp = MAX_RELATIVE_TIME_SECONDS;
+    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({ terms: { ...a.terms, quoteTimestamp, fillDeadline } }));
     expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit', fillDeadline });
+  });
+
+  it('given an Across fill deadline one second past the quote, then it shows it', () => {
+    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({
+      terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 1 },
+    }));
+    expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit' });
   });
 
   it('given the Across call, then it carries the fill deadline and Polymer none', () => {
@@ -348,6 +356,18 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       'an Across fill deadline of six hours, which would show as 1970',
       across,
       (a: Args) => ({ terms: { ...a.terms, fillDeadline: 21_600 } }),
+    ],
+    ['an Across fill deadline in 1971', across, (a: Args) => ({ terms: { ...a.terms, fillDeadline: 40_000_000 } })],
+    ['an Across fill deadline in 2001', across, (a: Args) => ({ terms: { ...a.terms, fillDeadline: 1_000_000_000 } })],
+    [
+      'an Across fill deadline a day before the quote',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) - 86_400 } }),
+    ],
+    [
+      'an Across fill deadline at the quote',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: a.terms.quoteTimestamp } }),
     ],
     ['a swap that ends in another token than the bridged one', across, swappedTo(OTHER)],
     ['no step it pulls', across, (a: Args) => ({ steps: a.steps.map((s) => ({ ...s, requiresDeposit: false })) })],
