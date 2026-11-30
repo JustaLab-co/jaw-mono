@@ -8,6 +8,7 @@ import {
     WebAuthnAuthenticationError,
     PasskeyRegistrationError,
     PasskeyLookupError,
+    resolvePasskeyOptions,
     type NativePasskeyGetFn,
     type NativePasskeyCreateFn,
 } from './utils.js';
@@ -824,6 +825,54 @@ describe('the ownership proof of a sign-in or an import (no extra prompt)', () =
         expect(signedChallenge(getFn)).toMatch(/^jaw\.id\/passkey-update\/v1:\d{13}:[0-9a-f]{32}$/);
         expect(result.proof?.authenticatorData).toBe(b64url(loginAuthData));
         expect(result.proof?.signature).toBe(b64url(text('der-signature')));
+    });
+
+    describe('through a native app (resolvePasskeyOptions with a nativeGetFn)', () => {
+        const fromB64url = (value: string) =>
+            Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+
+        /** A native Passkey.get: base64url in and out, its origin set by the platform. */
+        function nativeGetFn(origin: string) {
+            return vi.fn<NativePasskeyGetFn>().mockImplementation(async (options) => ({
+                id: 'cred-123',
+                type: 'public-key',
+                response: {
+                    authenticatorData: b64url(loginAuthData),
+                    clientDataJSON: b64url(
+                        text(JSON.stringify({ type: 'webauthn.get', challenge: options.challenge, origin }))
+                    ),
+                    signature: b64url(text('der-signature')),
+                },
+            }));
+        }
+
+        it('an iOS app, whose origin is https on the rpId, signs the whole update challenge and gives a proof', async () => {
+            const native = nativeGetFn('https://keys.jaw.id');
+            const { getFn } = resolvePasskeyOptions({ nativeGetFn: native });
+
+            const result = await authenticateWithWebAuthnUtils('keys.jaw.id', 'cred-123', undefined, getFn);
+
+            expect(native).toHaveBeenCalledTimes(1);
+            const challenge = native.mock.calls[0][0].challenge;
+            expect(challenge).toMatch(/^[A-Za-z0-9_-]+$/);
+            expect(new TextDecoder().decode(fromB64url(challenge))).toMatch(
+                /^jaw\.id\/passkey-update\/v1:\d{13}:[0-9a-f]{32}$/
+            );
+            expect(result.proof).toEqual({
+                authenticatorData: b64url(loginAuthData),
+                clientDataJSON: expect.any(String),
+                signature: b64url(text('der-signature')),
+            });
+        });
+
+        it('an Android app, whose origin the server cannot verify, gives no proof and still signs in', async () => {
+            const { getFn } = resolvePasskeyOptions({ nativeGetFn: nativeGetFn('android:apk-key-hash:abc') });
+
+            const result = await authenticateWithWebAuthnUtils('keys.jaw.id', 'cred-123', undefined, getFn);
+
+            expect(result.credential.id).toBe('cred-123');
+            expect(result.proof).toBeUndefined();
+        });
     });
 
     it('a sign-in through a getFn that returns no signature gives no proof and still signs in', async () => {

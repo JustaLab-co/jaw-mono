@@ -54,6 +54,23 @@ describe('ownershipProofFromAssertion', () => {
         });
     });
 
+    it('uses the URL-safe alphabet, so parts with bytes that encode to + and / still pass the server', () => {
+        // 0xfb 0xff 0xbf is "+/+/" in standard base64. Real proofs hit this: the SHA-256 of keys.jaw.id alone does.
+        const urlUnsafe = new Uint8Array([0xfb, 0xff, 0xbf]);
+
+        const proof = ownershipProofFromAssertion({
+            id: 'cred-1',
+            response: {
+                authenticatorData: urlUnsafe,
+                clientDataJSON: clientData('https://keys.jaw.id'),
+                signature: urlUnsafe,
+            },
+        });
+
+        expect(proof?.authenticatorData).toBe('-_-_');
+        expect(proof?.signature).toBe('-_-_');
+    });
+
     it('reads Uint8Array parts the same as ArrayBuffer ones', () => {
         const credential = assertion();
         const response = credential.response;

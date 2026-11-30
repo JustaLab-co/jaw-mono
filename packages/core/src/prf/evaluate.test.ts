@@ -150,6 +150,22 @@ describe('evaluatePrf', () => {
             });
         });
 
+        it('carries the proof on PrfUnavailableError for an output that is not 32 bytes too', async () => {
+            const getFn = vi.fn().mockResolvedValue(signedCredential(prfResult(new Uint8Array(16))));
+
+            const error = await evaluatePrf({ rpId: 'keys.jaw.id', credentialId: CREDENTIAL_ID, getFn }).catch(
+                (caught: unknown) => caught
+            );
+
+            expect(error).toBeInstanceOf(PrfUnavailableError);
+            expect((error as PrfUnavailableError).message).toBe('PRF output must be 32 bytes, got 16');
+            expect((error as PrfUnavailableError).proof).toEqual({
+                authenticatorData: 'YXV0aC1kYXRh',
+                clientDataJSON: expect.any(String),
+                signature: 'c2ln',
+            });
+        });
+
         it('gives no proof when the answer carries no signature', async () => {
             const getFn = vi.fn().mockResolvedValue(credentialWith(prfResult(new Uint8Array(32))));
 
