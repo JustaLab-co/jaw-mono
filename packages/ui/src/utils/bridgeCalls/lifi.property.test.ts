@@ -56,11 +56,11 @@ function encode(r: Route): Hex {
 }
 
 describe('readLifiCall, for any input', () => {
-  it('given any calldata to a pinned diamond, then it reads a swap or calls it unreadable, never nothing', () => {
+  it('given any calldata to a pinned diamond, then it reads a swap or a bridge or calls it unreadable, never nothing', () => {
     fc.assert(
       fc.property(chain, fc.uint8Array({ maxLength: 400 }), ({ chainId, diamond }, bytes) => {
         const read = readLifiCall(contracts, { chainId, to: diamond, data: toHex(bytes), value: '0' });
-        expect(read?.kind === 'swap' || read?.kind === 'unreadable').toBe(true);
+        expect(['swap', 'deposit', 'unreadable']).toContain(read?.kind);
       })
     );
   });

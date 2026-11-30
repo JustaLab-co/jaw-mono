@@ -7,8 +7,9 @@ import { identityKey } from '../../utils';
 import { BRIDGE_CHAINS } from '../../utils/bridgeCalls/contracts';
 import {
   baseSepoliaUsdcWeth,
+  baseSepoliaSepoliaAcross,
   baseUsdcWeth,
-  LIFI_BRIDGE_CALLS,
+  LIFI_UNREAD_CALLS,
   type LifiQuoteFixture,
 } from '../../utils/bridgeCalls/lifi.fixtures';
 import { overlay } from '../../utils/bridgeCalls/overlay';
@@ -77,8 +78,8 @@ const approve = (f: LifiQuoteFixture, amount = f.fromAmount): BridgeCall => ({
   value: '0x0',
 });
 const swap = (f: LifiQuoteFixture): BridgeCall => ({ chainId: f.chainId, to: f.to, data: f.data, value: f.value });
-// LI.FI's own Base Sepolia diamond, called with a bridge facet the screen does not read.
-const unread = { ...LIFI_BRIDGE_CALLS[1] };
+// LI.FI's own Base Sepolia diamond, called with a swap to the native coin, which the screen does not read.
+const unread = { ...LIFI_UNREAD_CALLS[1] };
 
 type Extra = Partial<Parameters<typeof TransactionDialog>[0]>;
 const live: Root[] = [];
@@ -144,6 +145,17 @@ describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
     expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(notices(root)).toEqual([]);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('on Base Sepolia, shows a bridge to Sepolia through LI.FI and lets the account confirm', async () => {
+    const f = baseSepoliaSepoliaAcross;
+    const root = await render([approve(f), swap(f)], { walletAddress: f.receiver });
+
+    expect(title(root)).toBe('Bridge to Sepolia');
+    expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
+    expect(column(root, 'You get via LI.FI')).toMatch(/USDC.*≥ 0\.997/);
+    expect(visible(root)).not.toContain(BLOCKED);
     expect(confirm(root)?.disabled).toBe(false);
   });
 
