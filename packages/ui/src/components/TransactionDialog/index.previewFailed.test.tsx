@@ -77,13 +77,13 @@ const usdc: FeeTokenOption = {
 let hook: UseGasEstimationResult;
 let offered: FeeTokenOption[];
 
-function Wallet() {
+function Wallet({ calls = CALLS }: { calls?: TransactionCall[] }) {
   const [tokens, setTokens] = useState([eth, usdc]);
   offered = tokens;
-  const preview = useAssetPreview({ account: ACCOUNT, calls: CALLS, chainId: CHAIN });
+  const preview = useAssetPreview({ account: ACCOUNT, calls, chainId: CHAIN });
   hook = useGasEstimation({
     account,
-    transactionCalls: CALLS,
+    transactionCalls: calls,
     chainId: CHAIN,
     apiKey: 'test-key',
     feeTokens: tokens,
@@ -95,7 +95,7 @@ function Wallet() {
     <TransactionDialog
       open
       onOpenChange={() => undefined}
-      transactions={[{ to: USDC, data: TRANSFER_ALL, chainId: CHAIN }]}
+      transactions={calls.map((c) => ({ to: c.to, data: c.data, chainId: CHAIN }))}
       walletAddress={ACCOUNT}
       gasFee={hook.gasFee}
       gasFeeLoading={hook.gasFeeLoading}
@@ -173,5 +173,55 @@ describe('a blind asset preview of a batch that calls the fee token', () => {
     expect(hook.selectedFeeToken?.symbol).toBe('USDC');
     expect(confirm().disabled).toBe(true);
     expect(offered.find((t) => t.symbol === 'USDC')?.isSelectable).toBe(false);
+  });
+});
+
+describe('a blind asset preview of a batch that only approves or permits USDC', () => {
+  const word = (hex: string) => hex.replace(/^0x/, '').padStart(64, '0');
+  const APPROVE = ('0x095ea7b3' + word(RECIPIENT) + word('ff')) as `0x${string}`;
+  const PERMIT = ('0xd505accf' +
+    [ACCOUNT, RECIPIENT, 'ff', 'ff', '1b', '01', '02'].map(word).join('')) as `0x${string}`;
+
+  // The fee row's reason is a Radix tooltip, whose popper measures its content.
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['approve', APPROVE],
+    ['permit', PERMIT],
+  ])('%s: USDC stays unpayable without saying the batch spends it', async (_, data) => {
+    simulate.mockRejectedValue(new SimulationRefusedError());
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<Wallet calls={[{ to: USDC, value: 0n, data }]} />));
+    await advance(0);
+    act(() => hook.setSelectedFeeToken(offered.find((t) => t.symbol === 'USDC')!));
+    await advance(0);
+
+    expect(confirm().disabled).toBe(true);
+    expect(offered.find((t) => t.symbol === 'USDC')?.isSelectable).toBe(false);
+    expect(container.textContent).not.toContain('Used by this transaction');
+    expect(container.textContent).toContain('Spend not checked');
+
+    const label = [...container.querySelectorAll('p')].find((p) => p.textContent === 'Spend not checked')!;
+    const info = label.nextElementSibling!;
+    await act(async () => info.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(document.body.textContent).toContain(
+      "Couldn't check what this transaction spends from USDC. Pick another token to pay with."
+    );
+    expect(document.body.textContent).not.toContain('spends the USDC');
+    container.remove();
   });
 });

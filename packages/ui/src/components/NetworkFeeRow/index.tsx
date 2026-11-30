@@ -185,6 +185,14 @@ export function NetworkFeeRow({
             />
           );
         }
+        if (selectedFeeToken.outflowUnknown) {
+          return (
+            <InlineWarning
+              text="Spend not checked"
+              detail={`Couldn't check what this transaction spends from ${selectedFeeToken.symbol}. Pick another token to pay with.`}
+            />
+          );
+        }
         if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
           return (
             <InlineWarning

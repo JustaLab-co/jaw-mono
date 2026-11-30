@@ -134,6 +134,7 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
     estimationFailure: undefined,
     estimationReverted: undefined,
     usedByTransaction: undefined,
+    outflowUnknown: undefined,
     gasCostFormatted: undefined,
     gasCostMaxFormatted: undefined,
     gasCost: undefined,
@@ -450,8 +451,9 @@ export function useGasEstimation({
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
           if (token.balance === 0n || !estimate) return unpriced(token);
 
+          const unseen = unseenSpendsRef.current.has(token.address.toLowerCase());
           const leftCovers =
-            !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
+            !unseen &&
             paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
           return {
             ...token,
@@ -464,7 +466,8 @@ export function useGasEstimation({
             exchangeRate: estimate.exchangeRate,
             exchangeRateNativeToUsd: estimate.exchangeRateNativeToUsd,
             isSelectable: estimate.hasSufficientBalance && leftCovers,
-            usedByTransaction: estimate.hasSufficientBalance && !leftCovers,
+            usedByTransaction: estimate.hasSufficientBalance && !unseen && !leftCovers,
+            outflowUnknown: estimate.hasSufficientBalance && unseen,
           };
         });
 

@@ -228,6 +228,15 @@ describe('FeeTokenSelector fees', () => {
   });
 });
 
+describe('FeeTokenSelector token whose spend the preview could not check', () => {
+  it('says so in place of the fee, not that the batch uses it', () => {
+    openPicker([eth, { ...usdc, isSelectable: false, outflowUnknown: true }]);
+
+    const [, row] = rows();
+    expect([row.fee, row.balance]).toEqual(['Spend not checked', 'Bal: 1.26 USDC']);
+  });
+});
+
 describe('FeeTokenSelector token the transaction spends', () => {
   const spent = { ...usdc, isSelectable: false, usedByTransaction: true };
 

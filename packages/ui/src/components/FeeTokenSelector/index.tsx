@@ -46,6 +46,8 @@ export interface FeeTokenOption {
   estimationReverted?: boolean;
   /** The balance covers the fee, but not what the batch itself leaves of it. */
   usedByTransaction?: boolean;
+  /** The balance covers the fee, but the batch calls the token and its preview failed. */
+  outflowUnknown?: boolean;
   // Optional: Token logo URI from API
   logoURI?: string;
 }
@@ -236,6 +238,8 @@ export const FeeTokenSelector = ({
         <div className="shrink-0 text-right">
           {token.usedByTransaction ? (
             <span className="text-muted-foreground text-body-xs">Used by this transaction</span>
+          ) : token.outflowUnknown ? (
+            <span className="text-muted-foreground text-body-xs">Spend not checked</span>
           ) : gasCost ? (
             <>
               <div className="text-xs font-semibold">{gasCost.usd ?? <SubText>{gasCost.formatted}</SubText>}</div>
