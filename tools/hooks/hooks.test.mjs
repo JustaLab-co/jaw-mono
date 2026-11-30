@@ -27,8 +27,12 @@ case "$1" in
     exit "$(cat "$NX_RERUN_DIR/$p.rc" 2>/dev/null || echo 0)" ;;
 esac`,
     gh: '#!/bin/sh\nexit 1',
-    // The formatter the pre-commit hook starts, through Bun or npm.
-    bunx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"\nexit "\${FORMATTER_RC:-0}"`,
+    // The formatter the pre-commit hook starts, through Bun or npm. With
+    // LINT_STAGED set, bunx runs the real lint-staged at that path.
+    bunx: `#!/bin/sh
+echo "$*" >>"${dir}/formatter.calls"
+[ -n "$LINT_STAGED" ] && shift && exec node "$LINT_STAGED" "$@"
+exit "\${FORMATTER_RC:-0}"`,
     npx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"\nexit "\${FORMATTER_RC:-0}"`,
     uptime: '#!/bin/sh\necho "up 1 day, load averages: ${FAKE_LOAD:-0.50} 0.50 0.50"',
     getconf: '#!/bin/sh\necho 10',
@@ -296,10 +300,10 @@ test('an app error that says it timed out is a real failure', () => {
   assert.equal(failing({ a: { log } }).code, 1);
 });
 
-// Commits through a copy of the repo's own .husky/pre-commit, from the main
+// Installs a copy of the repo's own .husky/pre-commit, from the main
 // checkout or a linked worktree, with the formatter stubbed. Like a worktree
 // made after the install, the copy has no husky loader beside it.
-function commitThroughHook(fromWorktree, env = {}) {
+function hookRepo(fromWorktree, env = {}) {
   const s = scratch();
   const worktree = join(s.dir, 'linked');
   s.git('worktree', 'add', '-q', '-b', 'feat', worktree);
@@ -314,12 +318,17 @@ function commitThroughHook(fromWorktree, env = {}) {
     gitDir: s.git('-C', cwd, 'rev-parse', '--absolute-git-dir'),
   };
 
-  writeFileSync(join(cwd, 'a/staged.ts'), 'x\n');
-  writeFileSync(join(cwd, 'a/util.ts'), 'unstaged\n');
   // HOME points away from the real ~/.bun/bin, so the stubs answer bunx and npx.
   const hookEnv = { ...process.env, HOME: s.dir, PATH: `${s.bin}:${process.env.PATH}`, ...env };
   delete hookEnv.FULL_HOOKS;
   const git = (...args) => spawnSync('git', [...s.ident, ...args], { cwd, encoding: 'utf8', env: hookEnv });
+  return { s, cwd, before, git };
+}
+
+function commitThroughHook(fromWorktree, env = {}) {
+  const { s, cwd, before, git } = hookRepo(fromWorktree, env);
+  writeFileSync(join(cwd, 'a/staged.ts'), 'x\n');
+  writeFileSync(join(cwd, 'a/util.ts'), 'unstaged\n');
   git('add', 'a/staged.ts');
   const commit = git('commit', '-qm', 'staged');
   return { s, cwd, before, commit };
@@ -348,4 +357,28 @@ test('a formatter that fails blocks the commit', () => {
   const { s, cwd, commit } = commitThroughHook(true, { FORMATTER_RC: '1' });
   assert.notEqual(commit.status, 0);
   assert.equal(s.git('-C', cwd, 'log', '-1', '--format=%s'), 'init');
+});
+
+// Real lint-staged with a formatter that rewrites the staged line, on a file
+// with one staged hunk and a different unstaged hunk further down.
+test('a partially staged file keeps its unstaged hunk after formatting', () => {
+  const lintStaged = join(here, '../../node_modules/lint-staged/bin/lint-staged.js');
+  const { cwd, git } = hookRepo(true, { LINT_STAGED: lintStaged });
+  const lines = (top, bottom) => [top, 'one', 'two', 'three', 'four', 'five', 'six', bottom, ''].join('\n');
+  writeFileSync(
+    join(cwd, 'fmt.mjs'),
+    "import fs from 'node:fs';\nfor (const f of process.argv.slice(2)) fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('top', 'TOP'));\n"
+  );
+  writeFileSync(join(cwd, '.lintstagedrc.json'), '{ "*.ts": "node fmt.mjs" }\n');
+  writeFileSync(join(cwd, 'a/util.ts'), lines('top', 'bottom'));
+  git('add', '.');
+  git('commit', '-qm', 'setup', '--no-verify');
+  writeFileSync(join(cwd, 'a/util.ts'), lines('staged top', 'bottom'));
+  git('add', 'a/util.ts');
+  writeFileSync(join(cwd, 'a/util.ts'), lines('staged top', 'unstaged bottom'));
+
+  const commit = git('commit', '-qm', 'staged');
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(git('show', 'HEAD:a/util.ts').stdout, lines('staged TOP', 'bottom'));
+  assert.equal(readFileSync(join(cwd, 'a/util.ts'), 'utf8'), lines('staged TOP', 'unstaged bottom'));
 });
