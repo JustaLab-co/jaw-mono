@@ -279,6 +279,65 @@ describe('a blind asset preview with no ETH, where only the USDC the batch calls
   });
 });
 
+describe('a blind asset preview with no ETH, of a batch that approves both USDC and DAI', () => {
+  const DAI = '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' as Address;
+  const word = (hex: string) => hex.replace(/^0x/, '').padStart(64, '0');
+  const APPROVE = ('0x095ea7b3' + word(RECIPIENT) + word('ff')) as `0x${string}`;
+  const noEth: FeeTokenOption = { ...eth, balance: 0n, balanceFormatted: '0', isSelectable: false };
+  const dai: FeeTokenOption = { ...usdc, uid: 'dai', symbol: 'DAI', address: DAI, decimals: 18, balance: 10n ** 19n };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+    vi.mocked(estimateErc20PaymasterCosts).mockImplementation(
+      async () =>
+        [USDC, DAI].map((tokenAddress) => ({
+          tokenAddress,
+          tokenCost: 20_000n,
+          tokenCostFormatted: '0.02',
+          tokenCostMax: 40_000n,
+          tokenCostMaxFormatted: '0.04',
+          tokenCostApproved: 50_000n,
+          tokenCostApprovedFormatted: '0.05',
+          hasSufficientBalance: true,
+        })) as never
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('names both tokens the preview could not check', async () => {
+    simulate.mockRejectedValue(new SimulationRefusedError());
+    const calls = [USDC, DAI].map((to) => ({ to, value: 0n, data: APPROVE }));
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<Wallet calls={calls} feeTokens={[noEth, usdc, dai]} />));
+    await advance(0);
+    await advance(0);
+
+    expect(offered.find((t) => t.symbol === 'USDC')?.outflowUnknown).toBe(true);
+    expect(offered.find((t) => t.symbol === 'DAI')?.outflowUnknown).toBe(true);
+    expect(confirm().disabled).toBe(true);
+
+    const label = [...container.querySelectorAll('p')].find((p) => p.textContent === 'Spend not checked')!;
+    expect(label).toBeDefined();
+    const info = label.nextElementSibling!;
+    await act(async () => info.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(document.body.textContent).toContain(
+      "Couldn't check what this transaction spends from USDC and DAI, and no other token can pay the network fee."
+    );
+    container.remove();
+  });
+});
+
 describe('a blind asset preview of a USDC call, with dust ETH picked and DAI able to pay', () => {
   const DAI = '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' as Address;
   const dustEth: FeeTokenOption = { ...eth, balance: 1n, balanceFormatted: '0' };

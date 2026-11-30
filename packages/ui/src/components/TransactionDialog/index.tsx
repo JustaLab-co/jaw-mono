@@ -136,9 +136,13 @@ export const TransactionDialog = ({
   const permissionBlocks = !!permissionProblem && isBlockingPermissionProblem(permissionProblem);
 
   // Nothing pays, but a token the failed preview couldn't check might: say that, not "no funds".
+  const uncheckedSymbols = feeTokens?.filter((t) => t.outflowUnknown).map((t) => t.symbol) ?? [];
   const spendUnchecked =
-    blockReason === 'funds' && !hasSelectablePaymentOption && assetPreviewRevertCause !== 'balance'
-      ? feeTokens?.find((t) => t.outflowUnknown)?.symbol
+    blockReason === 'funds' &&
+    !hasSelectablePaymentOption &&
+    assetPreviewRevertCause !== 'balance' &&
+    uncheckedSymbols.length > 0
+      ? new Intl.ListFormat('en', { type: 'conjunction' }).format(uncheckedSymbols)
       : undefined;
 
   // A broken permission fails estimation too, so the fee row would blame the fee for something
