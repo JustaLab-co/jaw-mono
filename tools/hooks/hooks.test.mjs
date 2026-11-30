@@ -296,17 +296,16 @@ test('an app error that says it timed out is a real failure', () => {
   assert.equal(failing({ a: { log } }).code, 1);
 });
 
-// Commits a.ts through a copy of the repo's own .husky/pre-commit, from the
-// main checkout or a linked worktree, with husky's loader and the formatter
-// stubbed.
+// Commits through a copy of the repo's own .husky/pre-commit, from the main
+// checkout or a linked worktree, with the formatter stubbed. Like a worktree
+// made after the install, the copy has no husky loader beside it.
 function commitThroughHook(fromWorktree, env = {}) {
   const s = scratch();
   const worktree = join(s.dir, 'linked');
   s.git('worktree', 'add', '-q', '-b', 'feat', worktree);
   const cwd = fromWorktree ? worktree : s.repo;
   const hooks = join(s.dir, 'githooks');
-  execFileSync('mkdir', ['-p', join(hooks, '_')]);
-  writeFileSync(join(hooks, '_/husky.sh'), '');
+  execFileSync('mkdir', ['-p', hooks]);
   copyFileSync(join(here, '../../.husky/pre-commit'), join(hooks, 'pre-commit'));
   chmodSync(join(hooks, 'pre-commit'), 0o755);
   s.git('config', 'core.hooksPath', hooks);
