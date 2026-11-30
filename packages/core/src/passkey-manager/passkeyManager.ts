@@ -277,7 +277,10 @@ export class PasskeyManager {
      *
      * The local entry is updated before the first await. The changed fields are
      * then sent to the passkey server, best-effort: a failure there is swallowed,
-     * because this is bookkeeping and must never fail a login.
+     * because this is bookkeeping and must never fail a login. Fields the server
+     * did not take stay marked unsent and go again, with their stored values, on
+     * the next call for that passkey, which brings its own proof. A refusal that
+     * sending again cannot fix (see sendingAgainCanHelp) drops the mark.
      *
      * @param proof - The assertion this was observed on (a sign-in, an import or a
      * PRF derivation), sent so the passkey server can check the caller holds the
@@ -295,27 +298,55 @@ export class PasskeyManager {
         if (index === -1) return {};
 
         const changes = authenticatorChanges(accounts[index], observed);
-        if (Object.keys(changes).length === 0) return {};
+        const unsent = this.unsentAuthenticatorFields();
+        const fields = new Set([...(unsent[credentialId] ?? []), ...authenticatorFieldsOf(changes)]);
+        if (fields.size === 0) return {};
 
-        this.storage.setItem(
-            'accounts',
-            accounts.map((account, i) => (i === index ? { ...account, ...changes } : account))
-        );
+        const updated = { ...accounts[index], ...changes };
+        if (Object.keys(changes).length > 0) {
+            this.storage.setItem(
+                'accounts',
+                accounts.map((account, i) => (i === index ? updated : account))
+            );
+        }
+        const update = pickAuthenticatorFields(updated, fields);
+        this.markAuthenticatorFieldsUnsent(credentialId, [...fields]);
 
         try {
             await updatePasskeyInBackend(
                 credentialId,
-                proof ? { ...changes, proof } : changes,
+                proof ? { ...update, proof } : update,
                 this.apiKey,
                 dev,
                 this.preference.serverUrl
             );
-        } catch {
-            // Best-effort: the next observation sends the change again only if
-            // it differs from what is stored, so a missed update stays missed
-            // until the value changes. Acceptable for metrics.
+            this.markAuthenticatorFieldsUnsent(credentialId, []);
+        } catch (error) {
+            // Best-effort: never fail a login over this. The fields stay marked
+            // unsent, so the next call sends them again, unless sending them
+            // again cannot help.
+            if (!sendingAgainCanHelp(error, proof !== undefined)) {
+                this.markAuthenticatorFieldsUnsent(credentialId, []);
+            }
         }
         return changes;
+    }
+
+    /** Authenticator fields per credential ID that the passkey server has not taken yet. */
+    private unsentAuthenticatorFields(): Record<string, AuthenticatorField[]> {
+        try {
+            return this.storage.getItem<Record<string, AuthenticatorField[]>>(UNSENT_AUTHENTICATOR_FIELDS) ?? {};
+        } catch {
+            return {};
+        }
+    }
+
+    private markAuthenticatorFieldsUnsent(credentialId: string, fields: AuthenticatorField[]): void {
+        const { [credentialId]: _previous, ...others } = this.unsentAuthenticatorFields();
+        this.storage.setItem(
+            UNSENT_AUTHENTICATOR_FIELDS,
+            fields.length > 0 ? { ...others, [credentialId]: fields } : others
+        );
     }
 
     /**
@@ -434,6 +465,7 @@ export class PasskeyManager {
         const accounts = this.fetchAccounts();
         const filteredAccounts = accounts.filter((account) => account.credentialId !== credentialId);
         this.storage.setItem('accounts', filteredAccounts);
+        this.markAuthenticatorFieldsUnsent(credentialId, []);
 
         // If removing the currently active credential, clear auth state
         const activeCredentialId = this.fetchActiveCredentialId();
@@ -443,11 +475,12 @@ export class PasskeyManager {
     }
 
     /**
-     * Clear all stored data (accounts, auth state)
+     * Clear all stored data (accounts, auth state, authenticator info not yet sent)
      */
     clearAll(): void {
         this.storage.removeItem('authState');
         this.storage.removeItem('accounts');
+        this.storage.removeItem(UNSENT_AUTHENTICATOR_FIELDS);
     }
 
     /**
@@ -514,6 +547,47 @@ export class PasskeyManager {
 }
 
 const AUTHENTICATOR_FIELDS = ['prfSupported', 'aaguid', 'backupEligible', 'backupState'] as const;
+type AuthenticatorField = (typeof AUTHENTICATOR_FIELDS)[number];
+
+/** Storage key of the authenticator fields the passkey server has not taken yet, per credential ID. */
+const UNSENT_AUTHENTICATOR_FIELDS = 'authenticatorInfoUnsent';
+
+function authenticatorFieldsOf(info: PasskeyAuthenticatorInfo): AuthenticatorField[] {
+    return AUTHENTICATOR_FIELDS.filter((field) => info[field] !== undefined);
+}
+
+function pickAuthenticatorFields(account: PasskeyAccount, fields: Set<AuthenticatorField>): PasskeyAuthenticatorInfo {
+    const picked: PasskeyAuthenticatorInfo = {};
+    for (const field of AUTHENTICATOR_FIELDS) {
+        if (fields.has(field) && account[field] !== undefined) {
+            (picked as Record<string, unknown>)[field] = account[field];
+        }
+    }
+    return picked;
+}
+
+/**
+ * Whether sending a refused update again could succeed. Not after a 400 (the
+ * body itself is refused), a 404 (the server does not know the passkey or the
+ * route), or a 401 for an update sent without a proof, which this client cannot
+ * give. Anything else, such as a 401 for a proof from a skewed clock, a 5xx or
+ * a network error, may pass next time.
+ */
+function sendingAgainCanHelp(error: unknown, sentProof: boolean): boolean {
+    const status = httpStatus(error);
+    if (status === 400 || status === 404) return false;
+    if (status === 401 && !sentProof) return false;
+    return true;
+}
+
+/** The HTTP status of a failed passkey server call, from restCall's error or an axios one. */
+function httpStatus(error: unknown): number | undefined {
+    const cause = (error as { cause?: unknown } | null)?.cause ?? error;
+    const { status, response } = (cause ?? {}) as { status?: unknown; response?: { status?: unknown } };
+    if (typeof status === 'number') return status;
+    if (typeof response?.status === 'number') return response.status;
+    return undefined;
+}
 
 /** The observed fields that change the stored entry, under recordAuthenticatorInfo's merge rules. */
 function authenticatorChanges(stored: PasskeyAccount, observed: PasskeyAuthenticatorInfo): PasskeyAuthenticatorInfo {
