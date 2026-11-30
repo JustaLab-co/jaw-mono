@@ -39,6 +39,9 @@ export type RelayContracts = {
   testnet?: true;
 };
 
+/** LI.FI's diamond, the only target a LI.FI call is read on. It comes only from the build. */
+export type LifiContracts = { diamond: Address };
+
 export type BridgeToken = { symbol: string; decimals: number };
 
 export type BridgeChain = {
@@ -47,6 +50,7 @@ export type BridgeChain = {
   nativeSymbol: string;
   across?: AcrossContracts;
   relay?: RelayContracts;
+  lifi?: LifiContracts;
   tokens: Readonly<Record<Address, BridgeToken>>;
 };
 
@@ -78,6 +82,11 @@ const LINEA_PROXIES = [
   '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B',
   '0x8754Bc615047de01228a7527B712806A71A8dc9a',
 ] as const;
+// LI.FI's diamonds as lifinance/contracts lists them in deployments/<network>.json (LiFiDiamond) at
+// 42f4cee8a93ec45b507ca53240f7fdc4bb1a231a. Base Sepolia's is from li.quest /v1/chains, since that
+// repository lists none for it.
+const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
+const LIFI_DIAMOND_V2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
 const RELAY_SOLVER = '0xf70da97812CB96acDF810712Aa562db8dfA3dbEF';
 
 const ETHEREUM_SOLVERS = [
@@ -237,6 +246,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1: {
     name: 'Ethereum',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
       periphery: ACROSS_PERIPHERY,
@@ -265,6 +275,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   8453: {
     name: 'Base',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
@@ -287,6 +298,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   10: {
     name: 'Optimism',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x6f26Bf09B1C792e3228e5467807a900A503c0281',
       periphery: ACROSS_PERIPHERY,
@@ -314,6 +326,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   42161: {
     name: 'Arbitrum',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A',
       periphery: ACROSS_PERIPHERY,
@@ -339,6 +352,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   59144: {
     name: 'Linea',
     nativeSymbol: 'ETH',
+    lifi: { diamond: '0xDE1E598b81620773454588B85D6b5D4eEC32573e' },
     across: {
       spokePool: '0x7E63A5f1a8F0B4d0934B2f2327DAED3F6bb2ee75',
       periphery: ACROSS_PERIPHERY,
@@ -363,6 +377,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   43114: {
     name: 'Avalanche',
     nativeSymbol: 'AVAX',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0xFE9D541c92E4e90437C7152A00244886dE37a658',
       periphery: ACROSS_PERIPHERY,
@@ -385,6 +400,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   56: {
     name: 'BNB Chain',
     nativeSymbol: 'BNB',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x4e8E101924eDE233C13e2D8622DC8aED2872d505',
       periphery: ACROSS_PERIPHERY,
@@ -408,6 +424,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   42220: {
     name: 'Celo',
     nativeSymbol: 'CELO',
+    lifi: { diamond: LIFI_DIAMOND },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'celo',
@@ -420,6 +437,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   137: {
     name: 'Polygon',
     nativeSymbol: 'POL',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
       periphery: ACROSS_PERIPHERY,
@@ -442,6 +460,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   57073: {
     name: 'Ink',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0xeF684C38F94F48775959ECf2012D7E864ffb9dd4',
       periphery: ACROSS_PERIPHERY,
@@ -463,6 +482,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   100: {
     name: 'Gnosis',
     nativeSymbol: 'xDAI',
+    lifi: { diamond: LIFI_DIAMOND },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'gnosis',
@@ -504,6 +524,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1868: {
     name: 'Soneium',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0x3baD7AD0728f9917d1Bf08af5782dCbD516cDd96',
       periphery: ACROSS_PERIPHERY,
@@ -544,6 +565,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   130: {
     name: 'Unichain',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
@@ -566,6 +588,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   143: {
     name: 'Monad',
     nativeSymbol: 'MON',
+    lifi: { diamond: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37' },
     across: {
       spokePool: '0xd2ecb3afe598b746F8123CaE365a598DA831A449',
       periphery: ACROSS_PERIPHERY,
@@ -610,6 +633,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   84532: {
     name: 'Base Sepolia',
     nativeSymbol: 'ETH',
+    lifi: { diamond: '0x816Fc6EeE47e3157A666827a0C06205294C81770' },
     across: {
       spokePool: '0x82B564983aE7274c86695917BBf8C99ECb6F0F8F',
       periphery: ACROSS_TESTNET_PERIPHERY,

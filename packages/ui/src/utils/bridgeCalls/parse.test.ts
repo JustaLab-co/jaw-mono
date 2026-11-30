@@ -19,10 +19,11 @@ const PROXY = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
 const STORE = '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 
-// Approval proxies and the previous Across periphery come only from the build, so a parsed chain is
-// the compiled one without them.
+// Approval proxies, the previous Across periphery and the LI.FI diamond come only from the build, so a
+// parsed chain is the compiled one without them.
 const parsedOf = (chain: BridgeChain): BridgeChain => {
   const parsed = { ...chain };
+  delete parsed.lifi;
   if (chain.across) {
     const across = { ...chain.across };
     delete across.previousPeriphery;

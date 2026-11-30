@@ -1,3 +1,17 @@
+## 1.18.0 (2026-11-30)
+
+### 🚀 Features
+
+- **ui:** add a pinned lifi swap reader ([#694](https://github.com/JustaLab-co/jaw-mono/pull/694))
+
+### 🩹 Fixes
+
+- **ui:** hold confirm on erc-20 fee until preview runs ([#691](https://github.com/JustaLab-co/jaw-mono/pull/691))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.17.9 (2026-11-30)
 
 ### 🩹 Fixes
