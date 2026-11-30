@@ -1,0 +1,31 @@
+# Mutations for mutate.py. Each one swaps a piece of LifiGate.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation leave the LI.FI gate out of canConfirm
+-     !d.permissionBlocks && d.settled && d.tokensChecked && !lifiBlocked snap d calls
++     !d.permissionBlocks && d.settled && d.tokensChecked
+
+mutation compute the block only once the account is known, as readBridgeBatch would
+-   lifiBlocks (contractsOf snap d) calls
++   d.owner.isSome && lifiBlocks (contractsOf snap d) calls
+
+mutation take the diamond from the live table
+-   | some c => some { c with synced := match live id with
++   | some c => some { c with diamond := (live id).bind (·.diamond), synced := match live id with
+
+mutation read the live table alone once it loads
+-   | some live => overlay snap live
++   | some live => live
+
+mutation treat an unread call to the diamond as no LI.FI call at all
+-     | some d => if c.to = d then some (if c.reads then .swap else .unreadable) else none
++     | some d => if c.to = d && c.reads then some .swap else none
+
+mutation look only at the first call of the batch
+-   calls.any fun c => readLifiCall t c == some .unreadable
++   (calls.take 1).any fun c => readLifiCall t c == some .unreadable
+
+mutation read any call on a chain with a diamond as LI.FI, whatever its target
+-     | some d => if c.to = d then some (if c.reads then .swap else .unreadable) else none
++     | some _ => some (if c.reads then .swap else .unreadable)
