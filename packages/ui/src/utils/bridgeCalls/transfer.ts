@@ -3,6 +3,7 @@ import { groupNumber } from '../displayFormat';
 import { formatAddress } from '../formatAddress';
 import type { AcrossDeposit, AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
+import type { LifiSwap } from './lifi';
 import type { BridgeChain } from './contracts';
 import type { RelayDeposit, RelaySwap } from './relay';
 import type { OrderUnshown, RelayOrder } from './relayOrder';
@@ -38,7 +39,7 @@ export type BridgeTransfer = {
 /** `unread` is the token whose symbol and decimals would let the terms show. */
 export type TransferRead = { transfer: BridgeTransfer; notices: string[]; unread?: TokenRef };
 
-export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay' };
+export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay', lifi: 'LI.FI' };
 
 const notThisAccount = (who: string, address: Address) => `${who} is not this account: ${getAddress(address)}.`;
 const tokenNotice = (token: Token) =>
@@ -54,11 +55,12 @@ const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slic
 
 export function transferOf(
   contracts: BridgeContracts,
-  deposit: AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap,
+  deposit: AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap,
   account: Address,
   relayOrder?: RelayOrder | OrderUnshown,
   acrossOrder: AcrossAttestedOrder | null = null
 ): TransferRead {
+  if (deposit.provider === 'lifi') return lifiSwapTransfer(contracts, deposit, account);
   if (deposit.kind === 'swap') return relaySwapTransfer(contracts, deposit);
   if (deposit.kind === 'order') return acrossOrderTransfer(contracts, deposit, account, acrossOrder);
   if (deposit.provider === 'across') return acrossTransfer(contracts, deposit, account);
@@ -231,6 +233,28 @@ function relaySwapTransfer(contracts: BridgeContracts, swap: RelaySwap): Transfe
       origin: labelOf(contracts, swap.send.chainId),
       sameChain: true,
       details: [],
+    },
+    notices,
+  };
+}
+
+// The diamond pays `receiver` on this chain, so the floor shows under You get.
+function lifiSwapTransfer(contracts: BridgeContracts, swap: LifiSwap, account: Address): TransferRead {
+  const yours = isAddressEqual(swap.receiver, account);
+  const notices = yours ? [] : [notThisAccount('The recipient', swap.receiver)];
+  for (const token of [swap.send.token, swap.receive.amount.token]) if (!token.known) notices.push(tokenNotice(token));
+  const chain = labelOf(contracts, swap.send.chainId);
+  return {
+    transfer: {
+      provider: 'lifi',
+      title: 'Swap through LI.FI',
+      send: swap.send,
+      origin: chain,
+      receive: swap.receive,
+      destination: chain,
+      sameChain: true,
+      otherRecipient: yours ? undefined : getAddress(swap.receiver),
+      details: [accountDetail('Recipient', swap.receiver, account)],
     },
     notices,
   };

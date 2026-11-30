@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeFunctionData, encodeFunctionData, getAddress, parseAbi, zeroAddress, type Hex } from 'viem';
 import { BRIDGE_CHAINS } from './contracts';
-import { readLifiCall } from './lifi';
+import { lifiBlocks, readLifiCall } from './lifi';
 import { baseUsdcWethMcp, LIFI_BRIDGE_CALLS, LIFI_SWAP_QUOTES, type LifiQuoteFixture } from './lifi.fixtures';
 import { overlay } from './overlay';
 import { parse } from './parse';
@@ -176,6 +176,23 @@ describe('readLifiCall, on a call that does not go to the pinned diamond', () =>
 
   it('given a target that is not an address, then it reads nothing', () => {
     expect(readLifiCall(contracts, { ...callOf(baseUsdcWethMcp), to: 'lifi' })).toBeUndefined();
+  });
+});
+
+describe('lifiBlocks', () => {
+  const approve: BridgeCall = { chainId: 8453, to: baseUsdcWethMcp.fromToken, data: '0x095ea7b3', value: '0' };
+
+  it('given a batch whose diamond call is read, then it does not block', () => {
+    expect(lifiBlocks(contracts, [approve, callOf(baseUsdcWethMcp)])).toBe(false);
+  });
+
+  it('given a batch with a diamond call it cannot read in any step, then it blocks', () => {
+    expect(lifiBlocks(contracts, [approve, callOf(baseUsdcWethMcp), LIFI_BRIDGE_CALLS[0]])).toBe(true);
+  });
+
+  it('given a batch with no call to a pinned diamond, then it does not block', () => {
+    expect(lifiBlocks(contracts, [approve, { ...LIFI_BRIDGE_CALLS[0], to: OTHER }])).toBe(false);
+    expect(lifiBlocks(contracts, [])).toBe(false);
   });
 });
 

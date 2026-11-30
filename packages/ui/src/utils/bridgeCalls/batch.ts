@@ -2,11 +2,20 @@ import { decodeFunctionData, erc20Abi, getAddress, isAddress, type Address, type
 import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
+import { readLifiCall, type LifiSwap } from './lifi';
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
 import { transferOf, type BridgeTransfer } from './transfer';
-import { pinnedToken, unreadRefs, type BridgeCall, type Inert, type TokenRef, type Unreadable } from './view';
+import {
+  pinnedToken,
+  unreadRefs,
+  type BridgeCall,
+  type Inert,
+  type Token,
+  type TokenRef,
+  type Unreadable,
+} from './view';
 
 const CHECK = 'Check it before you confirm.';
 const CHECK_RAW = 'Check the raw details before you confirm.';
@@ -16,7 +25,7 @@ export type BridgeStep = { unreadable: true } | null;
 /** `alerts` are red: a bridge call this screen cannot read. `notices` are yellow: worth a look, maybe intended. */
 export type BridgeBatch = { transfer?: BridgeTransfer; steps: BridgeStep[]; alerts: string[]; notices: string[] };
 
-type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap;
+type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap;
 export type BridgeRead = Deposit | BridgeApprove | Inert | Unreadable | undefined;
 
 // A lone call has no step number on screen, so the line names no step.
@@ -25,6 +34,7 @@ function cannotRead(what: Unreadable['what'], steps: number[], batchSize: number
   let subject = `this ${what}`;
   if (batchSize > 1 && many) subject = `the ${what}s in steps ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}`;
   if (batchSize > 1 && !many) subject = `the ${what} in step ${steps[0]}`;
+  if (what === 'LI.FI call') return `This screen cannot read ${subject}, so it cannot be confirmed.`;
   const sentence =
     what === 'deposit'
       ? `This screen cannot confirm where ${subject} ${many ? 'send' : 'sends'} the funds.`
@@ -40,9 +50,11 @@ function unreadableAlerts(reads: BridgeRead[]): string[] {
   return [...stepsBy].map(([what, steps]) => cannotRead(what, steps, reads.length));
 }
 
-/** One call on its own, before the rest of the batch is read. */
+/** One call on its own, before the rest of the batch is read. The build's LI.FI diamond goes first, so a live
+ * table that gives its address another role cannot change how it reads. */
 export function readBridgeCall(contracts: BridgeContracts, call: BridgeCall, account: Address): BridgeRead {
   return (
+    readLifiCall(contracts, call) ??
     readAcrossCall(contracts, call) ??
     readAcrossStore(contracts, call) ??
     readRelayCall(contracts, call) ??
@@ -85,6 +97,7 @@ export function readBridgeBatchWithUnread(
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []
   );
   calls.forEach((call, i) => reads[i] === undefined && notices.push(outsideNotice(contracts, call, i + 1)));
+  notices.push(...lifiAllowanceLeft(reads, calls));
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
@@ -99,6 +112,25 @@ export function readBridgeBatchWithUnread(
       ...unreadRefs(approves.map(({ chainId, read }) => ({ chainId, amount: read.amount, token: read.token }))),
     ],
   };
+}
+
+// What the diamond may still spend after the batch: each approve sets the allowance, and each LI.FI call after it
+// spends from it. Anything left is for a later call to take.
+function lifiAllowanceLeft(reads: BridgeRead[], calls: BridgeCall[]): string[] {
+  const left = new Map<string, { step: number; amount: bigint; token: Token }>();
+  const key = (chainId: number, token: Token) => `${chainId}:${token.address.toLowerCase()}`;
+  reads.forEach((read, at) => {
+    if (read?.kind === 'approve' && read.provider === 'lifi') {
+      left.set(key(calls[at].chainId, read.token), { step: at + 1, amount: read.amount, token: read.token });
+    } else if (read?.kind === 'swap' && read.provider === 'lifi') {
+      const allowance = left.get(key(read.send.chainId, read.send.token));
+      if (allowance) allowance.amount -= read.send.amount;
+    }
+  });
+  return [...left.values()].flatMap(({ step, amount, token }) => {
+    const name = token.known || token.unverified ? token.symbol : token.address;
+    return amount > 0n ? [`Step ${step} lets LI.FI spend more ${name} than this batch takes. ${CHECK}`] : [];
+  });
 }
 
 // Names the party that matters in full, so a lookalike address cannot hide behind a short form.

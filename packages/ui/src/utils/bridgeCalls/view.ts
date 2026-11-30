@@ -2,11 +2,11 @@ import { getAddress, zeroAddress, type Address } from 'viem';
 import type { BridgeToken } from './contracts';
 import { readKey, type BridgeContracts } from './table';
 
-export type BridgeProvider = 'across' | 'relay';
+export type BridgeProvider = 'across' | 'relay' | 'lifi';
 
 export type BridgeCall = { chainId: number; to: string; data?: string; value?: string };
 
-export type Unreadable = { kind: 'unreadable'; what: 'deposit' | 'approval' };
+export type Unreadable = { kind: 'unreadable'; what: 'deposit' | 'approval' | 'LI.FI call' };
 
 /** A call to a pinned bridge contract that moves nothing: it can only revert, or it deposits zero. */
 export type Inert = { kind: 'inert' };

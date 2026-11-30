@@ -9,7 +9,7 @@ import {
   type Hex,
 } from 'viem';
 import type { BridgeContracts } from './table';
-import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount } from './view';
+import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
 // GenericSwapFacetV3's ERC-20 to ERC-20 swaps, the ones the MCP server builds. Every other call to the diamond
 // is unreadable.
@@ -23,16 +23,23 @@ const LIFI_SWAP_ABI = parseAbi([
 /** A same-chain swap through LI.FI's diamond: what it pulls from the account, and the least `receiver` gets. */
 export type LifiSwap = { kind: 'swap'; provider: 'lifi'; send: TokenAmount; receive: Received; receiver: Address };
 
-export type LifiUnreadable = { kind: 'unreadable'; what: 'LI.FI call' };
-
-const UNREADABLE: LifiUnreadable = { kind: 'unreadable', what: 'LI.FI call' };
+const UNREADABLE: Unreadable = { kind: 'unreadable', what: 'LI.FI call' };
 
 /** Undefined when the call does not go to the chain's pinned diamond; unreadable for any diamond call not read here. */
-export function readLifiCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap | LifiUnreadable | undefined {
+export function readLifiCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap | Unreadable | undefined {
   const diamond = contracts.chain(call.chainId)?.lifi?.diamond;
   if (!diamond || !isAddress(call.to, { strict: false }) || !isAddressEqual(call.to, diamond)) return undefined;
   return swapOf(contracts, call) ?? UNREADABLE;
 }
+
+export const LIFI_BLOCKED = 'This screen cannot read this LI.FI call, so it cannot be confirmed.';
+
+/**
+ * Any call to a pinned diamond that is not read keeps Confirm closed. It needs no account, so it
+ * holds while the account is still unknown.
+ */
+export const lifiBlocks = (contracts: BridgeContracts, calls: readonly BridgeCall[]): boolean =>
+  calls.some((call) => readLifiCall(contracts, call)?.kind === 'unreadable');
 
 /**
  * The diamond pulls from the caller only the steps marked `requiresDeposit` (the single swap always pulls its
