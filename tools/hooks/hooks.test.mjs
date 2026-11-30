@@ -28,8 +28,8 @@ case "$1" in
 esac`,
     gh: '#!/bin/sh\nexit 1',
     // The formatter the pre-commit hook starts, through Bun or npm.
-    bunx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"`,
-    npx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"`,
+    bunx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"\nexit "\${FORMATTER_RC:-0}"`,
+    npx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"\nexit "\${FORMATTER_RC:-0}"`,
     uptime: '#!/bin/sh\necho "up 1 day, load averages: ${FAKE_LOAD:-0.50} 0.50 0.50"',
     getconf: '#!/bin/sh\necho 10',
   };
@@ -78,7 +78,7 @@ function scratch() {
     const r = spawnSync('git', [...ident, 'merge', '-q', 'main'], { cwd: repo });
     assert.equal(r.status, 1, 'the merge should stop on a conflict');
   };
-  return { dir, repo, ident, git, write, commit, conflict, bin: stubs(dir) };
+  return { dir, repo, ident, git, commit, conflict, bin: stubs(dir) };
 }
 
 function prePush(s, refs, env = {}, runner = 'vitest') {
@@ -296,33 +296,57 @@ test('an app error that says it timed out is a real failure', () => {
   assert.equal(failing({ a: { log } }).code, 1);
 });
 
-test('a commit from a linked worktree only formats and leaves the git config alone', () => {
+// Commits a.ts through a copy of the repo's own .husky/pre-commit, from the
+// main checkout or a linked worktree, with husky's loader and the formatter
+// stubbed.
+function commitThroughHook(fromWorktree, env = {}) {
   const s = scratch();
   const worktree = join(s.dir, 'linked');
   s.git('worktree', 'add', '-q', '-b', 'feat', worktree);
-  // The repo's own hook, with husky's loader stubbed beside it.
+  const cwd = fromWorktree ? worktree : s.repo;
   const hooks = join(s.dir, 'githooks');
   execFileSync('mkdir', ['-p', join(hooks, '_')]);
   writeFileSync(join(hooks, '_/husky.sh'), '');
   copyFileSync(join(here, '../../.husky/pre-commit'), join(hooks, 'pre-commit'));
   chmodSync(join(hooks, 'pre-commit'), 0o755);
   s.git('config', 'core.hooksPath', hooks);
-  const config = readFileSync(join(s.repo, '.git/config'), 'utf8');
-  const gitDir = s.git('-C', worktree, 'rev-parse', '--absolute-git-dir');
+  const before = {
+    config: readFileSync(join(s.repo, '.git/config'), 'utf8'),
+    gitDir: s.git('-C', cwd, 'rev-parse', '--absolute-git-dir'),
+  };
 
-  writeFileSync(join(worktree, 'a/new.ts'), 'x\n');
+  writeFileSync(join(cwd, 'a/staged.ts'), 'x\n');
+  writeFileSync(join(cwd, 'a/util.ts'), 'unstaged\n');
   // HOME points away from the real ~/.bun/bin, so the stubs answer bunx and npx.
-  const env = { ...process.env, HOME: s.dir, PATH: `${s.bin}:${process.env.PATH}` };
-  const git = (...args) => spawnSync('git', [...s.ident, ...args], { cwd: worktree, encoding: 'utf8', env });
-  git('add', 'a/new.ts');
-  const commit = git('commit', '-qm', 'feat');
+  const hookEnv = { ...process.env, HOME: s.dir, PATH: `${s.bin}:${process.env.PATH}`, ...env };
+  delete hookEnv.FULL_HOOKS;
+  const git = (...args) => spawnSync('git', [...s.ident, ...args], { cwd, encoding: 'utf8', env: hookEnv });
+  git('add', 'a/staged.ts');
+  const commit = git('commit', '-qm', 'staged');
+  return { s, cwd, before, commit };
+}
 
-  assert.equal(commit.status, 0, commit.stderr);
-  assert.equal(s.git('-C', worktree, 'log', '-1', '--format=%s'), 'feat');
-  assert.equal(readFileSync(join(s.repo, '.git/config'), 'utf8'), config);
-  assert.equal(s.git('config', '--get', 'core.bare'), 'false');
-  assert.equal(s.git('-C', worktree, 'rev-parse', '--absolute-git-dir'), gitDir);
-  assert.deepEqual(readFileSync(join(s.dir, 'formatter.calls'), 'utf8').trim().split('\n'), ['lint-staged']);
-  // Lint, typecheck and tests are CI's: the hook never starts Nx.
-  assert.ok(!existsSync(join(s.dir, 'nx.calls')));
+for (const [where, fromWorktree] of [
+  ['the main checkout', false],
+  ['a linked worktree', true],
+]) {
+  test(`a commit from ${where} only formats and leaves the git config alone`, () => {
+    const { s, cwd, before, commit } = commitThroughHook(fromWorktree);
+    assert.equal(commit.status, 0, commit.stderr);
+    assert.equal(s.git('-C', cwd, 'log', '-1', '--format=%s'), 'staged');
+    assert.equal(readFileSync(join(cwd, 'a/util.ts'), 'utf8'), 'unstaged\n');
+    assert.equal(readFileSync(join(s.repo, '.git/config'), 'utf8'), before.config);
+    assert.equal(s.git('config', '--get', 'core.bare'), 'false');
+    assert.equal(s.git('-C', cwd, 'rev-parse', '--absolute-git-dir'), before.gitDir);
+    assert.ok(!existsSync(join(s.dir, '.gitconfig')));
+    assert.deepEqual(readFileSync(join(s.dir, 'formatter.calls'), 'utf8').trim().split('\n'), ['lint-staged']);
+    // Lint, typecheck and tests are CI's: the hook never starts Nx.
+    assert.ok(!existsSync(join(s.dir, 'nx.calls')));
+  });
+}
+
+test('a formatter that fails blocks the commit', () => {
+  const { s, cwd, commit } = commitThroughHook(true, { FORMATTER_RC: '1' });
+  assert.notEqual(commit.status, 0);
+  assert.equal(s.git('-C', cwd, 'log', '-1', '--format=%s'), 'init');
 });
