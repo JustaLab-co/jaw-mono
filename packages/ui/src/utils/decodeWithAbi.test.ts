@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   encodeAbiParameters,
   encodeFunctionData,
@@ -25,6 +25,15 @@ const data = encodeFunctionData({
 });
 
 describe('decodeWithAbi', () => {
+  // A failed decode logs viem's whole error at debug level. Many cases here fail
+  // on purpose, so keep that out of the test output.
+  beforeEach(() => {
+    vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('uses the overload the selector names, not the first one with the same name', () => {
     const decoded = decodeWithAbi([...abi3, ...abi4], data);
     expect(decoded?.signature).toBe('depositErc20(address, address, uint256, bytes32)');
