@@ -76,7 +76,9 @@ const WITHDRAW_ALL = encodeFunctionData({
   args: [0n],
 });
 // The periphery takes a fillDeadline of up to a year as an offset from the block the deposit lands
-// in, so the date the screen shows would not be the deadline. Across quotes send a timestamp.
+// in, so the date the screen shows would not be the deadline. It takes a quoteTimestamp of up to a
+// year as an age back from that block, so no deadline can be checked against it. Across quotes send
+// timestamps.
 const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
 // A SpokePool takes a deposit up to depositQuoteTimeBuffer after its quote time and puts no floor
 // on the fill deadline, so a deadline closer to the quote than that can be past when it lands.
@@ -238,7 +240,7 @@ function fieldsOf(
     const { 9: quoteTimestamp, 10: fillDeadline, 12: message } = decoded.args;
     if (!isAddressEqual(spokePool, origin.spokePool) || value !== inputAmount) return undefined;
     if (!isAddressEqual(inputToken, required(origin.wrappedNative))) return undefined;
-    if (!isFillableDeadline(quoteTimestamp, fillDeadline)) return undefined;
+    if (!isPeripheryDeadline(quoteTimestamp, fillDeadline)) return undefined;
     return {
       depositor: getAddress(depositor),
       recipient: addressOf(recipient),
@@ -255,7 +257,7 @@ function fieldsOf(
   const [{ submissionFees, depositData, swapToken, swapTokenAmount, minExpectedInputTokenAmount, spokePool }] =
     decoded.args;
   if (!isAddressEqual(spokePool, origin.spokePool) || submissionFees.amount !== 0n) return undefined;
-  if (!isFillableDeadline(depositData.quoteTimestamp, depositData.fillDeadline)) return undefined;
+  if (!isPeripheryDeadline(depositData.quoteTimestamp, depositData.fillDeadline)) return undefined;
   // The periphery deposits whatever the exchange returns and only checks it against
   // minExpectedInputTokenAmount, so that floor must cover the output the screen shows.
   if (!floorCoversOutput(contracts, call.chainId, depositData, minExpectedInputTokenAmount)) return undefined;
@@ -345,6 +347,10 @@ function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undef
 /** A deadline relayers can still meet when the deposit lands, as a date rather than an offset. */
 export function isFillableDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
   return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
+}
+
+function isPeripheryDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
+  return quoteTimestamp > MAX_RELATIVE_TIME_SECONDS && isFillableDeadline(quoteTimestamp, fillDeadline);
 }
 
 function addressOf(word: Hex): Address {
