@@ -77,7 +77,7 @@ const WITHDRAW_ALL = encodeFunctionData({
 });
 // The periphery takes a fillDeadline of up to a year as an offset from the block the deposit lands
 // in, so the date the screen shows would not be the deadline. Across quotes send a timestamp.
-const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+export const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
 // Solidity ignores calldata after the arguments, where Across and other front ends append their tags.
 const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;

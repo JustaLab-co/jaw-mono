@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeFunctionData, encodeFunctionData, getAddress, parseAbi, zeroAddress, type Hex } from 'viem';
+import { MAX_RELATIVE_TIME_SECONDS } from './across';
 import { BRIDGE_CHAINS } from './contracts';
 import { lifiBlocks, readLifiCall } from './lifi';
 import {
@@ -284,6 +285,12 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
     }
   );
 
+  it('given an Across fill deadline one second past the relative range, then it shows it', () => {
+    const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
+    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({ terms: { ...a.terms, fillDeadline } }));
+    expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit', fillDeadline });
+  });
+
   it('given the Across call, then it carries the fill deadline and Polymer none', () => {
     expect(readLifiCall(contracts, callOf(baseArbitrumAcrossMcp))).toMatchObject({ fillDeadline: 1795724146 });
     expect(readLifiCall(contracts, callOf(baseArbitrumPolymerMcp))).not.toHaveProperty('fillDeadline');
@@ -332,6 +339,16 @@ describe('readLifiCall, on a bridge call it does not read', () => {
     ],
     ['no Across refund address', across, (a: Args) => ({ terms: { ...a.terms, refundAddress: word(zeroAddress) } })],
     ['a zero Across multiplier', across, (a: Args) => ({ terms: { ...a.terms, outputAmountMultiplier: 0n } })],
+    [
+      'an Across fill deadline at the top of the relative range',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: MAX_RELATIVE_TIME_SECONDS } }),
+    ],
+    [
+      'an Across fill deadline of six hours, which would show as 1970',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: 21_600 } }),
+    ],
     ['a swap that ends in another token than the bridged one', across, swappedTo(OTHER)],
     ['no step it pulls', across, (a: Args) => ({ steps: a.steps.map((s) => ({ ...s, requiresDeposit: false })) })],
     ['no swap steps', across, () => ({ steps: [] })],

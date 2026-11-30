@@ -9,7 +9,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import { isPinnedHandler } from './across';
+import { isPinnedHandler, MAX_RELATIVE_TIME_SECONDS } from './across';
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
@@ -155,6 +155,8 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     // Across pays the swapped amount, at least `minAmount`, times the multiplier.
     const floor = (bridge.minAmount * across.outputAmountMultiplier) / 10n ** 18n;
     if (!output || !refundTo || !deposited || !receiver || across.message !== '0x' || floor === 0n) return undefined;
+    // A deadline in Across's relative range is not a date, and would show as one in 1970.
+    if (across.fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
     if (!isAddressEqual(deposited, bridge.sendingAssetId) || !isAddressEqual(receiver, bridge.receiver)) {
       return undefined;
     }
