@@ -11,8 +11,8 @@ import {
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount } from './view';
 
-// GenericSwapFacetV3's ERC-20 to ERC-20 swaps, as jaw-agent's MCP server reads them (apps/mcp/src/swap/lifi.ts
-// at 1bb2307b) and lifinance/contracts defines them at 42f4cee8. Every other call to the diamond is unreadable.
+// GenericSwapFacetV3's ERC-20 to ERC-20 swaps, the ones the MCP server builds. Every other call to the diamond
+// is unreadable.
 const SWAP_DATA =
   '(address callTo, address approveTo, address sendingAssetId, address receivingAssetId, uint256 fromAmount, bytes callData, bool requiresDeposit)';
 const LIFI_SWAP_ABI = parseAbi([
