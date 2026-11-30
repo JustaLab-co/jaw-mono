@@ -38,6 +38,8 @@ export interface UseGasEstimationConfig {
   onFeeTokensUpdate?: (tokens: FeeTokenOption[]) => void;
   /** What the asset preview says the batch moves out of the paying account, once it has run. */
   assetsOut?: AssetDelta[];
+  /** The asset preview failed or couldn't read its amounts, so it can't say what the batch moves out. */
+  previewFailed?: boolean;
 }
 
 /**
@@ -206,6 +208,7 @@ export function useGasEstimation({
   address,
   onFeeTokensUpdate,
   assetsOut,
+  previewFailed = false,
 }: UseGasEstimationConfig): UseGasEstimationResult {
   // -------------------------------------------------------------------------
   // State
@@ -264,15 +267,25 @@ export function useGasEstimation({
   // re-runs the estimate; the coin estimate is reused, as it is when the token list arrives.
   const assetsOutRef = useRef(assetsOut);
   assetsOutRef.current = assetsOut;
+  // With no preview to read, a token the batch calls may be the one it spends, so it can't pay.
+  const unseenSpends = useMemo(
+    () => new Set(previewFailed ? transactionCalls.map((c) => c.to.toLowerCase()) : []),
+    [previewFailed, transactionCalls]
+  );
+  const unseenSpendsRef = useRef(unseenSpends);
+  unseenSpendsRef.current = unseenSpends;
   const outflowKey = useMemo(
     () =>
       JSON.stringify(
         feeTokens
           .filter((t) => !t.isNative)
-          .map((t) => [t.address.toLowerCase(), outflowOf(assetsOut, t.address).toString()])
+          .map((t) => {
+            const address = t.address.toLowerCase();
+            return [address, unseenSpends.has(address) ? 'unknown' : outflowOf(assetsOut, address).toString()];
+          })
           .filter(([, out]) => out !== '0')
       ),
-    [assetsOut, feeTokens]
+    [assetsOut, feeTokens, unseenSpends]
   );
   // The outflow the last run was started for. A new outflow is pending from the render it lands
   // in, not from the effect after it, or that render would still offer a token the batch drains.
@@ -437,11 +450,9 @@ export function useGasEstimation({
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
           if (token.balance === 0n || !estimate) return unpriced(token);
 
-          const leftCovers = paysAfterOutflow(
-            token.balance,
-            outflowOf(assetsOutRef.current, token.address),
-            estimate.tokenCostApproved
-          );
+          const leftCovers =
+            !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
+            paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
           return {
             ...token,
             estimationFailure: undefined,

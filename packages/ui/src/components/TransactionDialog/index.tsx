@@ -151,6 +151,11 @@ export const TransactionDialog = ({
   const erc20CannotPay =
     isPayingWithErc20 && (!selectedFeeToken?.gasCostMaxFormatted || !selectedFeeToken?.isSelectable);
 
+  // Until the preview has run, the ERC-20 estimate counts no outflow, so it can offer a token the
+  // batch itself spends. Under a permission the preview reads the granter, not the payer.
+  const outflowPending = !!isPayingWithErc20 && !isPermissioned && !!assetPreviewLoading;
+  const erc20Estimating = !!isPayingWithErc20 && (!!estimatingTokenCosts || outflowPending);
+
   // Reverts, but gas estimated fine, so it stays submittable: warn rather than block.
   const softRevertWarning = !blockReason && !permissionBlocks && !!assetPreviewWillRevert;
 
@@ -184,6 +189,7 @@ export const TransactionDialog = ({
     !verdictPending &&
     !blockReason &&
     !erc20CannotPay &&
+    !outflowPending &&
     !permissionBlocks &&
     bridgeSettled &&
     tokensAndQuoteChecked;
@@ -450,7 +456,7 @@ export const TransactionDialog = ({
               isPayingWithErc20={isPayingWithErc20}
               hasSelectablePaymentOption={hasSelectablePaymentOption}
               onRetryEstimation={onRetryEstimation}
-              estimatingTokenCosts={estimatingTokenCosts}
+              estimatingTokenCosts={estimatingTokenCosts || outflowPending}
               disabled={isProcessing}
             />
 
@@ -476,9 +482,11 @@ export const TransactionDialog = ({
                   ? 'Insufficient Funds'
                   : isProcessing
                     ? 'Processing...'
-                    : isPermissioned
-                      ? 'Execute'
-                      : 'Confirm'}
+                    : erc20Estimating
+                      ? 'Estimating...'
+                      : isPermissioned
+                        ? 'Execute'
+                        : 'Confirm'}
               </Button>
             </div>
           </div>

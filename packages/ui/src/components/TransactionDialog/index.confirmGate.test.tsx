@@ -48,14 +48,17 @@ const usdc = (isSelectable: boolean): FeeTokenOption => ({
 });
 
 let root: Root | null = null;
+let container: HTMLDivElement;
 
 async function renderConfirm(over: {
   gasFeeLoading?: boolean;
   estimatingTokenCosts?: boolean;
   funded?: boolean;
   feeToken?: FeeTokenOption;
+  previewLoading?: boolean;
+  onBehalfOf?: `0x${string}`;
 }) {
-  const container = document.createElement('div');
+  container = document.createElement('div');
   root = createRoot(container);
   await act(async () =>
     root!.render(
@@ -72,6 +75,8 @@ async function renderConfirm(over: {
         selectedFeeToken={over.feeToken}
         isPayingWithErc20={!!over.feeToken}
         estimatingTokenCosts={over.estimatingTokenCosts ?? false}
+        assetPreviewLoading={over.previewLoading ?? false}
+        onBehalfOf={over.onBehalfOf}
         onConfirm={async () => undefined}
         onCancel={() => undefined}
         isProcessing={false}
@@ -133,5 +138,39 @@ describe('TransactionDialog Confirm while the fee is estimating', () => {
     const confirm = await renderConfirm({ funded: true, feeToken: usdc(false) });
 
     expect(confirm.disabled).toBe(true);
+  });
+
+  // Until the preview has simulated, the estimate counts no outflow, so it can offer a token
+  // the batch itself spends.
+  it('holds Confirm on a selected ERC-20 fee until the asset preview has run', async () => {
+    const confirm = await renderConfirm({ funded: true, feeToken: usdc(true), previewLoading: true });
+
+    expect(confirm.disabled).toBe(true);
+  });
+
+  it('says the ERC-20 fee is still estimating while the asset preview holds Confirm', async () => {
+    const confirm = await renderConfirm({ funded: true, feeToken: usdc(true), previewLoading: true });
+
+    expect(confirm.textContent).toBe('Estimating...');
+    // The fee row, not only the button.
+    expect([...container.querySelectorAll('p')].map((p) => p.textContent)).toContain('Estimating...');
+    expect(container.textContent).not.toContain('0.02 USDC');
+  });
+
+  it('does not hold a coin fee on the asset preview', async () => {
+    const confirm = await renderConfirm({ funded: true, previewLoading: true });
+
+    expect(confirm.disabled).toBe(false);
+  });
+
+  it('does not hold an ERC-20 fee on the preview under a permission, where it reads the granter', async () => {
+    const confirm = await renderConfirm({
+      funded: true,
+      feeToken: usdc(true),
+      previewLoading: true,
+      onBehalfOf: '0x2222222222222222222222222222222222222222',
+    });
+
+    expect(confirm.disabled).toBe(false);
   });
 });

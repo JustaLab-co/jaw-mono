@@ -211,6 +211,8 @@ export function NetworkFeeRow({
           />
         );
       }
+      // A run in flight can still move the cost or take the token off the offer.
+      const settled = hasTokenCost && !estimatingTokenCosts;
       const erc20Cost = erc20FeeCost(selectedFeeToken);
       const upTo =
         erc20Cost?.maxFormatted ??
@@ -218,7 +220,7 @@ export function NetworkFeeRow({
       return (
         <div className="flex flex-col items-start gap-1">
           <p className="font-mono leading-tight">
-            {hasTokenCost ? (
+            {settled ? (
               erc20Cost?.usd ? (
                 <>
                   <span className="text-foreground text-amount">{erc20Cost.usd}</span>
@@ -237,7 +239,7 @@ export function NetworkFeeRow({
               <span className="text-muted-foreground text-body-sm">Estimating...</span>
             )}
           </p>
-          {upTo && (
+          {settled && upTo && (
             <p className="text-muted-foreground text-body-xs font-mono">
               Up to <SubText>{upTo}</SubText>
             </p>
