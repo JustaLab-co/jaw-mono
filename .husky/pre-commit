@@ -1,12 +1,10 @@
 #!/bin/sh
 export PATH="$HOME/.bun/bin:$PATH"
 
-# Format staged files via lint-staged (Prettier)
+# Formats the staged files. Lint, typecheck, build and tests run in CI.
 bunx lint-staged || exit 1
 
 # FULL_HOOKS=1 keeps the previous behavior: every test, excluding docs app.
 if [ "$FULL_HOOKS" = 1 ]; then
   bunx vitest run --exclude='**/apps/docs/**' --exclude='**/contracts/**'
-  exit
 fi
-sh "$(dirname "$0")/../tools/hooks/pre-commit.sh" -t lint,typecheck --exclude=docs

@@ -1,11 +1,11 @@
-// Drives pre-push.sh, pre-commit.sh and owners.mjs against scratch repos, with
+// Drives pre-push.sh and .husky/pre-commit against scratch repos, with
 // nx, gh, uptime and getconf stubbed. The test logs under fixtures/ are real
 // Vitest 3.2, Jest 29 and Nx 21 output.
 // Usage: node --test tools/hooks/hooks.test.mjs
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,17 +20,16 @@ function stubs(dir) {
     nx: `#!/bin/sh
 echo "$*" >>"${dir}/nx.calls"
 case "$1" in
-  graph) if [ -n "$BAD_GRAPH" ]; then echo '{' >"\${2#--file=}"; else cp "${here}/fixtures/graph.json" "\${2#--file=}"; fi ;;
   affected) cat "$NX_FIRST_LOG" 2>/dev/null; exit "\${NX_FIRST_RC:-0}" ;;
   run-many)
-    if [ -n "$BUILD_IN_COPY" ]; then mkdir -p "$(dirname "$BUILD_IN_COPY")" && echo built >"$BUILD_IN_COPY"; fi
-    [ -n "$PROBE" ] && cat $PROBE >"${dir}/probe" 2>/dev/null
-    echo "$NX_WORKSPACE_DATA_DIRECTORY $NX_CACHE_DIRECTORY $NX_PROJECT_GRAPH_CACHE_DIRECTORY" >"${dir}/nx.env"
     p=$(echo "$*" | sed 's/.* -p \\([^ ]*\\).*/\\1/')
     cat "$NX_RERUN_DIR/$p.log" 2>/dev/null
     exit "$(cat "$NX_RERUN_DIR/$p.rc" 2>/dev/null || echo 0)" ;;
 esac`,
     gh: '#!/bin/sh\nexit 1',
+    // The formatter the pre-commit hook starts, through Bun or npm.
+    bunx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"`,
+    npx: `#!/bin/sh\necho "$*" >>"${dir}/formatter.calls"`,
     uptime: '#!/bin/sh\necho "up 1 day, load averages: ${FAKE_LOAD:-0.50} 0.50 0.50"',
     getconf: '#!/bin/sh\necho 10',
   };
@@ -79,7 +78,7 @@ function scratch() {
     const r = spawnSync('git', [...ident, 'merge', '-q', 'main'], { cwd: repo });
     assert.equal(r.status, 1, 'the merge should stop on a conflict');
   };
-  return { dir, repo, git, write, commit, conflict, bin: stubs(dir) };
+  return { dir, repo, ident, git, write, commit, conflict, bin: stubs(dir) };
 }
 
 function prePush(s, refs, env = {}, runner = 'vitest') {
@@ -282,93 +281,6 @@ test('a failed build, and the tests it kept from running, block without a rerun'
   assert.match(r.out, /b:test,a:build/);
 });
 
-test('owners.mjs names the deepest project that holds each file, from a NUL list', () => {
-  const list = join(mkdtempSync(join(tmpdir(), 'hooks-')), 'staged');
-  scratchDirs.push(dirname(list));
-  writeFileSync(list, ['a/x.ts', 'a/sub/y.ts', 'README.md', 'a/x.ts'].join('\0') + '\0');
-  const out = execFileSync('node', [join(here, 'owners.mjs'), join(here, 'fixtures', 'graph.json'), list], {
-    encoding: 'utf8',
-  });
-  assert.equal(out.trim(), 'a,a-sub');
-});
-
-function preCommit(s, env = {}) {
-  const r = spawnSync('sh', [join(here, 'pre-commit.sh'), '-t', 'lint,typecheck'], {
-    cwd: s.repo,
-    encoding: 'utf8',
-    env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}`, ...env },
-  });
-  const callsFile = join(s.dir, 'nx.calls');
-  const calls = existsSync(callsFile) ? readFileSync(callsFile, 'utf8').trim().split('\n') : [];
-  return { code: r.status, calls };
-}
-
-test('pre-commit checks the projects that own the staged files', () => {
-  const s = scratch();
-  s.write('a/sub/y.ts', 'x\n');
-  s.write('README.md', 'x\n');
-  s.git('add', 'a/sub/y.ts', 'README.md');
-  const r = preCommit(s);
-  assert.equal(r.code, 0);
-  assert.equal(r.calls.at(-1), 'run-many -t lint,typecheck -p a-sub');
-});
-
-test('pre-commit skips nx when no staged file is in a project', () => {
-  const s = scratch();
-  s.write('README.md', 'x\n');
-  s.git('add', 'README.md');
-  assert.ok(!preCommit(s).calls.some((call) => call.startsWith('run-many')));
-});
-
-test('pre-commit only formats during a merge', () => {
-  const s = scratch();
-  s.git('switch', '-qc', 'feat');
-  s.commit('feat', { 'a/util.ts': 'feat\n' });
-  s.git('switch', '-q', 'main');
-  s.commit('main', { 'a/util.ts': 'main\n' });
-  s.git('switch', '-q', 'feat');
-  s.conflict();
-  s.write('a/util.ts', 'both\n');
-  s.git('add', 'a/util.ts');
-  const r = preCommit(s);
-  assert.equal(r.code, 0);
-  assert.equal(r.calls.length, 0);
-});
-
-test('pre-commit checks the staged content, not unstaged edits or untracked files', () => {
-  const s = scratch();
-  s.write('a/sub/y.ts', 'staged\n');
-  s.git('add', 'a/sub/y.ts');
-  s.write('a/sub/y.ts', 'unstaged\n');
-  s.write('a/sub/untracked.ts', 'untracked\n');
-  const r = preCommit(s, { PROBE: 'a/sub/y.ts a/sub/untracked.ts' });
-  assert.equal(r.code, 0);
-  assert.equal(readFileSync(join(s.dir, 'probe'), 'utf8'), 'staged\n');
-});
-
-test('pre-commit checks the project a staged deletion leaves behind', () => {
-  const s = scratch();
-  s.commit('add', { 'a/sub/gone.ts': 'x\n' });
-  s.git('rm', '-q', 'a/sub/gone.ts');
-  assert.equal(preCommit(s).calls.at(-1), 'run-many -t lint,typecheck -p a-sub');
-});
-
-test('pre-commit checks both projects of a staged move', () => {
-  const s = scratch();
-  s.commit('add', { 'a/sub/moved.ts': 'x\n' });
-  s.git('mv', 'a/sub/moved.ts', 'a/moved.ts');
-  assert.equal(preCommit(s).calls.at(-1), 'run-many -t lint,typecheck -p a,a-sub');
-});
-
-test('pre-commit fails when the project lookup fails', () => {
-  const s = scratch();
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s, { BAD_GRAPH: '1' });
-  assert.notEqual(r.code, 0);
-  assert.ok(!r.calls.some((call) => call.startsWith('run-many')));
-});
-
 test('a push that moves a file between projects tests both paths', () => {
   const s = scratch();
   s.git('switch', '-qc', 'feat');
@@ -384,127 +296,33 @@ test('an app error that says it timed out is a real failure', () => {
   assert.equal(failing({ a: { log } }).code, 1);
 });
 
-// A workspace package linked from node_modules, as Bun and Yarn install them.
-function withWorkspaceLink(s) {
-  s.commit('core', { 'core/index.ts': 'committed\n' });
-  execFileSync('mkdir', ['-p', join(s.repo, 'node_modules/@x')]);
-  execFileSync('ln', ['-s', '../../core', join(s.repo, 'node_modules/@x/core')]);
-  execFileSync('mkdir', ['-p', join(s.repo, 'node_modules/dep')]);
-  writeFileSync(join(s.repo, 'node_modules/dep/index.js'), 'dep\n');
-}
-
-test('pre-commit resolves workspace packages to their staged copy', () => {
-  const s = scratch();
-  withWorkspaceLink(s);
-  s.write('core/index.ts', 'staged\n');
-  s.git('add', 'core/index.ts');
-  s.write('core/index.ts', 'unstaged\n');
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s, { PROBE: 'node_modules/@x/core/index.ts node_modules/dep/index.js' });
-  assert.equal(r.code, 0);
-  assert.equal(readFileSync(join(s.dir, 'probe'), 'utf8'), 'staged\ndep\n');
-});
-
-test('pre-commit keeps its own Nx database and cache in the checkout', () => {
-  const s = scratch();
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  preCommit(s);
-  const [data, cache, graph] = readFileSync(join(s.dir, 'nx.env'), 'utf8').trim().split(' ');
-  assert.equal(data, join(realpathSync(s.repo), '.nx/workspace-data/pre-commit'));
-  // Its own cache: two databases evicting from one folder lose each other's entries.
-  assert.equal(cache, join(data, 'cache'));
-  // Nx 18 reads the graph cache location from this name instead.
-  assert.equal(graph, data);
-});
-
-test('pre-commit fails when the staged tree cannot be copied', () => {
-  const s = scratch();
-  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
-  const bin = join(s.dir, 'failing-git');
-  execFileSync('mkdir', ['-p', bin]);
-  // Writes the tree's root, as a copy that runs out of space would, then fails.
-  writeFileSync(
-    join(bin, 'git'),
-    `#!/bin/sh\nif [ "$1" = checkout-index ]; then mkdir -p "\${3#--prefix=}"; exit 1; fi\nexec "${real}" "$@"\n`
-  );
-  chmodSync(join(bin, 'git'), 0o755);
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s, { PATH: `${bin}:${s.bin}:${process.env.PATH}` });
-  assert.notEqual(r.code, 0);
-  assert.ok(!r.calls.some((call) => call.startsWith('run-many')));
-});
-
-test('pre-commit fails when the dependencies cannot be linked in', () => {
-  const s = scratch();
-  withWorkspaceLink(s);
-  // A tracked file inside node_modules collides with the link of the same name.
-  writeFileSync(join(s.repo, 'node_modules/dep/index.js'), 'tracked\n');
-  s.git('add', '-f', 'node_modules/dep/index.js');
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s);
-  assert.notEqual(r.code, 0);
-  assert.ok(!r.calls.some((call) => call.startsWith('run-many')));
-});
-
-test('pre-commit runs no Nx at all for a docs-only commit', () => {
-  const s = scratch();
-  s.write('a/README.md', 'docs\n');
-  s.write('a/sub/notes.txt', 'notes\n');
-  s.git('add', 'a/README.md', 'a/sub/notes.txt');
-  const r = preCommit(s);
-  assert.equal(r.code, 0);
-  assert.deepEqual(r.calls, []);
-});
-
-// jaw-agent#261 and #213: a dependency built in the copy (its dist) must be
-// what the dependent's import sees, not the working tree's unbuilt package.
-test('pre-commit sees a workspace package built in the copy through node_modules', () => {
-  const s = scratch();
-  withWorkspaceLink(s);
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s, { BUILD_IN_COPY: 'core/dist/index.d.ts', PROBE: 'node_modules/@x/core/dist/index.d.ts' });
-  assert.equal(r.code, 0);
-  assert.equal(readFileSync(join(s.dir, 'probe'), 'utf8'), 'built\n');
-});
-
-test('pre-commit still runs when a gitignored folder cannot be read', () => {
-  const s = scratch();
-  const locked = join(s.repo, 'data/locked');
-  execFileSync('mkdir', ['-p', locked]);
-  chmodSync(locked, 0o000);
-  after(() => chmodSync(locked, 0o755));
-  s.write('a/sub/y.ts', 'x\n');
-  s.git('add', 'a/sub/y.ts');
-  const r = preCommit(s);
-  assert.equal(r.code, 0);
-  assert.equal(r.calls.at(-1), 'run-many -t lint,typecheck -p a-sub');
-});
-
-test('a commit from a linked worktree leaves the main checkout a work tree', () => {
+test('a commit from a linked worktree only formats and leaves the git config alone', () => {
   const s = scratch();
   const worktree = join(s.dir, 'linked');
   s.git('worktree', 'add', '-q', '-b', 'feat', worktree);
+  // The repo's own hook, with husky's loader stubbed beside it.
   const hooks = join(s.dir, 'githooks');
-  execFileSync('mkdir', ['-p', hooks]);
-  writeFileSync(join(hooks, 'pre-commit'), `#!/bin/sh\nexec sh "${join(here, 'pre-commit.sh')}" -t lint,typecheck\n`);
+  execFileSync('mkdir', ['-p', join(hooks, '_')]);
+  writeFileSync(join(hooks, '_/husky.sh'), '');
+  copyFileSync(join(here, '../../.husky/pre-commit'), join(hooks, 'pre-commit'));
   chmodSync(join(hooks, 'pre-commit'), 0o755);
   s.git('config', 'core.hooksPath', hooks);
-  execFileSync('mkdir', ['-p', join(worktree, 'a/sub')]);
-  writeFileSync(join(worktree, 'a/sub/y.ts'), 'x\n');
-  const git = (...args) =>
-    spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {
-      cwd: worktree,
-      encoding: 'utf8',
-      env: { ...process.env, PATH: `${s.bin}:${process.env.PATH}` },
-    });
-  git('add', 'a/sub/y.ts');
+  const config = readFileSync(join(s.repo, '.git/config'), 'utf8');
+  const gitDir = s.git('-C', worktree, 'rev-parse', '--absolute-git-dir');
+
+  writeFileSync(join(worktree, 'a/new.ts'), 'x\n');
+  // HOME points away from the real ~/.bun/bin, so the stubs answer bunx and npx.
+  const env = { ...process.env, HOME: s.dir, PATH: `${s.bin}:${process.env.PATH}` };
+  const git = (...args) => spawnSync('git', [...s.ident, ...args], { cwd: worktree, encoding: 'utf8', env });
+  git('add', 'a/new.ts');
   const commit = git('commit', '-qm', 'feat');
+
   assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(s.git('-C', worktree, 'log', '-1', '--format=%s'), 'feat');
+  assert.equal(readFileSync(join(s.repo, '.git/config'), 'utf8'), config);
   assert.equal(s.git('config', '--get', 'core.bare'), 'false');
-  assert.equal(s.git('rev-parse', '--is-inside-work-tree'), 'true');
+  assert.equal(s.git('-C', worktree, 'rev-parse', '--absolute-git-dir'), gitDir);
+  assert.deepEqual(readFileSync(join(s.dir, 'formatter.calls'), 'utf8').trim().split('\n'), ['lint-staged']);
+  // Lint, typecheck and tests are CI's: the hook never starts Nx.
+  assert.ok(!existsSync(join(s.dir, 'nx.calls')));
 });
