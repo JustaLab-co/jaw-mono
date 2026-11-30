@@ -285,16 +285,16 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
     }
   );
 
-  it('given an Across fill deadline one second past the relative range and the quote, then it shows it', () => {
+  it('given an Across fill deadline one second past the relative range and an hour past the quote, then it shows it', () => {
     const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
-    const quoteTimestamp = MAX_RELATIVE_TIME_SECONDS;
+    const quoteTimestamp = fillDeadline - 3600;
     const call = rebridge(baseArbitrumAcrossMcp, (a) => ({ terms: { ...a.terms, quoteTimestamp, fillDeadline } }));
     expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit', fillDeadline });
   });
 
-  it('given an Across fill deadline one second past the quote, then it shows it', () => {
+  it('given an Across fill deadline an hour past the quote, then it shows it', () => {
     const call = rebridge(baseArbitrumAcrossMcp, (a) => ({
-      terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 1 },
+      terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 3600 },
     }));
     expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit' });
   });
@@ -368,6 +368,16 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       'an Across fill deadline at the quote',
       across,
       (a: Args) => ({ terms: { ...a.terms, fillDeadline: a.terms.quoteTimestamp } }),
+    ],
+    [
+      'an Across fill deadline one second past the quote',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 1 } }),
+    ],
+    [
+      'an Across fill deadline one second short of an hour past the quote',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 3599 } }),
     ],
     ['a swap that ends in another token than the bridged one', across, swappedTo(OTHER)],
     ['no step it pulls', across, (a: Args) => ({ steps: a.steps.map((s) => ({ ...s, requiresDeposit: false })) })],

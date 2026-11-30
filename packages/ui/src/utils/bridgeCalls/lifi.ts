@@ -9,7 +9,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import { isPinnedHandler, MAX_RELATIVE_TIME_SECONDS } from './across';
+import { isFillableDeadline, isPinnedHandler } from './across';
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
@@ -155,12 +155,9 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     // Across pays the swapped amount, at least `minAmount`, times the multiplier.
     const floor = (bridge.minAmount * across.outputAmountMultiplier) / 10n ** 18n;
     if (!output || !refundTo || !deposited || !receiver || across.message !== '0x' || floor === 0n) return undefined;
-    // A deadline in Across's relative range is not a date, and would show as one in 1970. The SpokePool
-    // takes a deadline already past and no relayer can fill it: the tokens come back only after it expires.
-    // The pool reverts a quote time after the block, so a deadline at or before the quote is always past.
-    if (across.fillDeadline <= MAX_RELATIVE_TIME_SECONDS || across.fillDeadline <= across.quoteTimestamp) {
-      return undefined;
-    }
+    // The SpokePool takes a deadline already past and no relayer can fill it: the tokens come back
+    // only after it expires.
+    if (!isFillableDeadline(across.quoteTimestamp, across.fillDeadline)) return undefined;
     if (!isAddressEqual(deposited, bridge.sendingAssetId) || !isAddressEqual(receiver, bridge.receiver)) {
       return undefined;
     }

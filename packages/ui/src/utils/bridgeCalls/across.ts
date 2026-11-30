@@ -78,6 +78,9 @@ const WITHDRAW_ALL = encodeFunctionData({
 // The periphery takes a fillDeadline of up to a year as an offset from the block the deposit lands
 // in, so the date the screen shows would not be the deadline. Across quotes send a timestamp.
 export const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+// A SpokePool takes a deposit up to depositQuoteTimeBuffer after its quote time and puts no floor
+// on the fill deadline, so a deadline closer to the quote than that can be past when it lands.
+const DEPOSIT_QUOTE_TIME_BUFFER = 3600;
 // Solidity ignores calldata after the arguments, where Across and other front ends append their tags.
 const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;
@@ -341,6 +344,11 @@ export function isPinnedHandler(contracts: BridgeContracts, address: Address): b
   return Object.values(contracts.chains).some(
     ({ across }) => across && isAddressEqual(across.multicallHandler, address)
   );
+}
+
+/** A deadline relayers can still meet when the deposit lands, as a date rather than an offset. */
+export function isFillableDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
+  return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
 }
 
 function addressOf(word: Hex): Address {
