@@ -1,3 +1,14 @@
+## 1.17.9 (2026-11-30)
+
+### 🩹 Fixes
+
+- **ui:** say the batch spends the selected fee token ([#690](https://github.com/JustaLab-co/jaw-mono/pull/690))
+- **keys:** offer a fee token only past the batch outflow ([#686](https://github.com/JustaLab-co/jaw-mono/pull/686))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.17.8 (2026-11-27)
 
 ### 🩹 Fixes
