@@ -106,7 +106,7 @@ def lives : List (Option Table) :=
     some fun id => if id = 0 then some ⟨none, 1⟩ else none, some fun _ => none]
 
 def callSet : List Call :=
-  [0, 1, 2, 3].flatMap fun chain => [5, 6].flatMap fun to => [true, false].map fun reads => ⟨chain, to, reads⟩
+  [0, 1, 2, 3].flatMap fun chain => [5, 6, 7].flatMap fun to => [true, false].map fun reads => ⟨chain, to, reads⟩
 
 def batches : List (List Call) := [[]] ++ callSet.map ([·]) ++ callSet.flatMap fun a => callSet.map fun b => [a, b]
 

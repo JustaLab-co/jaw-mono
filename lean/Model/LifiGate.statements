@@ -512,7 +512,7 @@
       "kind": "definition",
       "type": "List LifiGate.Call",
       "typeHash": "cd646d38166b26e9d4de627fcedff6d83574d368a2dd6f1ffb0f859f0dc09f7a",
-      "valueHash": "433d4cf1ec904aa50aee5b4a2546fb018d98a2424df7e331b6e4056bc2f7e920"
+      "valueHash": "67331faf978a9ad68ef206b07d711a3da5d621319358941d1ff2b0cc54a4e07d"
     },
     {
       "name": "LifiGate.canConfirm",
