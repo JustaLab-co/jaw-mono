@@ -278,3 +278,56 @@ describe('a blind asset preview with no ETH, where only the USDC the batch calls
     container.remove();
   });
 });
+
+describe('a blind asset preview of a USDC call, with dust ETH picked and DAI able to pay', () => {
+  const DAI = '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' as Address;
+  const dustEth: FeeTokenOption = { ...eth, balance: 1n, balanceFormatted: '0' };
+  const dai: FeeTokenOption = { ...usdc, uid: 'dai', symbol: 'DAI', address: DAI, decimals: 18, balance: 10n ** 19n };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+    vi.mocked(estimateErc20PaymasterCosts).mockImplementation(
+      async () =>
+        [USDC, DAI].map((tokenAddress) => ({
+          tokenAddress,
+          tokenCost: 20_000n,
+          tokenCostFormatted: '0.02',
+          tokenCostMax: 40_000n,
+          tokenCostMaxFormatted: '0.04',
+          tokenCostApproved: 50_000n,
+          tokenCostApprovedFormatted: '0.05',
+          hasSufficientBalance: true,
+        })) as never
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('blames the ETH balance, not the unchecked USDC', async () => {
+    simulate.mockRejectedValue(new SimulationRefusedError());
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<Wallet feeTokens={[dustEth, usdc, dai]} />));
+    await advance(0);
+    act(() => hook.setSelectedFeeToken(offered.find((t) => t.symbol === 'ETH')!));
+    await advance(0);
+    await advance(0);
+
+    expect(hook.selectedFeeToken?.symbol).toBe('ETH');
+    expect(offered.find((t) => t.symbol === 'USDC')?.outflowUnknown).toBe(true);
+    expect(offered.find((t) => t.symbol === 'DAI')?.isSelectable).toBe(true);
+    expect(container.textContent).not.toContain('Spend not checked');
+    expect(container.textContent).toContain('Insufficient funds');
+    expect(confirm().textContent).toBe('Insufficient Funds');
+    container.remove();
+  });
+});

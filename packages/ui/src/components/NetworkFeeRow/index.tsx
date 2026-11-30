@@ -25,6 +25,8 @@ export interface NetworkFeeRowProps {
    * spent rather than the fee itself.
    */
   fundsShortfallDetail?: string;
+  /** Nothing can pay the fee, but this token might: the failed preview couldn't check what the batch spends from it. */
+  spendUnchecked?: string;
   /** Wording for the `will-fail` state; the transaction screen can explain the simulation. */
   willFailDetail?: string;
   /**
@@ -63,6 +65,7 @@ export interface NetworkFeeRowProps {
 export function NetworkFeeRow({
   blockReason,
   fundsShortfallDetail,
+  spendUnchecked,
   onRetryEstimation,
   estimatingTokenCosts = false,
   willFailDetail = 'Simulating this transaction reverted, so the fee can’t be estimated and it can’t be submitted.',
@@ -126,13 +129,11 @@ export function NetworkFeeRow({
     }
 
     // Blocked: one short red string in the slot the fee would occupy, detail in the tooltip.
-    // Nothing pays, but a token the failed preview couldn't check might: say that, not "no funds".
-    const unchecked = blockReason === 'funds' && !fundsShortfallDetail && feeTokens?.find((t) => t.outflowUnknown);
-    if (unchecked) {
+    if (blockReason === 'funds' && spendUnchecked) {
       return (
         <InlineWarning
           text="Spend not checked"
-          detail={`Couldn't check what this transaction spends from ${unchecked.symbol}, and no other token can pay the network fee.`}
+          detail={`Couldn't check what this transaction spends from ${spendUnchecked}, and no other token can pay the network fee.`}
         />
       );
     }

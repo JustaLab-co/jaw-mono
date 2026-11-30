@@ -135,6 +135,12 @@ export const TransactionDialog = ({
   // must not dead-end the dialog the way a genuinely broken permission does.
   const permissionBlocks = !!permissionProblem && isBlockingPermissionProblem(permissionProblem);
 
+  // Nothing pays, but a token the failed preview couldn't check might: say that, not "no funds".
+  const spendUnchecked =
+    blockReason === 'funds' && !hasSelectablePaymentOption && assetPreviewRevertCause !== 'balance'
+      ? feeTokens?.find((t) => t.outflowUnknown)?.symbol
+      : undefined;
+
   // A broken permission fails estimation too, so the fee row would blame the fee for something
   // the banner already explains precisely. Name the cause once, at the top.
   const feeBlockReason = permissionBlocks ? null : blockReason;
@@ -440,6 +446,7 @@ export const TransactionDialog = ({
                   ? "This account doesn't hold enough of the asset this transaction spends."
                   : undefined
               }
+              spendUnchecked={spendUnchecked}
               gasFee={gasFee}
               gasFeeLoading={gasFeeLoading || verdictPending}
               sponsored={sponsored}
@@ -478,7 +485,7 @@ export const TransactionDialog = ({
                 disabled={!canConfirm}
                 className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
               >
-                {blockReason === 'funds' && !permissionBlocks && !feeTokens?.some((t) => t.outflowUnknown)
+                {blockReason === 'funds' && !permissionBlocks && !spendUnchecked
                   ? 'Insufficient Funds'
                   : isProcessing
                     ? 'Processing...'
