@@ -47,7 +47,7 @@ describe('PasskeyService.derivePrfKeys', () => {
   });
 
   it('records that the passkey does not support PRF, with the proof of that prompt, and still throws', async () => {
-    derivePrfKeys.mockRejectedValue(new PrfUnavailableError(undefined, PROOF));
+    derivePrfKeys.mockRejectedValue(new PrfUnavailableError(undefined, { proof: PROOF }));
 
     await expect(new PasskeyService({ apiKey: 'k1' }).derivePrfKeys(CREDENTIAL_ID, LABELS)).rejects.toThrow(
       PrfUnavailableError

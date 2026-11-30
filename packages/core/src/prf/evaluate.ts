@@ -16,13 +16,16 @@ export const PRF_SALT_V1 = 'jaw.id/prf/salt/v1';
 
 /** The passkey or its store returned no PRF result, so keys cannot be derived from it. */
 export class PrfUnavailableError extends Error {
+    /** The prompt's assertion, so the missing support can be recorded with a proof (see ownershipProof). */
+    readonly proof?: PasskeyOwnershipProof;
+
     constructor(
         message = 'This passkey does not support deriving keys (no PRF result was returned)',
-        /** The prompt's assertion, so the missing support can be recorded with a proof (see ownershipProof). */
-        readonly proof?: PasskeyOwnershipProof
+        options?: { proof?: PasskeyOwnershipProof }
     ) {
         super(message);
         this.name = 'PrfUnavailableError';
+        this.proof = options?.proof;
     }
 }
 
@@ -99,7 +102,7 @@ export async function evaluatePrf(options: EvaluatePrfOptions): Promise<PrfEvalu
         | { prf?: { results?: { first?: ArrayBuffer | Uint8Array } } }
         | undefined;
     const first = results?.prf?.results?.first;
-    if (!first) throw new PrfUnavailableError(undefined, proof);
+    if (!first) throw new PrfUnavailableError(undefined, { proof });
 
     const source = first instanceof Uint8Array ? first : new Uint8Array(first);
     const output = new Uint8Array(source);
@@ -107,7 +110,7 @@ export async function evaluatePrf(options: EvaluatePrfOptions): Promise<PrfEvalu
     source.fill(0);
     if (output.length !== 32) {
         output.fill(0);
-        throw new PrfUnavailableError(`PRF output must be 32 bytes, got ${source.length}`, proof);
+        throw new PrfUnavailableError(`PRF output must be 32 bytes, got ${source.length}`, { proof });
     }
     return { output, proof };
 }
