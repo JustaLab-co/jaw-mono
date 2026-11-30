@@ -365,6 +365,12 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       }),
     ],
     ["LI.FI's non-EVM receiver over Polymer", polymer, (a: Args) => ({ bridge: { ...a.bridge, receiver: NON_EVM } })],
+    [
+      'a Polymer bridge of another token than USDC',
+      polymer,
+      (a: Args) => ({ ...swappedTo(OTHER)(a), bridge: { ...a.bridge, sendingAssetId: OTHER } }),
+    ],
+    ['no Polymer refund recipient', polymer, (a: Args) => ({ terms: { ...a.terms, refundRecipient: zeroAddress } })],
     ['a Polymer hook', polymer, (a: Args) => ({ terms: { ...a.terms, hookData: '0x01' } })],
     ['a Polymer non-EVM receiver', polymer, (a: Args) => ({ terms: { ...a.terms, nonEVMReceiver: word(OTHER) } })],
     ['a Polymer Solana account', polymer, (a: Args) => ({ terms: { ...a.terms, solanaReceiverATA: word(OTHER) } })],

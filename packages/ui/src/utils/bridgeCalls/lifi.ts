@@ -162,9 +162,14 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
   const polymer = decoded.args[2];
   const fees = polymer.polymerTokenFee + polymer.maxCCTPFee;
   const usdc = CCTP_USDC[destinationChainId];
+  // The facet bridges only its chain's USDC and needs a refund recipient; a call without them reverts.
+  const sent = CCTP_USDC[chainId];
   const plain =
     polymer.hookData === '0x' && polymer.nonEVMReceiver === ZERO_WORD && polymer.solanaReceiverATA === ZERO_WORD;
-  if (!usdc || !plain || fees >= bridge.minAmount) return undefined;
+  if (!usdc || !sent || !isAddressEqual(bridge.sendingAssetId, sent) || !plain || fees >= bridge.minAmount) {
+    return undefined;
+  }
+  if (isAddressEqual(polymer.refundRecipient, zeroAddress)) return undefined;
   return {
     ...base,
     via: 'Polymer CCTP',
