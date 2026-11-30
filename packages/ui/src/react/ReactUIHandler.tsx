@@ -1894,6 +1894,7 @@ function TransactionDialogWrapper({
     onFeeTokensUpdate: setFeeTokens,
     // Under a permission the preview reads the granter, and another account pays the fee.
     assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
+    previewFailed: assetPreviewError && !permissionId,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -2238,6 +2239,7 @@ function SendTransactionDialogWrapper({
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
     assetsOut: assetPreviewSimulated ? assetsOut : undefined,
+    previewFailed: assetPreviewError,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
