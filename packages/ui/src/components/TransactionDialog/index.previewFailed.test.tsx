@@ -77,8 +77,14 @@ const usdc: FeeTokenOption = {
 let hook: UseGasEstimationResult;
 let offered: FeeTokenOption[];
 
-function Wallet({ calls = CALLS }: { calls?: TransactionCall[] }) {
-  const [tokens, setTokens] = useState([eth, usdc]);
+function Wallet({
+  calls = CALLS,
+  feeTokens = [eth, usdc],
+}: {
+  calls?: TransactionCall[];
+  feeTokens?: FeeTokenOption[];
+}) {
+  const [tokens, setTokens] = useState(feeTokens);
   offered = tokens;
   const preview = useAssetPreview({ account: ACCOUNT, calls, chainId: CHAIN });
   hook = useGasEstimation({
@@ -222,6 +228,53 @@ describe('a blind asset preview of a batch that only approves or permits USDC', 
       "Couldn't check what this transaction spends from USDC. Pick another token to pay with."
     );
     expect(document.body.textContent).not.toContain('spends the USDC');
+    container.remove();
+  });
+});
+
+describe('a blind asset preview with no ETH, where only the USDC the batch calls could pay', () => {
+  const word = (hex: string) => hex.replace(/^0x/, '').padStart(64, '0');
+  const APPROVE = ('0x095ea7b3' + word(RECIPIENT) + word('ff')) as `0x${string}`;
+  const noEth: FeeTokenOption = { ...eth, balance: 0n, balanceFormatted: '0', isSelectable: false };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['transfer', TRANSFER_ALL],
+    ['approve', APPROVE],
+  ])('%s: the fee row says the spend was not checked, not that funds are short', async (_, data) => {
+    simulate.mockRejectedValue(new SimulationRefusedError());
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<Wallet calls={[{ to: USDC, value: 0n, data }]} feeTokens={[noEth, usdc]} />));
+    await advance(0);
+    await advance(0);
+
+    expect(offered.find((t) => t.symbol === 'USDC')?.outflowUnknown).toBe(true);
+    expect(confirm().disabled).toBe(true);
+    expect(confirm().textContent).not.toBe('Insufficient Funds');
+    expect(container.textContent).not.toContain('Insufficient funds');
+
+    const label = [...container.querySelectorAll('p')].find((p) => p.textContent === 'Spend not checked')!;
+    expect(label).toBeDefined();
+    const info = label.nextElementSibling!;
+    await act(async () => info.dispatchEvent(new FocusEvent('focusin', { bubbles: true })));
+    expect(document.body.textContent).toContain(
+      "Couldn't check what this transaction spends from USDC, and no other token can pay the network fee."
+    );
     container.remove();
   });
 });

@@ -478,7 +478,7 @@ export const TransactionDialog = ({
                 disabled={!canConfirm}
                 className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
               >
-                {blockReason === 'funds' && !permissionBlocks
+                {blockReason === 'funds' && !permissionBlocks && !feeTokens?.some((t) => t.outflowUnknown)
                   ? 'Insufficient Funds'
                   : isProcessing
                     ? 'Processing...'

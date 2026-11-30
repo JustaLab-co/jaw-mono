@@ -126,6 +126,16 @@ export function NetworkFeeRow({
     }
 
     // Blocked: one short red string in the slot the fee would occupy, detail in the tooltip.
+    // Nothing pays, but a token the failed preview couldn't check might: say that, not "no funds".
+    const unchecked = blockReason === 'funds' && !fundsShortfallDetail && feeTokens?.find((t) => t.outflowUnknown);
+    if (unchecked) {
+      return (
+        <InlineWarning
+          text="Spend not checked"
+          detail={`Couldn't check what this transaction spends from ${unchecked.symbol}, and no other token can pay the network fee.`}
+        />
+      );
+    }
     if (blockReason === 'funds') {
       return (
         <InlineWarning
