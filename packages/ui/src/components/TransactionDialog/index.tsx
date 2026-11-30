@@ -462,12 +462,12 @@ export const TransactionDialog = ({
               disabled={isProcessing}
             />
 
+            {lifiBlocked && <InlineWarning text={LIFI_BLOCKED} />}
+
             {/* Actions. The spec gives Confirm the wider half — 128 / 165 of the content width.
                 `font-semibold` is repeated even though `text-button` carries weight 600: Button's
                 base sets `font-medium`, which lives in a different tailwind-merge group and so
                 survives the merge to win on source order. */}
-            {lifiBlocked && <InlineWarning text={LIFI_BLOCKED} />}
-
             <div className="flex gap-2">
               <Button
                 variant="secondary"

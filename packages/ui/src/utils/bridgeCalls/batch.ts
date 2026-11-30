@@ -2,7 +2,7 @@ import { decodeFunctionData, erc20Abi, getAddress, isAddress, type Address, type
 import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
-import { readLifiCall, type LifiSwap } from './lifi';
+import { lifiCannotRead, readLifiCall, type LifiSwap } from './lifi';
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
@@ -34,7 +34,7 @@ function cannotRead(what: Unreadable['what'], steps: number[], batchSize: number
   let subject = `this ${what}`;
   if (batchSize > 1 && many) subject = `the ${what}s in steps ${steps.slice(0, -1).join(', ')} and ${steps.at(-1)}`;
   if (batchSize > 1 && !many) subject = `the ${what} in step ${steps[0]}`;
-  if (what === 'LI.FI call') return `This screen cannot read ${subject}, so it cannot be confirmed.`;
+  if (what === 'LI.FI call') return lifiCannotRead(subject);
   const sentence =
     what === 'deposit'
       ? `This screen cannot confirm where ${subject} ${many ? 'send' : 'sends'} the funds.`

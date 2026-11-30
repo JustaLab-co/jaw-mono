@@ -32,7 +32,9 @@ export function readLifiCall(contracts: BridgeContracts, call: BridgeCall): Lifi
   return swapOf(contracts, call) ?? UNREADABLE;
 }
 
-export const LIFI_BLOCKED = 'This screen cannot read this LI.FI call, so it cannot be confirmed.';
+export const lifiCannotRead = (subject: string) => `This screen cannot read ${subject}, so it cannot be confirmed.`;
+
+export const LIFI_BLOCKED = lifiCannotRead('this LI.FI call');
 
 /**
  * Any call to a pinned diamond that is not read keeps Confirm closed. It needs no account, so it
