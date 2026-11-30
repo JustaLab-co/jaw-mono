@@ -624,7 +624,11 @@ describe('given a periphery call sent to the periphery Across lists instead of t
     expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
     expect(readAcrossCall(contracts, toPeriphery(at(21_600)))).toEqual(unreadable);
     expect(readAcrossCall(contracts, toPeriphery(at(31_536_000)))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, toPeriphery(at(31_536_001)))).toMatchObject({
+    const pastRange = withArgs(ACROSS_CALLS.nativeEth, (a) => {
+      a[9] = 31_536_001 - 3600;
+      a[10] = 31_536_001;
+    });
+    expect(readAcrossCall(contracts, toPeriphery(pastRange))).toMatchObject({
       kind: 'deposit',
       fillDeadline: 31_536_001,
     });
@@ -632,6 +636,22 @@ describe('given a periphery call sent to the periphery Across lists instead of t
 
   it('then the same call on a chain whose periphery is elsewhere is not recognized', () => {
     expect(readAcrossCall(contracts, { ...toPeriphery(ACROSS_CALLS.nativeEth), chainId: 84532 })).toBeUndefined();
+  });
+});
+
+// A SpokePool takes a deposit up to an hour after its quote time, and puts no floor on the deadline.
+describe('given a fill deadline close to the quote time', () => {
+  const after = (call: BridgeCall, quote: number, seconds: number) =>
+    withArgs(call, (a) => void (a[quote + 1] = (a[quote] as number) + seconds));
+
+  it.each([
+    ['SpokePool.deposit', ACROSS_CALLS.prod, 8],
+    ['periphery depositNative', ACROSS_CALLS.nativeEth, 9],
+  ])('then on %s one less than an hour after the quote is unreadable, and one an hour after it reads', (_, call, q) => {
+    expect(readAcrossCall(contracts, after(call, q, 0))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 1))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 3599))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 3600))).toMatchObject({ kind: 'deposit' });
   });
 });
 
@@ -821,7 +841,25 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     });
     expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
     expect(readAcrossCall(contracts, at(31_536_000))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, at(31_536_001))).toMatchObject({ kind: 'deposit', fillDeadline: 31_536_001 });
+    const pastRange = withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+      d.depositData.quoteTimestamp = 31_536_001 - 3600;
+      d.depositData.fillDeadline = 31_536_001;
+    });
+    expect(readAcrossCall(contracts, { ...pastRange, to: PERIPHERY })).toMatchObject({
+      kind: 'deposit',
+      fillDeadline: 31_536_001,
+    });
+  });
+
+  it('then a fillDeadline less than an hour after the quote is unreadable, and one an hour after it reads', () => {
+    const after = (seconds: number) =>
+      withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.depositData.fillDeadline = (d.depositData.quoteTimestamp as number) + seconds;
+      });
+    expect(readAcrossCall(contracts, after(0))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(1))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(3599))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(3600))).toMatchObject({ kind: 'deposit' });
   });
 
   // The exchange can keep the swap and return dust; the periphery then deposits that dust.
