@@ -90,22 +90,23 @@ def canConfirm (snap : Table) (d : Dialog) (calls : List Call) : Bool :=
 
 /-- Some call goes to a diamond the build pins, and the reader does not read it. -/
 def unreadLifi (snap : Table) (calls : List Call) : Prop :=
-  ∃ c ∈ calls, readLifiCall snap c = some .unreadable
+  ∃ c ∈ calls, (snap c.chain).bind (·.diamond) = some c.to ∧ c.reads = false
 
 instance (snap : Table) (calls : List Call) : Decidable (unreadLifi snap calls) := by
   unfold unreadLifi; infer_instance
 
-/-! Bounded search: chain 0 pins diamond 5, chain 1 pins none, chain 2 is outside the table. -/
+/-! Bounded search: chains 0 and 3 pin diamonds 5 and 6, chain 1 pins none, chain 2 is outside the table. -/
 
-def snap : Table := fun id => if id = 0 then some ⟨some 5, 0⟩ else if id = 1 then some ⟨none, 0⟩ else none
+def snap : Table := fun id =>
+  if id = 0 then some ⟨some 5, 0⟩ else if id = 1 then some ⟨none, 0⟩ else if id = 3 then some ⟨some 6, 0⟩ else none
 
 /-- A live table that names another diamond, one that drops the LI.FI key, and one that drops the chain. -/
 def lives : List (Option Table) :=
-  [none, some fun id => if id ≤ 1 then some ⟨some 6, 1⟩ else none,
+  [none, some fun id => if id ≤ 3 then some ⟨some 7, 1⟩ else none,
     some fun id => if id = 0 then some ⟨none, 1⟩ else none, some fun _ => none]
 
 def callSet : List Call :=
-  [0, 1, 2].flatMap fun chain => [5, 6].flatMap fun to => [true, false].map fun reads => ⟨chain, to, reads⟩
+  [0, 1, 2, 3].flatMap fun chain => [5, 6, 7].flatMap fun to => [true, false].map fun reads => ⟨chain, to, reads⟩
 
 def batches : List (List Call) := [[]] ++ callSet.map ([·]) ++ callSet.flatMap fun a => callSet.map fun b => [a, b]
 
@@ -150,6 +151,17 @@ theorem read_contractsOf (snap : Table) (d : Dialog) (c : Call) :
   | none => rfl
   | some live => exact read_overlay snap live c
 
+/-- The reader calls a call unreadable exactly when it goes to the pinned diamond and is not read. -/
+theorem read_unread (t : Table) (c : Call) :
+    readLifiCall t c = some .unreadable ↔ (t c.chain).bind (·.diamond) = some c.to ∧ c.reads = false := by
+  unfold readLifiCall
+  cases t c.chain with
+  | none => simp
+  | some ch =>
+    obtain ⟨_ | d, s⟩ := ch
+    · simp
+    · by_cases h : c.to = d <;> cases c.reads <;> simp [h] <;> omega
+
 /-- Confirm stays closed for a batch with an unread diamond call, whatever the account, the
 permission, the live table or the loading state. -/
 theorem gate_sound (snap : Table) (d : Dialog) (calls : List Call) (h : unreadLifi snap calls) :
@@ -158,7 +170,7 @@ theorem gate_sound (snap : Table) (d : Dialog) (calls : List Call) (h : unreadLi
   have hb : lifiBlocked snap d calls = true := by
     unfold lifiBlocked lifiBlocks
     rw [List.any_eq_true]
-    exact ⟨c, hc, by rw [read_contractsOf, hr]; rfl⟩
+    exact ⟨c, hc, by rw [read_contractsOf, (read_unread snap c).mpr hr]; rfl⟩
   unfold canConfirm
   rw [hb]
   simp
@@ -187,6 +199,6 @@ theorem blocks_only_unread (snap : Table) (d : Dialog) (calls : List Call) (h : 
   rw [List.any_eq_true] at hany
   obtain ⟨c, hc, hr⟩ := hany
   rw [read_contractsOf] at hr
-  exact h ⟨c, hc, by simpa using hr⟩
+  exact h ⟨c, hc, (read_unread snap c).mp (by simpa using hr)⟩
 
 end LifiGate

@@ -512,7 +512,7 @@
       "kind": "definition",
       "type": "List LifiGate.Call",
       "typeHash": "cd646d38166b26e9d4de627fcedff6d83574d368a2dd6f1ffb0f859f0dc09f7a",
-      "valueHash": "04be90b273b38be7ca7ec311565bd20bedf534b2f05582612510ae3ce9b30efe"
+      "valueHash": "67331faf978a9ad68ef206b07d711a3da5d621319358941d1ff2b0cc54a4e07d"
     },
     {
       "name": "LifiGate.canConfirm",
@@ -603,7 +603,7 @@
       "kind": "definition",
       "type": "(snap : LifiGate.Table) → (calls : List LifiGate.Call) → Decidable (LifiGate.unreadLifi snap calls)",
       "typeHash": "e475514bdd6df7312b8a9714f607d938edb1d45848b1f8f41137cc9c68d2a377",
-      "valueHash": "ed98852d4f4b4e78c1f70944ba5999f88ff19248515504db73ed21c1e34ab659"
+      "valueHash": "6552d3da94fc138a19749388320d0a39628eb35b115fc4fb06d7c0daf8019f79"
     },
     {
       "name": "LifiGate.instReprCall",
@@ -673,7 +673,7 @@
       "kind": "definition",
       "type": "List (Option LifiGate.Table)",
       "typeHash": "26e0d75cde63d1c5455566628577f16ec6ca1f3e563c5c488e88bc68ea5bd90f",
-      "valueHash": "c5074317593d12b05755cf1a23043cd0722a65eec51135c0a54c3770dd90181b"
+      "valueHash": "b151fd4f2671312f03faf7de3771247dc8dde3e5d0f226d5a58da8254050237b"
     },
     {
       "name": "LifiGate.no_alias",
@@ -788,18 +788,25 @@
       "valueHash": null
     },
     {
+      "name": "LifiGate.read_unread",
+      "kind": "theorem",
+      "type": "∀ (t : LifiGate.Table) (c : LifiGate.Call), LifiGate.readLifiCall t c = some LifiGate.Read.unreadable ↔ ((t c.chain).bind fun x => x.diamond) = some c.to ∧ c.reads = false",
+      "typeHash": "908779862cacb417a0fb40e8d181c9c18ae27a8c185dd542c9442483bc1bc906",
+      "valueHash": null
+    },
+    {
       "name": "LifiGate.snap",
       "kind": "definition",
       "type": "LifiGate.Table",
       "typeHash": "23ffa6b61267f6954fedf98a4d3ac83f24d1df6a30c310b6e39c8d647d845d4c",
-      "valueHash": "6c3464d84987dd810240c42ea33e42dc0cd8fd0141a14473563c4717bdb7c67c"
+      "valueHash": "91c314f9a9df5a9806340f92ab6bd0066f1b6cf4f55635585c8e13ab799531d8"
     },
     {
       "name": "LifiGate.unreadLifi",
       "kind": "definition",
       "type": "LifiGate.Table → List LifiGate.Call → Prop",
       "typeHash": "158441a135f93b6df27329d9b3b647c2e27042b0c65c2e1f1aafa5a30461604c",
-      "valueHash": "75e711a86394966d03c9c79d4e8dc71748bfe08b7e19976dfa81e84549c2f2cb"
+      "valueHash": "eafa5c12d5ada90e2cb92fd4d0d11471182c0d695f5b32d3020766baae9c3872"
     }
   ]
 }

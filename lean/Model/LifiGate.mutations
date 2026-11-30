@@ -29,3 +29,7 @@ mutation look only at the first call of the batch
 mutation read any call on a chain with a diamond as LI.FI, whatever its target
 -     | some d => if c.to = d then some (if c.reads then .swap else .unreadable) else none
 +     | some _ => some (if c.reads then .swap else .unreadable)
+
+mutation read an unread call as a swap on a second pinned chain only
+-     | some d => if c.to = d then some (if c.reads then .swap else .unreadable) else none
++     | some d => if c.to = d then some (if c.reads || c.chain == 3 then .swap else .unreadable) else none
