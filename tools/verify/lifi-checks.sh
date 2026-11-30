@@ -8,10 +8,12 @@ mkdir -p "$out"
 git -C "$root" rev-parse HEAD > "$out/commit.txt"
 
 # The dialog test imports @jaw.id/core from source, which needs its generated files.
-(cd "$root" && NX_DAEMON=false bunx nx build @jaw.id/core) > "$out/build.txt" 2>&1
+(cd "$root" && NX_DAEMON=false bunx nx build @jaw.id/core) > "$out/build.txt" 2>&1 \
+  || { echo "build     FAILED, see $out/build.txt"; exit 1; }
 (cd "$root/packages/ui" && bunx vitest run src/utils/bridgeCalls/lifi.test.ts src/utils/bridgeCalls/lifi.property.test.ts \
-  src/utils/bridgeCalls/batch.test.ts src/components/TransactionDialog/index.lifi.test.tsx) \
-  2>&1 | tee "$out/vitest.txt" | grep -E "Test Files|Tests "
+  src/utils/bridgeCalls/batch.test.ts src/components/TransactionDialog/index.lifi.test.tsx) > "$out/vitest.txt" 2>&1 \
+  || { echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
+grep -E "Test Files|Tests " "$out/vitest.txt"
 
 if command -v lake >/dev/null 2>&1 || [ -x "$HOME/.elan/bin/lake" ]; then
   export PATH="$HOME/.elan/bin:$PATH"

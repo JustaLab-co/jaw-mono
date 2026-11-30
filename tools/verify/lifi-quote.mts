@@ -38,6 +38,8 @@ const response = await fetch(`https://li.quest/v1/quote?${query}`);
 const quote = await response.json();
 if (!response.ok) throw new Error(`li.quest ${response.status}: ${quote.message ?? 'no message'}`);
 
+if (!quote.transactionRequest)
+  throw new Error(`li.quest returned no transactionRequest: ${JSON.stringify(quote).slice(0, 200)}`);
 const tx = quote.transactionRequest as { to: Address; data: Hex; value: string };
 const approve = encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [tx.to, BigInt(fromAmount)] });
 const calls = [

@@ -101,7 +101,7 @@ def snap : Table := fun id => if id = 0 then some ⟨some 5, 0⟩ else if id = 1
 
 /-- A live table that names another diamond, one that drops the LI.FI key, and one that drops the chain. -/
 def lives : List (Option Table) :=
-  [none, some fun id => some ⟨some 6, 1⟩ |>.filter (fun _ => id ≤ 1),
+  [none, some fun id => if id ≤ 1 then some ⟨some 6, 1⟩ else none,
     some fun id => if id = 0 then some ⟨none, 1⟩ else none, some fun _ => none]
 
 def callSet : List Call :=

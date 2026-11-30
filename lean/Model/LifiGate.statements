@@ -673,7 +673,7 @@
       "kind": "definition",
       "type": "List (Option LifiGate.Table)",
       "typeHash": "26e0d75cde63d1c5455566628577f16ec6ca1f3e563c5c488e88bc68ea5bd90f",
-      "valueHash": "2840415d4bbcca54205b4eee3b02af21b94070484c791202a4c49ac6ea3ada3d"
+      "valueHash": "c5074317593d12b05755cf1a23043cd0722a65eec51135c0a54c3770dd90181b"
     },
     {
       "name": "LifiGate.no_alias",
