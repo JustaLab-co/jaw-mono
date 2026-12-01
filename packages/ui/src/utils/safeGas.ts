@@ -12,18 +12,33 @@ export function intrinsicGas(data: Hex): bigint {
   return gas;
 }
 
-/** A call to an account not yet touched in the transaction, which a simulated call's own target never is. */
+/**
+ * A call to an account not yet touched. A single call's cold access is paid by the Safe's own
+ * frame, not from the gas the call gets; in a batch, MultiSend makes each call from inside that
+ * gas, so it is counted there.
+ */
 const COLD_CALL = 2_600n;
 /** MultiSendCallOnly reading and dispatching each packed call: a margin, not a measurement. */
 const BATCH_OVERHEAD = 10_000n;
 
 /**
+ * The most gas a simulated call ran on before its storage refund. `gasUsed` is net of the
+ * refund (EIP-3529: clearing a slot gives gas back, up to a fifth of what the transaction used),
+ * while a call given exactly `safeTxGas` needs its gas before any refund. Since the refund is at
+ * most a fifth, the gas before it is at most `gasUsed × 5 / 4`, rounded up.
+ */
+export function gasBeforeRefund(gasUsed: bigint): bigint {
+  return (gasUsed * 5n + 3n) / 4n;
+}
+
+/**
  * About how much gas a Safe's calls need when the Safe makes them: each simulated call's gas
- * without what a transaction pays before running it, plus a cold call to its target, plus the
- * batch's own work when the calls come from a MultiSend batch. With `gasPrice` above 0, Safe
- * 1.5.0 gives its call `safeTxGas` and no more, so a call needing more fails, while the nonce
- * is used and the refund paid. An estimate: Safe's own checks and the EIP-7623 calldata floor
- * move it by a little either way.
+ * before its storage refund, without what a transaction pays before running it, plus, in a
+ * MultiSend batch, a cold call to each target and the batch's own work. With `gasPrice` above 0,
+ * Safe 1.5.0 gives its call `safeTxGas` and no more, so a call needing more fails, while the
+ * nonce is used and the refund paid. An upper estimate: a call that clears no storage is counted
+ * high by up to a quarter, so it can warn for a call that would just fit, never miss one that
+ * doesn't. Safe's own checks and the EIP-7623 calldata floor move it by a little either way.
  */
 export function safeCallGasNeeded(
   calls: readonly { data: Hex }[],
@@ -32,9 +47,8 @@ export function safeCallGasNeeded(
 ): bigint {
   let needed = batch ? BATCH_OVERHEAD : 0n;
   calls.forEach((call, i) => {
-    const used = gasUsed[i] ?? 0n;
-    const ran = used - intrinsicGas(call.data);
-    needed += (ran > 0n ? ran : 0n) + COLD_CALL;
+    const ran = gasBeforeRefund(gasUsed[i] ?? 0n) - intrinsicGas(call.data);
+    needed += (ran > 0n ? ran : 0n) + (batch ? COLD_CALL : 0n);
   });
   return needed;
 }

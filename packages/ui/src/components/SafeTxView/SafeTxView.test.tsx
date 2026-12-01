@@ -212,6 +212,14 @@ describe('SafeTxView', () => {
     expect(text()).toContain('Could not simulate');
   });
 
+  it('says nothing about gas when gasPrice is 0, where Safe gives the call all the gas left', async () => {
+    readSafe();
+    preview.result = { gasUsed: [60_000n], error: true };
+    await render(view({ tx: tx({ gasPrice: 0n, safeTxGas: 1n }) }));
+    expect(alerts().join(' ')).not.toContain('but the call needs about');
+    expect(text()).toContain('Could not simulate');
+  });
+
   it('shows no balance changes before the Safe is read', async () => {
     await render(view());
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
