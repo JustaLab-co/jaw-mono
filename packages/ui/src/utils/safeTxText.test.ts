@@ -193,7 +193,7 @@ describe('safeAllowanceWarningTexts', () => {
     encodeFunctionData({ abi: TOKEN_ABI, functionName: 'approve', args: [A, amount] });
 
   it('warns about an unlimited approve the Safe makes, naming the spender and token', () => {
-    expect(safeAllowanceWarningTexts([{ to: USDC, data: approve(maxUint256) }])).toEqual([
+    expect(safeAllowanceWarningTexts([{ to: USDC, data: approve(maxUint256), operation: 0 }])).toEqual([
       `This transaction lets ${A} spend all of the Safe's ${USDC} tokens, with no limit (an unlimited allowance).`,
     ]);
   });
@@ -202,16 +202,20 @@ describe('safeAllowanceWarningTexts', () => {
     const transfer = encodeFunctionData({ abi: TOKEN_ABI, functionName: 'transfer', args: [A, 1n] });
     expect(
       safeAllowanceWarningTexts([
-        { to: USDC, data: approve(5n) },
-        { to: USDC, data: transfer },
-        { to: USDC, data: approve(maxUint256) },
+        { to: USDC, data: approve(5n), operation: 0 },
+        { to: USDC, data: transfer, operation: 0 },
+        { to: USDC, data: approve(maxUint256), operation: 0 },
       ])
     ).toEqual([`Call 3 lets ${A} spend all of the Safe's ${USDC} tokens, with no limit (an unlimited allowance).`]);
   });
 
+  it('says nothing about an approve made by delegatecall, which grants no allowance on the token', () => {
+    expect(safeAllowanceWarningTexts([{ to: USDC, data: approve(maxUint256), operation: 1 }])).toEqual([]);
+  });
+
   it('warns about access to a whole collection', () => {
     const data = encodeFunctionData({ abi: TOKEN_ABI, functionName: 'setApprovalForAll', args: [A, true] });
-    expect(safeAllowanceWarningTexts([{ to: B, data }])).toEqual([
+    expect(safeAllowanceWarningTexts([{ to: B, data, operation: 0 }])).toEqual([
       `This transaction lets ${A} move every token of ${B} the Safe holds.`,
     ]);
   });

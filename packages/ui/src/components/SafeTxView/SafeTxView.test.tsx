@@ -15,18 +15,7 @@ vi.stubGlobal('fetch', async () => {
 });
 
 const safeState = vi.hoisted(() => ({
-  read: { status: 'loading' } as
-    | { status: 'loading' }
-    | { status: 'unreadable' }
-    | {
-        status: 'read';
-        version: string;
-        owners: string[];
-        threshold: bigint;
-        nonce: bigint;
-        implementation: string | null;
-        known: boolean;
-      },
+  read: { status: 'loading' } as import('../../hooks/useSafeRead').SafeRead,
   asked: [] as (string | undefined)[],
 }));
 vi.mock('../../hooks/useSafeRead', async (importOriginal) => ({
@@ -91,12 +80,24 @@ const readSafe = (nonce = 0n) =>
   (safeState.read = {
     status: 'read',
     version: '1.5.0',
-    owners: [OWNER, RECIPIENT, USDC],
+    owners: [OWNER, RECIPIENT, USDC] as Address[],
     threshold: 2n,
     nonce,
     implementation: SAFE_L2_1_5_0,
-    known: true,
   });
+// What the chain says when the address is not a Safe 1.5.0: not a Safe proxy at all (null), or a
+// Safe proxy running another implementation.
+const notSafe = (implementation: Address | null = null, answersLikeSafe = true) =>
+  (safeState.read = { status: 'notSafe', implementation, answersLikeSafe });
+// A MultiSend batch, packed as MultiSendCallOnly reads it.
+const packed = (op: number, to: string, value: bigint, data: string) =>
+  op.toString(16).padStart(2, '0') +
+  to.slice(2).toLowerCase() +
+  value.toString(16).padStart(64, '0') +
+  ((data.length - 2) / 2).toString(16).padStart(64, '0') +
+  data.slice(2);
+const multiSend = (...calls: string[]) =>
+  encodeFunctionData({ abi: parseAbi(['function multiSend(bytes transactions)']), args: [`0x${calls.join('')}`] });
 
 let root: Root | null = null;
 afterEach(() => {
@@ -167,8 +168,7 @@ describe('SafeTxView', () => {
   });
 
   it('shows no balance changes for an address that is not a Safe 1.5.0', async () => {
-    readSafe();
-    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    notSafe();
     await render(view());
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
@@ -186,24 +186,35 @@ describe('SafeTxView', () => {
   });
 
   it("names an address that answers like a Safe, but hasn't a Safe's code, as a contract, and warns", async () => {
-    readSafe();
-    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    notSafe();
     await render(view());
     expect(text()).toContain('Contract');
     expect(document.body.innerHTML).not.toContain('%2312FF80');
     expect(alerts().join(' ')).toContain(`${SAFE} answers like a Safe, but its code isn't a Safe 1.5.0's`);
   });
 
-  it('warns when the Safe cannot be read', async () => {
-    safeState.read = { status: 'unreadable' };
+  it("says plainly when the address couldn't be read, with no warning and no claim either way", async () => {
+    // A failed request says nothing about the address: a real Safe must not look suspect.
+    safeState.read = { status: 'unavailable' };
     await render(view());
-    expect(text()).toContain("Couldn't read this Safe on this network.");
-    expect(alerts().join(' ')).toContain(`${SAFE} didn't answer as a Safe`);
+    // Labelled a plain address: neither a Safe nor a contract.
+    expect(text()).toContain('Address0xCebA...bEF0');
+    expect(text()).toContain("Couldn't check this address on this network.");
+    expect(text()).not.toContain('Contract0x');
+    expect(document.body.innerHTML).not.toContain('%2312FF80');
+    expect(alerts()).toEqual([]);
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+  });
+
+  it("warns about an address whose code isn't a Safe's, even when it doesn't answer the Safe calls", async () => {
+    notSafe(null, false);
+    await render(view());
+    expect(text()).toContain('Contract');
+    expect(alerts().join(' ')).toContain(`${SAFE} isn't a Safe: its code isn't a Safe 1.5.0's`);
   });
 
   it('names a contract running anything but Safe 1.5.0 as a contract, and warns', async () => {
-    readSafe();
-    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: USDC, known: false };
+    notSafe(USDC);
     await render(view());
     expect(text()).toContain('Contract');
     // Its reads aren't a Safe's to rely on, so no approvals line.
@@ -230,22 +241,63 @@ describe('SafeTxView', () => {
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
 
-  it('lists each call of a MultiSend batch, numbered', async () => {
+  it('lists each call of a MultiSend batch, numbered, and simulates them in order from the Safe', async () => {
     readSafe();
-    const packed = (op: number, to: string, value: bigint, data: string) =>
-      op.toString(16).padStart(2, '0') +
-      to.slice(2).toLowerCase() +
-      value.toString(16).padStart(64, '0') +
-      ((data.length - 2) / 2).toString(16).padStart(64, '0') +
-      data.slice(2);
-    const batch = encodeFunctionData({
-      abi: parseAbi(['function multiSend(bytes transactions)']),
-      args: [`0x${packed(0, USDC, 0n, TRANSFER)}${packed(0, RECIPIENT, 10n ** 15n, '0x')}`],
-    });
+    const batch = multiSend(packed(0, USDC, 0n, TRANSFER), packed(0, RECIPIENT, 10n ** 15n, '0x'));
     await render(view({ tx: tx({ to: MULTI_SEND, operation: 1, data: batch }) }));
     expect(text()).toContain('Safe Action Proposal · 2 calls');
     expect(text()).toContain('1.Contract call');
     expect(text()).toContain('2.Send 0.001 ETH');
+    // The batch's calls, not the delegatecall to MultiSend, made by the Safe.
+    expect(preview.calls.at(-1)).toMatchObject({
+      account: SAFE,
+      enabled: true,
+      calls: [
+        { to: USDC, value: 0n, data: TRANSFER },
+        { to: RECIPIENT, value: 10n ** 15n, data: '0x' },
+      ],
+    });
+  });
+
+  it('shows an empty call to the Safe inside a batch as doing nothing, not as a cancel or a settings change', async () => {
+    readSafe();
+    await render(
+      view({
+        tx: tx({
+          to: MULTI_SEND,
+          operation: 1,
+          data: multiSend(packed(0, SAFE, 0n, '0x'), packed(0, USDC, 0n, TRANSFER)),
+        }),
+      })
+    );
+    expect(text()).toContain('Calls the Safe itself with nothing: it changes nothing');
+    expect(text()).not.toContain('Cancels');
+    expect(alerts().join(' ')).not.toContain("changes the Safe's settings");
+  });
+
+  it('shows a batch call to the zero address as a call to the Safe, and warns about the owner it adds', async () => {
+    readSafe();
+    const addOwner = encodeFunctionData({
+      abi: parseAbi(['function addOwnerWithThreshold(address owner, uint256 _threshold)']),
+      args: [RECIPIENT, 1n],
+    });
+    await render(view({ tx: tx({ to: MULTI_SEND, operation: 1, data: multiSend(packed(0, ZERO, 0n, addOwner)) }) }));
+    expect(text()).toContain('Adds 0x65Dc...21e0 as an owner');
+    expect(text()).toContain('Approvals threshold becomes 1');
+    expect(alerts()).toContain("This transaction changes the Safe's settings.");
+  });
+
+  it('does not take a delegatecall to a token for an allowance the Safe grants', async () => {
+    // It runs the token's code in the Safe's own storage, so no allowance on the token is granted.
+    readSafe();
+    const approveMax = encodeFunctionData({
+      abi: parseAbi(['function approve(address spender, uint256 amount)']),
+      args: [RECIPIENT, 2n ** 256n - 1n],
+    });
+    await render(view({ tx: tx({ to: USDC, operation: 1, data: approveMax }) }));
+    expect(alerts().join(' ')).toContain(`lets ${USDC} run its own code as the Safe`);
+    expect(alerts().join(' ')).not.toContain('unlimited allowance');
+    expect(text()).not.toContain('Unlimited');
   });
 
   it("describes a change to the Safe's own settings and warns about it", async () => {
@@ -297,6 +349,12 @@ describe('SafeRequestCall', () => {
     expect(text()).toContain('Safe Action');
     expect(text()).not.toContain('Safe Action Proposal');
     expect(alerts()).toEqual([]);
+    // The Safe's call, simulated from the Safe, not from the wallet that executes it.
+    expect(preview.calls.at(-1)).toMatchObject({
+      account: SAFE,
+      enabled: true,
+      calls: [{ to: USDC, value: 0n, data: TRANSFER }],
+    });
   });
 
   it('uses the read the host already made, and leaves the Safe to the host\'s "To" row', async () => {
@@ -327,12 +385,30 @@ describe('SafeRequestCall', () => {
 
   it('checks the address of an approveHash the host did not read, as in a batch, and warns when it is no Safe', async () => {
     const hash = '0x4c3bf8ad4efa4993bc4db69cd00ea4fb2b3b2a57a58af15f7b2937904342df5e';
-    readSafe();
-    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    notSafe();
     safeState.asked.length = 0;
     await render(call(`0xd4d9bdcd${hash.slice(2)}`));
     expect(safeState.asked).toContain(SAFE);
     expect(alerts().join(' ')).toContain(`${SAFE} answers like a Safe, but its code isn't a Safe 1.5.0's`);
+    // It isn't called a Safe in the same notice that says it isn't one.
+    expect(alerts().join(' ')).toContain(`This approves transaction ${hash} on ${SAFE}.`);
+    expect(alerts().join(' ')).not.toContain('on Safe');
+  });
+
+  it('says it is reading the address while it checks an approveHash target, and calls nothing a Safe yet', async () => {
+    const hash = '0x4c3bf8ad4efa4993bc4db69cd00ea4fb2b3b2a57a58af15f7b2937904342df5e';
+    await render(call(`0xd4d9bdcd${hash.slice(2)}`));
+    expect(alerts().join(' ')).toContain('Reading the Safe…');
+    expect(alerts().join(' ')).not.toContain('on Safe');
+  });
+
+  it('adds no warning to an approveHash whose target could not be read', async () => {
+    const hash = '0x4c3bf8ad4efa4993bc4db69cd00ea4fb2b3b2a57a58af15f7b2937904342df5e';
+    safeState.read = { status: 'unavailable' };
+    await render(call(`0xd4d9bdcd${hash.slice(2)}`));
+    expect(alerts()).toEqual([
+      `This approves transaction ${hash} on ${SAFE}. The request carries only its hash, so this screen can't show what that transaction does. Check it in the Safe app or with the owner who proposed it before you approve.`,
+    ]);
   });
 
   it('renders nothing for any other call', async () => {

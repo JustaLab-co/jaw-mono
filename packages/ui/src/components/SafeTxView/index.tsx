@@ -122,7 +122,7 @@ export function SafeTxView({
       {!hostRead && (
         <div className="border-border rounded-box flex flex-col gap-3 border p-3">
           <PartyRow
-            label={isKnownSafe(safeInfo) ? 'Safe' : 'Contract'}
+            label={partyLabel(safeInfo)}
             value={safeName?.label || formatAddress(safe)}
             address={safe}
             avatarUrl={safeName?.ensAvatar ?? (isKnownSafe(safeInfo) ? SAFE_LOGO_URL : undefined)}
@@ -252,6 +252,15 @@ export function SafeRequestCall({
  * in a batch, so a contract that only takes `approveHash` calldata is never called a Safe
  * unchecked.
  */
+/**
+ * How the address is named: a Safe only once it is known to be one, a contract once it is known
+ * not to be, and a plain address while that isn't known, being read or unreadable.
+ */
+function partyLabel(read: SafeRead): string {
+  if (isKnownSafe(read)) return 'Safe';
+  return read.status === 'notSafe' ? 'Contract' : 'Address';
+}
+
 function ApproveHashNotice({
   safe,
   hash,
@@ -266,12 +275,17 @@ function ApproveHashNotice({
   safeInfo?: SafeRead;
 }) {
   const ownRead = useSafeRead(hostRead ? undefined : safe, chainId, apiKey);
-  const identityWarning = safeIdentityWarning(safe, hostRead ?? ownRead);
+  const read = hostRead ?? ownRead;
+  const identityWarning = safeIdentityWarning(safe, read);
+  // It is called a Safe only once it is known to be one; until then, or when it isn't, it is the
+  // address the call goes to.
+  const target = isKnownSafe(read) ? `Safe transaction ${hash} on Safe ${safe}` : `transaction ${hash} on ${safe}`;
   return (
     <WarningNotice
       messages={[
+        ...(read.status === 'loading' ? ['Reading the Safe…'] : []),
         ...(identityWarning ? [identityWarning] : []),
-        `This approves Safe transaction ${hash} on Safe ${safe}. The request carries only its hash, so this screen can't show what that transaction does. Check it in the Safe app or with the owner who proposed it before you approve.`,
+        `This approves ${target}. The request carries only its hash, so this screen can't show what that transaction does. Check it in the Safe app or with the owner who proposed it before you approve.`,
       ]}
     />
   );
@@ -300,7 +314,8 @@ function SafeActionCall({
   const hasData = call.data !== '0x';
   const decode = useDecodedCalldata(toSelf ? undefined : call.to, hasData ? call.data : undefined, chainId, apiKey);
   const target = useAddressIdentity(call.to, chainId, { mainnetRpcUrl, apiKey, include: NAME_SOURCES });
-  const flag = allowanceFlag({ to: call.to, data: call.data });
+  // A delegatecall runs the code in the Safe's own storage, so it grants no allowance on the token.
+  const flag = call.operation === 0 ? allowanceFlag({ to: call.to, data: call.data }) : null;
   const value = call.value > 0n ? `${groupNumber(formatEther(call.value))} ${nativeSymbol}` : null;
   const [titleLine, ...detailLines]: SettingsChangePart[][] = toSelf
     ? settingsChangeLines(describeSafeSelfCall(call, { inBatch: index !== undefined }))

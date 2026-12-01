@@ -78,15 +78,18 @@ describe('TransactionDialog, the "To" of a single Safe call', () => {
     ]),
     args: [TOKEN, 0n, '0x', 0, 0n, 0n, 0n, ZERO, ZERO, '0x'],
   });
-  const read = (known: boolean) => ({
-    status: 'read',
-    version: '1.5.0',
-    owners: [SAFE, TOKEN],
-    threshold: 2n,
-    nonce: 0n,
-    implementation: known ? '0xEdd160fEBBD92E350D4D398fb636302fccd67C7e' : TOKEN,
-    known,
-  });
+  // A Safe 1.5.0 as the chain reports it, or a Safe proxy running another implementation.
+  const read = (known: boolean) =>
+    known
+      ? {
+          status: 'read',
+          version: '1.5.0',
+          owners: [SAFE, TOKEN],
+          threshold: 2n,
+          nonce: 0n,
+          implementation: '0xEdd160fEBBD92E350D4D398fb636302fccd67C7e',
+        }
+      : { status: 'notSafe', implementation: TOKEN, answersLikeSafe: true };
 
   it('names a Safe 1.5.0 with its logo, and hands its read on', () => {
     safeRead.answer = read(true);

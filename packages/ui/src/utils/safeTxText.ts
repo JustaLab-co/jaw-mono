@@ -155,46 +155,50 @@ export function safeCreationWarningTexts(
 
 /**
  * The line under a Safe: how many owners must approve. Only Safe 1.5.0 is shown as a Safe, so the
- * version would add nothing. A contract running anything else gets no line: its own warning says
- * why it isn't shown as a Safe, and its reads say nothing an owner can rely on.
+ * version would add nothing. A contract that is not one gets no line: its own warning says why
+ * it isn't shown as a Safe, and its reads say nothing an owner can rely on. When the address
+ * couldn't be read, the line says so, as a fact rather than a warning: nothing is known either way.
  */
 export function safeSummaryText(read: SafeRead): string | null {
   switch (read.status) {
     case 'loading':
       return 'Reading the Safe…';
     case 'read':
-      return read.known ? `${read.threshold} of ${read.owners.length} owners must approve` : null;
-    case 'unreadable':
-      return "Couldn't read this Safe on this network.";
+      return `${read.threshold} of ${read.owners.length} owners must approve`;
+    case 'notSafe':
+      return null;
+    case 'unavailable':
+      return "Couldn't check this address on this network.";
   }
 }
 
 /**
- * Why a contract the calldata treats as a Safe can't be shown as one: it didn't answer as a Safe,
- * or it runs an implementation other than Safe 1.5.0's, the only version supported. Null when it is a
- * supported Safe, or still loading.
+ * Why a contract the calldata treats as a Safe can't be shown as one: its code isn't a Safe
+ * proxy's, or it runs an implementation other than Safe 1.5.0's, the only version supported. Null
+ * when it is a supported Safe, while it is being read, and when it couldn't be read: a failed
+ * request says nothing about the address, so it is no reason to warn.
  */
 export function safeIdentityWarning(safe: string, read: SafeRead): string | null {
-  if (read.status === 'unreadable') {
-    return `${safe} didn't answer as a Safe on this network, so what this transaction does to it can't be confirmed.`;
-  }
-  if (read.status === 'read' && !read.known) {
-    // Not a Safe proxy at all: it answers like one, but nothing it answers is a Safe's.
-    if (read.implementation === null) {
-      return `${safe} answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one. That contract decides what this transaction really does.`;
-    }
+  if (read.status !== 'notSafe') return null;
+  if (read.implementation !== null) {
     return `${safe} takes Safe calls but runs ${read.implementation}, which isn't Safe 1.5.0, the only version supported. That contract decides what this transaction really does.`;
   }
-  return null;
+  // Not a Safe proxy at all, whatever it answers.
+  return read.answersLikeSafe
+    ? `${safe} answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one. That contract decides what this transaction really does.`
+    : `${safe} isn't a Safe: its code isn't a Safe 1.5.0's. That contract decides what this transaction really does.`;
 }
 
 /**
  * A warning for each call the Safe makes that grants an unlimited allowance, or access to a
  * whole collection. Read from the calldata alone, so it shows whether or not the call decodes.
+ * A delegatecall is skipped: it runs that code in the Safe's own storage, so it grants no
+ * allowance on the token, and the delegatecall warning covers what it can really do.
  */
-export function safeAllowanceWarningTexts(calls: readonly { to: string; data: string }[]): string[] {
+export function safeAllowanceWarningTexts(calls: readonly { to: string; data: string; operation: number }[]): string[] {
   const which = (index: number) => (calls.length > 1 ? `Call ${index + 1}` : 'This transaction');
   return calls.flatMap((call, index) => {
+    if (call.operation !== 0) return [];
     const change = decodeAllowanceChange(call);
     if (!change || change.undecoded) return [];
     if (change.allTokens) {
