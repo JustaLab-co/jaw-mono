@@ -780,8 +780,8 @@ describe('the fee balance after the calls', () => {
     function stubNetwork(net: Network = {}) {
         seen = [];
         encoded = [];
-        let simulated = () => {};
-        const simulation = new Promise<void>((resolve) => (simulated = resolve));
+        const simulation = Promise.withResolvers<void>();
+        const simulated = simulation.resolve;
         vi.stubGlobal(
             'fetch',
             vi.fn(async (_url: string, init: { body: string }) => {
@@ -792,7 +792,7 @@ describe('the fee balance after the calls', () => {
                     case 'jaw_getTokenQuotes':
                         if (net.quotesAfterSimulation) {
                             const timeout = new Promise<'late'>((resolve) => setTimeout(() => resolve('late'), 1_000));
-                            if ((await Promise.race([simulation, timeout])) === 'late') {
+                            if ((await Promise.race([simulation.promise, timeout])) === 'late') {
                                 return reply({ error: { code: -32000, message: 'no simulation ran alongside' } });
                             }
                         }
