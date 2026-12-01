@@ -210,6 +210,7 @@ export const TransactionModal = ({
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
     revertReason: assetPreviewRevertReason,
+    rechecking: assetPreviewRechecking,
   } = useAssetPreview({
     // Under a permission the calls execute as the granter, so the balance changes are theirs.
     // Left undefined until the granter resolves: simulating from the spender would preview the
@@ -487,6 +488,7 @@ export const TransactionModal = ({
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
       assetPreviewRevertReason={assetPreviewRevertReason}
+      assetPreviewRechecking={assetPreviewRechecking}
       onBehalfOf={onBehalfOf}
       onBehalfOfLoading={onBehalfOfLoading}
       permissionProblem={permissionProblem}

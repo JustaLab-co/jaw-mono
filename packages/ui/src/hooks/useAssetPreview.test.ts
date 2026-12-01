@@ -223,6 +223,83 @@ describe('useAssetPreview revertReason', () => {
   });
 });
 
+describe('useAssetPreview rechecking', () => {
+  it('is set while a revert is being simulated again, and cleared by the verdict', async () => {
+    const verdict = deferred<unknown>();
+    simulate.mockImplementationOnce(({ onRecheck }: { onRecheck: () => void }) => {
+      onRecheck();
+      return verdict.promise;
+    });
+    await render(props());
+    expect(latest).toMatchObject({ rechecking: true, loading: true, willRevert: false });
+
+    await act(async () => verdict.resolve({ deltas: [DELTA], willRevert: false }));
+    expect(latest).toMatchObject({ rechecking: false, loading: false, assetsOut: [DELTA] });
+  });
+
+  it('is cleared when the simulation fails for good', async () => {
+    simulate.mockImplementation(({ onRecheck }: { onRecheck: () => void }) => {
+      onRecheck();
+      return Promise.reject(new SimulationRefusedError());
+    });
+    await render(props());
+    expect(latest).toMatchObject({ rechecking: false, error: true });
+  });
+
+  it('is cleared for the next batch', async () => {
+    simulate.mockImplementationOnce(({ onRecheck }: { onRecheck: () => void }) => {
+      onRecheck();
+      return new Promise(() => undefined);
+    });
+    const rerender = await render(props());
+    simulate.mockReturnValueOnce(new Promise(() => undefined));
+    await rerender(props(OTHER_CALLS));
+    expect(latest?.rechecking).toBe(false);
+  });
+
+  it('ignores a recheck the previous batch starts late', async () => {
+    let lateRecheck: (() => void) | undefined;
+    simulate.mockImplementationOnce(({ onRecheck }: { onRecheck: () => void }) => {
+      lateRecheck = onRecheck;
+      return new Promise(() => undefined);
+    });
+    const rerender = await render(props());
+    simulate.mockReturnValueOnce(new Promise(() => undefined));
+    await rerender(props(OTHER_CALLS));
+    await act(async () => lateRecheck?.());
+    expect(latest?.rechecking).toBe(false);
+  });
+
+  it('is never set before a recheck starts, from the first render on', async () => {
+    const seen: boolean[] = [];
+    function History(config: UseAssetPreviewConfig) {
+      seen.push(useAssetPreview(config).rechecking);
+      return null;
+    }
+    simulate.mockReturnValue(new Promise(() => undefined));
+    root = createRoot(document.createElement('div'));
+    await act(async () => root!.render(createElement(History, props())));
+    await act(async () => root!.render(createElement(History, { ...props(), account: undefined })));
+
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen).not.toContain(true);
+  });
+
+  it('aborts the wait of a batch that is no longer shown', async () => {
+    let signal: AbortSignal | undefined;
+    simulate.mockImplementationOnce((args: { signal: AbortSignal }) => {
+      signal = args.signal;
+      return new Promise(() => undefined);
+    });
+    await render(props());
+    expect(signal?.aborted).toBe(false);
+
+    act(() => root?.unmount());
+    root = null;
+    expect(signal?.aborted).toBe(true);
+  });
+});
+
 describe('useAssetPreview simulated', () => {
   it('is set once the simulation answers, whether the calls succeed or revert', async () => {
     simulate.mockResolvedValueOnce({ deltas: [], willRevert: false });

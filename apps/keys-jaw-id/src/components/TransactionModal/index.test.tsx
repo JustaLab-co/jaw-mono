@@ -22,6 +22,7 @@ type DialogProps = {
   showFeeTokenSelector: boolean;
   feeTokens: unknown[];
   assetPreviewRevertReason?: string;
+  assetPreviewRechecking?: boolean;
   networkName: string;
   mainnetRpcUrl: string;
   isProcessing: boolean;
@@ -62,6 +63,7 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       willRevert: false,
       revertCause: undefined,
       revertReason: '0x19abf40e',
+      rechecking: true,
     }),
     useGasEstimation: ({ assetsOut }: { assetsOut?: unknown }) => {
       estimatedAssetsOut = assetsOut;
@@ -213,6 +215,11 @@ describe('TransactionModal hands the revert reason to the dialog', () => {
   it('as the preview reports it', async () => {
     await open(request());
     expect(dialog.assetPreviewRevertReason).toBe('0x19abf40e');
+  });
+
+  it('with the recheck the preview is running', async () => {
+    await open(request());
+    expect(dialog.assetPreviewRechecking).toBe(true);
   });
 });
 

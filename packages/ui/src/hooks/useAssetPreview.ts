@@ -27,6 +27,8 @@ export interface UseAssetPreviewResult {
   willRevert: boolean;
   /** Set only when `willRevert` — why it reverted, so a balance shortfall can read as "insufficient funds". */
   revertCause?: RevertCause;
+  /** The first run reverted and the batch is being simulated again on a newer block. */
+  rechecking: boolean;
   /** Set only when `willRevert` and the revert says why: its decoded reason, or a custom error's selector. */
   revertReason?: string;
 }
@@ -51,6 +53,7 @@ export function useAssetPreview({
   const [willRevert, setWillRevert] = useState<boolean>(false);
   const [revertCause, setRevertCause] = useState<RevertCause | undefined>(undefined);
   const [revertReason, setRevertReason] = useState<string | undefined>(undefined);
+  const [rechecking, setRechecking] = useState(false);
 
   // Collision-safe content key so the effect re-runs only when the batch actually changes.
   const callsKey = JSON.stringify(calls.map((c) => [c.to, c.value?.toString(), c.data]));
@@ -65,10 +68,12 @@ export function useAssetPreview({
       setWillRevert(false);
       setRevertCause(undefined);
       setRevertReason(undefined);
+      setRechecking(false);
       return;
     }
 
     let cancelled = false;
+    const controller = new AbortController();
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     setAssetsOut([]);
     setAssetsIn([]);
@@ -78,13 +83,18 @@ export function useAssetPreview({
     setWillRevert(false);
     setRevertCause(undefined);
     setRevertReason(undefined);
+    setRechecking(false);
 
     // `loading` stays true through the retry waits: the preview has not given its verdict yet.
     const run = (attempt: number) => {
-      simulateAssetChanges({ chainId, apiKey, account, calls })
+      const onRecheck = () => {
+        if (!cancelled) setRechecking(true);
+      };
+      simulateAssetChanges({ chainId, apiKey, account, calls, signal: controller.signal, onRecheck })
         .then(({ deltas, willRevert, revertCause, revertReason, unreadable }) => {
           if (cancelled) return;
           setLoading(false);
+          setRechecking(false);
           setError(!!unreadable);
           setSimulated(true);
           setWillRevert(willRevert);
@@ -102,6 +112,7 @@ export function useAssetPreview({
             return;
           }
           setLoading(false);
+          setRechecking(false);
           setError(true);
           setAssetsOut([]);
           setAssetsIn([]);
@@ -113,9 +124,10 @@ export function useAssetPreview({
 
     return () => {
       cancelled = true;
+      controller.abort();
       clearTimeout(retryTimer);
     };
   }, [enabled, account, chainId, apiKey, callsKey]);
 
-  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause, revertReason };
+  return { assetsOut, assetsIn, error, loading, simulated, rechecking, willRevert, revertCause, revertReason };
 }

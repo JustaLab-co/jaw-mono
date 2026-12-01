@@ -46,15 +46,18 @@ vi.mock('../hooks/useAssetPreview', () => ({
     willRevert: false,
     revertCause: undefined,
     revertReason: '0x19abf40e',
+    rechecking: true,
   }),
 }));
 vi.mock('../hooks/usePermissionExecution', () => ({
   usePermissionExecution: () => ({ onBehalfOf: undefined, loading: false, problem: undefined }),
 }));
 let dialogRevertReason: unknown;
+let dialogRechecking: unknown;
 vi.mock('../components/TransactionDialog', () => ({
-  TransactionDialog: ({ assetPreviewRevertReason }: { assetPreviewRevertReason?: string }) => {
-    dialogRevertReason = assetPreviewRevertReason;
+  TransactionDialog: (props: { assetPreviewRevertReason?: string; assetPreviewRechecking?: boolean }) => {
+    dialogRevertReason = props.assetPreviewRevertReason;
+    dialogRechecking = props.assetPreviewRechecking;
     return null;
   },
 }));
@@ -93,6 +96,7 @@ beforeEach(() => {
   estimatedAssetsOut = 'never called';
   previewSimulated = true;
   dialogRevertReason = undefined;
+  dialogRechecking = undefined;
 });
 afterEach(() => {
   document.body.innerHTML = '';
@@ -122,12 +126,13 @@ describe('ReactUIHandler hands the batch outflow to the fee estimate', () => {
   });
 });
 
-describe('ReactUIHandler hands the revert reason to the dialog', () => {
+describe('ReactUIHandler hands the revert reason and the recheck to the dialog', () => {
   it.each([
     ['wallet_sendCalls', calls()],
     ['eth_sendTransaction', tx],
   ])('for %s', async (_name, request) => {
     await open(request);
     expect(dialogRevertReason).toBe('0x19abf40e');
+    expect(dialogRechecking).toBe(true);
   });
 });

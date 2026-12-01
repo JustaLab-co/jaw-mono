@@ -47,6 +47,8 @@ export interface TransactionDialogProps {
   assetPreviewWillRevert?: boolean;
   /** Why the simulation reverted, when known — lets a balance shortfall read as insufficient funds. */
   assetPreviewRevertCause?: RevertCause;
+  /** The first simulation reverted and a second one, on a newer block, has not answered yet. */
+  assetPreviewRechecking?: boolean;
   /** What the revert says, when it says anything: its decoded reason, or a custom error's selector. */
   assetPreviewRevertReason?: string;
 

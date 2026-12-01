@@ -61,6 +61,7 @@ export const TransactionDialog = ({
   assetPreviewWillRevert,
   assetPreviewRevertCause,
   assetPreviewRevertReason,
+  assetPreviewRechecking,
   onBehalfOf,
   onBehalfOfLoading,
   permissionProblem,
@@ -202,6 +203,7 @@ export const TransactionDialog = ({
     !blockReason &&
     !erc20CannotPay &&
     !outflowPending &&
+    !assetPreviewRechecking &&
     !permissionBlocks &&
     bridgeSettled &&
     tokensAndQuoteChecked;
@@ -499,11 +501,13 @@ export const TransactionDialog = ({
                   ? 'Insufficient Funds'
                   : isProcessing
                     ? 'Processing...'
-                    : erc20Estimating
-                      ? 'Estimating...'
-                      : isPermissioned
-                        ? 'Execute'
-                        : 'Confirm'}
+                    : assetPreviewRechecking
+                      ? 'Simulating...'
+                      : erc20Estimating
+                        ? 'Estimating...'
+                        : isPermissioned
+                          ? 'Execute'
+                          : 'Confirm'}
               </Button>
             </div>
           </div>

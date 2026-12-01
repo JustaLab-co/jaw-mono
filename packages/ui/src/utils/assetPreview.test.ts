@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   concat,
   createPublicClient,
@@ -9,9 +9,10 @@ import {
   stringToHex,
   zeroAddress,
   type Address,
+  type Chain,
   type Hex,
 } from 'viem';
-import { base } from 'viem/chains';
+import { base, mainnet } from 'viem/chains';
 import {
   formatAssetAmount,
   mapAssetChanges,
@@ -688,13 +689,25 @@ function stubNode({
   return { blockParams, blockNumberCalls: () => blockNumberCalls, simulations: () => simulations };
 }
 
+/**
+ * Settles a simulation on fake timers. A revert waits for a newer block before it is reported,
+ * and these nodes never move, so the wait runs out on the fake clock instead of the real one.
+ */
+async function settled<T>(promise: Promise<T>): Promise<T> {
+  await vi.runAllTimersAsync();
+  return promise;
+}
+
 describe('simulateAssetChanges', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   const calls = [{ to: AERO_POS as Address, data: '0x12345678' as Hex }];
 
   it('renders an ERC-721 the batch deploys as a whole-token count, not "0.1"', async () => {
     const node = stubNode();
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.willRevert).toBe(false);
     expect(result.deltas).toEqual([
@@ -708,7 +721,7 @@ describe('simulateAssetChanges', () => {
   it('names a token whose symbol is a bytes32 word, which viem leaves without one', async () => {
     stubNode({ bytes32Symbol: true });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.deltas).toEqual([expect.objectContaining({ address: AERO_POS, symbol: 'PUNK' })]);
   });
@@ -716,7 +729,7 @@ describe('simulateAssetChanges', () => {
   it('pins every simulation and probe to one block, resolved once', async () => {
     const node = stubNode();
 
-    await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(node.blockParams).toEqual([BLOCK_HEX, BLOCK_HEX, BLOCK_HEX]);
     // Ours is the only one: handing viem the number stops it resolving its own, and the metadata
@@ -727,7 +740,7 @@ describe('simulateAssetChanges', () => {
   it('reports a reverting batch instead of an asset list, and stops probing', async () => {
     const node = stubNode({ batchReverts: true });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toMatchObject({ willRevert: true, deltas: [], revertCause: 'balance' });
     expect(node.simulations()).toBe(2);
@@ -736,7 +749,7 @@ describe('simulateAssetChanges', () => {
   it('names the reason an Error(string) revert carries', async () => {
     stubNode({ batchReverts: true });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.revertReason).toBe('ERC20: transfer amount exceeds balance');
   });
@@ -744,7 +757,7 @@ describe('simulateAssetChanges', () => {
   it('names the error, not an empty reason, when a require has no message', async () => {
     stubNode({ batchReverts: true, revert: revertWith('') });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.revertReason).toBe('Error');
   });
@@ -752,7 +765,7 @@ describe('simulateAssetChanges', () => {
   it('names a panic by what it means', async () => {
     stubNode({ batchReverts: true, revert: failed(concat(['0x4e487b71', word(0x11)])) });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.revertReason).toBe('Arithmetic operation resulted in underflow or overflow.');
   });
@@ -760,7 +773,7 @@ describe('simulateAssetChanges', () => {
   it('names a panic with a code it has no meaning for', async () => {
     stubNode({ batchReverts: true, revert: failed(concat(['0x4e487b71', word(0x99)])) });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.revertReason).toBe('Panic');
   });
@@ -769,7 +782,7 @@ describe('simulateAssetChanges', () => {
     // `StalePrice()`, seen reverting a Relay route on Base.
     stubNode({ batchReverts: true, revert: failed('0x19abf40e') });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toMatchObject({ willRevert: true, revertCause: 'other', revertReason: '0x19abf40e' });
   });
@@ -778,7 +791,7 @@ describe('simulateAssetChanges', () => {
     const data = concat(['0xe450d38c', pad(ACCOUNT), word(1), word(2)]);
     stubNode({ batchReverts: true, revert: failed(data) });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toMatchObject({ revertCause: 'balance', revertReason: '0xe450d38c' });
   });
@@ -786,7 +799,7 @@ describe('simulateAssetChanges', () => {
   it('gives the selector of an Error(string) whose message does not decode', async () => {
     stubNode({ batchReverts: true, revert: failed(concat(['0x08c379a0', word(32)])) });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.revertReason).toBe('0x08c379a0');
   });
@@ -794,7 +807,7 @@ describe('simulateAssetChanges', () => {
   it('gives no reason for revert data shorter than a selector', async () => {
     stubNode({ batchReverts: true, revert: failed('0x1234') });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toMatchObject({ willRevert: true, revertCause: 'other' });
     expect(result.revertReason).toBeUndefined();
@@ -803,7 +816,7 @@ describe('simulateAssetChanges', () => {
   it('gives no reason for a revert that returned no data', async () => {
     stubNode({ batchReverts: true, revert: { ...failed(), gasUsed: '0x5208' } });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toMatchObject({ willRevert: true, revertCause: 'other' });
     expect(result.revertReason).toBeUndefined();
@@ -812,7 +825,7 @@ describe('simulateAssetChanges', () => {
   it('keeps the clean verdict when the token amounts cannot be read', async () => {
     stubNode({ metadataFails: true });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result).toEqual({ deltas: [], willRevert: false, unreadable: true });
   });
@@ -923,6 +936,9 @@ function stubSwapNode({ swapReverts = false } = {}) {
 }
 
 describe('simulateAssetChanges — dependent batch', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   const calls = [
     { to: USDC as Address, data: APPROVE },
     { to: ROUTER as Address, data: SWAP },
@@ -931,7 +947,7 @@ describe('simulateAssetChanges — dependent batch', () => {
   it('reports both legs of an approve-then-swap, and drops the router', async () => {
     stubSwapNode();
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     expect(result.willRevert).toBe(false);
     expect(result.deltas).toEqual([
@@ -947,7 +963,7 @@ describe('simulateAssetChanges — dependent batch', () => {
   it('hands the whole batch to every simulation, not just its first call', async () => {
     const node = stubSwapNode();
 
-    await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     const [discovery, measurement, metadata] = node.sims;
     expect(discovery[0]).toEqual([APPROVE, SWAP]);
@@ -960,7 +976,7 @@ describe('simulateAssetChanges — dependent batch', () => {
   it('reports a revert in a later call, not only in the first', async () => {
     const node = stubSwapNode({ swapReverts: true });
 
-    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const result = await settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls }));
 
     // The approve succeeds; reading only the first result would call this batch healthy and
     // hand the user an asset list for a transaction that cannot land.
@@ -991,5 +1007,212 @@ describe('formatAssetAmount', () => {
 
   it('leaves a plain zero alone', () => {
     expect(formatAssetAmount('0')).toBe('0');
+  });
+});
+
+/**
+ * A node whose head moves: `eth_blockNumber` reads `heads` in order and stays on the last one.
+ * Each run reads the batch outcome for the block it is pinned to from `outcomes`, so a revert
+ * that clears on the next block is one entry per block. The batch moves no tokens, so a clean
+ * run is two `eth_simulateV1`s and a reverting one is the same two.
+ */
+function stubMovingNode(
+  heads: (bigint | 'down')[],
+  outcomes: Record<string, ReturnType<typeof failed> | 'ok' | 'down' | 'hang'>,
+  chain: Chain = base,
+  slowReadMs = 0
+) {
+  const blockParams: string[] = [];
+  const simulatedAt: number[] = [];
+  let reads = 0;
+  publicClient.current = createPublicClient({
+    chain,
+    transport: custom({
+      async request({ method, params }: { method: string; params: readonly unknown[] }) {
+        if (method === 'eth_blockNumber') {
+          if (reads > 0 && slowReadMs) await new Promise((resolve) => setTimeout(resolve, slowReadMs));
+          const head = heads[Math.min(reads++, heads.length - 1)];
+          if (head === 'down') throw new Error('node down');
+          return `0x${head.toString(16)}`;
+        }
+        if (method === 'eth_call') return ETH_BALANCE;
+        if (method !== 'eth_simulateV1') throw new Error(`unexpected ${method}`);
+        const [{ blockStateCalls }, block] = params as [{ blockStateCalls: { calls: unknown[] }[] }, string];
+        blockParams.push(block);
+        simulatedAt.push(Date.now());
+        const outcome = outcomes[block];
+        if (outcome === 'down') throw new Error('node down');
+        if (outcome === 'hang') return new Promise(() => undefined);
+        return blockStateCalls.map((b, i) => ({
+          number: block,
+          calls: b.calls.map((_, j) => (i === 0 && j === 0 && outcome !== 'ok' ? outcome : ok(ETH_BALANCE))),
+        }));
+      },
+    }),
+  });
+  return { blockParams, simulatedAt, reads: () => reads };
+}
+
+describe('simulateAssetChanges rechecks a revert on the next block', () => {
+  const calls = [{ to: AERO_POS as Address, data: '0x12345678' as Hex }];
+  const STALE = failed('0x19abf40e');
+  const SHORT = revertWith('ERC20: transfer amount exceeds balance');
+  const hex = (n: bigint) => `0x${n.toString(16)}`;
+  const N = 100n;
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const run = (options: { signal?: AbortSignal; onRecheck?: () => void } = {}) =>
+    settled(simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls, ...options }));
+
+  it('takes the clean verdict of the next block when the revert clears', async () => {
+    const node = stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+
+    const result = await run();
+
+    expect(result).toMatchObject({ willRevert: false });
+    expect(node.blockParams).toEqual([hex(N), hex(N), hex(N + 1n), hex(N + 1n)]);
+  });
+
+  it('reports the revert of the next block when it does not clear', async () => {
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: failed('0x5bf6f916') });
+
+    const result = await run();
+
+    expect(result).toMatchObject({ willRevert: true, revertCause: 'other', revertReason: '0x5bf6f916' });
+  });
+
+  it('reports a shortfall the next block finds', async () => {
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: SHORT });
+
+    expect(await run()).toMatchObject({ willRevert: true, revertCause: 'balance' });
+  });
+
+  it('runs at most twice, even when the second run reverts the same way', async () => {
+    const node = stubMovingNode([N, N + 1n, N + 2n], { [hex(N)]: STALE, [hex(N + 1n)]: STALE, [hex(N + 2n)]: 'ok' });
+
+    expect(await run()).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
+    expect(node.blockParams).not.toContain(hex(N + 2n));
+  });
+
+  it('does not recheck a shortfall', async () => {
+    const node = stubMovingNode([N, N + 1n], { [hex(N)]: SHORT, [hex(N + 1n)]: 'ok' });
+
+    expect(await run()).toMatchObject({ willRevert: true, revertCause: 'balance' });
+    expect(node.reads()).toBe(1);
+  });
+
+  it('does not recheck a clean run', async () => {
+    const node = stubMovingNode([N, N + 1n], { [hex(N)]: 'ok' });
+
+    expect(await run()).toMatchObject({ willRevert: false });
+    expect(node.reads()).toBe(1);
+  });
+
+  it('waits for a block past the first, not just any answer', async () => {
+    const node = stubMovingNode([N, N, N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+
+    expect(await run()).toMatchObject({ willRevert: false });
+    expect(node.blockParams).toEqual([hex(N), hex(N), hex(N + 1n), hex(N + 1n)]);
+  });
+
+  it('keeps the first verdict when no new block comes within the wait', async () => {
+    const node = stubMovingNode([N], { [hex(N)]: STALE });
+
+    expect(await run()).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
+    expect(node.blockParams).toEqual([hex(N), hex(N)]);
+    // The first read, then one a second for eight seconds.
+    expect(node.reads()).toBe(9);
+  });
+
+  it('reads the head afresh on every poll, on a chain whose client caches it for seconds', async () => {
+    const node = stubMovingNode([N], { [hex(N)]: STALE }, mainnet);
+
+    await run();
+
+    expect(node.reads()).toBe(9);
+  });
+
+  it('rechecks at once when the head has already moved', async () => {
+    const node = stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+    const start = Date.now();
+
+    await run();
+
+    expect(node.simulatedAt.at(-1)).toBe(start);
+  });
+
+  it('gives up on the wait by the clock, however slow each read of the head is', async () => {
+    stubMovingNode([N], { [hex(N)]: STALE }, base, 10_000);
+    const start = Date.now();
+    const result = simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+    const answeredAt = result.then(() => Date.now());
+
+    await vi.runAllTimersAsync();
+
+    expect(await result).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
+    expect((await answeredAt) - start).toBe(8_000);
+  });
+
+  it('gives up on a recheck that never answers, by the same clock', async () => {
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'hang' });
+    const start = Date.now();
+
+    expect(await run()).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
+    expect(Date.now() - start).toBe(8_000);
+  });
+
+  it('answers at once when aborted during the recheck', async () => {
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'hang' });
+    const controller = new AbortController();
+    const start = Date.now();
+
+    const result = simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await vi.runAllTimersAsync();
+
+    expect(await result).toMatchObject({ willRevert: true });
+    expect(Date.now() - start).toBe(100);
+  });
+
+  it('says when a recheck starts, and only for a revert that may clear', async () => {
+    const onRecheck = vi.fn();
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+    await run({ onRecheck });
+    expect(onRecheck).toHaveBeenCalledTimes(1);
+
+    onRecheck.mockClear();
+    stubMovingNode([N, N + 1n], { [hex(N)]: SHORT });
+    await run({ onRecheck });
+    expect(onRecheck).not.toHaveBeenCalled();
+  });
+
+  it('stops waiting and runs no recheck once aborted', async () => {
+    const node = stubMovingNode([N, N, N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+    const controller = new AbortController();
+
+    const result = simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls, signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(500);
+    controller.abort();
+    await vi.runAllTimersAsync();
+    await result;
+
+    expect(node.reads()).toBe(2);
+    expect(node.blockParams).not.toContain(hex(N + 1n));
+  });
+
+  it('keeps polling past a failed read of the head', async () => {
+    const node = stubMovingNode([N, 'down', N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'ok' });
+
+    expect(await run()).toMatchObject({ willRevert: false });
+    expect(node.blockParams).toContain(hex(N + 1n));
+  });
+
+  it('keeps the first verdict when the recheck fails', async () => {
+    stubMovingNode([N, N + 1n], { [hex(N)]: STALE, [hex(N + 1n)]: 'down' });
+
+    expect(await run()).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
   });
 });

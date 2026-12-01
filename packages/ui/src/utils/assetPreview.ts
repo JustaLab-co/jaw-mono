@@ -327,17 +327,28 @@ export class SimulationRefusedError extends Error {
  * free by comparison. Shrinking it is upstream's; what is ours is resolving the block once and
  * handing it to viem, so nothing here refetches it and every simulation starts from the same
  * base block.
+ *
+ * A revert that is not a shortfall is simulated once more, on the first newer block that arrives
+ * within eight seconds, and that run's verdict is the one returned, unless it is still running at
+ * the eight-second mark. Waiting costs one
+ * `eth_blockNumber` a second, and the second run is pinned to its own block.
  */
 export async function simulateAssetChanges({
   chainId,
   apiKey,
   account,
   calls,
+  signal,
+  onRecheck,
 }: {
   chainId: number;
   apiKey?: string;
   account: Address;
   calls: TransactionCall[];
+  /** Stops the wait for a newer block, and the recheck after it. */
+  signal?: AbortSignal;
+  /** Called when the first run reverted and the recheck starts. */
+  onRecheck?: () => void;
 }): Promise<AssetSimulationResult> {
   const client = getJawPublicClient(chainId, apiKey);
   const normalizedCalls = calls.map((c) => ({
@@ -350,9 +361,67 @@ export async function simulateAssetChanges({
   // viem passes; the client's default would be its 4s polling interval, which is a long time to
   // simulate against a stale block on a screen that is about to spend money.
   const blockNumber = await getBlockNumber(client, { cacheTime: 0 });
+  const batch = { account, calls: normalizedCalls };
+  const first = await simulateAt(client, chainId, batch, blockNumber);
+  if (first.revertCause !== 'other') return first;
+
+  // Some reverts only hold for one block, such as a price feed gone stale, so one more run on a
+  // newer block decides. If that run cannot finish in time, the revert already seen stands.
+  onRecheck?.();
+  const deadline = Date.now() + RECHECK_MS;
+  const recheck = nextBlock(client, blockNumber, deadline, signal).then((next) =>
+    next === undefined || signal?.aborted ? first : simulateAt(client, chainId, batch, next).catch(() => first)
+  );
+  return settleBy(recheck, deadline, first, signal);
+}
+
+const NEXT_BLOCK_POLL_MS = 1_000;
+// Long enough for a block and a simulation on Base and most L2s. A 12s chain usually keeps its
+// first verdict.
+const RECHECK_MS = 8_000;
+
+/**
+ * The first block number past `after`, or `undefined` when none arrives by `deadline` or `signal`
+ * aborts. A failed read counts as no new block yet.
+ */
+async function nextBlock(
+  client: Client,
+  after: bigint,
+  deadline: number,
+  signal?: AbortSignal
+): Promise<bigint | undefined> {
+  while (Date.now() < deadline && !signal?.aborted) {
+    const head = await getBlockNumber(client, { cacheTime: 0 }).catch(() => after);
+    if (head > after) return head;
+    await new Promise((resolve) => setTimeout(resolve, NEXT_BLOCK_POLL_MS));
+  }
+  return undefined;
+}
+
+/** `promise`, or `fallback` once `deadline` passes or `signal` aborts, whichever comes first. */
+function settleBy<T>(promise: Promise<T>, deadline: number, fallback: T, signal?: AbortSignal): Promise<T> {
+  return new Promise((resolve) => {
+    const done = (value: T) => {
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const onAbort = () => done(fallback);
+    const timer = setTimeout(onAbort, deadline - Date.now());
+    signal?.addEventListener('abort', onAbort);
+    promise.then(done);
+  });
+}
+
+/** One simulation of the batch, every request pinned to `blockNumber`. */
+async function simulateAt(
+  client: Client,
+  chainId: number,
+  batch: AssetBatch,
+  blockNumber: bigint
+): Promise<AssetSimulationResult> {
   const { results, assetChanges } = await simulateCalls(client, {
-    account,
-    calls: normalizedCalls,
+    account: batch.account,
+    calls: batch.calls,
     traceAssetChanges: true,
     blockNumber,
   });
@@ -370,10 +439,7 @@ export async function simulateAssetChanges({
   }
 
   // The clean run is a verdict on the calls even when the amounts it moved can't be read.
-  const units = await resolveTokenUnits(client, assetChanges, blockNumber, {
-    account,
-    calls: normalizedCalls,
-  }).catch(() => undefined);
+  const units = await resolveTokenUnits(client, assetChanges, blockNumber, batch).catch(() => undefined);
   if (!units) return { deltas: [], willRevert: false, unreadable: true };
   return {
     deltas: mapAssetChanges(units.changes, units.erc721, resolveNativeSymbol({ chainId })),

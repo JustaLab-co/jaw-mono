@@ -5,6 +5,16 @@ import type { ReactNode } from 'react';
 
 vi.mock('../../hooks', () => ({ useChainIconURI: () => undefined, useFeeTokenPrice: () => undefined }));
 vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock('../../hooks/useBridgeContracts', () => ({ useBridgeContracts: () => ({ contracts: {}, settled: true }) }));
+vi.mock('../../hooks/useBridgeBatch', () => ({
+  useBridgeBatch: () => ({ bridge: undefined, tokensAndQuoteChecked: true }),
+}));
+vi.mock('../../hooks/useAddressIdentities', () => ({
+  useAddressIdentity: () => ({}),
+  useAddressIdentities: () => ({}),
+}));
+vi.mock('../../hooks/useReverseIdentity', () => ({ useReverseIdentity: () => ({}) }));
+vi.mock('../../hooks/useDecodedCalldata', () => ({ useDecodedCalldata: () => undefined }));
 
 import { TransactionDialog } from './index';
 import type { TransactionDialogProps } from './types';
@@ -77,5 +87,22 @@ describe('TransactionDialog likely-to-fail warning', () => {
 
   it('says no reason when nothing legible is left of it', () => {
     expect(reverts('​‮')).not.toContain('Revert reason');
+  });
+});
+
+describe('TransactionDialog while a revert is simulated again', () => {
+  const confirm = (html: string) => html.match(/<button[^>]*>(Confirm|Simulating\.\.\.)<\/button>/)?.[0] ?? '';
+
+  it('holds Confirm and shows no warning yet', () => {
+    const html = render({ assetPreviewSimulated: false, assetPreviewLoading: true, assetPreviewRechecking: true });
+    expect(html).not.toContain('Transaction is likely to fail');
+    expect(html).toContain('Simulating...');
+    expect(confirm(html)).toContain('disabled=""');
+  });
+
+  it('lets Confirm go once the verdict is in', () => {
+    const html = render({ assetPreviewLoading: false, assetPreviewRechecking: false });
+    expect(html).not.toContain('Simulating...');
+    expect(confirm(html)).not.toContain('disabled=""');
   });
 });
