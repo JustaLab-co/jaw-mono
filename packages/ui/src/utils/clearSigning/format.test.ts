@@ -10,8 +10,9 @@ import { applyFormat } from './format';
 
 const USDC = '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85';
 
-// Permit-style field: tokenPath `@.to` never resolves in typed-data, exercising the
-// verifyingContract fallback.
+// Permit-style field. The contexts below carry no `to`, so tokenPath `@.to` does not
+// resolve and the verifyingContract fallback is what runs. (useClearSigningTypedData
+// does set `to`, per ERC-7730's EIP-712 container; see its test.)
 const amountField = { path: 'value', label: 'Amount', format: 'tokenAmount', params: { tokenPath: '@.to' } };
 
 const baseCtx = () => ({
@@ -98,5 +99,43 @@ describe('applyFormat — MappingFailure', () => {
 
     const out = await applyFormat(descriptor, format, ctx);
     expect(out).toBeNull();
+  });
+});
+
+describe('applyFormat — start dates', () => {
+  // Circle's EIP-3009 descriptor in the ERC-7730 registry: both bounds are dates.
+  const format = {
+    fields: [
+      { path: 'validAfter', label: 'Valid after', format: 'date', params: { encoding: 'timestamp' } },
+      { path: 'validBefore', label: 'Valid before', format: 'date', params: { encoding: 'timestamp' } },
+    ],
+  } as any;
+  const ctx = (validAfter: string, validBefore: string) =>
+    ({ args: { validAfter, validBefore }, tx: {}, chainId: 8453 }) as any;
+
+  it('marks the start as a start and leaves the deadline a deadline', async () => {
+    const out = await applyFormat({ context: {} } as any, format, ctx('1762800000', '1762900000'));
+    if (!out) throw new Error('expected a clear-signing display');
+    expect(out.rows[0]).toMatchObject({
+      label: 'Valid after',
+      kind: 'date',
+      rawValue: '1762800000',
+      dateKind: 'start',
+    });
+    expect(out.rows[1]).toMatchObject({ label: 'Valid before', kind: 'date', rawValue: '1762900000' });
+    expect(out.rows[1].dateKind).not.toBe('start');
+  });
+
+  it('shows a start of 0 as "Immediately" rather than 1 Jan 1970', async () => {
+    const out = await applyFormat({ context: {} } as any, format, ctx('0', '1762900000'));
+    if (!out) throw new Error('expected a clear-signing display');
+    expect(out.rows[0]).toMatchObject({ label: 'Valid after', value: 'Immediately' });
+    expect(out.rows[0].kind).not.toBe('date');
+  });
+
+  it('keeps a deadline of 0 a date, so it is still flagged as past', async () => {
+    const out = await applyFormat({ context: {} } as any, format, ctx('0', '0'));
+    if (!out) throw new Error('expected a clear-signing display');
+    expect(out.rows[1]).toMatchObject({ label: 'Valid before', kind: 'date', rawValue: '0' });
   });
 });

@@ -12,6 +12,8 @@ import { type TransactionCall } from '@jaw.id/core';
 import { getJawPublicClient } from './publicClient';
 import { subscriptDecimal } from './displayFormat';
 import { classifyRevert, type RevertCause } from './transactionFailure';
+import { SYMBOL_CALLDATA, cleanSymbol, decodeSymbol } from './tokenSymbol';
+import { resolveNativeSymbol } from './nativeSymbol';
 
 export interface RawAssetChange {
   token: { address: string; decimals?: number; symbol?: string };
@@ -21,11 +23,16 @@ export interface RawAssetChange {
 export interface AssetDelta {
   address: string;
   symbol?: string;
+  /** Meaningless when `baseUnits` is set: there it only stands in for a unit that is unknown. */
   decimals: number;
   diff: bigint;
   direction: 'in' | 'out';
   amountFormatted: string;
   isNative: boolean;
+  /** Symbol and decimals are the token's own claim and nothing here vouches for them. */
+  unverified?: true;
+  /** The token reported no usable decimals, so `amountFormatted` is the amount in base units. */
+  baseUnits?: true;
 }
 
 /**
@@ -38,19 +45,23 @@ export interface AssetDelta {
  * runs for minutes, and `Number(2n ** 200n)` throws `RangeError: Out of memory`. All of that is
  * on the thread rendering a dialog someone is mid-signature on, and a batch only has to *touch*
  * such a contract for it to be measured and formatted. So an out-of-range `decimals` is read the
- * way an unreadable one is: no usable unit, and the row is dropped rather than rendered.
+ * way an unreadable one is: no usable unit, so the row shows the amount in base units.
  */
 const MAX_DECIMALS = 255;
 
 /**
  * Normalize viem's `assetChanges` into the rows the UI renders.
- * Drops zero-diff entries and non-native entries without a usable symbol/decimals.
+ * Drops zero-diff entries. A token with no readable symbol keeps its row, and so does one with
+ * no usable decimals, which is then in base units.
  * Addresses in `erc721` are rendered as whole-token counts (viem reports NFT decimals
  * as `1` or `undefined`, which would otherwise show as "0.1" or be dropped).
+ * The native row takes `nativeSymbol`, the chain's own: viem's `simulateCalls` names the
+ * native coin "ETH" on every chain, so its symbol would show POL or BNB as ETH.
  */
 export function mapAssetChanges(
   changes: readonly RawAssetChange[],
-  erc721: ReadonlySet<string> = new Set()
+  erc721: ReadonlySet<string> = new Set(),
+  nativeSymbol?: string
 ): AssetDelta[] {
   const out: AssetDelta[] = [];
   for (const c of changes) {
@@ -59,13 +70,10 @@ export function mapAssetChanges(
 
     const isNative = c.token.address.toLowerCase() === ethAddress;
     const isNft = erc721.has(c.token.address.toLowerCase());
-    const symbol = isNative ? (c.token.symbol ?? 'ETH') : c.token.symbol;
+    const symbol = isNative ? (nativeSymbol ?? c.token.symbol ?? 'ETH') : cleanSymbol(c.token.symbol);
     const reported = c.token.decimals;
     const usable = reported !== undefined && Number.isInteger(reported) && reported >= 0 && reported <= MAX_DECIMALS;
-    const decimals = isNative ? 18 : isNft ? 0 : usable ? reported : undefined;
-
-    if (decimals === undefined) continue;
-    if (!isNative && !symbol) continue;
+    const decimals = isNative ? 18 : isNft ? 0 : usable ? reported : 0;
 
     const magnitude = diff < 0n ? -diff : diff;
     out.push({
@@ -76,6 +84,7 @@ export function mapAssetChanges(
       direction: diff < 0n ? 'out' : 'in',
       amountFormatted: formatUnits(magnitude, decimals),
       isNative,
+      baseUnits: !isNative && !isNft && !usable ? true : undefined,
     });
   }
   return out;
@@ -111,6 +120,8 @@ export interface AssetSimulationResult {
   willRevert: boolean;
   /** Set only when `willRevert` — why it reverted, as far as the revert reason reveals. */
   revertCause?: RevertCause;
+  /** The calls ran clean but their token amounts couldn't be read, so `deltas` is empty. */
+  unreadable?: boolean;
 }
 
 /** One entry of a `simulateBlocks` block, narrowed to what a probe reads. */
@@ -151,14 +162,14 @@ export interface AssetBatch {
 }
 
 export interface ResolvedTokenUnits {
-  /** `changes`, with the decimals viem left `undefined` filled in wherever they could be read. */
+  /** `changes`, with the decimals and symbols viem left `undefined` filled in wherever they could be read. */
   changes: RawAssetChange[];
   /** Lowercased addresses confirmed as ERC-721, whose diffs read as whole-token counts. */
   erc721: Set<string>;
 }
 
 /**
- * Repair the token metadata viem could not pin down, for the two shapes where it renders wrong.
+ * Repair the token metadata viem could not pin down, for the three shapes where it renders wrong.
  *
  * viem infers `decimals` as `Number(decimals() ?? 1)` when either `decimals()` or `tokenURI(0)`
  * answers, and `undefined` when both revert. That misses:
@@ -168,9 +179,12 @@ export interface ResolvedTokenUnits {
  * - **0-decimal ERC-20s**, which arrive as `undefined` because viem's `tokenURI_ || decimals_`
  *   guard reads a `0n` result as falsy — so a real transfer vanishes from the preview. Reading
  *   `decimals()` ourselves recovers it.
+ * - **Tokens with no symbol**, since viem decodes `symbol()` as a string only and a `bytes32`
+ *   one (MKR style) arrives `undefined`. Asking again and decoding either form names them as
+ *   the bridge read does.
  *
- * Only those two shapes are suspects, so a batch of tokens with readable non-1 decimals asks
- * nothing extra. When it does ask, every probe rides in one `eth_simulateV1` — one request
+ * Only those shapes are asked about, so a batch of tokens with readable non-1 decimals and a
+ * symbol asks nothing extra. When it does ask, every probe rides in one `eth_simulateV1` — one request
  * whatever the candidate count — with `batch` replayed in the block ahead of them.
  *
  * That replay is what makes the answers match the amounts. viem reads its own `decimals` and
@@ -204,7 +218,10 @@ export async function resolveTokenUnits(
       c.token.address.toLowerCase() !== ethAddress &&
       (c.token.decimals === undefined || c.token.decimals === 1)
   );
-  if (suspects.length === 0) return { changes: [...changes], erc721: new Set() };
+  const unnamed = changes.filter(
+    (c) => c.value.diff !== 0n && c.token.address.toLowerCase() !== ethAddress && !cleanSymbol(c.token.symbol)
+  );
+  if (suspects.length === 0 && unnamed.length === 0) return { changes: [...changes], erc721: new Set() };
 
   const unknownDecimals = suspects.filter((c) => c.token.decimals === undefined);
   const supportsInterfaceData = encodeFunctionData({
@@ -215,6 +232,7 @@ export async function resolveTokenUnits(
   const decimalsData = encodeFunctionData({ abi: erc20DecimalsAbi, functionName: 'decimals' });
   // Raw calldata rather than `simulateBlocks`' `abi` shortcut: that shortcut decodes inside the
   // action, where a throw escapes as a node error and takes every other probe with it.
+  // A failed request with no decimals asked leaves the rows as they are, only unnamed.
   const [, block] = await simulateBlocks(client, {
     blockNumber,
     blocks: [
@@ -229,10 +247,15 @@ export async function resolveTokenUnits(
             data: supportsInterfaceData,
           })),
           ...unknownDecimals.map((c) => ({ from: batch.account, to: c.token.address as Address, data: decimalsData })),
+          ...unnamed.map((c) => ({ from: batch.account, to: c.token.address as Address, data: SYMBOL_CALLDATA })),
         ],
       },
     ],
+  }).catch((e: unknown) => {
+    if (suspects.length > 0) throw e;
+    return [];
   });
+  if (!block && suspects.length === 0) return { changes: [...changes], erc721: new Set() };
   // Every other "no answer" here is a contract's own, and is read as one (see `probeAnswer`). A
   // node that returns fewer blocks than it was asked for is not that, so it must not read as a
   // batch of silent tokens — it rejects, and the caller shows its fallback.
@@ -256,14 +279,29 @@ export async function resolveTokenUnits(
     );
     if (read !== null) recovered.set(address, read);
   });
+  const named = new Map<string, string>();
+  unnamed.forEach((c, k) => {
+    const symbol = probeAnswer(block.calls[suspects.length + unknownDecimals.length + k], decodeSymbol);
+    if (symbol) named.set(c.token.address.toLowerCase(), symbol);
+  });
 
   return {
     erc721,
     changes: changes.map((c) => {
-      const decimals = recovered.get(c.token.address.toLowerCase());
-      return decimals === undefined ? c : { ...c, token: { ...c.token, decimals } };
+      const address = c.token.address.toLowerCase();
+      const decimals = recovered.get(address) ?? c.token.decimals;
+      const symbol = named.get(address) ?? c.token.symbol;
+      return { ...c, token: { ...c.token, decimals, symbol } };
     }),
   };
+}
+
+/** The node declined to run the batch. Deterministic, so retrying cannot change it. */
+export class SimulationRefusedError extends Error {
+  constructor() {
+    super('eth_simulateV1 refused to execute the batch');
+    this.name = 'SimulationRefusedError';
+  }
 }
 
 /**
@@ -322,13 +360,18 @@ export async function simulateAssetChanges({
   // revert always burns at least the intrinsic gas. That leaves the outcome unknown, not a revert,
   // so it takes the same path as a simulation that could not run.
   if (failed && failed.gasUsed === 0n && failed.data === '0x') {
-    throw new Error('eth_simulateV1 refused to execute the batch');
+    throw new SimulationRefusedError();
   }
   if (failed) return { deltas: [], willRevert: true, revertCause: classifyRevert(failed.error) };
 
-  const { changes, erc721 } = await resolveTokenUnits(client, assetChanges, blockNumber, {
+  // The clean run is a verdict on the calls even when the amounts it moved can't be read.
+  const units = await resolveTokenUnits(client, assetChanges, blockNumber, {
     account,
     calls: normalizedCalls,
-  });
-  return { deltas: mapAssetChanges(changes, erc721), willRevert: false };
+  }).catch(() => undefined);
+  if (!units) return { deltas: [], willRevert: false, unreadable: true };
+  return {
+    deltas: mapAssetChanges(units.changes, units.erc721, resolveNativeSymbol({ chainId })),
+    willRevert: false,
+  };
 }

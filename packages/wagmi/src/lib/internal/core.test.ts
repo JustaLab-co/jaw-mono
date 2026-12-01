@@ -20,6 +20,7 @@ import {
   getPermissions,
   getRecovery,
   getRecoveryStatus,
+  grantPermissions,
   setupRecovery,
   sign,
   startRecovery,
@@ -437,4 +438,51 @@ describe('approveRecovery with a wallet other than JAW', () => {
 test('getRecoveryStatusQueryKey carries only the request id', () => {
   expect(getRecoveryStatusQueryKey({ requestId: REQUEST_ID })).toEqual(['recoveryStatus', { requestId: REQUEST_ID }]);
   expect(getRecoveryStatusQueryKey({})).toEqual(['recoveryStatus', { requestId: undefined }]);
+});
+
+const GRANT = {
+  expiry: 2_000_000_000,
+  spender: '0x2222222222222222222222222222222222222222' as const,
+  permissions: {
+    calls: [
+      { target: '0x3333333333333333333333333333333333333333' as const, functionSignature: 'transfer(address,uint256)' },
+    ],
+  },
+};
+
+test('grantPermissions forwards the note in wallet_grantPermissions params', async () => {
+  const { connector, requests } = fakeConnection();
+
+  await grantPermissions(config, { connector: connector as never, ...GRANT, note: 'Daily DCA into ETH' });
+
+  expect(requests[0].method).toBe('wallet_grantPermissions');
+  const params = (requests[0].params as [Record<string, unknown>])[0];
+  expect(params.note).toBe('Daily DCA into ETH');
+});
+
+test('grantPermissions sends no note key when the caller gives none', async () => {
+  const { connector, requests } = fakeConnection();
+
+  await grantPermissions(config, { connector: connector as never, ...GRANT });
+
+  const params = (requests[0].params as [Record<string, unknown>])[0];
+  expect(params).not.toHaveProperty('note');
+});
+
+test('grantPermissions forwards the target chain as hex, without switching the connector', async () => {
+  const { connector, requests } = fakeConnection();
+
+  await grantPermissions(config, { connector: connector as never, ...GRANT, chainId: mainnet.id });
+
+  const params = (requests[0].params as [Record<string, unknown>])[0];
+  expect(params.chainId).toBe('0x1');
+});
+
+test('grantPermissions leaves the chain to the wallet when the caller names none', async () => {
+  const { connector, requests } = fakeConnection();
+
+  await grantPermissions(config, { connector: connector as never, ...GRANT });
+
+  const params = (requests[0].params as [Record<string, unknown>])[0];
+  expect(params.chainId).toBeUndefined();
 });

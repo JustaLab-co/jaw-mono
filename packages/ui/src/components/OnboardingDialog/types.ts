@@ -85,4 +85,20 @@ export interface OnboardingDialogProps {
   lastAuthenticatedCredentialId?: string | null;
   supportedChains?: Array<{ id: number }>;
   subnameTextRecords?: SubnameTextRecordCapabilityRequest;
+
+  /** Address the request is for. Preselected when stored here, and named on the screen. */
+  expectedAccount?: string;
+  /** The account the user ended on when it is not the expected one. Shows the screen naming both. */
+  mismatchedAccount?: { address: string; name?: string };
+  /** "Use another passkey" on the mismatch screen: back to the sign-in view. */
+  onRetryAccount?: () => void;
+  /**
+   * The signed-in passkey can't sign for `expectedAccount` (or none is signed in), and the screen
+   * asks for one that can. Only the stored account at that address is offered (otherwise the
+   * sign-in view), and no new account can be created, since a new account is never the requested
+   * one. With no `expectedAccount`, the usual default account is offered, still with no Create.
+   */
+  switchPasskey?: boolean;
+  /** Why the last sign-in didn't go through, shown under the buttons. */
+  signInError?: string;
 }

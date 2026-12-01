@@ -1,3 +1,154 @@
+## 1.14.0 (2026-11-26)
+
+### 🚀 Features
+
+- **core:** webAuthn prf support for jaw passkeys ([#681](https://github.com/JustaLab-co/jaw-mono/pull/681))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.13.2 (2026-11-25)
+
+### 🩹 Fixes
+
+- **core:** approve the quoted erc-20 paymaster, capped by own estimate ([#673](https://github.com/JustaLab-co/jaw-mono/pull/673))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.13.1 (2026-11-25)
+
+### 🩹 Fixes
+
+- **core:** approve the erc-20 paymaster with a 1.25x margin ([#676](https://github.com/JustaLab-co/jaw-mono/pull/676))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.13.0 (2026-11-24)
+
+### 🚀 Features
+
+- **core:** carry an optional note on permission grants ([#669](https://github.com/JustaLab-co/jaw-mono/pull/669))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.12.1 (2026-11-20)
+
+### 🩹 Fixes
+
+- **keys:** refuse a request for an account the app isn't connected as ([#665](https://github.com/JustaLab-co/jaw-mono/pull/665))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.12.0 (2026-11-18)
+
+### 🚀 Features
+
+- **core:** carry the paymaster's native-to-USD rate on token quotes ([#656](https://github.com/JustaLab-co/jaw-mono/pull/656))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.11.0 (2026-11-17)
+
+### 🚀 Features
+
+- support dynamic fee token selection ([#653](https://github.com/JustaLab-co/jaw-mono/pull/653))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.10.7 (2026-11-12)
+
+### 🩹 Fixes
+
+- **core:** approve the ERC-20 paymaster at 0xcCE758d0 ([#648](https://github.com/JustaLab-co/jaw-mono/pull/648))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.10.6 (2026-11-12)
+
+### 🩹 Fixes
+
+- **core:** approve the JAW ERC-20 paymaster instead of Pimlico's ([#646](https://github.com/JustaLab-co/jaw-mono/pull/646))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.10.5 (2026-11-11)
+
+### 🩹 Fixes
+
+- **ui:** read call reverts from the core estimation error ([#636](https://github.com/JustaLab-co/jaw-mono/pull/636))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.10.4 (2026-11-09)
+
+### 🩹 Fixes
+
+- **core:** refuse names colliding with more allowance functions ([8b1523f4](https://github.com/JustaLab-co/jaw-mono/commit/8b1523f4))
+- **core:** refuse a signature that collides with a token function ([13f90bd9](https://github.com/JustaLab-co/jaw-mono/commit/13f90bd9))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.10.3 (2026-10-30)
+
+### 🩹 Fixes
+
+- **ui:** name the dApp when fetching the bridge table ([#611](https://github.com/JustaLab-co/jaw-mono/pull/611))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.10.2 (2026-10-30)
+
+### 🩹 Fixes
+
+- **core:** update axios and qs past their advisories ([#607](https://github.com/JustaLab-co/jaw-mono/pull/607))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.10.1 (2026-10-30)
+
+### 🩹 Fixes
+
+- **core:** refuse a grant call whose selector and functionSignature disagree ([#598](https://github.com/JustaLab-co/jaw-mono/pull/598))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.10.0 (2026-10-29)
+
+### 🚀 Features
+
+- **core:** export the bridge app name sanitizer ([#601](https://github.com/JustaLab-co/jaw-mono/pull/601))
+
+### ❤️ Thank You
+
+- Mariano Aguero
+
 ## 1.9.0 (2026-10-27)
 
 ### 🚀 Features

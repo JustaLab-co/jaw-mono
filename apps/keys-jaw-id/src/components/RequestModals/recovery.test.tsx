@@ -114,6 +114,7 @@ async function open(type: (typeof SDKRequestType)[keyof typeof SDKRequestType], 
         finishDeliveredFlow={vi.fn()}
         closeDelayMs={300}
         signDelivered={false}
+        connectedAccount={{ address: GUARDIAN_ADDRESS, name: null }}
       />
     );
   });

@@ -32,10 +32,13 @@ const ARB_USDC = getAddress('0xaf88d065e77c8cc2239327c5edb3a432268e5831');
 const ARB = getAddress('0x912ce59144191c1204e64559fe8253a0e49e6548');
 const NVDA = getAddress('0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec');
 const ARB_WETH = getAddress('0x82af49447d8a07e3bd95bd0d56f35241523fbab1');
+const BASE_WETH = getAddress('0x4200000000000000000000000000000000000006');
 const BSC_USDC = getAddress('0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d');
 const BSC_POOL = getAddress('0x4e8e101924ede233c13e2d8622dc8aed2872d505');
 const HANDLER = getAddress('0x0f7ae28de1c8532170ad4ee566b5801485c13a0e');
 const FEE_RECIPIENT = getAddress('0xc529edd6d47c60923902514c7c0b3993ae42c2ec');
+// The periphery Across lists now. The captured quotes call the previous one, which Across still quotes.
+const PERIPHERY = getAddress('0x4e9ef0a5fe749079dd11e68aad5d75fccfaaf9af');
 const ARC_HANDLER = getAddress('0xa07480456c4ebad7626e4fdf4a180709e238547b');
 const ARC_EMITTER = getAddress('0x446fe2be6a8d90fa89f30f3d0a686aaffe621237');
 
@@ -100,8 +103,8 @@ const transfer = (token: string, to: string, amount: bigint) => ({
   value: 0n,
 });
 
-const unreadable = { kind: 'unreadable', provider: 'across' };
-const outsideTable = { ...unreadable, outsideTable: true };
+const unreadable = { kind: 'unreadable', what: 'deposit' };
+const inert = { kind: 'inert' };
 
 describe('given the deposit call of a live Across quote', () => {
   it('then prod Base USDC to Arbitrum reads 10 USDC sent, 9.9609 USDC minimum and a 0.024964 USDC JAW fee', () => {
@@ -203,28 +206,34 @@ describe('given the deposit call of a live Across quote', () => {
     });
   });
 
-  it('then a swap on Arbitrum into ARB reads the token and recipient but no amount', () => {
+  it('then a swap on Arbitrum into ARB reads the least ARB the router floor promises', () => {
     expect(readAcrossCall(contracts, ACROSS_CALLS.usdcToArb)).toEqual({
       kind: 'deposit',
       provider: 'across',
       send: usdc(8453, BASE_USDC, 10_000_000n),
       destinationChainId: 42161,
       recipient: ACCOUNT,
-      receive: { kind: 'swap', chainId: 42161, token: { address: ARB, known: false } },
+      receive: {
+        kind: 'minimum',
+        amount: { chainId: 42161, amount: 52_534_325_335_448_453_260n, token: { address: ARB, known: false } },
+      },
       fee: undefined,
       refundTo: ACCOUNT,
       fillDeadline: 1792683695,
     });
   });
 
-  it('then 3 USDC on Base into NVDA on Robinhood Chain reads the token and recipient but no amount', () => {
+  it('then 3 USDC on Base into NVDA on Robinhood Chain reads the least NVDA the router floor promises', () => {
     expect(readAcrossCall(contracts, ACROSS_CALLS.usdcToNvda)).toMatchObject({
       kind: 'deposit',
       provider: 'across',
       send: usdc(8453, BASE_USDC, 3_000_000n),
       destinationChainId: 4663,
       recipient: OTHER,
-      receive: { kind: 'swap', chainId: 4663, token: { address: NVDA, known: false } },
+      receive: {
+        kind: 'minimum',
+        amount: { chainId: 4663, amount: 12_947_686_322_874_098n, token: { address: NVDA, known: false } },
+      },
     });
   });
 
@@ -348,19 +357,48 @@ describe('given a deposit whose tokens or chains need the pinned table', () => {
     });
   });
 
-  it('then a destination the table lacks, or one with no Across contracts, is unreadable', () => {
+  it('then an empty message to a chain the table lacks reads the recipient and the output token there', () => {
+    const OUTPUT = getAddress('0x3333333333333333333333333333333333333333');
+    const call = withArgs(ACROSS_CALLS.usdcNofee, (a) => {
+      a[3] = word(OUTPUT);
+      a[6] = 999n;
+    });
+    expect(readAcrossCall(contracts, call)).toMatchObject({
+      kind: 'deposit',
+      destinationChainId: 999,
+      recipient: ACCOUNT,
+      receive: {
+        kind: 'minimum',
+        amount: { chainId: 999, amount: 9_990_214n, token: { address: OUTPUT, known: false } },
+      },
+    });
+  });
+
+  it('then an empty message to a chain with no Across contracts reads the same way', () => {
+    const call = withArgs(ACROSS_CALLS.usdcNofee, (a) => (a[6] = 100n));
+    expect(readAcrossCall(contracts, call)).toMatchObject({ kind: 'deposit', destinationChainId: 100 });
+  });
+
+  it('then an empty message to a chain the table lacks that pays a pinned handler is unreadable, since anyone could drain it', () => {
+    const call = withArgs(ACROSS_CALLS.usdcNofee, (a) => {
+      a[1] = word(HANDLER);
+      a[6] = 999n;
+    });
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it('then a chain id too large to show exactly is unreadable', () => {
+    const call = withArgs(ACROSS_CALLS.usdcNofee, (a) => (a[6] = 2n ** 53n + 1n));
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it('then a message to a chain the table lacks is unreadable, since its handler is unknown', () => {
     expect(
       readAcrossCall(
         contracts,
-        withArgs(ACROSS_CALLS.usdcNofee, (a) => (a[6] = 999n))
+        withArgs(ACROSS_CALLS.usdcFee, (a) => (a[6] = 999n))
       )
-    ).toEqual(outsideTable);
-    expect(
-      readAcrossCall(
-        contracts,
-        withArgs(ACROSS_CALLS.usdcNofee, (a) => (a[6] = 100n))
-      )
-    ).toEqual(outsideTable);
+    ).toEqual(unreadable);
   });
 
   it('then native ETH out to Arc, which has no pinned wrapped native, is unreadable', () => {
@@ -376,30 +414,26 @@ describe('given a deposit whose tokens or chains need the pinned table', () => {
 });
 
 describe('given an Across deposit with bytes it does not explain', () => {
-  it('then one byte after the tag is unreadable', () => {
-    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.prod, data: ACROSS_CALLS.prod.data + '00' })).toEqual(
-      unreadable
-    );
+  const prodWith = (data: string) => ({ ...ACROSS_CALLS.prod, data });
+  const untagged = ACROSS_CALLS.prod.data.replace(/1dc0de016173c0de$/, '');
+
+  it.each([
+    ['one byte after the tag', ACROSS_CALLS.prod.data + '00'],
+    ['a tag other than the Across one', ACROSS_CALLS.prod.data.replace(/73c0de$/, '73c0df')],
+    ['no tag at all', untagged],
+    ['bytes of another front end', untagged + 'deadbeef'],
+  ])('then %s reads the same deposit, since the contract ignores bytes after its arguments', (_, data) => {
+    expect(readAcrossCall(contracts, prodWith(data))).toEqual(readAcrossCall(contracts, ACROSS_CALLS.prod));
+  });
+
+  it('then half a byte after the arguments is unreadable', () => {
+    expect(readAcrossCall(contracts, prodWith(untagged + '0'))).toEqual(unreadable);
   });
 
   it('then an address argument with dirty high bytes is unreadable', () => {
     const { data } = ACROSS_CALLS.nativeEth;
     expect(
       readAcrossCall(contracts, { ...ACROSS_CALLS.nativeEth, data: `${data.slice(0, 10)}01${data.slice(12)}` })
-    ).toEqual(unreadable);
-  });
-
-  it('then a tag other than the Across one is unreadable', () => {
-    const data = ACROSS_CALLS.prod.data.replace(/73c0de$/, '73c0df');
-    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.prod, data })).toEqual(unreadable);
-  });
-
-  it('then a deposit without the Across tag is unreadable', () => {
-    expect(
-      readAcrossCall(contracts, { ...ACROSS_CALLS.prod, data: ACROSS_CALLS.prod.data.replace(/1dc0de016173c0de$/, '') })
-    ).toEqual(unreadable);
-    expect(
-      readAcrossCall(contracts, { ...ACROSS_CALLS.usdcNofee, data: ACROSS_CALLS.usdcNofee.data.replace(/73c0de$/, '') })
     ).toEqual(unreadable);
   });
 
@@ -525,8 +559,25 @@ describe('given a periphery depositNative or deposit value that does not fit', (
     expect(readAcrossCall(contracts, { ...ACROSS_CALLS.nativeEth, value: '1' })).toEqual(unreadable);
   });
 
-  it('then a value on an ERC-20 deposit is unreadable', () => {
-    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.prod, value: '1' })).toEqual(unreadable);
+  it('then a value on a SpokePool deposit of USDC moves nothing, since the SpokePool reverts', () => {
+    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.prod, value: '1' })).toEqual(inert);
+  });
+
+  it('then a SpokePool deposit of WETH with the input amount as value reads that much ETH sent', () => {
+    const call = withArgs({ ...ACROSS_CALLS.usdcNofee, value: '10000000' }, (a) => (a[2] = word(BASE_WETH)));
+    expect(readAcrossCall(contracts, call)).toMatchObject({ kind: 'deposit', send: eth(8453, 10_000_000n) });
+  });
+
+  it('then a value on a SpokePool deposit is unreadable when the table pins no wrapped native token', () => {
+    const chains = structuredClone(BRIDGE_CHAINS) as Record<number, BridgeChain>;
+    delete chains[8453].across!.wrappedNative;
+    const table = new BridgeContracts({ version: 1, chains });
+    expect(readAcrossCall(table, { ...ACROSS_CALLS.prod, value: '1' })).toEqual(unreadable);
+  });
+
+  it('then a SpokePool deposit of WETH with any other value moves nothing, since the SpokePool reverts', () => {
+    const call = withArgs({ ...ACROSS_CALLS.usdcNofee, value: '9999999' }, (a) => (a[2] = word(BASE_WETH)));
+    expect(readAcrossCall(contracts, call)).toEqual(inert);
   });
 
   it('then a hex value equal to the decimal one reads the same', () => {
@@ -534,8 +585,8 @@ describe('given a periphery depositNative or deposit value that does not fit', (
     expect(readAcrossCall(contracts, hex)).toEqual(readAcrossCall(contracts, ACROSS_CALLS.nativeEth));
   });
 
-  it('then a depositNative sent to the SpokePool is unreadable', () => {
-    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.nativeEth, to: ACROSS_CALLS.prod.to })).toEqual(unreadable);
+  it('then a depositNative sent to the SpokePool moves nothing, since the SpokePool has no such function', () => {
+    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.nativeEth, to: ACROSS_CALLS.prod.to })).toEqual(inert);
   });
 
   it('then a native deposit from BNB Chain reads BNB, not ETH', () => {
@@ -551,6 +602,36 @@ describe('given a periphery depositNative or deposit value that does not fit', (
   it('then a deposit selector sent to the periphery is unreadable', () => {
     const to = ACROSS_CALLS.nativeEth.to;
     expect(readAcrossCall(contracts, { ...ACROSS_CALLS.prod, to })).toEqual(unreadable);
+  });
+});
+
+describe('given a periphery call sent to the periphery Across lists instead of the one its quotes call', () => {
+  const toPeriphery = (call: BridgeCall): BridgeCall => ({ ...call, to: PERIPHERY });
+
+  it.each([
+    ['a depositNative', ACROSS_CALLS.nativeEth],
+    ['a native deposit with a fee', ACROSS_CALLS.nativeFee],
+    ['a swapAndBridge from USDC', ACROSS_CALLS.usdcToWeth],
+    ['a swapAndBridge from ETH', ACROSS_CALLS.ethToUsdc],
+  ])('then %s reads as it does on the previous periphery', (_name, call) => {
+    const read = readAcrossCall(contracts, toPeriphery(call));
+    expect(read).toMatchObject({ kind: 'deposit' });
+    expect(read).toEqual(readAcrossCall(contracts, call));
+  });
+
+  it('then a fillDeadline of up to a year, which the periphery adds to the block time, is unreadable on either one', () => {
+    const at = (fillDeadline: number) => withArgs(ACROSS_CALLS.nativeEth, (a) => (a[10] = fillDeadline));
+    expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, toPeriphery(at(21_600)))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, toPeriphery(at(31_536_000)))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, toPeriphery(at(31_536_001)))).toMatchObject({
+      kind: 'deposit',
+      fillDeadline: 31_536_001,
+    });
+  });
+
+  it('then the same call on a chain whose periphery is elsewhere is not recognized', () => {
+    expect(readAcrossCall(contracts, { ...toPeriphery(ACROSS_CALLS.nativeEth), chainId: 84532 })).toBeUndefined();
   });
 });
 
@@ -733,6 +814,16 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     expect(changes(ACROSS_CALLS.usdcToWeth, withSwap(ACROSS_CALLS.usdcToWeth, edit))).toBe(shown);
   });
 
+  it('then a fillDeadline of up to a year, which the periphery adds to the block time, is unreadable', () => {
+    const at = (fillDeadline: number) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, setDeposit('fillDeadline', fillDeadline)),
+      to: PERIPHERY,
+    });
+    expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, at(31_536_000))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, at(31_536_001))).toMatchObject({ kind: 'deposit', fillDeadline: 31_536_001 });
+  });
+
   // The exchange can keep the swap and return dust; the periphery then deposits that dust.
   const poc = (d: SwapData) => {
     d.exchange = getAddress('0x000000000000000000000000000000000000dEaD');
@@ -810,17 +901,17 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
 
   it('then a bridged token not pinned on the origin is unreadable, since the exchange could fake the swap', () => {
     expect(readAcrossCall(contracts, withSwap(ACROSS_CALLS.usdcToWeth, setDeposit('inputToken', OTHER)))).toEqual(
-      outsideTable
+      unreadable
     );
     expect(readAcrossCall(contracts, withSwap(ACROSS_CALLS.ethToUsdc, setDeposit('inputToken', USDBC)))).toEqual(
-      outsideTable
+      unreadable
     );
   });
 
-  it('then a swap to a chain the table lacks is unreadable and says the table lacks it', () => {
+  it('then a swap to a chain the table lacks is unreadable', () => {
     expect(
       readAcrossCall(contracts, withSwap(ACROSS_CALLS.usdcToWeth, setDeposit('destinationChainId', 999n)))
-    ).toEqual(outsideTable);
+    ).toEqual(unreadable);
   });
 
   it('then a value with a swap token other than WETH is unreadable', () => {
@@ -829,18 +920,18 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     );
   });
 
-  it('then swapAndBridge sent to the SpokePool is unreadable', () => {
-    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.usdcToWeth, to: ACROSS_CALLS.prod.to })).toEqual(unreadable);
+  it('then swapAndBridge sent to the SpokePool moves nothing, since the SpokePool has no such function', () => {
+    expect(readAcrossCall(contracts, { ...ACROSS_CALLS.usdcToWeth, to: ACROSS_CALLS.prod.to })).toEqual(inert);
   });
 
-  it('then one byte after the tag is unreadable', () => {
+  it('then a byte after the tag reads the same swap', () => {
     const call = { ...ACROSS_CALLS.usdcToWeth, data: ACROSS_CALLS.usdcToWeth.data + '00' };
-    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+    expect(readAcrossCall(contracts, call)).toEqual(readAcrossCall(contracts, ACROSS_CALLS.usdcToWeth));
   });
 });
 
 describe('given a destination swap through a router in the handler program', () => {
-  const swapRead = { kind: 'swap', chainId: 42161, token: { address: ARB, known: false } };
+  const swapRead = { kind: 'minimum', amount: { chainId: 42161, token: { address: ARB, known: false } } };
 
   it('then the bridged token left over may go back to the recipient or stay, and still reads', () => {
     const call = withProgram(ACROSS_CALLS.usdcToArb, (p) => p.calls.splice(3, 1));
@@ -895,30 +986,30 @@ describe('given an Across call that needs a table entry the table in use lacks',
     }
   };
 
-  it('then a swapAndBridge whose output token is missing is unreadable and says the table lacks it', () => {
+  it('then a swapAndBridge whose output token is missing is unreadable', () => {
     const table = without(dropToken(42161, ARB_WETH));
-    expect(readAcrossCall(table, ACROSS_CALLS.usdcToWeth)).toEqual(outsideTable);
+    expect(readAcrossCall(table, ACROSS_CALLS.usdcToWeth)).toEqual(unreadable);
     expect(readAcrossCall(contracts, ACROSS_CALLS.usdcToWeth)).toMatchObject({ kind: 'deposit' });
   });
 
-  it('then a destination swap on a chain with no swap router is unreadable and says the table lacks it', () => {
+  it('then a destination swap on a chain with no swap router is unreadable', () => {
     const table = without((chains) => delete chains[42161].across!.swapRouter);
-    expect(readAcrossCall(table, ACROSS_CALLS.usdcToArb)).toEqual(outsideTable);
+    expect(readAcrossCall(table, ACROSS_CALLS.usdcToArb)).toEqual(unreadable);
   });
 
-  it('then a LiFi swap on a chain with no pinned diamond is unreadable and says the table lacks it', () => {
+  it('then a LiFi swap on a chain with no pinned diamond is unreadable', () => {
     const table = without((chains) => delete chains[4663].across!.lifiDiamond);
-    expect(readAcrossCall(table, ACROSS_CALLS.usdcToNvdaLifi)).toEqual(outsideTable);
+    expect(readAcrossCall(table, ACROSS_CALLS.usdcToNvdaLifi)).toEqual(unreadable);
   });
 
-  it('then a native deposit on a chain with no wrapped native is unreadable and says the table lacks it', () => {
+  it('then a native deposit on a chain with no wrapped native is unreadable', () => {
     const table = without((chains) => delete chains[8453].across!.wrappedNative);
-    expect(readAcrossCall(table, ACROSS_CALLS.nativeEth)).toEqual(outsideTable);
+    expect(readAcrossCall(table, ACROSS_CALLS.nativeEth)).toEqual(unreadable);
   });
 });
 
 describe('given the router steps of a destination swap', () => {
-  const swapRead = { kind: 'swap', chainId: 42161, token: { address: ARB, known: false } };
+  const swapRead = { kind: 'minimum', amount: { chainId: 42161, token: { address: ARB, known: false } } };
   const routerAbi = parseAbi([
     'function execute(bytes commands, bytes[] inputs)',
     'function execute(bytes commands, bytes[] inputs, uint256 deadline)',
@@ -962,7 +1053,7 @@ describe('given the router steps of a destination swap', () => {
         input: encodeAbiParameters(v2Swap, [HANDLER, BRIDGED - half, 1n, [ARB_USDC, ARB], false]),
       });
     });
-    expect(readAcrossCall(contracts, call)).toMatchObject({ recipient: ACCOUNT, receive: swapRead });
+    expect(readAcrossCall(contracts, call)).toMatchObject({ recipient: ACCOUNT, receive: { amount: { amount: 2n } } });
   });
 
   const mutants: [string, (steps: Step[]) => void][] = [
@@ -976,6 +1067,10 @@ describe('given the router steps of a destination swap', () => {
         }),
     ],
     ['a swap allowed to revert', (s) => void (s[0].command = 0x80)],
+    [
+      'a swap with no minimum output',
+      (s) => void (s[0].input = encodeAbiParameters(v3Swap, [HANDLER, BRIDGED, 0n, toArb, false])),
+    ],
     ['a swap paid by the user through Permit2', (s) => void (s[0] = v3(HANDLER, BRIDGED, toArb, true))],
     [
       'a swap into another token than the drained one',
@@ -997,7 +1092,7 @@ describe('given the router steps of a destination swap', () => {
 
 describe('given the Uniswap v4 swap of a destination program', () => {
   const USDG = getAddress('0x5fc5360d0400a0fd4f2af552add042d716f1d168');
-  const swapRead = { kind: 'swap', chainId: 4663, token: { address: NVDA, known: false } };
+  const swapRead = { kind: 'minimum', amount: { chainId: 4663, token: { address: NVDA, known: false } } };
   const routerAbi = parseAbi(['function execute(bytes commands, bytes[] inputs)']);
   const actionsAbi = parseAbiParameters('bytes actions, bytes[] params');
   const exactInAbi = parseAbiParameters(
@@ -1237,5 +1332,91 @@ describe('given the LiFi swap of a destination program', () => {
   ];
   it.each(mutants)('then %s is unreadable', (_, edit) => {
     expect(readAcrossCall(contracts, withCalls(edit))).toEqual(unreadable);
+  });
+});
+
+describe('given a destination swap that pays the JAW app fee in the bought token', () => {
+  const USDG = getAddress('0x5fc5360d0400a0fd4f2af552add042d716f1d168');
+  const LIFI_MINIMUM = 432_126_270_703_165_309n;
+  // amountOutMinimum of the quote's v4 swap.
+  const ROUTER_FLOOR = 12_833_914_145_227_777n;
+  const OTHER_FEE_RECIPIENT = getAddress('0x2222222222222222222222222222222222222222');
+  const swapFee = { chainId: 4663, amount: 32_084_785_363_069n, token: { address: NVDA, known: false } };
+  const lifiFee = { chainId: 4663, amount: 1_080_315_676_757_913n, token: { address: NVDA, known: false } };
+  const feeRead = (amount: typeof swapFee) => ({ amount, recipient: FEE_RECIPIENT, jaw: true });
+
+  describe('through Uniswap', () => {
+    const call = ACROSS_CALLS.usdcToNvdaFee;
+
+    it('then it reads as a deposit to the recipient with the fee and the router floor less the fee', () => {
+      expect(readAcrossCall(contracts, call)).toMatchObject({
+        kind: 'deposit',
+        recipient: OTHER,
+        receive: {
+          kind: 'minimum',
+          amount: { chainId: 4663, amount: ROUTER_FLOOR - swapFee.amount, token: { address: NVDA, known: false } },
+        },
+        fee: feeRead(swapFee),
+      });
+    });
+
+    it('then a JAW fee of 1% of the router floor reads, and one unit more is unreadable', () => {
+      const fee = (amount: bigint) =>
+        withProgram(call, (p) => void (p.calls[2] = transfer(NVDA, FEE_RECIPIENT, amount)));
+      expect(readAcrossCall(contracts, fee(ROUTER_FLOOR / 100n))).toMatchObject({ kind: 'deposit' });
+      expect(readAcrossCall(contracts, fee(ROUTER_FLOOR / 100n + 1n))).toEqual(unreadable);
+    });
+
+    it('then a fee to another address reads without the JAW label, and the floor less that fee', () => {
+      const amount = ROUTER_FLOOR / 2n;
+      const edited = withProgram(call, (p) => void (p.calls[2] = transfer(NVDA, OTHER_FEE_RECIPIENT, amount)));
+      expect(readAcrossCall(contracts, edited)).toMatchObject({
+        receive: { kind: 'minimum', amount: { amount: ROUTER_FLOOR - amount } },
+        fee: { recipient: OTHER_FEE_RECIPIENT, jaw: false },
+      });
+    });
+
+    const mutants: [string, (p: Program) => void][] = [
+      ['two fee transfers', (p) => p.calls.splice(3, 0, { ...p.calls[2] })],
+      ['a fee transfer of the bridged token', (p) => void (p.calls[2] = transfer(USDG, FEE_RECIPIENT, 1n))],
+      ['a fee transfer after the drain of the bought token', (p) => p.calls.splice(3, 0, p.calls.splice(2, 1)[0])],
+      ['a fee transfer with value', (p) => void (p.calls[2].value = 1n)],
+      ['a fee of the whole router floor', (p) => void (p.calls[2] = transfer(NVDA, OTHER_FEE_RECIPIENT, ROUTER_FLOOR))],
+      ['a fee transfer that is not canonical', (p) => void (p.calls[2].callData = `${p.calls[2].callData}00`)],
+    ];
+    it.each(mutants)('then %s is unreadable', (_, edit) => {
+      expect(readAcrossCall(contracts, withProgram(call, edit))).toEqual(unreadable);
+    });
+  });
+
+  describe('through LiFi', () => {
+    const call = ACROSS_CALLS.usdcToNvdaLifiFee;
+
+    it('then it reads as a deposit to the recipient with the fee and the minimum less the fee', () => {
+      expect(readAcrossCall(contracts, call)).toMatchObject({
+        kind: 'deposit',
+        recipient: OTHER,
+        receive: {
+          kind: 'minimum',
+          amount: { chainId: 4663, amount: LIFI_MINIMUM - lifiFee.amount, token: { address: NVDA, known: false } },
+        },
+        fee: feeRead(lifiFee),
+      });
+    });
+
+    const mutants: [string, (p: Program) => void][] = [
+      ['two fee transfers', (p) => p.calls.splice(3, 0, { ...p.calls[2] })],
+      ['a fee transfer of the bridged token', (p) => void (p.calls[2] = transfer(USDG, FEE_RECIPIENT, 1n))],
+      ['a fee transfer after the drain of the bought token', (p) => p.calls.splice(3, 0, p.calls.splice(2, 1)[0])],
+      [
+        'a JAW fee above 1% of the minimum',
+        (p) => void (p.calls[2] = transfer(NVDA, FEE_RECIPIENT, LIFI_MINIMUM / 100n + 1n)),
+      ],
+      ['a fee equal to the minimum', (p) => void (p.calls[2] = transfer(NVDA, OTHER_FEE_RECIPIENT, LIFI_MINIMUM))],
+      ['a fee above the minimum', (p) => void (p.calls[2] = transfer(NVDA, OTHER_FEE_RECIPIENT, LIFI_MINIMUM + 1n))],
+    ];
+    it.each(mutants)('then %s is unreadable', (_, edit) => {
+      expect(readAcrossCall(contracts, withProgram(call, edit))).toEqual(unreadable);
+    });
   });
 });

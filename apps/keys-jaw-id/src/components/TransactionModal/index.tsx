@@ -4,15 +4,14 @@ import {
   TransactionDialog,
   TransactionData,
   FeeTokenOption,
-  fetchTokenBalance,
-  isNativeToken,
+  loadFeeTokenOptions,
   useGasEstimation,
   useAssetPreview,
   usePermissionExecution,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Address, Hash, Hex, formatUnits } from 'viem';
+import { Address, Hash, Hex } from 'viem';
 import { getChainNameFromId } from '../../lib/chain-handlers';
 import { useSessionAccount } from '../../hooks';
 import {
@@ -202,31 +201,12 @@ export const TransactionModal = ({
     calls: transactionCalls,
   });
 
-  // Use gas estimation hook for parallel ETH and ERC-20 estimation
-  const {
-    gasFee,
-    gasFeeLoading,
-    gasEstimationError,
-    tokenEstimates,
-    selectedFeeToken,
-    setSelectedFeeToken,
-    isPayingWithErc20,
-  } = useGasEstimation({
-    account,
-    transactionCalls,
-    chainId: chain?.id ?? 1,
-    apiKey: effectiveApiKey,
-    feeTokens,
-    isSponsored,
-    permissionId,
-    address: transactionRequest?.from,
-    onFeeTokensUpdate: setFeeTokens,
-  });
-
   const {
     assetsOut,
     assetsIn,
     error: assetPreviewError,
+    loading: assetPreviewLoading,
+    simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
@@ -239,6 +219,35 @@ export const TransactionModal = ({
     apiKey: effectiveApiKey,
     enabled: chain?.id !== undefined,
   });
+
+  // Use gas estimation hook for parallel ETH and ERC-20 estimation
+  const {
+    gasFee,
+    gasFeeLoading,
+    gasEstimationError,
+    tokenEstimates,
+    selectedFeeToken,
+    setSelectedFeeToken,
+    isPayingWithErc20,
+    refetch: retryEstimation,
+    estimatingTokenCosts,
+  } = useGasEstimation({
+    account,
+    transactionCalls,
+    chainId: chain?.id ?? 1,
+    apiKey: effectiveApiKey,
+    feeTokens,
+    isSponsored,
+    permissionId,
+    address: transactionRequest?.from,
+    onFeeTokensUpdate: setFeeTokens,
+    // Under a permission the preview reads the granter, and another account pays the fee.
+    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
+  });
+
+  // The estimate counts no outflow until the preview has run, so an ERC-20 the batch drains can
+  // read as payable. Its fee stays pending, which keeps Confirm disabled, until the preview lands.
+  const outflowPending = isPayingWithErc20 && !permissionId && assetPreviewLoading;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -303,7 +312,7 @@ export const TransactionModal = ({
         const chainIdHex = `0x${chain.id.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -311,44 +320,14 @@ export const TransactionModal = ({
         // Get RPC URL for balance fetching
         const rpcUrl = chain.rpcUrl || `https://eth.llamarpc.com`;
 
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, balanceAddress, rpcUrl, chain.id);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const isNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = isNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: balanceAddress,
+          chainId: chain.id,
+          rpcUrl,
+          apiKey: effectiveApiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) {
           setFeeTokens(tokensWithBalances);
@@ -502,6 +481,8 @@ export const TransactionModal = ({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
+      assetPreviewLoading={assetPreviewLoading}
+      assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
       onBehalfOf={onBehalfOf}
@@ -521,6 +502,8 @@ export const TransactionModal = ({
       selectedFeeToken={selectedFeeToken}
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={showFeeTokenSelector}
+      onRetryEstimation={retryEstimation}
+      estimatingTokenCosts={estimatingTokenCosts || outflowPending}
       isPayingWithErc20={isPayingWithErc20}
       nativeCurrencySymbol={chain?.nativeCurrency?.symbol}
     />

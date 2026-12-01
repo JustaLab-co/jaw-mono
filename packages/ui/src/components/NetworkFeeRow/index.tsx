@@ -1,12 +1,14 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Info } from 'lucide-react';
+import { formatUnits } from 'viem';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
 import { FeeTokenSelector, type FeeTokenOption } from '../FeeTokenSelector';
 import { Eyebrow, InlineWarning } from '../primitives';
 import { SubText } from '../SubText';
 import { subscriptDecimal } from '../../utils/displayFormat';
+import { erc20FeeCost } from '../../utils/feeCost';
 import type { BlockReason } from '../../utils/transactionFailure';
 
 /** Native amount with dust in subscript notation, e.g. "0.0₅2131 ETH". */
@@ -25,6 +27,13 @@ export interface NetworkFeeRowProps {
   fundsShortfallDetail?: string;
   /** Wording for the `will-fail` state; the transaction screen can explain the simulation. */
   willFailDetail?: string;
+  /**
+   * Re-runs the estimation and settles when it ends. The retry link shows for `estimation-failed`
+   * only when this is set.
+   */
+  onRetryEstimation?: () => void | Promise<void>;
+  /** A fee-token estimation is running, so Retry waits for it. */
+  estimatingTokenCosts?: boolean;
 
   gasFee?: string;
   gasFeeLoading?: boolean;
@@ -54,6 +63,8 @@ export interface NetworkFeeRowProps {
 export function NetworkFeeRow({
   blockReason,
   fundsShortfallDetail,
+  onRetryEstimation,
+  estimatingTokenCosts = false,
   willFailDetail = 'Simulating this transaction reverted, so the fee can’t be estimated and it can’t be submitted.',
   gasFee,
   gasFeeLoading = false,
@@ -76,8 +87,41 @@ export function NetworkFeeRow({
   // the block. Suppressed only when nothing can pay, where the choice would change nothing.
   const showSelector = showFeeTokenSelector && !sponsored && !(blockReason && !hasSelectablePaymentOption);
 
+  const running = gasFeeLoading || estimatingTokenCosts;
+  // Held for exactly the run the click started, so a re-estimate the user didn't start reads as one.
+  const [retrying, setRetrying] = useState(false);
+  const retry = () => {
+    if (!onRetryEstimation) return;
+    setRetrying(true);
+    void Promise.resolve(onRetryEstimation()).finally(() => setRetrying(false));
+  };
+
   const feeValue = (() => {
-    if (gasFeeLoading && !isPayingWithErc20) {
+    const estimatingEth = gasFeeLoading && !isPayingWithErc20;
+
+    // A retry the user started keeps the warning on screen and only the button changes.
+    if (blockReason === 'estimation-failed' && (retrying || !estimatingEth)) {
+      return (
+        <div className="flex flex-col items-start gap-1">
+          <InlineWarning
+            text="Fee estimation failed"
+            detail="The network fee couldn't be estimated. Try again in a moment. If it keeps failing, cancel and start again from the app."
+          />
+          {onRetryEstimation && (
+            <button
+              type="button"
+              onClick={retry}
+              disabled={disabled || running || retrying}
+              className="text-muted-foreground text-body-xs font-mono underline disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {retrying ? 'Retrying…' : 'Retry'}
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (estimatingEth) {
       return <p className="text-muted-foreground text-body-sm font-mono">Estimating...</p>;
     }
 
@@ -120,9 +164,9 @@ export function NetworkFeeRow({
 
     if (isPayingWithErc20 && selectedFeeToken) {
       const ceiling = selectedFeeToken.gasCostMaxFormatted ?? selectedFeeToken.gasCostFormatted;
-      // `gasCostFormatted` is a quantity of the fee token, not a fiat figure — and the hook has no
-      // price source for one. It used to render as `$0.0004` beside `≈ 0.0004 WETH`: the same number
-      // wearing two units, one of them wrong by orders of magnitude. One honest line instead.
+      // `gasCostFormatted` is a quantity of the fee token, not a fiat figure. Its dollar value comes
+      // from the paymaster quote's rates (`erc20FeeCost`), never from the symbol, and shows the same
+      // way as a native fee: `$0.0034 ≈ 0.0003 VVV`. Without those rates, the token amount alone.
       //
       // It can also mark the token unpayable (useGasEstimation): a sentinel string or required
       // amount with no ceiling, a priced estimate the balance can't cover, or a settled zero
@@ -132,6 +176,15 @@ export function NetworkFeeRow({
       // tokens, so an unselectable selection is always a settled verdict, never in flight.
       const hasTokenCost = selectedFeeToken.gasCostFormatted !== undefined;
       if (!selectedFeeToken.isSelectable || (hasTokenCost && !selectedFeeToken.gasCostMaxFormatted)) {
+        // The balance covers the fee on its own; it is the batch that sends it away.
+        if (selectedFeeToken.usedByTransaction) {
+          return (
+            <InlineWarning
+              text="Used by this transaction"
+              detail={`This transaction spends the ${selectedFeeToken.symbol} the network fee needs. Pick another token to pay with.`}
+            />
+          );
+        }
         if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
           return (
             <InlineWarning
@@ -142,7 +195,11 @@ export function NetworkFeeRow({
         }
         // The balance must cover the worst-case ceiling; the ceiling-less legs carry the
         // required amount (or a sentinel) as the cost.
-        const needed = selectedFeeToken.gasCostMaxFormatted ?? selectedFeeToken.gasCostFormatted;
+        // The exact ceiling when the estimate has it: the preformatted string rounds dust to 0.0000.
+        const needed =
+          selectedFeeToken.gasCostMax !== undefined
+            ? formatUnits(selectedFeeToken.gasCostMax, selectedFeeToken.decimals)
+            : (selectedFeeToken.gasCostMaxFormatted ?? selectedFeeToken.gasCostFormatted);
         return (
           <InlineWarning
             text="Insufficient funds"
@@ -154,20 +211,37 @@ export function NetworkFeeRow({
           />
         );
       }
+      // A run in flight can still move the cost or take the token off the offer.
+      const settled = hasTokenCost && !estimatingTokenCosts;
+      const erc20Cost = erc20FeeCost(selectedFeeToken);
+      const upTo =
+        erc20Cost?.maxFormatted ??
+        (ceiling && Number.isFinite(Number(ceiling)) ? `${ceiling} ${selectedFeeToken.symbol}` : undefined);
       return (
         <div className="flex flex-col items-start gap-1">
           <p className="font-mono leading-tight">
-            {hasTokenCost ? (
-              <span className="text-foreground text-amount">
-                {selectedFeeToken.gasCostFormatted} {selectedFeeToken.symbol}
-              </span>
+            {settled ? (
+              erc20Cost?.usd ? (
+                <>
+                  <span className="text-foreground text-amount">{erc20Cost.usd}</span>
+                  <span className="text-muted-foreground text-body-xs ml-1">
+                    ≈ <SubText>{erc20Cost.formatted}</SubText>
+                  </span>
+                </>
+              ) : (
+                <span className="text-foreground text-amount">
+                  <SubText>
+                    {erc20Cost?.formatted ?? `${selectedFeeToken.gasCostFormatted} ${selectedFeeToken.symbol}`}
+                  </SubText>
+                </span>
+              )
             ) : (
               <span className="text-muted-foreground text-body-sm">Estimating...</span>
             )}
           </p>
-          {ceiling && Number.isFinite(Number(ceiling)) && (
+          {settled && upTo && (
             <p className="text-muted-foreground text-body-xs font-mono">
-              Up to {ceiling} {selectedFeeToken.symbol}
+              Up to <SubText>{upTo}</SubText>
             </p>
           )}
         </div>

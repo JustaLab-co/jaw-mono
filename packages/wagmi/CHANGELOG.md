@@ -1,3 +1,101 @@
+## 1.2.3 (2026-11-26)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.14.0
+
+## 1.2.2 (2026-11-25)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.2
+
+## 1.2.1 (2026-11-25)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.1
+
+## 1.2.0 (2026-11-24)
+
+### 🚀 Features
+
+- **core:** carry an optional note on permission grants ([#669](https://github.com/JustaLab-co/jaw-mono/pull/669))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.0
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.1.29 (2026-11-20)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.12.1
+
+## 1.1.28 (2026-11-18)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.12.0
+
+## 1.1.27 (2026-11-17)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.11.0
+
+## 1.1.26 (2026-11-12)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.7
+
+## 1.1.25 (2026-11-12)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.6
+
+## 1.1.24 (2026-11-11)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.5
+
+## 1.1.23 (2026-11-09)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.4
+
+## 1.1.22 (2026-10-30)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.3
+
+## 1.1.21 (2026-10-30)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.2
+
+## 1.1.20 (2026-10-30)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.1
+
+## 1.1.19 (2026-10-29)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.0
+
 ## 1.1.18 (2026-10-27)
 
 ### 🧱 Updated Dependencies

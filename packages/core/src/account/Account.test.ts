@@ -28,10 +28,10 @@ vi.mock('../passkey-manager/index.js', async (importOriginal) => {
     };
 });
 
-vi.mock('./erc20Paymaster.js', () => ({
-    fetchTokenQuotes: vi.fn(),
-    calculateTokenCostFromGas: vi.fn(),
-}));
+vi.mock('./erc20Paymaster.js', async (importOriginal) => {
+    const { withApprovalMargin } = await importOriginal<typeof import('./erc20Paymaster.js')>();
+    return { fetchTokenQuotes: vi.fn(), calculateTokenCostFromGas: vi.fn(), withApprovalMargin };
+});
 
 vi.mock('./smartAccount.js', () => ({
     createSmartAccount: vi.fn(),
@@ -805,6 +805,63 @@ describe('Account', () => {
             );
         });
 
+        it('Account.create registers the passkey with what its authenticator reported', async () => {
+            const { createSmartAccount } = await import('./smartAccount.js');
+            const { PasskeyManager } = await import('../passkey-manager/index.js');
+            const address = '0x1234567890123456789012345678901234567890';
+            vi.mocked(createSmartAccount).mockResolvedValue({
+                address,
+                getAddress: vi.fn().mockResolvedValue(address),
+            } as never);
+
+            const authenticator = {
+                prfSupported: true,
+                aaguid: 'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4',
+                backupEligible: true,
+                backupState: true,
+            };
+            const storePasskeyAccount = vi.fn();
+            vi.mocked(PasskeyManager).mockImplementation(
+                () =>
+                    ({
+                        checkAuth: vi.fn().mockReturnValue({ isAuthenticated: false }),
+                        fetchActiveCredentialId: vi.fn().mockReturnValue(null),
+                        getAccountByCredentialId: vi.fn().mockReturnValue(undefined),
+                        getCurrentAccount: vi.fn().mockReturnValue(undefined),
+                        fetchAccounts: vi.fn().mockReturnValue([]),
+                        createPasskey: vi.fn().mockResolvedValue({
+                            credentialId: 'prf-cred',
+                            publicKey: '0x04prf',
+                            webAuthnAccount: { type: 'webAuthn', publicKey: '0x04prf' },
+                            passkeyAccount: {
+                                username: 'alice',
+                                credentialId: 'prf-cred',
+                                publicKey: '0x04prf',
+                                creationDate: new Date().toISOString(),
+                                isImported: false,
+                                ...authenticator,
+                            },
+                            authenticator,
+                        }),
+                        storePasskeyAccount,
+                        setAccountAddresses: vi.fn(),
+                        storeAuthState: vi.fn(),
+                    }) as never
+            );
+
+            await Account.create({ chainId: 1, apiKey: 'test-api-key', rpId: 'example.com' }, { username: 'alice' });
+
+            expect(storePasskeyAccount).toHaveBeenCalledWith(
+                'alice',
+                'prf-cred',
+                '0x04prf',
+                address,
+                false,
+                expect.anything(),
+                authenticator
+            );
+        });
+
         it('Account.get with nativeGetFn should forward wrapped getFn and rpId', async () => {
             const { PasskeyManager } = await import('../passkey-manager/index.js');
             const { toWebAuthnAccount } = await import('viem/account-abstraction');
@@ -926,6 +983,45 @@ describe('Account', () => {
                     rpId: 'myapp.com',
                 })
             );
+        });
+
+        it('Account.import records the backup flags the login reported', async () => {
+            const { PasskeyManager } = await import('../passkey-manager/index.js');
+            const { createSmartAccount } = await import('./smartAccount.js');
+            const address = '0x1234567890123456789012345678901234567890';
+            vi.mocked(createSmartAccount).mockResolvedValue({
+                address,
+                getAddress: vi.fn().mockResolvedValue(address),
+            } as never);
+
+            const recordAuthenticatorInfo = vi.fn().mockResolvedValue({});
+            vi.mocked(PasskeyManager).mockImplementation(
+                () =>
+                    ({
+                        getAccountByCredentialId: vi.fn().mockReturnValue({
+                            username: 'alice',
+                            credentialId: 'imp-cred',
+                            publicKey: '0x04imported',
+                            creationDate: new Date().toISOString(),
+                            isImported: true,
+                        }),
+                        importPasskeyAccount: vi.fn().mockResolvedValue({
+                            name: 'imported',
+                            credential: { id: 'imp-cred', publicKey: '0x04imported' },
+                            authenticator: { backupEligible: true, backupState: true },
+                        }),
+                        storePasskeyAccountForLogin: vi.fn(),
+                        fetchAccountRecord: vi.fn().mockResolvedValue(deriveAccountRecordV1('0x04imported')),
+                        recordAuthenticatorInfo,
+                    }) as never
+            );
+
+            await Account.import({ chainId: 1, apiKey: 'test-api-key', rpId: 'myapp.com' });
+
+            expect(recordAuthenticatorInfo).toHaveBeenCalledWith('imp-cred', {
+                backupEligible: true,
+                backupState: true,
+            });
         });
     });
 
@@ -1391,6 +1487,8 @@ describe('Account — ERC-20 paymaster approval', () => {
     };
     // `calculateTokenCostFromGas` is mocked to this, so the approve is assertable.
     const CEILING = 1_500_000n;
+    // The approve carries a quarter on top of the ceiling.
+    const APPROVED = 1_875_000n;
 
     const expectedApproval = () => ({
         to: USDC,
@@ -1398,7 +1496,7 @@ describe('Account — ERC-20 paymaster approval', () => {
         data: encodeFunctionData({
             abi: erc20Abi,
             functionName: 'approve',
-            args: [ERC20_PAYMASTER_ADDRESS as `0x${string}`, CEILING],
+            args: [ERC20_PAYMASTER_ADDRESS as `0x${string}`, APPROVED],
         }),
     });
 
@@ -1496,8 +1594,8 @@ describe('Account — ERC-20 paymaster approval', () => {
 
     // The prefund is quoted before the screen renders, so the wallet estimates
     // the batch with the transfer already in it and passes that ceiling in the
-    // context. Nothing is added after the estimate any more, so nothing has to
-    // be measured again: the approval is the figure the screen showed.
+    // context. The send estimates the same batch again, so a `gas` the caller
+    // wrote is checked against it rather than approved as given.
     it('approves the ceiling the caller sized over the batch the prefund rides in', async () => {
         const { grantPermissions } = await import('../rpc/permissions.js');
         const SPENDER = '0x2222222222222222222222222222222222222222' as `0x${string}`;
@@ -1523,7 +1621,7 @@ describe('Account — ERC-20 paymaster approval', () => {
             { prefund }
         );
 
-        expect(prepareUserOperation).not.toHaveBeenCalled();
+        expect(prepareUserOperation.mock.calls[0][0].calls).toContainEqual(spenderPrefundCall(prefund));
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
@@ -1598,9 +1696,139 @@ describe('Account — ERC-20 paymaster approval', () => {
             data: encodeFunctionData({
                 abi: erc20Abi,
                 functionName: 'approve',
-                args: [OTHER_PAYMASTER, CEILING],
+                args: [OTHER_PAYMASTER, APPROVED],
             }),
         });
+    });
+
+    describe('when the context already carries gas', () => {
+        const OTHER_PAYMASTER = '0x00000000000000000000000000000000000000aa' as `0x${string}`;
+        const GAS = { token: USDC, gas: String(CEILING) };
+        const approveTo = (spender: `0x${string}`, amount = APPROVED) => ({
+            to: USDC,
+            value: 0n,
+            data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] }),
+        });
+
+        beforeEach(async () => {
+            const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+            vi.mocked(fetchTokenQuotes).mockResolvedValue([
+                {
+                    tokenAddress: USDC,
+                    paymasterAddress: OTHER_PAYMASTER,
+                    exchangeRate: 1_000_000_000_000_000_000n,
+                    postOpGas: 40_000n,
+                },
+            ] as never);
+        });
+
+        // Every fee the wallet builds through `buildErc20PaymasterContext` has
+        // `gas`, so this is the path real sends take. The constant named some
+        // other paymaster than the one charging, and its postOp then reverted.
+        it('approves the paymaster the quote names, not the constant', async () => {
+            const { sendCalls } = await import('./smartAccount.js');
+            const account = await makeAccount();
+
+            await account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, GAS);
+
+            expect(vi.mocked(sendCalls).mock.calls[0][1][0]).toEqual(approveTo(OTHER_PAYMASTER));
+        });
+
+        it('reads the allowance the quoted paymaster holds', async () => {
+            const readContract = vi.fn().mockResolvedValue(APPROVED);
+            vi.mocked(createPublicClient).mockReturnValue({ readContract } as never);
+            const { sendCalls } = await import('./smartAccount.js');
+            const account = await makeAccount();
+
+            await account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, GAS);
+
+            expect(readContract.mock.calls[0][0].args[1]).toBe(OTHER_PAYMASTER);
+            expect(vi.mocked(sendCalls).mock.calls[0][1]).toHaveLength(1);
+        });
+
+        it('approves the quoted paymaster on a grant', async () => {
+            const { grantPermissions } = await import('../rpc/permissions.js');
+            vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+            const account = await makeAccount();
+
+            await account.grantPermissions(
+                9999999999,
+                RECIPIENT,
+                { spends: [{ token: USDC, allowance: '10000000', unit: 'day' }] } as never,
+                PAYMASTER_URL,
+                GAS
+            );
+
+            const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
+            expect(prepended).toEqual([approveTo(OTHER_PAYMASTER)]);
+        });
+
+        it('approves the gas the caller was shown when it is under the estimate', async () => {
+            const { sendCalls } = await import('./smartAccount.js');
+            const account = await makeAccount();
+
+            await account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, { token: USDC, gas: '1000' });
+
+            // 1000 with the approval margin on top.
+            expect(vi.mocked(sendCalls).mock.calls[0][1][0]).toEqual(approveTo(OTHER_PAYMASTER, 1250n));
+        });
+
+        // A caller that writes a huge `gas` would otherwise leave that much
+        // allowance with the paymaster.
+        it('never approves more than the estimate, whatever gas the caller sends', async () => {
+            const { sendCalls } = await import('./smartAccount.js');
+            const account = await makeAccount();
+
+            await account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, {
+                token: USDC,
+                gas: String(CEILING * 1000n),
+            });
+
+            expect(vi.mocked(sendCalls).mock.calls[0][1][0]).toEqual(approveTo(OTHER_PAYMASTER));
+        });
+
+        it('throws rather than guessing the spender when no quote comes back', async () => {
+            const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+            const { sendCalls } = await import('./smartAccount.js');
+            vi.mocked(fetchTokenQuotes).mockResolvedValue([]);
+            const account = await makeAccount();
+
+            await expect(account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, GAS)).rejects.toThrow(
+                /Could not size the ERC-20 paymaster approval/
+            );
+            expect(sendCalls).not.toHaveBeenCalled();
+        });
+    });
+
+    // The paymaster refuses an op whose allowance is under the max fee it
+    // computes at signing, and that fee moves after the estimate.
+    it('approves again when the allowance covers the ceiling but not the margin', async () => {
+        vi.mocked(createPublicClient).mockReturnValue({ readContract: vi.fn().mockResolvedValue(CEILING) } as never);
+        const { sendCalls } = await import('./smartAccount.js');
+        const account = await makeAccount();
+
+        await account.sendCalls([{ to: RECIPIENT }]);
+
+        expect(vi.mocked(sendCalls).mock.calls[0][1][0]).toEqual(expectedApproval());
+    });
+
+    it('skips the approve when the allowance already covers the margin', async () => {
+        vi.mocked(createPublicClient).mockReturnValue({ readContract: vi.fn().mockResolvedValue(APPROVED) } as never);
+        const { sendCalls } = await import('./smartAccount.js');
+        const account = await makeAccount();
+
+        await account.sendCalls([{ to: RECIPIENT }]);
+
+        expect(vi.mocked(sendCalls).mock.calls[0][1]).toEqual([{ to: RECIPIENT, value: undefined, data: undefined }]);
+    });
+
+    it('puts the margin on a gas the caller passes, once', async () => {
+        const { sendCalls } = await import('./smartAccount.js');
+        const account = await makeAccount();
+
+        await account.sendCalls([{ to: RECIPIENT }], undefined, PAYMASTER_URL, { token: USDC, gas: String(CEILING) });
+
+        expect(vi.mocked(sendCalls).mock.calls[0][1][0]).toEqual(expectedApproval());
     });
 
     it('sizes over what the send prepares, owner setup included', async () => {
@@ -1820,6 +2048,25 @@ describe('Account — prefunding the spender in the grant', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+    });
+
+    // The host shows the note and grants with it; the grant checks and stores it.
+    it('hands the note the host passes to the grant', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        const account = await makeAccount();
+
+        await grant(account, { note: 'Daily DCA into ETH' });
+
+        expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[9]).toEqual({ note: 'Daily DCA into ETH' });
+    });
+
+    it('grants with no note when the host passes none', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        const account = await makeAccount();
+
+        await grant(account);
+
+        expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[9]?.note).toBeUndefined();
     });
 
     it('quotes the transfer the grant screen shows', async () => {

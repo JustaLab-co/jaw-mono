@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BRIDGE_CHAINS, type BridgeChain } from './contracts';
-import { parse } from './parse';
+import { parse, tableProblem } from './parse';
 
 type Body = { version: number; chains: Record<string, BridgeChain> };
 
@@ -15,17 +15,38 @@ const reason = (raw: unknown) => {
 };
 
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const PROXY = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
+const STORE = '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94';
+const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
+
+// Approval proxies, the previous Across periphery and the LI.FI diamond come only from the build, so a
+// parsed chain is the compiled one without them.
+const parsedOf = (chain: BridgeChain): BridgeChain => {
+  const parsed = { ...chain };
+  delete parsed.lifi;
+  if (chain.across) {
+    const across = { ...chain.across };
+    delete across.previousPeriphery;
+    parsed.across = across;
+  }
+  if (chain.relay) {
+    const relay = { ...chain.relay };
+    delete relay.approvalProxies;
+    parsed.relay = relay;
+  }
+  return parsed;
+};
 
 describe('given the body the proxy serves for the bridge table', () => {
   it('when it is the compiled table, then it reads as a live table of that version', () => {
     const result = parse(body());
     expect(result).toMatchObject({ ok: true, contracts: { version: 2, source: 'live' } });
-    if (result.ok) expect(result.contracts.chain(8453)).toEqual(BRIDGE_CHAINS[8453]);
+    if (result.ok) expect(result.contracts.chain(8453)).toEqual(parsedOf(BRIDGE_CHAINS[8453]));
   });
 
   it('when a chain pins a LiFi diamond, then the live table keeps it', () => {
     const result = parse(body());
-    expect(result.ok && result.contracts.chain(4663)).toEqual(BRIDGE_CHAINS[4663]);
+    expect(result.ok && result.contracts.chain(4663)).toEqual(parsedOf(BRIDGE_CHAINS[4663]));
   });
 
   it('when the LiFi diamond is lowercase, then it is rejected as not checksummed', () => {
@@ -36,9 +57,41 @@ describe('given the body the proxy serves for the bridge table', () => {
     expect(reason(raw)).toContain('not a checksummed address');
   });
 
+  it('when a chain carries an Across v1 prefunded store, then the live table keeps it', () => {
+    const result = parse(body((b) => (b.chains['8453'].across!.prefundedStore = STORE)));
+    expect(result.ok && result.contracts.chain(8453)?.across?.prefundedStore).toBe(STORE);
+  });
+
+  it('when the prefunded store is lowercase, then it is rejected as not checksummed', () => {
+    const raw = body((b) => (b.chains['8453'].across!.prefundedStore = STORE.toLowerCase() as typeof STORE));
+    expect(reason(raw)).toContain('not a checksummed address');
+  });
+
   it('when the LiFi diamond is also the swap router, then it is rejected', () => {
     const raw = body((b) => (b.chains['4663'].across!.lifiDiamond = b.chains['4663'].across!.swapRouter));
     expect(reason(raw)).toBe('chain 4663: an address holds two roles');
+  });
+
+  it.each([
+    ['a lowercase one', (c: BridgeChain) => (c.relay!.approvalProxies = [PROXY.toLowerCase() as typeof PROXY])],
+    ['one listed twice', (c: BridgeChain) => (c.relay!.approvalProxies = [PROXY, PROXY])],
+    ['the depository', (c: BridgeChain) => (c.relay!.approvalProxies = [c.relay!.depository])],
+  ])('when it carries %s as a Relay approval proxy, then it is accepted without the proxies', (_name, change) => {
+    const result = parse(body((b) => change(b.chains['8453'])));
+    expect(result.ok && result.contracts.chain(8453)?.relay).not.toHaveProperty('approvalProxies');
+  });
+
+  it.each([
+    ['the one of the build', () => undefined],
+    [
+      'a lowercase one',
+      (c: BridgeChain) => (c.across!.previousPeriphery = PERIPHERY.toLowerCase() as typeof PERIPHERY),
+    ],
+    ['the SpokePool', (c: BridgeChain) => (c.across!.previousPeriphery = c.across!.spokePool)],
+  ])('when it carries %s as the previous Across periphery, then it is accepted without it', (_name, change) => {
+    const result = parse(body((b) => change(b.chains['8453'])));
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.contracts.chain(8453)?.across).not.toHaveProperty('previousPeriphery');
   });
 
   it('when keys arrive in another order, then the table is the same', () => {
@@ -111,6 +164,10 @@ describe('given the body the proxy serves for the bridge table', () => {
     ['a Relay router and the depository', (c: BridgeChain) => (c.relay!.erc20Routers = [c.relay!.depository])],
     ['a Relay solver and the Across spoke pool', (c: BridgeChain) => (c.relay!.solvers = [c.across!.spokePool])],
     ['a Relay router and a Relay solver', (c: BridgeChain) => (c.relay!.erc20Routers = [...c.relay!.solvers])],
+    [
+      'the Across prefunded store and the spoke pool',
+      (c: BridgeChain) => (c.across!.prefundedStore = c.across!.spokePool),
+    ],
   ])('when one chain gives %s the same address, then it is rejected', (_name, change) => {
     expect(reason(body((b) => change(b.chains['8453'])))).toBe('chain 8453: an address holds two roles');
   });
@@ -140,5 +197,31 @@ describe('given the body the proxy serves for the bridge table', () => {
 
   it('when a Relay chain lists no solver, then it is rejected for its shape', () => {
     expect(reason(body((b) => (b.chains['8453'].relay!.solvers = [])))).toMatch(/^bad shape/);
+  });
+});
+
+describe('given a merged table whose Relay approval proxies come from the build', () => {
+  const problem = (change: (chain: BridgeChain) => void) => {
+    const chains = JSON.parse(JSON.stringify(BRIDGE_CHAINS)) as Record<string, BridgeChain>;
+    change(chains['8453']);
+    return tableProblem(chains);
+  };
+
+  it('when a proxy is also the depository, then it is rejected', () => {
+    expect(problem((c) => (c.relay!.approvalProxies = [c.relay!.depository]))).toBe(
+      'chain 8453: an address holds two roles'
+    );
+  });
+
+  it('when a proxy is also a Relay router, then it is rejected', () => {
+    expect(problem((c) => (c.relay!.approvalProxies = [...c.relay!.erc20Routers]))).toBe(
+      'chain 8453: an address holds two roles'
+    );
+  });
+
+  it('when a proxy is listed twice, then it is rejected as a repeated proxy', () => {
+    expect(problem((c) => (c.relay!.approvalProxies = [PROXY, PROXY]))).toBe(
+      'chain 8453: a Relay approval proxy is listed twice'
+    );
   });
 });

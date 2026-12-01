@@ -4,7 +4,10 @@ import {
     type Hex,
     decodeEventLog,
     getAddress,
+    parseAbiItem,
     toFunctionSelector,
+    toFunctionSignature,
+    type AbiFunction,
     zeroAddress as ZERO_ADDRESS,
 } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
@@ -16,7 +19,7 @@ import { standardErrors } from '../errors/errors.js';
 import { restCall } from '../api/index.js';
 import { buildHandleJawRpcUrl, fetchRPCRequest } from '../utils/index.js';
 import type { RequestArguments } from '../provider/index.js';
-import { optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
+import { describeValue, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
 
 /**
  * ERC-7528 native token address convention
@@ -118,7 +121,7 @@ export type SpendPermissionDetail = {
 export type CallPermissionDetail = {
     /** Target contract address */
     target: Address;
-    /** Function selector (4 bytes, hex format) - computed from functionSignature if not provided */
+    /** Function selector (4 bytes, hex format) - computed from functionSignature if not provided. If both are sent, they must name the same function. */
     selector?: Hex;
     /** Human-readable function signature (e.g., "transfer(address,uint256)") */
     functionSignature?: string;
@@ -200,6 +203,12 @@ export type WalletGrantPermissionsRequest = {
             address?: Address;
             /** Target chain ID. Defaults to the connected chain. */
             chainId?: string;
+            /**
+             * What the permission is for, in the app's own words, so the user and an agent can
+             * tell later why it exists. Plain text on one line, at most 200 characters once
+             * trimmed. Not signed and not part of the permission hash: it is stored next to it.
+             */
+            note?: string;
             /** Optional capabilities including paymaster service */
             capabilities?: RequestCapabilities;
         },
@@ -237,6 +246,8 @@ export type StorePermissionApiRequest = {
     }>;
     /** Chain ID (hex format) */
     chainId: string;
+    /** What the app that asked for the permission said it is for. Left out when there is none. */
+    note?: string;
 };
 
 /**
@@ -275,6 +286,8 @@ export type WalletGrantPermissionsResponse = {
     permissionId: Hex;
     /** Chain ID in hex format */
     chainId: Hex;
+    /** The note as the relay stored it. Left out when there is none, or the relay did not keep it. */
+    note?: string;
 };
 
 /**
@@ -317,13 +330,212 @@ export interface NormalizedRevokePermissionsParams {
 
 const GRANT_METHOD = 'wallet_grantPermissions';
 
+/** Selectors the manager reads as any function or as an empty call, not as the one function named. */
+const WILDCARD_SELECTORS: ReadonlySet<string> = new Set([ANY_FN_SEL, EMPTY_CALLDATA_FN_SEL]);
+
+/** Whether anything but whitespace follows the parenthesis that closes a signature's parameters. */
+function hasTextAfterParameters(signature: string): boolean {
+    let depth = 0;
+    for (let i = 0; i < signature.length; i++) {
+        if (signature[i] === '(') depth++;
+        else if (signature[i] === ')' && --depth === 0) return signature.slice(i + 1).trim() !== '';
+    }
+    return false;
+}
+
 /**
- * Refuses a grant whose call checker is not a 20-byte address, before any popup or dialog opens.
- * A checker is part of the permission the user signs, and a malformed one used to reach the grant
- * screen, which drew it, estimated a fee without it and failed only on Confirm.
+ * The function a signature shows, as its name and parameter types with no parameter names, so a
+ * character the screen does not show (a zero-width space, a look-alike letter, a tab) or a type
+ * written short (uint for uint256) does not count. Undefined when it does not parse as one function.
+ */
+function canonicalSignature(signature: string): string | undefined {
+    try {
+        const item = parseAbiItem(`function ${signature.trim().replace(/^function\s+/, '')}`) as AbiFunction;
+        return item.type === 'function' ? toFunctionSignature(item) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * The token functions worth faking, by selector. A dapp can search names offline (about 2^32
+ * hashes) for an innocent-looking one that hashes to one of these, and the grant screen shows the
+ * name as sent, so a signature that hashes to one of them must be that function.
+ */
+export const TOKEN_FUNCTIONS: ReadonlyMap<Hex, string> = new Map(
+    [
+        'setApprovalForAll(address,bool)',
+        'approve(address,uint256)',
+        'transfer(address,uint256)',
+        'transferFrom(address,address,uint256)',
+        'safeTransferFrom(address,address,uint256)',
+        'safeTransferFrom(address,address,uint256,bytes)',
+        'safeTransferFrom(address,address,uint256,uint256,bytes)',
+        'safeBatchTransferFrom(address,address,uint256[],uint256[],bytes)',
+        'increaseAllowance(address,uint256)',
+        'increaseApproval(address,uint256)',
+        'approveAndCall(address,uint256)',
+        'approveAndCall(address,uint256,bytes)',
+        // Permit2
+        'approve(address,address,uint160,uint48)',
+        'transferFrom(address,address,uint160,address)',
+    ].map((signature) => [toFunctionSelector(signature), signature])
+);
+
+/**
+ * The selector a call permission grants, from its selector, its functionSignature or both.
+ *
+ * The grant screen names a call by its functionSignature while the permission grants the
+ * selector, so anything the screen could misname is refused with -32602: a signature that is not
+ * a string or does not parse, one with text after its parameters (the hash stops there, the screen
+ * does not), one that hashes differently from the function it shows, one that disagrees with the
+ * selector, one that hashes to a wildcard selector, which the screen would show as a single
+ * function, and one that hashes to a well-known token function under another name.
+ */
+function resolveCallSelector(call: unknown, index: number): Hex {
+    const field = `permissions.calls[${index}]`;
+    const { selector, functionSignature } = (isRecord(call) ? call : {}) as {
+        selector?: unknown;
+        functionSignature?: unknown;
+    };
+    const hasSelector = selector !== undefined && selector !== null && selector !== '';
+    const hasSignature = functionSignature !== undefined && functionSignature !== null && functionSignature !== '';
+
+    if (hasSelector && (typeof selector !== 'string' || !/^0x[0-9a-fA-F]{8}$/.test(selector))) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.selector must be 4 bytes of 0x-prefixed hex, got ${describeValue(selector)}`
+        );
+    }
+    if (!hasSignature) {
+        if (!hasSelector) {
+            throw standardErrors.rpc.invalidParams(
+                `${GRANT_METHOD}: ${field} must have a selector or a functionSignature`
+            );
+        }
+        return selector as Hex;
+    }
+    if (typeof functionSignature !== 'string') {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature must be a string, got ${describeValue(functionSignature)}`
+        );
+    }
+    if (hasTextAfterParameters(functionSignature)) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature must end at its closing parenthesis, got ${describeValue(functionSignature)}`
+        );
+    }
+
+    let computed: Hex;
+    try {
+        computed = computeFunctionSelector(functionSignature);
+    } catch {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature must be a function signature such as transfer(address,uint256), got ${describeValue(functionSignature)}`
+        );
+    }
+    const canonical = canonicalSignature(functionSignature);
+    if (!canonical || toFunctionSelector(canonical) !== computed) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature ${describeValue(functionSignature)} hashes to ${computed}, not to the function it shows; write it as it is hashed, such as transfer(address,uint256)`
+        );
+    }
+    if (WILDCARD_SELECTORS.has(computed)) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature ${describeValue(functionSignature)} hashes to ${computed}, which the permission manager reads as more than one function`
+        );
+    }
+    const token = TOKEN_FUNCTIONS.get(computed);
+    if (token && canonical !== token) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.functionSignature ${describeValue(functionSignature)} hashes to ${computed}, the selector of ${token}; name that function as ${token}`
+        );
+    }
+    if (hasSelector && computed !== (selector as string).toLowerCase()) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: ${field}.selector must be the selector of functionSignature ${describeValue(functionSignature)}, got ${describeValue(selector)}`
+        );
+    }
+    return hasSelector ? (selector as Hex) : computed;
+}
+
+/** The longest note a permission can carry, in UTF-16 code units, once trimmed. */
+const PERMISSION_NOTE_MAX_LENGTH = 200;
+
+/**
+ * Characters a note may not hold. Each hides, reorders or breaks text on a screen, or carries data a
+ * person cannot see while an agent reading the note still gets it. A note is refused rather than
+ * stripped, so what is stored is what the app sent. The relay applies the same rule, and the two
+ * change together. Built on a Unicode property rather than a list, so a new ignorable character is
+ * covered without naming it. The `u` flag reads a surrogate pair as one character, which leaves
+ * `[\uD800-\uDFFF]` matching only half of one. No lookbehind, which older Safari cannot parse.
+ */
+const NOTE_HIDDEN_CHARACTERS = new RegExp(
+    [
+        // Controls (newlines and tabs included) and the line and paragraph separators: one line only.
+        '\\p{Cc}|[\\u2028\\u2029]',
+        // Every default ignorable code point (zero-width and bidi marks, fillers, variation and tag
+        // characters, the byte order mark, ...) except the text and emoji selectors, which are how
+        // an emoji like a red heart is written.
+        '(?![\\uFE0E\\uFE0F])\\p{Default_Ignorable_Code_Point}',
+        // Those two selectors twice in a row carry data; once is the emoji.
+        '[\\uFE0E\\uFE0F]{2,}',
+        // Blank or invisible on screen, but not default ignorable: the blank Braille pattern and the
+        // interlinear annotation marks.
+        '[\\u2800\\uFFF9-\\uFFFB]',
+        // Half of a character, as `.slice(0, 200)` leaves when it cuts an emoji. The relay cannot store
+        // it, and the grant has landed on chain by then.
+        '[\\uD800-\\uDFFF]',
+    ].join('|'),
+    'u'
+);
+
+/** Ordinary spaces (U+0020) around a note dropped, in one pass: a regex retries a long run. */
+function trimSpaces(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value.charCodeAt(start) === 0x20) start++;
+    while (end > start && value.charCodeAt(end - 1) === 0x20) end--;
+    return value.slice(start, end);
+}
+
+/**
+ * The note a grant carries, as hosts show it and the relay stores it: ordinary spaces around it
+ * dropped, and undefined when nothing is left or none was sent. Only U+0020 is trimmed, since
+ * `trim()` would also drop a byte order mark, which the rule refuses.
+ *
+ * Throws -32602 for a note that is not a string, is longer than 200 characters once trimmed, or
+ * holds a character in NOTE_HIDDEN_CHARACTERS.
+ */
+export function normalizePermissionNote(note: unknown): string | undefined {
+    if (note === undefined || note === null) return undefined;
+    if (typeof note !== 'string') {
+        throw standardErrors.rpc.invalidParams(`${GRANT_METHOD}: note must be a string, got ${describeValue(note)}`);
+    }
+    const trimmed = trimSpaces(note);
+    if (trimmed === '') return undefined;
+    if (trimmed.length > PERMISSION_NOTE_MAX_LENGTH) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: note must be at most ${PERMISSION_NOTE_MAX_LENGTH} characters, got ${trimmed.length}`
+        );
+    }
+    if (NOTE_HIDDEN_CHARACTERS.test(trimmed)) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: note must be one line of text with no control, zero-width or bidi characters`
+        );
+    }
+    return trimmed;
+}
+
+/**
+ * Refuses a grant whose call checker is not a 20-byte address, or whose call the grant screen
+ * could misname (see resolveCallSelector), before any popup or dialog opens. A checker is part of
+ * the permission the user signs, and a malformed one used to reach the grant screen, which drew
+ * it, estimated a fee without it and failed only on Confirm.
  */
 export function checkGrantPermissionsParams(params: unknown): void {
-    const calls = (params as Array<{ permissions?: { calls?: unknown } }> | undefined)?.[0]?.permissions?.calls;
+    const request = (params as Array<{ note?: unknown; permissions?: { calls?: unknown } }> | undefined)?.[0];
+    normalizePermissionNote(request?.note);
+    const calls = request?.permissions?.calls;
     if (!Array.isArray(calls)) return;
     calls.forEach((call, index) => {
         optionalHexAddress(
@@ -331,6 +543,7 @@ export function checkGrantPermissionsParams(params: unknown): void {
             GRANT_METHOD,
             `permissions.calls[${index}].checker`
         );
+        resolveCallSelector(call, index);
     });
 }
 
@@ -374,6 +587,8 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * transaction. The caller decides what belongs there and in what order; this
  * function only puts the approval last. A single call is still accepted, which
  * is the shape this parameter had when it only ever carried the ERC-20 approval.
+ * @param options.note - What the app says the permission is for. Checked before anything is sent,
+ * stored next to the permission in the relay and returned, but never signed.
  */
 export async function grantPermissions(
     smartAccount: SmartAccount,
@@ -384,8 +599,12 @@ export async function grantPermissions(
     apiKey: string | undefined,
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
-    prependCalls?: { to: Address; value?: bigint; data?: Hex } | Array<{ to: Address; value?: bigint; data?: Hex }>
+    prependCalls?: { to: Address; value?: bigint; data?: Hex } | Array<{ to: Address; value?: bigint; data?: Hex }>,
+    options: { note?: string } = {}
 ): Promise<WalletGrantPermissionsResponse> {
+    // Checked again here, so keys.jaw.id refuses a note from an SDK without the signer's check.
+    const storedNote = normalizePermissionNote(options.note);
+
     // Derive address and chainId from smart account and chain
     const account = smartAccount.address;
     const chainId = `0x${chain.id.toString(16)}` as Hex;
@@ -410,7 +629,10 @@ export async function grantPermissions(
     // Extract the permission hash from the PermissionApproved event
     const permissionHash = await extractPermissionHashFromTransaction(txHash, chain);
 
-    await storePermissionInRelay(permissionHash, permission, chainId, apiKey);
+    // The note comes back as the relay kept it: a proxy from before notes drops the field, and the
+    // dapp must not be told of a note wallet_getPermissions will never return.
+    const stored = await storePermissionInRelay(permissionHash, permission, chainId, apiKey, storedNote);
+    const keptNote = typeof stored?.note === 'string' && stored.note !== '' ? stored.note : undefined;
 
     // Convert internal Permission to JSON-serializable response format
     const responseCalls: CallPermissionDetail[] = permission.calls.map((call) => ({
@@ -436,6 +658,7 @@ export async function grantPermissions(
         spends: responseSpends,
         permissionId: permissionHash,
         chainId: chainId as Hex,
+        ...(keptNote ? { note: keptNote } : {}),
     };
 }
 
@@ -600,21 +823,9 @@ function apiPermissionsToPermission(
     // Generate a random salt for uniqueness
     const salt = BigInt('0x' + Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join(''));
 
-    // Convert call permissions - compute selector from signature if not provided
     const calls: CallPermission[] = (permissions.calls || []).map((call, index) => {
-        let selector: Hex;
-
-        if (call.selector) {
-            // Use provided selector
-            selector = call.selector;
-        } else if (call.functionSignature) {
-            // Compute selector from function signature
-            selector = computeFunctionSelector(call.functionSignature);
-        } else {
-            throw standardErrors.rpc.invalidParams({
-                message: 'Either selector or functionSignature must be provided for call permission',
-            });
-        }
+        // Resolved again here, so keys.jaw.id refuses a request from an SDK without the signer's check.
+        const selector = resolveCallSelector(call, index);
 
         // The checker is part of the permission hash, so a malformed one would
         // grant a permission no caller can rebuild.
@@ -660,7 +871,8 @@ async function storePermissionInRelay(
     permissionHash: Hex,
     permission: Permission,
     chainId: string,
-    apiKey?: string
+    apiKey?: string,
+    note?: string
 ): Promise<StorePermissionApiResponse> {
     const requestData: StorePermissionApiRequest = {
         permissionId: permissionHash,
@@ -681,6 +893,7 @@ async function storePermissionInRelay(
             multiplier: spend.multiplier,
         })),
         chainId,
+        ...(note ? { note } : {}),
     };
 
     const permissionsBaseUrl = JAW_PROXY_URL;

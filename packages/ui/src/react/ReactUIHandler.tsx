@@ -66,6 +66,10 @@ import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
 import { RecoveryCancelDialog } from '../components/RecoveryCancelDialog';
 import { RecoveryWarning } from '../components/RecoveryWarning';
+import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
+import { useGrantNote } from '../hooks/useGrantNote';
+import { useRefuseOnce } from '../hooks/useRefuseOnce';
+import { swapDestinationOf } from '../utils/swapDestination';
 import { ConnectDialog } from '../components/ConnectDialog';
 import { AddFundsDialog } from '../components/AddFundsDialog';
 import { ResponsiveDialogAnchor } from '../components/DialogPresentation';
@@ -76,6 +80,7 @@ import {
   getLastAuthenticatedCredentialId,
 } from '../components/OnboardingDialog/accountHelpers';
 import { selectDefaultAccount } from '../components/OnboardingDialog/selectDefaultAccount';
+import { signsFor } from '../utils/signsFor';
 import { useChainIconURI } from '../hooks/useChainIconURI';
 import { useGasEstimation } from '../hooks/useGasEstimation';
 import { useSpenderPrefund, describeSpenderPrefund } from '../hooks/useSpenderPrefund';
@@ -91,6 +96,7 @@ import { formatAddress } from '../utils/formatAddress';
 import { recoveryActivationCalls, recoveryPlanStillHolds, recoveryUnavailable } from '../utils/recoverySetup';
 import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
 import { fetchTokenBalance, isNativeToken } from '../utils/tokenBalance';
+import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
 import { getPublicClient } from '../utils/publicClient';
 import { getSiweOriginWarning, getSiweOriginWarningFromMessage, isSiweMessage, hexToUtf8 } from '../utils/siwe';
@@ -220,6 +226,11 @@ export interface ReactUIHandlerOptions {
   readonly theme?: JawTheme;
   /** Shown under the app name of the transaction screen instead of the page host. */
   readonly originLabel?: string;
+  /**
+   * Address of the account connect requests are for. The sign-in dialog preselects it and names it,
+   * and an answer with another account shows a screen naming both instead of approving.
+   */
+  readonly expectedAccount?: string;
 }
 
 /**
@@ -259,12 +270,15 @@ export class ReactUIHandler implements UIHandler {
   private config: UIHandlerConfig = {} as UIHandlerConfig;
   private localTheme?: JawTheme;
   private originLabel?: string;
+  private expectedAccount?: string;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
+  private dismissers = new Set<() => void>();
 
   constructor(options?: ReactUIHandlerOptions) {
     this.localTheme = options?.theme;
     this.originLabel = options?.originLabel;
+    this.expectedAccount = options?.expectedAccount;
   }
 
   /**
@@ -389,6 +403,7 @@ export class ReactUIHandler implements UIHandler {
             holdTimer = null;
           }
           if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
+          this.dismissers.delete(dismiss);
 
           try {
             document.body.style.removeProperty('pointer-events');
@@ -428,6 +443,11 @@ export class ReactUIHandler implements UIHandler {
             error: (error as UIError) || UIError.userRejected(),
           });
         };
+
+        const dismiss = () => {
+          if (!submissionInFlight && !settled) handleReject();
+        };
+        this.dismissers.add(dismiss);
 
         // Render appropriate dialog based on request type
         const dialog = this.renderDialog(request, handleApprove, handleReject, (inFlight: boolean) => {
@@ -489,6 +509,15 @@ export class ReactUIHandler implements UIHandler {
     ].includes(request.type);
   }
 
+  /**
+   * Closes every open dialog and rejects its request, except one whose submission is in
+   * flight, which reports its own outcome, and one already answered, which keeps its
+   * "Signed" tick until its hold ends.
+   */
+  dismiss(): void {
+    [...this.dismissers].forEach((dismiss) => dismiss());
+  }
+
   async cleanup(): Promise<void> {
     // Cleanup any remaining modals
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
@@ -530,6 +559,7 @@ export class ReactUIHandler implements UIHandler {
             ens={this.config.ens}
             serverUrl={this.config.serverUrl}
             recoveryApproveUrl={this.config.recoveryApproveUrl}
+            expectedAccount={this.expectedAccount}
           />
         );
 
@@ -548,6 +578,7 @@ export class ReactUIHandler implements UIHandler {
               paymasters={this.config.paymasters}
               appName={this.config.appName}
               appLogoUrl={this.config.appLogoUrl}
+              serverUrl={this.config.serverUrl}
             />
           );
         }
@@ -562,6 +593,7 @@ export class ReactUIHandler implements UIHandler {
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
       }
@@ -598,6 +630,7 @@ export class ReactUIHandler implements UIHandler {
                 paymasters={this.config.paymasters}
                 appName={this.config.appName}
                 appLogoUrl={this.config.appLogoUrl}
+                serverUrl={this.config.serverUrl}
               />
             );
           }
@@ -622,6 +655,7 @@ export class ReactUIHandler implements UIHandler {
               paymasters={this.config.paymasters}
               appName={this.config.appName}
               appLogoUrl={this.config.appLogoUrl}
+              serverUrl={this.config.serverUrl}
             />
           );
         } else if (signType === '0x01') {
@@ -650,6 +684,7 @@ export class ReactUIHandler implements UIHandler {
               paymasters={this.config.paymasters}
               appName={this.config.appName}
               appLogoUrl={this.config.appLogoUrl}
+              serverUrl={this.config.serverUrl}
             />
           );
         } else {
@@ -670,6 +705,7 @@ export class ReactUIHandler implements UIHandler {
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -687,6 +723,7 @@ export class ReactUIHandler implements UIHandler {
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
             originLabel={this.originLabel}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -704,6 +741,7 @@ export class ReactUIHandler implements UIHandler {
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
             originLabel={this.originLabel}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -720,6 +758,7 @@ export class ReactUIHandler implements UIHandler {
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -736,6 +775,7 @@ export class ReactUIHandler implements UIHandler {
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -927,6 +967,216 @@ function recoveryRejection(error: unknown): UIError {
   return new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message);
 }
 
+/**
+ * The account a dialog signs with: the signed-in passkey's, restored from storage. That passkey
+ * is whichever signed in last, which need not own `address`, the account the request is for, and
+ * there may be none at all (after clearing site data, say). In either case `needsPasskey` is set
+ * and `account` stays null, so nothing is estimated or signed for an account it can't sign for.
+ * The dialog shows `PasskeySwitchDialog` instead, and `switchedTo` hands over the account it
+ * signed in.
+ *
+ * A signed-in passkey that fails to restore (the network, say) sets `restoreFailed` instead: the
+ * dialog shows as before, and `signingAccount` tries again when Sign is pressed, so the failure
+ * is reported there rather than leaving Sign disabled.
+ */
+function useSigningAccount({
+  apiKey,
+  chainId,
+  paymasterUrl,
+  address,
+}: {
+  apiKey?: string;
+  chainId: number;
+  paymasterUrl?: string;
+  address?: string;
+}): {
+  account: Account | null;
+  needsPasskey: boolean;
+  restoreFailed: boolean;
+  switchedTo: (account: Account) => void;
+  signingAccount: () => Promise<Account>;
+} {
+  const [state, setState] = useState<{ account: Account | null; needsPasskey: boolean; restoreFailed: boolean }>({
+    account: null,
+    needsPasskey: false,
+    restoreFailed: false,
+  });
+
+  useEffect(() => {
+    let isMounted = true;
+    const restore = async () => {
+      let restored: Account;
+      try {
+        restored = await getAccountForSigning(apiKey, chainId, paymasterUrl);
+      } catch (error) {
+        console.error('Error initializing account:', error);
+        // No passkey signed in (after clearing site data, say): the account screen is where one
+        // signs in. One that is signed in but didn't restore is retried when Sign is pressed.
+        const signedIn = !!Account.getAuthenticatedAddress(apiKey);
+        if (isMounted) setState({ account: null, needsPasskey: !signedIn, restoreFailed: signedIn });
+        return;
+      }
+      let canSign = true;
+      try {
+        canSign = await signsFor(restored, address);
+      } catch (error) {
+        // Not an ownership refusal (the network, say): the dialog reports it as it always has.
+        console.error('Could not check the signed-in passkey against the request:', error);
+      }
+      if (isMounted)
+        setState(
+          canSign
+            ? { account: restored, needsPasskey: false, restoreFailed: false }
+            : { account: null, needsPasskey: true, restoreFailed: false }
+        );
+    };
+    restore();
+    return () => {
+      isMounted = false;
+    };
+  }, [apiKey, chainId, paymasterUrl, address]);
+
+  const switchedTo = (account: Account) => setState({ account, needsPasskey: false, restoreFailed: false });
+  const signingAccount = async () => state.account ?? getAccountForSigning(apiKey, chainId, paymasterUrl);
+  return { ...state, switchedTo, signingAccount };
+}
+
+/**
+ * The account screen, asking for a passkey that can sign for `expectedAccount` after the signed-in
+ * one turned out not to, or when none is signed in. Signing in here also makes that passkey the
+ * signed-in one, so the next request opens straight on its dialog. A passkey that still can't sign
+ * shows the mismatch screen. With no `expectedAccount`, any saved passkey will do.
+ */
+function PasskeySwitchDialog({
+  expectedAccount,
+  apiKey,
+  chainId,
+  paymasterUrl,
+  serverUrl,
+  onSwitched,
+  onCancel,
+}: {
+  expectedAccount?: string;
+  apiKey?: string;
+  chainId: number;
+  paymasterUrl?: string;
+  serverUrl?: string;
+  onSwitched: (account: Account) => void;
+  onCancel: () => void;
+}) {
+  const [accounts, setAccounts] = useState<LocalStorageAccount[]>(() => getStoredLocalAccounts(apiKey));
+  const [loggingInAccount, setLoggingInAccount] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+  const [mismatchedAccount, setMismatchedAccount] = useState<{ address: string; name?: string } | null>(null);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const config = { chainId, apiKey: apiKey ?? '', paymasterUrl, serverUrl };
+
+  const stopBusy = () => {
+    setLoggingInAccount(null);
+    setIsImporting(false);
+  };
+
+  // A dismissed passkey prompt just leaves the screen as it was. Anything else is said on screen,
+  // so a sign-in that failed doesn't look like one the person called off.
+  const signInFailed = (error: unknown) => {
+    console.error('Sign-in failed:', error);
+    if (!(error instanceof Error && error.name === 'NotAllowedError')) {
+      setSignInError("Couldn't sign in with this passkey. Check your connection and try again.");
+    }
+    stopBusy();
+  };
+
+  const finishSignIn = async (signedIn: Account, name?: string) => {
+    let canSign: boolean;
+    try {
+      canSign = await signsFor(signedIn, expectedAccount);
+    } catch (error) {
+      // Not a refusal (the network, say).
+      console.error('Could not check the passkey against the request:', error);
+      setSignInError("Couldn't check this passkey against the account. Check your connection and try again.");
+      stopBusy();
+      return;
+    }
+    if (canSign) {
+      onSwitched(signedIn);
+      return;
+    }
+    setMismatchedAccount({ address: signedIn.address, name });
+    stopBusy();
+  };
+
+  const handleAccountSelect = async (account: LocalStorageAccount) => {
+    if (!account.credentialId) return;
+    setSignInError(null);
+    setLoggingInAccount(account.username);
+    let signedIn: Account;
+    try {
+      signedIn = await Account.get(config, account.credentialId);
+    } catch (error) {
+      signInFailed(error);
+      return;
+    }
+    await finishSignIn(signedIn, account.username);
+  };
+
+  const handleImportAccount = async () => {
+    setSignInError(null);
+    setIsImporting(true);
+    let imported: Account;
+    try {
+      imported = await Account.import(config);
+    } catch (error) {
+      signInFailed(error);
+      return;
+    }
+    setAccounts(getStoredLocalAccounts(apiKey));
+    await finishSignIn(imported, imported.getMetadata()?.username);
+  };
+
+  return (
+    <DefaultDialogComponent
+      open
+      onOpenChange={(newOpen) => {
+        if (!newOpen) onCancel();
+      }}
+      // OnboardingDialog brings its own DialogShell (see OnboardingDialogWrapper).
+      ownsBottomInset
+      contentStyle={{
+        width: 'fit-content',
+        maxWidth: '450px',
+        background: 'transparent',
+        border: 'none',
+        boxShadow: 'none',
+      }}
+      innerStyle={{ padding: 0, overflow: 'visible' }}
+    >
+      <OnboardingDialog
+        onClose={onCancel}
+        accounts={accounts}
+        onAccountSelect={handleAccountSelect}
+        loggingInAccount={loggingInAccount}
+        onImportAccount={handleImportAccount}
+        isImporting={isImporting}
+        // Never offered with switchPasskey: a new account is never the requested one.
+        onCreateAccount={async () => {
+          throw new Error('Creating an account is not offered when switching passkeys');
+        }}
+        onAccountCreationComplete={async () => undefined}
+        isCreating={false}
+        chainId={chainId}
+        mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
+        apiKey={apiKey}
+        lastAuthenticatedCredentialId={getLastAuthenticatedCredentialId(apiKey)}
+        expectedAccount={expectedAccount}
+        mismatchedAccount={mismatchedAccount ?? undefined}
+        onRetryAccount={() => setMismatchedAccount(null)}
+        signInError={signInError ?? undefined}
+        switchPasskey
+      />
+    </DefaultDialogComponent>
+  );
+}
+
 // OnboardingDialogWrapper - handles passkey authentication flow with ConnectDialog confirmation
 function OnboardingDialogWrapper({
   request,
@@ -938,6 +1188,7 @@ function OnboardingDialogWrapper({
   ens,
   serverUrl,
   recoveryApproveUrl,
+  expectedAccount,
 }: {
   request: ConnectUIRequest;
   onApprove: (data: any) => void;
@@ -949,6 +1200,7 @@ function OnboardingDialogWrapper({
   serverUrl?: string;
   /** The page guardians open, from `UIHandlerConfig`; keys' page when the SDK sent none. */
   recoveryApproveUrl?: string;
+  expectedAccount?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [accounts, setAccounts] = useState<LocalStorageAccount[]>(() => getStoredLocalAccounts(apiKey));
@@ -965,6 +1217,17 @@ function OnboardingDialogWrapper({
   const [loggingInAccount, setLoggingInAccount] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [mismatchedAccount, setMismatchedAccount] = useState<{ address: string; name?: string } | null>(null);
+
+  // True, and the mismatch screen up, when the account the user ended on is not the one the request is for.
+  const isWrongAccount = (address: string, name?: string) => {
+    if (!expectedAccount || address.toLowerCase() === expectedAccount.toLowerCase()) return false;
+    setMismatchedAccount({ address, name });
+    setLoggingInAccount(null);
+    setIsImporting(false);
+    setIsCreating(false);
+    return true;
+  };
 
   // State for ConnectDialog confirmation
   const [showConnectDialog, setShowConnectDialog] = useState(false);
@@ -1022,7 +1285,10 @@ function OnboardingDialogWrapper({
     // Check if there's an existing authenticated session
     const authenticatedAddress = Account.getAuthenticatedAddress(apiKey);
 
-    if (authenticatedAddress) {
+    if (
+      authenticatedAddress &&
+      (!expectedAccount || authenticatedAddress.toLowerCase() === expectedAccount.toLowerCase())
+    ) {
       // User is already authenticated - approve immediately without showing any UI
       // Use setTimeout to defer the call and avoid unmounting during render
       setTimeout(() => {
@@ -1033,7 +1299,7 @@ function OnboardingDialogWrapper({
     }
     // If not authenticated, fall back to showing OnboardingDialog
     // (the normal UI flow will handle account creation/login)
-  }, [request.data.silent, apiKey, onApprove]);
+  }, [request.data.silent, apiKey, onApprove, expectedAccount]);
 
   const handleCancel = () => {
     setOpen(false);
@@ -1084,6 +1350,8 @@ function OnboardingDialogWrapper({
         account.credentialId
       );
 
+      if (isWrongAccount(accountInstance.address, account.username)) return;
+
       // If silent mode, skip ConnectDialog and approve immediately
       if (request.data.silent) {
         onApprove({
@@ -1133,6 +1401,8 @@ function OnboardingDialogWrapper({
       setRecovery(null);
 
       const metadata = accountInstance.getMetadata();
+
+      if (isWrongAccount(accountInstance.address, metadata?.username)) return;
 
       // If silent mode, skip ConnectDialog and approve immediately
       if (request.data.silent) {
@@ -1250,6 +1520,7 @@ function OnboardingDialogWrapper({
   const handleAccountCreationComplete = async (accountData: CreatedAccountData) => {
     // Creation wrote the account + auth state to storage
     refreshAccounts();
+    if (isWrongAccount(accountData.address, accountData.username)) return;
     // If silent mode, skip ConnectDialog and approve immediately
     if (request.data.silent) {
       setIsCreating(false);
@@ -1551,6 +1822,9 @@ function OnboardingDialogWrapper({
         lastAuthenticatedCredentialId={lastAuthenticatedCredentialId}
         supportedChains={SUPPORTED_CHAINS.map((chain) => ({ id: chain.id }))}
         subnameTextRecords={subnameTextRecords}
+        expectedAccount={expectedAccount}
+        mismatchedAccount={mismatchedAccount ?? undefined}
+        onRetryAccount={() => setMismatchedAccount(null)}
       />
     </DefaultDialogComponent>
   );
@@ -1565,6 +1839,7 @@ function SignatureDialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: SignatureUIRequest;
   onApprove: (data: any, holdMs?: number) => void;
@@ -1574,6 +1849,7 @@ function SignatureDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -1582,6 +1858,15 @@ function SignatureDialogWrapper({
 
   // Use chainId from request (current chain), fallback to defaultChainId
   const chainId = request.data.chainId || defaultChainId || 1;
+
+  // Signs with the account this check passed (or the account screen switched to), so Sign waits for
+  // it: a fresh restore at click time could still be the passkey that can't sign for the request.
+  const { account, needsPasskey, restoreFailed, switchedTo, signingAccount } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: paymasters?.[chainId]?.url,
+    address: request.data.address,
+  });
   const chainName = getChainNameFromId(chainId);
   const chainIcon = useChainIconURI(chainId, apiKey, 24);
 
@@ -1589,11 +1874,10 @@ function SignatureDialogWrapper({
     setIsProcessing(true);
     setSignatureStatus('Signing message...');
     try {
-      // Restore account for signing
-      const account = await getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url);
+      const signer = await signingAccount();
 
       // Sign the message
-      const signature = await account.signMessage(request.data.message, { address: request.data.address });
+      const signature = await signer.signMessage(request.data.message, { address: request.data.address });
 
       setSignatureStatus('Signature successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
@@ -1620,6 +1904,20 @@ function SignatureDialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={paymasters?.[chainId]?.url}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <SignatureDialog
       open={open}
@@ -1641,7 +1939,7 @@ function SignatureDialogWrapper({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       signatureStatus={signatureStatus}
-      canSign={!isProcessing && !!request.data.message}
+      canSign={!isProcessing && (!!account || restoreFailed) && !!request.data.message}
     />
   );
 }
@@ -1655,6 +1953,7 @@ function Eip712DialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: TypedDataUIRequest;
   onApprove: (data: any, holdMs?: number) => void;
@@ -1664,6 +1963,7 @@ function Eip712DialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -1672,6 +1972,15 @@ function Eip712DialogWrapper({
 
   // Use chainId from request (current chain), fallback to defaultChainId
   const chainId = request.data.chainId || defaultChainId || 1;
+
+  // Signs with the account this check passed (or the account screen switched to), so Sign waits for
+  // it: a fresh restore at click time could still be the passkey that can't sign for the request.
+  const { account, needsPasskey, restoreFailed, switchedTo, signingAccount } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: paymasters?.[chainId]?.url,
+    address: request.data.address,
+  });
   const chainName = getChainNameFromId(chainId);
   const chainIcon = useChainIconURI(chainId, apiKey, 24);
 
@@ -1679,15 +1988,14 @@ function Eip712DialogWrapper({
     setIsProcessing(true);
     setSignatureStatus('Signing typed data...');
     try {
-      // Restore account for signing
-      const account = await getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url);
+      const signer = await signingAccount();
 
       // Parse typed data if it's a string
       const typedData =
         typeof request.data.typedData === 'string' ? JSON.parse(request.data.typedData) : request.data.typedData;
 
       // Sign the typed data
-      const signature = await account.signTypedData(
+      const signature = await signer.signTypedData(
         {
           domain: typedData.domain,
           types: typedData.types,
@@ -1722,6 +2030,20 @@ function Eip712DialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={paymasters?.[chainId]?.url}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <Eip712Dialog
       open={open}
@@ -1743,7 +2065,7 @@ function Eip712DialogWrapper({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       signatureStatus={signatureStatus}
-      canSign={!isProcessing && !!request.data.typedData}
+      canSign={!isProcessing && (!!account || restoreFailed) && !!request.data.typedData}
     />
   );
 }
@@ -1759,6 +2081,7 @@ function TransactionDialogWrapper({
   appName,
   appLogoUrl,
   originLabel,
+  serverUrl,
 }: {
   request: TransactionUIRequest;
   onApprove: (data: any) => void;
@@ -1771,6 +2094,7 @@ function TransactionDialogWrapper({
   appName?: string;
   appLogoUrl?: string | null;
   originLabel?: string;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -1778,7 +2102,6 @@ function TransactionDialogWrapper({
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
   const submittingRef = useRef(false);
-  const [account, setAccount] = useState<Account | null>(null);
   // Fee token state for ERC-20 paymaster
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(false);
@@ -1797,6 +2120,15 @@ function TransactionDialogWrapper({
   );
 
   const isSponsored = !!effectivePaymasterUrl;
+
+  // Restored with effectivePaymasterUrl (stable), not computedPaymasterUrl: re-restoring when the
+  // user changes fee token would re-run gas estimation in a dependency cycle.
+  const { account, needsPasskey, switchedTo } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: effectivePaymasterUrl,
+    address: request.data.from,
+  });
 
   // Transform calls to transactions format expected by dialog
   const transactions = useMemo(
@@ -1838,6 +2170,8 @@ function TransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
+    loading: assetPreviewLoading,
+    simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
@@ -1859,6 +2193,8 @@ function TransactionDialogWrapper({
     selectedFeeToken,
     setSelectedFeeToken,
     isPayingWithErc20,
+    refetch: retryEstimation,
+    estimatingTokenCosts,
   } = useGasEstimation({
     account,
     transactionCalls,
@@ -1869,6 +2205,9 @@ function TransactionDialogWrapper({
     permissionId,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
+    // Under a permission the preview reads the granter, and another account pays the fee.
+    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
+    previewFailed: assetPreviewError && !permissionId,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -1926,7 +2265,7 @@ function TransactionDialogWrapper({
         const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -1937,44 +2276,14 @@ function TransactionDialogWrapper({
           viemChain?.rpcUrls?.default?.http?.[0] ||
           `https://eth.llamarpc.com`;
 
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, request.data.from, rpcUrl, chainId);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const isNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = isNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: request.data.from,
+          chainId,
+          rpcUrl,
+          apiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) {
           setFeeTokens(tokensWithBalances);
@@ -1993,31 +2302,6 @@ function TransactionDialogWrapper({
       isMounted = false;
     };
   }, [chainId, apiKey, request.data.from, effectivePaymasterUrl, viemChain]);
-
-  // Initialize account
-  // Note: Use effectivePaymasterUrl (stable) instead of computedPaymasterUrl to avoid
-  // re-initializing account when user changes fee token selection (which would cause
-  // gas estimation to run multiple times in a dependency cycle)
-  useEffect(() => {
-    let isMounted = true;
-
-    const initializeAccount = async () => {
-      try {
-        const restoredAccount = await getAccountForSigning(apiKey, chainId, effectivePaymasterUrl);
-        if (isMounted) {
-          setAccount(restoredAccount);
-        }
-      } catch (error) {
-        console.error('Error initializing account:', error);
-      }
-    };
-
-    initializeAccount();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiKey, chainId, effectivePaymasterUrl]);
 
   // Note: Gas estimation is now handled by useGasEstimation hook
 
@@ -2084,6 +2368,20 @@ function TransactionDialogWrapper({
   // Determine if fee token selector should be shown (not sponsored and has fee tokens)
   const showFeeTokenSelector = !isSponsored && feeTokens.length > 0;
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.from}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={effectivePaymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <TransactionDialog
       open={open}
@@ -2097,10 +2395,14 @@ function TransactionDialogWrapper({
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}
+      onRetryEstimation={retryEstimation}
+      estimatingTokenCosts={estimatingTokenCosts}
       sponsored={isSponsored}
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
+      assetPreviewLoading={assetPreviewLoading}
+      assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
       onBehalfOf={onBehalfOf}
@@ -2140,6 +2442,7 @@ function SendTransactionDialogWrapper({
   appName,
   appLogoUrl,
   originLabel,
+  serverUrl,
 }: {
   request: SendTransactionUIRequest;
   onApprove: (data: any) => void;
@@ -2152,6 +2455,7 @@ function SendTransactionDialogWrapper({
   appName?: string;
   appLogoUrl?: string | null;
   originLabel?: string;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -2159,7 +2463,6 @@ function SendTransactionDialogWrapper({
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
   const submittingRef = useRef(false);
-  const [account, setAccount] = useState<Account | null>(null);
   // Fee token state for ERC-20 paymaster
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(false);
@@ -2178,6 +2481,15 @@ function SendTransactionDialogWrapper({
   );
 
   const isSponsored = !!effectivePaymasterUrl;
+
+  // Restored with effectivePaymasterUrl (stable), not computedPaymasterUrl: re-restoring when the
+  // user changes fee token would re-run gas estimation in a dependency cycle.
+  const { account, needsPasskey, switchedTo } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: effectivePaymasterUrl,
+    address: request.data.from,
+  });
 
   // Transform eth_sendTransaction data to transactions format expected by dialog
   const transactions = useMemo(
@@ -2208,6 +2520,8 @@ function SendTransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
+    loading: assetPreviewLoading,
+    simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
@@ -2226,6 +2540,8 @@ function SendTransactionDialogWrapper({
     selectedFeeToken,
     setSelectedFeeToken,
     isPayingWithErc20,
+    refetch: retryEstimation,
+    estimatingTokenCosts,
   } = useGasEstimation({
     account,
     transactionCalls,
@@ -2235,6 +2551,8 @@ function SendTransactionDialogWrapper({
     isSponsored,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
+    assetsOut: assetPreviewSimulated ? assetsOut : undefined,
+    previewFailed: assetPreviewError,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -2292,7 +2610,7 @@ function SendTransactionDialogWrapper({
         const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -2303,44 +2621,14 @@ function SendTransactionDialogWrapper({
           viemChain?.rpcUrls?.default?.http?.[0] ||
           `https://eth.llamarpc.com`;
 
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, request.data.from, rpcUrl, chainId);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const isNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = isNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: request.data.from,
+          chainId,
+          rpcUrl,
+          apiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) {
           setFeeTokens(tokensWithBalances);
@@ -2359,31 +2647,6 @@ function SendTransactionDialogWrapper({
       isMounted = false;
     };
   }, [chainId, apiKey, request.data.from, effectivePaymasterUrl, viemChain]);
-
-  // Initialize account
-  // Note: Use effectivePaymasterUrl (stable) instead of computedPaymasterUrl to avoid
-  // re-initializing account when user changes fee token selection (which would cause
-  // gas estimation to run multiple times in a dependency cycle)
-  useEffect(() => {
-    let isMounted = true;
-
-    const initializeAccount = async () => {
-      try {
-        const restoredAccount = await getAccountForSigning(apiKey, chainId, effectivePaymasterUrl);
-        if (isMounted) {
-          setAccount(restoredAccount);
-        }
-      } catch (error) {
-        console.error('Error initializing account:', error);
-      }
-    };
-
-    initializeAccount();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiKey, chainId, effectivePaymasterUrl]);
 
   // Note: Gas estimation is now handled by useGasEstimation hook
 
@@ -2444,6 +2707,20 @@ function SendTransactionDialogWrapper({
   // Determine if fee token selector should be shown (not sponsored and has fee tokens)
   const showFeeTokenSelector = !isSponsored && feeTokens.length > 0;
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.from}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={effectivePaymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <TransactionDialog
       open={open}
@@ -2456,10 +2733,14 @@ function SendTransactionDialogWrapper({
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}
+      onRetryEstimation={retryEstimation}
+      estimatingTokenCosts={estimatingTokenCosts}
       sponsored={isSponsored}
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
+      assetPreviewLoading={assetPreviewLoading}
+      assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
       onConfirm={handleConfirm}
@@ -2495,6 +2776,7 @@ function PermissionDialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: PermissionUIRequest;
   onApprove: (data: any) => void;
@@ -2505,18 +2787,31 @@ function PermissionDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [status, setStatus] = useState<string>('');
   const [tokenInfoMap, setTokenInfoMap] = useState<TokenInfoMap>({});
   const [isLoadingTokenInfo, setIsLoadingTokenInfo] = useState(true);
-  const [account, setAccount] = useState<Account | null>(null);
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(true);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a grant that delegates authority on-chain.
   const submittingRef = useRef(false);
+
+  // The note as the grant will store it; a note that breaks the rule is refused on open.
+  const grantNote = useGrantNote(request.data.note, (reason) =>
+    onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
+  );
+
+  // The token swaps under the grant may buy, shown only. One that is not an address is refused on
+  // open, as the keys popup does.
+  const swapDestination = swapDestinationOf(request.data.capabilities?.swapDestination);
+  useRefuseOnce(
+    swapDestination === null ? 'capabilities.swapDestination must be a token address' : undefined,
+    (reason) => onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
+  );
 
   // chainId can be number or hex string (like '0x1')
   const requestChainId = request.data.chainId;
@@ -2542,6 +2837,15 @@ function PermissionDialogWrapper({
 
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
+
+  // Restored with effectivePaymasterUrl (stable), not computedPaymasterUrl: re-restoring when the
+  // user changes fee token would re-run gas estimation in a dependency cycle.
+  const { account, needsPasskey, switchedTo } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: effectivePaymasterUrl,
+    address: request.data.address,
+  });
 
   // The transfer to the spender the request asked for, sized before the screen renders so the
   // screen shows it and the grant sends exactly that.
@@ -2590,6 +2894,8 @@ function PermissionDialogWrapper({
     selectedFeeToken,
     setSelectedFeeToken,
     isPayingWithErc20,
+    refetch: retryEstimation,
+    estimatingTokenCosts,
   } = useGasEstimation({
     account,
     transactionCalls,
@@ -2656,7 +2962,7 @@ function PermissionDialogWrapper({
     // definition, so an empty URL would resolve to the chain's public RPC instead of
     // the proxy. Nothing to read without a configured endpoint.
     const rpcUrl = chain.rpcUrl;
-    if ((spendsData.length === 0 && callsData.length === 0) || !rpcUrl) {
+    if ((spendsData.length === 0 && callsData.length === 0 && !swapDestination) || !rpcUrl) {
       setIsLoadingTokenInfo(false);
       return;
     }
@@ -2674,6 +2980,7 @@ function PermissionDialogWrapper({
         new Set([
           ...spendsData.map((spend) => spend.token),
           ...callsData.map((call) => call.target).filter((t) => t && !isWildcard(t)),
+          ...(swapDestination ? [swapDestination] : []),
         ])
       ) as string[];
 
@@ -2723,7 +3030,7 @@ function PermissionDialogWrapper({
     return () => {
       isMounted = false;
     };
-  }, [chainId, spendsData, callsData, chain.rpcUrl, viemChain]);
+  }, [chainId, spendsData, callsData, swapDestination, chain.rpcUrl, viemChain]);
 
   // Fetch fee tokens from capabilities (same pattern as TransactionDialogWrapper)
   useEffect(() => {
@@ -2754,7 +3061,7 @@ function PermissionDialogWrapper({
         const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -2765,44 +3072,14 @@ function PermissionDialogWrapper({
           viemChain?.rpcUrls?.default?.http?.[0] ||
           `https://eth.llamarpc.com`;
 
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, request.data.address, rpcUrl, chainId);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const tokenIsNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = tokenIsNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative: tokenIsNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: request.data.address,
+          chainId,
+          rpcUrl,
+          apiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) {
           setFeeTokens(tokensWithBalances);
@@ -2821,31 +3098,6 @@ function PermissionDialogWrapper({
       isMounted = false;
     };
   }, [chainId, apiKey, request.data.address, effectivePaymasterUrl, viemChain]);
-
-  // Initialize account
-  // Note: Use effectivePaymasterUrl (stable) instead of computedPaymasterUrl to avoid
-  // re-initializing account when user changes fee token selection (which would cause
-  // gas estimation to run multiple times in a dependency cycle)
-  useEffect(() => {
-    let isMounted = true;
-
-    const initializeAccount = async () => {
-      try {
-        const restoredAccount = await getAccountForSigning(apiKey, chainId, effectivePaymasterUrl);
-        if (isMounted) {
-          setAccount(restoredAccount);
-        }
-      } catch (error) {
-        console.error('[PermissionDialogWrapper] Error initializing account:', error);
-      }
-    };
-
-    initializeAccount();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiKey, chainId, effectivePaymasterUrl]);
 
   // Note: Gas estimation is now handled by useGasEstimation hook
 
@@ -2926,7 +3178,7 @@ function PermissionDialogWrapper({
         computedPaymasterUrl,
         computedPaymasterContext,
         request.data.address,
-        prefund ? { prefund } : undefined
+        grantOptions(prefund, grantNote.note)
       );
 
       setStatus('Permissions granted successfully!');
@@ -2959,6 +3211,23 @@ function PermissionDialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  // Refused on open above; nothing to show.
+  if (grantNote.refusal !== undefined || swapDestination === null) return null;
+
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={effectivePaymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <PermissionDialog
       open={open}
@@ -2967,6 +3236,8 @@ function PermissionDialogWrapper({
         else setOpen(newOpen);
       }}
       mode="grant"
+      note={grantNote.note}
+      swapDestination={swapDestination}
       spenderAddress={request.data.spender}
       accountAddress={request.data.address}
       origin={typeof window !== 'undefined' ? window.location.origin : 'unknown'}
@@ -2989,6 +3260,8 @@ function PermissionDialogWrapper({
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}
+      onRetryEstimation={retryEstimation}
+      estimatingTokenCosts={estimatingTokenCosts}
       sponsored={isSponsored}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       // Fee token props for ERC-20 paymaster
@@ -3013,6 +3286,7 @@ function SiweDialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: SignatureUIRequest;
   onApprove: (data: any, holdMs?: number) => void;
@@ -3022,6 +3296,7 @@ function SiweDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -3030,6 +3305,15 @@ function SiweDialogWrapper({
 
   // Use chainId from request (current chain), fallback to defaultChainId
   const chainId = request.data.chainId || defaultChainId || 1;
+
+  // Signs with the account this check passed (or the account screen switched to), so Sign waits for
+  // it: a fresh restore at click time could still be the passkey that can't sign for the request.
+  const { account, needsPasskey, restoreFailed, switchedTo, signingAccount } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: paymasters?.[chainId]?.url,
+    address: request.data.address,
+  });
   const chainName = getChainNameFromId(chainId);
   const chainIcon = useChainIconURI(chainId, apiKey, 24);
   const origin = typeof window !== 'undefined' ? window.location.origin : 'unknown';
@@ -3066,11 +3350,12 @@ function SiweDialogWrapper({
     setIsProcessing(true);
     setSiweStatus('Signing message...');
     try {
-      // Restore account for signing
-      const account = await getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url);
+      const signer = await signingAccount();
 
       // Sign the message
-      const signature = await account.signMessage(request.data.message);
+      // For the account the request names, as personal_sign does: without it a passkey that co-owns
+      // that account would sign in as its own.
+      const signature = await signer.signMessage(request.data.message, { address: request.data.address });
 
       setSiweStatus('Sign-in successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
@@ -3097,6 +3382,20 @@ function SiweDialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={paymasters?.[chainId]?.url}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <SiweDialog
       open={open}
@@ -3118,7 +3417,7 @@ function SiweDialogWrapper({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       siweStatus={siweStatus}
-      canSign={!isProcessing}
+      canSign={!isProcessing && (!!account || restoreFailed)}
       warningMessage={warningMessage}
     />
   );
@@ -3179,6 +3478,7 @@ function RevokePermissionDialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: RevokePermissionUIRequest;
   onApprove: (data: any) => void;
@@ -3189,6 +3489,7 @@ function RevokePermissionDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -3198,7 +3499,6 @@ function RevokePermissionDialogWrapper({
   // second revoke arriving without a remount left the gate open on an empty permission.
   const [isLoadingTokenMetadata, setIsLoadingTokenMetadata] = useState(true);
   const [tokenInfoMap, setTokenInfoMap] = useState<TokenInfoMap>({});
-  const [account, setAccount] = useState<Account | null>(null);
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(true);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
@@ -3238,6 +3538,15 @@ function RevokePermissionDialogWrapper({
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
 
+  // Restored with effectivePaymasterUrl (stable), not computedPaymasterUrl: re-restoring when the
+  // user changes fee token would re-run gas estimation in a dependency cycle.
+  const { account, needsPasskey, switchedTo } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: effectivePaymasterUrl,
+    address: request.data.address,
+  });
+
   // Build the actual permission revoke call for gas estimation
   const transactionCalls = useMemo(() => {
     if (!fetchedPermissionData) return [];
@@ -3260,6 +3569,8 @@ function RevokePermissionDialogWrapper({
     selectedFeeToken,
     setSelectedFeeToken,
     isPayingWithErc20,
+    refetch: retryEstimation,
+    estimatingTokenCosts,
   } = useGasEstimation({
     account,
     transactionCalls,
@@ -3417,7 +3728,7 @@ function RevokePermissionDialogWrapper({
         const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -3428,44 +3739,14 @@ function RevokePermissionDialogWrapper({
           viemChain?.rpcUrls?.default?.http?.[0] ||
           `https://eth.llamarpc.com`;
 
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, request.data.address as Address, rpcUrl, chainId);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const tokenIsNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = tokenIsNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative: tokenIsNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: request.data.address as Address,
+          chainId,
+          rpcUrl,
+          apiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) {
           setFeeTokens(tokensWithBalances);
@@ -3484,31 +3765,6 @@ function RevokePermissionDialogWrapper({
       isMounted = false;
     };
   }, [chainId, apiKey, request.data.address, effectivePaymasterUrl, viemChain]);
-
-  // Initialize account
-  // Note: Use effectivePaymasterUrl (stable) instead of computedPaymasterUrl to avoid
-  // re-initializing account when user changes fee token selection (which would cause
-  // gas estimation to run multiple times in a dependency cycle)
-  useEffect(() => {
-    let isMounted = true;
-
-    const initializeAccount = async () => {
-      try {
-        const restoredAccount = await getAccountForSigning(apiKey, chainId, effectivePaymasterUrl);
-        if (isMounted) {
-          setAccount(restoredAccount);
-        }
-      } catch (error) {
-        console.error('[RevokePermissionDialogWrapper] Error initializing account:', error);
-      }
-    };
-
-    initializeAccount();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiKey, chainId, effectivePaymasterUrl]);
 
   // Format spends for display
   const formattedSpends = useMemo(() => {
@@ -3621,6 +3877,20 @@ function RevokePermissionDialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={effectivePaymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <PermissionDialog
       open={open}
@@ -3630,6 +3900,7 @@ function RevokePermissionDialogWrapper({
       }}
       mode="revoke"
       permissionId={request.data.permissionId}
+      note={storedPermissionNote(fetchedPermissionData?.note)}
       revocationProblem={revocationProblem}
       spenderAddress={spenderAddress}
       accountAddress={request.data.address}
@@ -3654,6 +3925,8 @@ function RevokePermissionDialogWrapper({
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}
+      onRetryEstimation={retryEstimation}
+      estimatingTokenCosts={estimatingTokenCosts}
       sponsored={isSponsored}
       // Fee token props for ERC-20 paymaster
       feeTokens={feeTokens}

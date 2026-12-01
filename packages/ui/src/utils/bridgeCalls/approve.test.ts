@@ -12,7 +12,7 @@ const USDBC = '0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA';
 const BASE_SPOKE_POOL = '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3';
-const UNREADABLE = { kind: 'unreadable', provider: 'relay' };
+const UNREADABLE = { kind: 'unreadable', what: 'approval' };
 
 const word = (hex: string) => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
 const approve = (spender: string, amount: string): BridgeCall => ({
@@ -50,6 +50,19 @@ describe('given the approve the MCP builds for a Relay USDC deposit on Base', ()
     });
   });
 
+  it('when the spender is the periphery Across lists, which replaced the one above, then it reads as Across', () => {
+    const periphery = '0x4E9eF0a5fe749079Dd11e68AAd5d75FCcfaAf9Af';
+    expect(readBridgeApprove(contracts, approve(periphery, '989680'))).toMatchObject({
+      provider: 'across',
+      spender: periphery,
+    });
+  });
+
+  it('when the spender is the Relay approval proxy on Base, then it reads as Relay', () => {
+    const proxy = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
+    expect(readBridgeApprove(contracts, approve(proxy, '989680'))).toMatchObject({ provider: 'relay', spender: proxy });
+  });
+
   it('when the token address comes lowercase, then it still resolves to the pinned USDC', () => {
     expect(readBridgeApprove(contracts, { ...RELAY_USDC_APPROVE, to: BASE_USDC.toLowerCase() })).toMatchObject({
       token: usdc,
@@ -70,6 +83,11 @@ describe('given an approve whose spender is not a pinned bridge contract of its 
 
   it('when the shared Depository address is the spender on Linea, then it is not recognized', () => {
     expect(readBridgeApprove(contracts, { ...RELAY_USDC_APPROVE, chainId: 59144 })).toBeUndefined();
+  });
+
+  it('when the Base approval proxy is the spender on Linea, then it is not recognized', () => {
+    const proxy = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
+    expect(readBridgeApprove(contracts, { ...approve(proxy, '989680'), chainId: 59144 })).toBeUndefined();
   });
 
   it('when the call is not an allowance change, then it is not recognized', () => {

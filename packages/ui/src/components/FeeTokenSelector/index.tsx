@@ -11,6 +11,7 @@ import { subscriptDecimal } from '../../utils/displayFormat';
 import { ChevronDown, X } from 'lucide-react';
 import { TokenIcon } from '../TokenIcon';
 import { SubText } from '../SubText';
+import { balanceUsd, erc20FeeCost, formatUsd, type FeeCostDisplay } from '../../utils/feeCost';
 
 export interface FeeTokenOption {
   uid: string;
@@ -28,6 +29,23 @@ export interface FeeTokenOption {
   gasCostFormatted?: string;
   /** Worst-case fee ceiling (the "up to" amount reserved/approved). */
   gasCostMaxFormatted?: string;
+  /** `gasCostFormatted` in the token's smallest unit, for pricing and formatting it. */
+  gasCost?: bigint;
+  /** `gasCostMaxFormatted` in the token's smallest unit. */
+  gasCostMax?: bigint;
+  /** The paymaster's rate: token units per 1e18 wei, with its markup. */
+  exchangeRate?: bigint;
+  /**
+   * The paymaster's USD rate: USD (6 decimals) per 1e18 wei, with the same markup. With
+   * `exchangeRate` it gives the token's market value in dollars (see `feeTokenUsd`).
+   */
+  exchangeRateNativeToUsd?: bigint;
+  /** Why the paymaster estimation for this token failed, when it failed for a reason other than funds. */
+  estimationFailure?: string;
+  /** The paymaster estimation failed because the calls revert. */
+  estimationReverted?: boolean;
+  /** The balance covers the fee, but not what the batch itself leaves of it. */
+  usedByTransaction?: boolean;
   // Optional: Token logo URI from API
   logoURI?: string;
 }
@@ -77,21 +95,24 @@ const formatBalance = (balance: string, symbol: string) => {
   const num = parseFloat(balance);
   if (num === 0) return '0';
   if (num < 0.0001) return subscriptDecimal(num);
-  // For stablecoins, show 2 decimals; for native tokens (ETH, FLR, etc.), show more
+  // For stablecoins, show 2 decimals; for native tokens (ETH, FLR, etc.), show more. Under a
+  // cent a stablecoin keeps more decimals too, or two would round it to "0".
   const stablecoins = ['USDC', 'USDT', 'DAI'];
-  const decimals = stablecoins.includes(symbol.toUpperCase()) ? 2 : 6;
+  const decimals = stablecoins.includes(symbol.toUpperCase()) && num >= 0.01 ? 2 : 6;
   return num.toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: decimals,
   });
 };
 
-// Format USD value (show at least 4 decimals for small gas amounts)
-const formatUsd = (value: number) => {
-  return `$${value.toLocaleString('en-US', {
-    minimumFractionDigits: 4,
-    maximumFractionDigits: 4,
-  })}`;
+// An ERC-20 balance as its row shows it. From 1 up it keeps two decimals, or a balance such as
+// "12,345.678912 WMON" overflows the row and is cut off, symbol and all. Under 1 the decimals
+// are what tell the amount apart, so it reads as formatBalance has it.
+const formatErc20Balance = (balance: string, symbol: string) => {
+  const num = parseFloat(balance);
+  return num >= 1
+    ? num.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+    : formatBalance(balance, symbol);
 };
 
 export const FeeTokenSelector = ({
@@ -105,6 +126,7 @@ export const FeeTokenSelector = ({
   chainId,
 }: FeeTokenSelectorProps) => {
   const [open, setOpen] = useState(false);
+  const [boundary, setBoundary] = useState<Element | null>(null);
 
   if (isLoading) {
     return (
@@ -137,54 +159,27 @@ export const FeeTokenSelector = ({
     }
   };
 
-  // Calculate USD values for tokens
-  const getBalanceUsd = (token: FeeTokenOption): string => {
-    if (token.isNative && nativeTokenPrice > 0) {
-      const usd = parseFloat(token.balanceFormatted) * nativeTokenPrice;
-      return formatUsd(usd);
-    }
-    // For non-native ERC-20 tokens, show balance with token decimals
-    if (!token.isNative) {
-      const balance = parseFloat(token.balanceFormatted);
-      // Show appropriate decimal places based on token decimals
-      const displayDecimals = token.decimals >= 6 ? 2 : token.decimals;
-      return `${balance.toLocaleString('en-US', {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: displayDecimals,
-      })} ${token.symbol}`;
-    }
-    return '';
-  };
+  // Only the native balance reads in dollars. An ERC-20 balance reads in the token itself, as the
+  // owner holds it, and so does the native one when there is no price (see TokenRow).
+  const nativeBalanceUsd = (token: FeeTokenOption): string =>
+    token.isNative ? (balanceUsd(token, nativeTokenPrice) ?? '') : '';
 
   // Get gas cost for a token
-  // For ERC-20 tokens, use pre-computed gasCostFormatted if available (from paymaster quote)
-  const getGasCost = (token: FeeTokenOption): { formatted: string; maxFormatted?: string; usd: string } | null => {
+  // For ERC-20 tokens, use the paymaster estimate when there is one
+  const getGasCost = (token: FeeTokenOption): FeeCostDisplay | null => {
     // Tokens with 0 balance - no gas cost to show
     if (token.balance === 0n) {
       return null;
     }
 
-    // If token has pre-computed gas cost (from paymaster quote), use that
+    // A paymaster estimate, or a sentinel ("Insufficient", "Estimation failed") that shows no cost
     if (token.gasCostFormatted) {
-      // Check if it's a valid numeric value (not "Insufficient" or "Estimation failed")
-      const numericPart = token.gasCostFormatted.replace(/[^0-9.]/g, '');
-      const tokenCost = parseFloat(numericPart);
-
-      // If not a valid number, don't show gas cost
-      if (isNaN(tokenCost) || numericPart === '') {
-        return null;
-      }
-
-      return {
-        formatted: token.gasCostFormatted,
-        maxFormatted: token.gasCostMaxFormatted,
-        usd:
-          ['USDC', 'USDT', 'DAI'].includes(token.symbol.toUpperCase()) && !isNaN(tokenCost) ? formatUsd(tokenCost) : '',
-      };
+      return erc20FeeCost(token);
     }
 
-    // Fallback: derive from the native ETH gas estimate
-    if (!estimatedGasEth) {
+    // An ERC-20 with no estimate yet has nothing to show: the native estimate can't be
+    // turned into a token amount without the token's own rate.
+    if (!token.isNative || !estimatedGasEth) {
       return null;
     }
 
@@ -196,42 +191,28 @@ export const FeeTokenSelector = ({
     // Native token: show the ETH amount directly. The USD value is only added
     // when a price conversion is available; if it failed, we still show the
     // native estimate instead of blanking out.
-    if (token.isNative) {
-      return {
-        formatted: `${formatBalance(estimatedGasEth, token.symbol)} ${token.symbol}`,
-        usd: nativeTokenPrice ? formatUsd(gasEth * nativeTokenPrice) : '',
-      };
-    }
-
-    // For non-native ERC-20 tokens, converting the ETH estimate needs a price
-    if (!nativeTokenPrice) {
-      return null;
-    }
-    const gasUsd = gasEth * nativeTokenPrice;
-    // Show appropriate decimal places based on token decimals
-    const displayDecimals = token.decimals >= 6 ? 3 : token.decimals;
     return {
-      formatted: `${gasUsd.toFixed(displayDecimals)} ${token.symbol}`,
-      usd: formatUsd(gasUsd),
+      formatted: `${formatBalance(estimatedGasEth, token.symbol)} ${token.symbol}`,
+      usd: nativeTokenPrice ? formatUsd(gasEth * nativeTokenPrice) : undefined,
     };
   };
 
   // Token row component
   const TokenRow = ({ token, showGasCost = true }: { token: FeeTokenOption; showGasCost?: boolean }) => {
-    const balanceUsd = getBalanceUsd(token);
+    const balanceInUsd = nativeBalanceUsd(token);
     const gasCost = showGasCost ? getGasCost(token) : null;
     const isSelected = selectedToken?.address === token.address;
+    const inactive = !token.isSelectable || disabled;
 
     return (
       <button
         onClick={() => handleSelect(token)}
-        disabled={!token.isSelectable || disabled}
+        disabled={inactive}
+        aria-disabled={inactive || undefined}
         className={cn(
           'flex w-full items-center gap-2 rounded-md px-2 py-2 transition-colors',
-          'hover:bg-muted/60',
           isSelected && 'bg-secondary',
-          !token.isSelectable && 'cursor-not-allowed opacity-50',
-          token.isSelectable && 'cursor-pointer'
+          inactive ? 'cursor-default opacity-50' : 'hover:bg-muted/60 cursor-pointer'
         )}
       >
         {/* Token Icon */}
@@ -244,25 +225,26 @@ export const FeeTokenSelector = ({
           </div>
           <div className="text-muted-foreground text-body-xs truncate">
             Bal:{' '}
-            <SubText>{balanceUsd || `${formatBalance(token.balanceFormatted, token.symbol)} ${token.symbol}`}</SubText>
+            <SubText>
+              {balanceInUsd ||
+                `${(token.isNative ? formatBalance : formatErc20Balance)(token.balanceFormatted, token.symbol)} ${token.symbol}`}
+            </SubText>
           </div>
         </div>
 
-        {/* Gas Cost / Status */}
+        {/* Gas Cost / Status: the dollar figure when priced, and the ceiling whenever it is known */}
         <div className="shrink-0 text-right">
-          {gasCost ? (
-            gasCost.usd ? (
-              <>
-                <div className="text-xs font-semibold">{gasCost.usd}</div>
+          {token.usedByTransaction ? (
+            <span className="text-muted-foreground text-body-xs">Used by this transaction</span>
+          ) : gasCost ? (
+            <>
+              <div className="text-xs font-semibold">{gasCost.usd ?? <SubText>{gasCost.formatted}</SubText>}</div>
+              {(gasCost.maxFormatted || gasCost.usd) && (
                 <div className="text-muted-foreground text-body-xs">
                   Up to <SubText>{gasCost.maxFormatted ?? gasCost.formatted}</SubText>
                 </div>
-              </>
-            ) : (
-              <div className="text-xs font-semibold">
-                <SubText>{gasCost.formatted}</SubText>
-              </div>
-            )
+              )}
+            </>
           ) : !token.isSelectable ? (
             <span className="text-destructive text-body-xs">{token.balance === 0n ? '0' : 'Insufficient'}</span>
           ) : null}
@@ -280,13 +262,24 @@ export const FeeTokenSelector = ({
           aria-expanded={open}
           disabled={disabled}
           className="border-muted-foreground/30 h-7 gap-1 rounded-md px-2 text-xs font-medium"
+          // The dialog card the picker opens in. Read from the click, which keyboard activation
+          // fires too, so it needs no ref through Button.
+          onClick={(event) => setBoundary(event.currentTarget.closest('[role="dialog"]'))}
         >
           {selectedToken && getTokenIcon(selectedToken, chainId, 'size-3.5')}
           <span>{selectedToken?.symbol || 'Select'}</span>
           <ChevronDown className="size-3 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-0" align="end" sideOffset={4}>
+      {/* Stays inside the dialog card: below the button when it fits there, above it otherwise,
+          and never taller than the room it has (Radix flips it and sets the available height). */}
+      <PopoverContent
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-72 flex-col p-0"
+        align="end"
+        sideOffset={4}
+        collisionBoundary={boundary ?? undefined}
+        collisionPadding={8}
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b p-3">
           <h3 className="text-sm font-semibold">Pay with</h3>
@@ -295,8 +288,10 @@ export const FeeTokenSelector = ({
           </button>
         </div>
 
-        {/* Token List — native first, then ERC-20s (no section headers). */}
-        <div className="max-h-64 overflow-y-auto p-1.5">
+        {/* Token List — native first, then ERC-20s (no section headers). About three and a half
+            rows show, so the cut-off row tells the owner there is more to scroll. Scrolling it
+            does not scroll the dialog behind. */}
+        <div className="max-h-44 min-h-0 overflow-y-auto overscroll-contain p-1.5">
           {nativeToken && <TokenRow token={nativeToken} />}
           {erc20Tokens.map((token) => (
             <TokenRow key={token.address} token={token} showGasCost={true} />

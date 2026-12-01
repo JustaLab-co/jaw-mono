@@ -3,6 +3,11 @@ import type { Address } from 'viem';
 export type AcrossContracts = {
   spokePool: Address;
   periphery: Address;
+  /**
+   * The periphery that `periphery` replaced, which Across quotes still call. It reads the same way
+   * and comes only from the build. A live table that still names it as `periphery` leaves one.
+   */
+  previousPeriphery?: Address;
   multicallHandler: Address;
   eventEmitter?: Address;
   /** SpokePool.wrappedNativeToken(); Arc has none, its gas token is USDC. */
@@ -14,21 +19,28 @@ export type AcrossContracts = {
   swapRouter?: Address;
   /** The LiFi diamond Across quotes destination swaps through on this chain; without it that swap is unreadable. */
   lifiDiamond?: Address;
+  /** Across API v1: the approval spender and the target of store(orderId, token, amount). */
+  prefundedStore?: Address;
 };
 
 /**
  * protocolChain is Relay's name for the chain in an order, such as `base`. An order is filled
  * through one of erc20Routers by one of the solvers; testnet orders may leave the router out.
  * erc20Routers holds every router Relay lists for the chain, since quotes and older orders
- * name different versions.
+ * name different versions. approvalProxies are the contracts a same-chain swap pulls the token
+ * through. They come only from the build: the live table's are dropped when it is parsed.
  */
 export type RelayContracts = {
   depository: Address;
   protocolChain: string;
   erc20Routers: readonly Address[];
+  approvalProxies?: readonly Address[];
   solvers: readonly Address[];
   testnet?: true;
 };
+
+/** LI.FI's diamond, the only target a LI.FI call is read on. It comes only from the build. */
+export type LifiContracts = { diamond: Address };
 
 export type BridgeToken = { symbol: string; decimals: number };
 
@@ -38,13 +50,18 @@ export type BridgeChain = {
   nativeSymbol: string;
   across?: AcrossContracts;
   relay?: RelayContracts;
+  lifi?: LifiContracts;
   tokens: Readonly<Record<Address, BridgeToken>>;
 };
 
-const ACROSS_PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
+const ACROSS_PERIPHERY = '0x4E9eF0a5fe749079Dd11e68AAd5d75FCcfaAf9Af';
+const ACROSS_PREVIOUS_PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 const ACROSS_TESTNET_PERIPHERY = '0x10D8b8DaA26d307489803e10477De69C0492B610';
 const ACROSS_HANDLER = '0x0F7Ae28dE1C8532170AD4ee566B5801485c13a0E';
 const ACROSS_EMITTER = '0xBF75133b48b0a42AB9374027902E83C5E2949034';
+const ACROSS_PREFUNDED_STORE = '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94';
+/** The key Across signed every API v1 quote attestation with, as observed; Across has not published it. */
+export const PINNED_ACROSS_QUOTE_SIGNER: Address = '0x4115BD0fCb3d8909aB6359fF89091b7EaF56d4fe';
 const OP_WETH = '0x4200000000000000000000000000000000000006';
 const RELAY_DEPOSITORY = '0x4cD00E387622C35bDDB9b4c962C136462338BC31';
 const RELAY_TESTNET_DEPOSITORY = '0x5Feab8dB4534F9F7E2669Bb260c57a01aD1c12e3';
@@ -57,6 +74,19 @@ const LINEA_ROUTERS = [
   '0x6328ea02d28131e58B28E55c6258258A30d90E05',
   '0x9EF6d3c2F60d7b9008D74CAb1FC0F899c957C819',
 ] as const;
+const RELAY_PROXIES = [
+  '0x5567954cD026CEbFE486062cb75848e0f1c12E58',
+  '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE',
+] as const;
+const LINEA_PROXIES = [
+  '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B',
+  '0x8754Bc615047de01228a7527B712806A71A8dc9a',
+] as const;
+// LI.FI's diamonds as lifinance/contracts lists them in deployments/<network>.json (LiFiDiamond) at
+// 42f4cee8a93ec45b507ca53240f7fdc4bb1a231a. Base Sepolia's is from li.quest /v1/chains, since that
+// repository lists none for it.
+const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
+const LIFI_DIAMOND_V2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
 const RELAY_SOLVER = '0xf70da97812CB96acDF810712Aa562db8dfA3dbEF';
 
 const ETHEREUM_SOLVERS = [
@@ -203,51 +233,64 @@ const ARC_SOLVERS = [
 const usdc = { symbol: 'USDC', decimals: 6 };
 const weth = { symbol: 'WETH', decimals: 18 };
 const usdg = { symbol: 'USDG', decimals: 6 };
+const usdt = { symbol: 'USDT', decimals: 6 };
+const eure = { symbol: 'EURe', decimals: 18 };
 
 /**
  * Across addresses come from across-protocol/contracts (broadcast/deployed-addresses.json and
- * deployments/<network>/AcrossEventEmitter.json). Relay's depository, erc20Routers and solvers
- * come from api.relay.link/chains and api.testnets.relay.link/chains. USDC comes from Circle's
+ * deployments/<network>/AcrossEventEmitter.json). Relay's depository, erc20Routers, approvalProxies
+ * and solvers come from api.relay.link/chains and api.testnets.relay.link/chains. USDC comes from Circle's
  * USDC contract address list.
  */
 export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1: {
     name: 'Ethereum',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
       swapRouter: '0x23617e59A5925b2A4Bf75d73ff6711cD0b29De85',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'ethereum',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: ETHEREUM_SOLVERS,
     },
     tokens: {
       '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48': usdc,
       '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': weth,
+      // EURe has two contracts on Ethereum. Both checked on chain by symbol and decimals.
+      '0x3231Cb76718CDeF2155FC47b5286d82e6eDA273f': eure,
+      '0x39b8B6385416f4cA36a20319F70D28621895279D': eure,
     },
   },
   8453: {
     name: 'Base',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: OP_WETH,
       swapRouter: '0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'base',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: BASE_SOLVERS,
     },
     tokens: { '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913': usdc, [OP_WETH]: weth },
@@ -255,37 +298,50 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   10: {
     name: 'Optimism',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x6f26Bf09B1C792e3228e5467807a900A503c0281',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: OP_WETH,
       swapRouter: '0xC09255D86DB563cBc11C2fCf4a0C512e160111B4',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'optimism',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
-    tokens: { '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85': usdc, [OP_WETH]: weth },
+    // USDT checked on chain by symbol and decimals.
+    tokens: {
+      '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85': usdc,
+      '0x94b008aA00579c1307B0EF2c499aD98a8ce58e58': usdt,
+      [OP_WETH]: weth,
+    },
   },
   42161: {
     name: 'Arbitrum',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0x82aF49447D8a07e3bd95BD0d56f35241523fBab1',
       swapRouter: '0x2d01411773c8C24805306E89A41F7855C3c4Fe65',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'arbitrum',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: {
@@ -296,17 +352,21 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   59144: {
     name: 'Linea',
     nativeSymbol: 'ETH',
+    lifi: { diamond: '0xDE1E598b81620773454588B85D6b5D4eEC32573e' },
     across: {
       spokePool: '0x7E63A5f1a8F0B4d0934B2f2327DAED3F6bb2ee75',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: '0xdF1C940487574EEfa79989a79a4936A0F979cDa2',
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0xe5D7C2a44FfDDf6b295A15c148167daaAf5Cf34f',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: '0x59916DA825D2D2eC1BF878D71c88826F6633ecca',
       protocolChain: 'linea',
       erc20Routers: LINEA_ROUTERS,
+      approvalProxies: LINEA_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: {
@@ -317,18 +377,22 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   43114: {
     name: 'Avalanche',
     nativeSymbol: 'AVAX',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0xFE9D541c92E4e90437C7152A00244886dE37a658',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: '0x9610954AcDCA5FF7905f051A040ce33fe613c60e',
       eventEmitter: '0x25b15Fc38d6A2C13FEDdD9cb51f184F7Cf0D4C11',
       wrappedNative: '0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7',
       swapRouter: '0x661E93cca42AfacB172121EF892830cA3b70F08d',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'avalanche',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E': usdc },
@@ -336,18 +400,22 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   56: {
     name: 'BNB Chain',
     nativeSymbol: 'BNB',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x4e8E101924eDE233C13e2D8622DC8aED2872d505',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c',
       swapRouter: '0xDc264714F68d84CF29BC605589405E78bDBE7C9f',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'bnb',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: BNB_SOLVERS,
     },
     // Binance-Peg USDC, not Circle's: 18 decimals.
@@ -356,10 +424,12 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   42220: {
     name: 'Celo',
     nativeSymbol: 'CELO',
+    lifi: { diamond: LIFI_DIAMOND },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'celo',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { '0xcebA9300f2b948710d2653dD7B07f33A8B32118C': usdc },
@@ -367,18 +437,22 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   137: {
     name: 'Polygon',
     nativeSymbol: 'POL',
+    lifi: { diamond: LIFI_DIAMOND },
     across: {
       spokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270',
       swapRouter: '0xDc264714F68d84CF29BC605589405E78bDBE7C9f',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'polygon',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: POLYGON_SOLVERS,
     },
     tokens: { '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359': usdc },
@@ -386,17 +460,21 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   57073: {
     name: 'Ink',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0xeF684C38F94F48775959ECf2012D7E864ffb9dd4',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: OP_WETH,
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'ink',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { '0x2D270e6886d130D724215A266106e6832161EAEd': usdc, [OP_WETH]: weth },
@@ -404,10 +482,12 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   100: {
     name: 'Gnosis',
     nativeSymbol: 'xDAI',
+    lifi: { diamond: LIFI_DIAMOND },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'gnosis',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: {},
@@ -420,16 +500,19 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
     across: {
       spokePool: '0xD29C85F15DF544bA632C9E25829fd29d767d7978',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: '0xa8aD2e87E2043711d8BeC77e8BC3E2683C0ab6BD',
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73',
       swapRouter: '0x204FAca1764B154221e35c0d20aBb3c525710498',
       lifiDiamond: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'robinhood',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: ROBINHOOD_SOLVERS,
     },
     // Checked on chain by symbol and decimals. The stock tokens are not pinned, so they read by address.
@@ -441,9 +524,11 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1868: {
     name: 'Soneium',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0x3baD7AD0728f9917d1Bf08af5782dCbD516cDd96',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: OP_WETH,
@@ -452,6 +537,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'soneium',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { [OP_WETH]: weth },
@@ -461,14 +547,17 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
     nativeSymbol: 'USDC',
     across: {
       spokePool: '0x9b4A302A548c7e313c2b74C461db7b84d3074A84',
-      periphery: '0xE791A2669bef779Ff7A4A9CF789F8Ee2CA20a32c',
+      periphery: ACROSS_PERIPHERY,
+      previousPeriphery: '0xE791A2669bef779Ff7A4A9CF789F8Ee2CA20a32c',
       multicallHandler: '0xA07480456C4EbaD7626e4FdF4a180709E238547b',
       eventEmitter: '0x446Fe2Be6a8D90fA89F30f3d0A686aAFfe621237',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'arc',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: ARC_SOLVERS,
     },
     tokens: { '0x3600000000000000000000000000000000000000': usdc },
@@ -476,18 +565,22 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   130: {
     name: 'Unichain',
     nativeSymbol: 'ETH',
+    lifi: { diamond: LIFI_DIAMOND_V2 },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: ACROSS_HANDLER,
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: OP_WETH,
       swapRouter: '0xD1b797D92d87B688193A2B976eFc8D577D204343',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'unichain',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { '0x078D782b760474a361dDA0AF3839290b0EF57AD6': usdc, [OP_WETH]: weth },
@@ -495,18 +588,22 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   143: {
     name: 'Monad',
     nativeSymbol: 'MON',
+    lifi: { diamond: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37' },
     across: {
       spokePool: '0xd2ecb3afe598b746F8123CaE365a598DA831A449',
       periphery: ACROSS_PERIPHERY,
+      previousPeriphery: ACROSS_PREVIOUS_PERIPHERY,
       multicallHandler: '0xeC41F75c686e376Ab2a4F18bde263ab5822c4511',
       eventEmitter: ACROSS_EMITTER,
       wrappedNative: '0x3bd359C1119dA7Da1D913D1C4D2B7c461115433A',
       swapRouter: '0xa6CE4F10d83dBdDAc17E68e1837ca9cE6a1b596e',
+      prefundedStore: ACROSS_PREFUNDED_STORE,
     },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'monad',
       erc20Routers: RELAY_ROUTERS,
+      approvalProxies: RELAY_PROXIES,
       solvers: [RELAY_SOLVER],
     },
     tokens: { '0x754704Bc059F8C67012fEd69BC8A327a5aafb603': usdc },
@@ -524,6 +621,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       depository: RELAY_TESTNET_DEPOSITORY,
       protocolChain: 'sepolia',
       erc20Routers: ['0xA1BEa5fe917450041748Dbbbe7E9AC57A4bBEBaB'],
+      approvalProxies: ['0x77A917df7A084b7B3E43517Ae28373C2a5492625'],
       solvers: ['0x3e34b27a9bf37D8424e1a58aC7fc4D06914B76B9'],
       testnet: true,
     },
@@ -535,6 +633,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   84532: {
     name: 'Base Sepolia',
     nativeSymbol: 'ETH',
+    lifi: { diamond: '0x816Fc6EeE47e3157A666827a0C06205294C81770' },
     across: {
       spokePool: '0x82B564983aE7274c86695917BBf8C99ECb6F0F8F',
       periphery: ACROSS_TESTNET_PERIPHERY,
@@ -545,6 +644,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       depository: RELAY_TESTNET_DEPOSITORY,
       protocolChain: 'base-sepolia',
       erc20Routers: ['0xF5042e6ffaC5a625D4E7848e0b01373D8eB9e222'],
+      approvalProxies: ['0xBBbfD134E9b44BfB5123898BA36b01dE7ab93d98'],
       solvers: ['0x3e34b27a9bf37D8424e1a58aC7fc4D06914B76B9'],
       testnet: true,
     },

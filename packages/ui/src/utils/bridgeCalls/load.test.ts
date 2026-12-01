@@ -60,6 +60,26 @@ describe('given the bridge table loader', () => {
     expect(String(fetchMock.mock.calls[0][0])).not.toContain('api-key');
   });
 
+  it('when keys acts for a dApp, then the request names it and the proxy serves the live table', async () => {
+    const { setDappOrigin } = await vi.importActual<{ setDappOrigin: (origin?: string) => void }>(
+      '@jaw.id/core/internal'
+    );
+    setDappOrigin('https://dapp.example');
+    fetchMock.mockImplementation(async (_url, init) =>
+      new Headers(init?.headers).get('x-dapp-origin') === 'https://dapp.example'
+        ? answer(tableAt(4))
+        : new Response('{"error":"no dApp named"}', { status: 403 })
+    );
+    await load();
+    expect(currentContracts()).toMatchObject({ version: 4, source: 'live' });
+  });
+
+  it('when no dApp origin is set, then the request carries no dApp header', async () => {
+    fetchMock.mockResolvedValue(answer(tableAt(4)));
+    await load();
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('x-dapp-origin')).toBe(false);
+  });
+
   it('when a fresh table is held, then asking again within the hour makes no request', async () => {
     fetchMock.mockResolvedValue(answer(tableAt(4)));
     await load('key');
@@ -124,11 +144,26 @@ describe('given the bridge table loader', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
-  it('when the proxy serves a version older than the build, then the snapshot wins', async () => {
-    fetchMock.mockResolvedValue(answer(tableAt(2)));
+  it('when the proxy serves a version older than the build, then the live table is used and kept', async () => {
+    fetchMock.mockResolvedValue(answer(tableAt(1)));
     await load('key');
-    expect(currentContracts()).toMatchObject({ version: 3, source: 'snapshot' });
-    expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(currentContracts()).toMatchObject({ version: 1, source: 'live' });
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({ version: 1 });
+  });
+
+  it('when the proxy serves a version older than the build, then the build chains and fields stay', async () => {
+    const table = tableAt(1);
+    delete table.chains['4663'].across.lifiDiamond;
+    delete table.chains['100'];
+    table.chains['8453'].name = 'Elsewhere';
+    table.chains['8453'].across.spokePool = '0x1111111111111111111111111111111111111111';
+    fetchMock.mockResolvedValue(answer(table));
+    await load('key');
+    const contracts = currentContracts();
+    expect(contracts.chain(100)).toEqual(BRIDGE_CHAINS[100]);
+    expect(contracts.chain(4663)?.across?.lifiDiamond).toBe(BRIDGE_CHAINS[4663].across!.lifiDiamond);
+    expect(contracts.chain(8453)?.name).toBe(BRIDGE_CHAINS[8453].name);
+    expect(contracts.chain(8453)?.across?.spokePool).toBe('0x1111111111111111111111111111111111111111');
   });
 
   it('when the proxy serves an older version than the one held but not older than the build, then it replaces it', async () => {
@@ -158,7 +193,6 @@ describe('given the bridge table loader', () => {
 
   it.each([
     ['unparseable', 'not json'],
-    ['older than the build', JSON.stringify(tableAt(2))],
     ['failing an invariant', JSON.stringify({ version: 7, chains: {} })],
   ])('when the stored table is %s, then the snapshot is in use', (_name, text) => {
     localStorage.setItem(STORAGE_KEY, text);
@@ -206,6 +240,44 @@ describe('given a live table that differs from the one compiled into the build',
     const contracts = await loaded((t) => (t.chains['8453'].across.spokePool = OTHER));
     expect(contracts.chain(8453)?.across?.spokePool).toBe(OTHER);
     expect(contracts.chain(8453)?.across?.swapRouter).toBe(BRIDGE_CHAINS[8453].across!.swapRouter);
+  });
+
+  it('when it carries another prefunded store, then that one is in use', async () => {
+    const contracts = await loaded((t) => (t.chains['8453'].across.prefundedStore = OTHER));
+    expect(contracts.chain(8453)?.across?.prefundedStore).toBe(OTHER);
+  });
+
+  it('when it lacks the prefunded store, then the one of the build stays', async () => {
+    const contracts = await loaded((t) => delete t.chains['8453'].across.prefundedStore);
+    expect(contracts.chain(8453)?.across?.prefundedStore).toBe(BRIDGE_CHAINS[8453].across!.prefundedStore);
+  });
+
+  it('when it names the periphery of the build, then the previous periphery of the build is read too', async () => {
+    const contracts = await loaded(() => undefined);
+    expect(contracts).toMatchObject({ version: 4, source: 'live' });
+    expect(contracts.chain(8453)?.across).toMatchObject({
+      periphery: BRIDGE_CHAINS[8453].across!.periphery,
+      previousPeriphery: BRIDGE_CHAINS[8453].across!.previousPeriphery,
+    });
+  });
+
+  it('when it still names the previous periphery as the periphery, then that one is in use alone', async () => {
+    const contracts = await loaded((t) => {
+      for (const [id, chain] of Object.entries(BRIDGE_CHAINS)) {
+        if (!chain.across?.previousPeriphery) continue;
+        t.chains[id].across.periphery = chain.across.previousPeriphery;
+        delete t.chains[id].across.previousPeriphery;
+      }
+    });
+    expect(contracts).toMatchObject({ version: 4, source: 'live' });
+    expect(contracts.chain(8453)?.across?.periphery).toBe(BRIDGE_CHAINS[8453].across!.previousPeriphery);
+    expect(contracts.chain(8453)?.across).not.toHaveProperty('previousPeriphery');
+    expect(contracts.chain(5042)?.across?.periphery).toBe(BRIDGE_CHAINS[5042].across!.previousPeriphery);
+  });
+
+  it('when it carries other Relay approval proxies, then the ones of the build stay', async () => {
+    const contracts = await loaded((t) => (t.chains['8453'].relay.approvalProxies = [OTHER]));
+    expect(contracts.chain(8453)?.relay?.approvalProxies).toEqual(BRIDGE_CHAINS[8453].relay!.approvalProxies);
   });
 
   it('when it carries another swap router, then the one of the build stays', async () => {
@@ -269,6 +341,11 @@ describe('given a live table that differs from the one compiled into the build',
     fetchMock.mockResolvedValue(answer(table));
     await load('key');
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual(table);
+  });
+
+  it('when the stored table is older than the build, then it is in use', () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tableAt(2)));
+    expect(currentContracts()).toMatchObject({ version: 2, source: 'live' });
   });
 
   it('when it carries a chain the build lacks, then that chain is unknown', async () => {

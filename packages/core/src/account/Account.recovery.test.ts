@@ -497,6 +497,7 @@ describe('Account.startRecovery', () => {
             credentialId: NEW_CREDENTIAL,
             publicKey: NEW_PUBLIC_KEY,
             webAuthnAccount: { type: 'webAuthn', publicKey: NEW_PUBLIC_KEY } as never,
+            authenticator: {},
         });
     });
 

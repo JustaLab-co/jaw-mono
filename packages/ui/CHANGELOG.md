@@ -1,3 +1,483 @@
+## 1.18.0 (2026-11-30)
+
+### 🚀 Features
+
+- **ui:** add a pinned lifi swap reader ([#694](https://github.com/JustaLab-co/jaw-mono/pull/694))
+
+### 🩹 Fixes
+
+- **ui:** hold confirm on erc-20 fee until preview runs ([#691](https://github.com/JustaLab-co/jaw-mono/pull/691))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.9 (2026-11-30)
+
+### 🩹 Fixes
+
+- **ui:** say the batch spends the selected fee token ([#690](https://github.com/JustaLab-co/jaw-mono/pull/690))
+- **keys:** offer a fee token only past the batch outflow ([#686](https://github.com/JustaLab-co/jaw-mono/pull/686))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.8 (2026-11-27)
+
+### 🩹 Fixes
+
+- **ui:** keep an owner pick made before a fallback renders ([#689](https://github.com/JustaLab-co/jaw-mono/pull/689))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.7 (2026-11-27)
+
+### 🩹 Fixes
+
+- **ui:** offer a fee token only past the batch outflow ([#680](https://github.com/JustaLab-co/jaw-mono/pull/680))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.6 (2026-11-27)
+
+### 🩹 Fixes
+
+- **ui:** preselect a fee token the account can pay with ([#678](https://github.com/JustaLab-co/jaw-mono/pull/678))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.5 (2026-11-26)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.14.0
+
+## 1.17.4 (2026-11-26)
+
+### 🩹 Fixes
+
+- **ui:** show the swap destination on the bridge grant screen ([#679](https://github.com/JustaLab-co/jaw-mono/pull/679))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.3 (2026-11-25)
+
+### 🩹 Fixes
+
+- **ui:** flag unpaid relay swaps and symbol-only token prices ([#674](https://github.com/JustaLab-co/jaw-mono/pull/674))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.2 (2026-11-25)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.2
+
+## 1.17.1 (2026-11-25)
+
+### 🩹 Fixes
+
+- **core:** approve the erc-20 paymaster with a 1.25x margin ([#676](https://github.com/JustaLab-co/jaw-mono/pull/676))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.1
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.0 (2026-11-24)
+
+### 🚀 Features
+
+- **core:** carry an optional note on permission grants ([#669](https://github.com/JustaLab-co/jaw-mono/pull/669))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.13.0
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.16.0 (2026-11-24)
+
+### 🚀 Features
+
+- **ui:** show the swap destination token on the grant screen ([#675](https://github.com/JustaLab-co/jaw-mono/pull/675))
+
+### 🩹 Fixes
+
+- **ui:** pin the redeployed across periphery and keep the old ([#672](https://github.com/JustaLab-co/jaw-mono/pull/672))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.15.0 (2026-11-23)
+
+### 🚀 Features
+
+- **ui:** accept the across v1 prefunded store from the network ([#667](https://github.com/JustaLab-co/jaw-mono/pull/667))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.14.6 (2026-11-21)
+
+### 🩹 Fixes
+
+- **ui:** name and price non-ETH native coins in the transaction dialogs ([#666](https://github.com/JustaLab-co/jaw-mono/pull/666))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.14.5 (2026-11-20)
+
+### 🩹 Fixes
+
+- **keys:** refuse a request for an account the app isn't connected as ([#665](https://github.com/JustaLab-co/jaw-mono/pull/665))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.12.1
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.14.4 (2026-11-19)
+
+### 🩹 Fixes
+
+- **ui:** ask for the right passkey when the signed-in one can't sign for the request ([#661](https://github.com/JustaLab-co/jaw-mono/pull/661))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.14.3 (2026-11-18)
+
+### 🩹 Fixes
+
+- **ui:** keep the fee picker list short and show erc-20 balances in the token ([#657](https://github.com/JustaLab-co/jaw-mono/pull/657))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.14.2 (2026-11-18)
+
+### 🩹 Fixes
+
+- **ui:** price every fee token in dollars and show its "Up to" ([#655](https://github.com/JustaLab-co/jaw-mono/pull/655))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.14.1 (2026-11-18)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.12.0
+
+## 1.14.0 (2026-11-17)
+
+### 🚀 Features
+
+- support dynamic fee token selection ([#653](https://github.com/JustaLab-co/jaw-mono/pull/653))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.11.0
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.13.4 (2026-11-16)
+
+### 🩹 Fixes
+
+- **ui:** resolve @.to as the verifying contract in typed data ([#651](https://github.com/JustaLab-co/jaw-mono/pull/651))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
+## 1.13.3 (2026-11-13)
+
+### 🩹 Fixes
+
+- **ui:** stop flagging a signature's start date as past ([#650](https://github.com/JustaLab-co/jaw-mono/pull/650))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.13.2 (2026-11-12)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.7
+
+## 1.13.1 (2026-11-12)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.6
+
+## 1.13.0 (2026-11-11)
+
+### 🚀 Features
+
+- **ui:** add expectedAccount option to react ui handler ([#639](https://github.com/JustaLab-co/jaw-mono/pull/639))
+
+### 🩹 Fixes
+
+- **ui:** drop the approve notices on bridge batches ([#637](https://github.com/JustaLab-co/jaw-mono/pull/637))
+- **ui:** read call reverts from the core estimation error ([#636](https://github.com/JustaLab-co/jaw-mono/pull/636))
+- **ui:** retry the asset preview and hold the funds block ([#634](https://github.com/JustaLab-co/jaw-mono/pull/634))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.5
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.12.3 (2026-11-10)
+
+### 🩹 Fixes
+
+- **ui:** keep signed tick when dismissed during its hold ([32c1f57b](https://github.com/JustaLab-co/jaw-mono/commit/32c1f57b))
+- **keys:** close dialog and say so when server ends request ([75100abe](https://github.com/JustaLab-co/jaw-mono/commit/75100abe))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.12.2 (2026-11-09)
+
+### 🩹 Fixes
+
+- **ui:** leave simulated swap tokens unpriced ([df635c32](https://github.com/JustaLab-co/jaw-mono/commit/df635c32))
+- **ui:** read only the same-chain shape of relay proxy calls ([0d61b31d](https://github.com/JustaLab-co/jaw-mono/commit/0d61b31d))
+- **ui:** drop live relay approval proxies instead of rejecting ([bd79a9c1](https://github.com/JustaLab-co/jaw-mono/commit/bd79a9c1))
+- **ui:** accept symbol characters past ascii in token symbols ([aa28823b](https://github.com/JustaLab-co/jaw-mono/commit/aa28823b))
+- **ui:** keep bridge tokens outside the pinned table unverified ([074bd617](https://github.com/JustaLab-co/jaw-mono/commit/074bd617))
+- **ui:** apply the printable rule to every token symbol ([c9fc373f](https://github.com/JustaLab-co/jaw-mono/commit/c9fc373f))
+- **ui:** keep preview when only the symbol probe fails ([d48289de](https://github.com/JustaLab-co/jaw-mono/commit/d48289de))
+- **ui:** fall back to bytes32 symbol only on decode errors ([d30fbafe](https://github.com/JustaLab-co/jaw-mono/commit/d30fbafe))
+- **ui:** read cross-chain relay proxy swaps as a bridge ([1647e172](https://github.com/JustaLab-co/jaw-mono/commit/1647e172))
+- **ui:** drop the refund detail from relay swaps ([3ac1c4c5](https://github.com/JustaLab-co/jaw-mono/commit/3ac1c4c5))
+- **ui:** name an unreadable relay proxy call as a swap ([581c331c](https://github.com/JustaLab-co/jaw-mono/commit/581c331c))
+- **ui:** read a relay swap without an approve before it ([6689b8b7](https://github.com/JustaLab-co/jaw-mono/commit/6689b8b7))
+- **ui:** show simulated receive on unchecked same-chain bridge views ([881701bc](https://github.com/JustaLab-co/jaw-mono/commit/881701bc))
+- **ui:** read relay approval proxy swaps on the signing screen ([53fb7ecd](https://github.com/JustaLab-co/jaw-mono/commit/53fb7ecd))
+- **ui:** accept relay approval proxies in the live bridge table ([fd6e385f](https://github.com/JustaLab-co/jaw-mono/commit/fd6e385f))
+- **ui:** name blank and bytes32 symbol tokens on signing screen ([563c0319](https://github.com/JustaLab-co/jaw-mono/commit/563c0319))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.4
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.12.1 (2026-11-09)
+
+### 🩹 Fixes
+
+- **ui:** hold a reverted fee estimate until the preview answers ([8feb96b3](https://github.com/JustaLab-co/jaw-mono/commit/8feb96b3))
+- **ui:** tie retrying to the user's retry run ([fbd6de37](https://github.com/JustaLab-co/jaw-mono/commit/fbd6de37))
+- **ui:** drop encoding note, show extra bytes beside clear-signed ([e11c7e6f](https://github.com/JustaLab-co/jaw-mono/commit/e11c7e6f))
+- **ui:** show retrying only for a retry the user started ([d687bf23](https://github.com/JustaLab-co/jaw-mono/commit/d687bf23))
+- **ui:** read raw json-rpc revert codes in isRevert ([0e40240c](https://github.com/JustaLab-co/jaw-mono/commit/0e40240c))
+- **ui:** stop revert cause walk on a looping chain ([fa5728f2](https://github.com/JustaLab-co/jaw-mono/commit/fa5728f2))
+- **ui:** read strings as bytes when checking canonical encoding ([809c1b7d](https://github.com/JustaLab-co/jaw-mono/commit/809c1b7d))
+- **ui:** keep decodes whose integer words have dirty high bits ([7c88dec9](https://github.com/JustaLab-co/jaw-mono/commit/7c88dec9))
+- **ui:** show struct arguments as their tuple types ([fb014f8d](https://github.com/JustaLab-co/jaw-mono/commit/fb014f8d))
+- **ui:** map selectors once per abi and skip unhashable entries ([fd44b796](https://github.com/JustaLab-co/jaw-mono/commit/fd44b796))
+- **ui:** count bytes past a non-canonical decode in the note ([f31428f3](https://github.com/JustaLab-co/jaw-mono/commit/f31428f3))
+- **ui:** reject odd-length calldata before decoding ([a03149dd](https://github.com/JustaLab-co/jaw-mono/commit/a03149dd))
+- **ui:** keep non-canonical decodes and warn about encoding ([4fd1c415](https://github.com/JustaLab-co/jaw-mono/commit/4fd1c415))
+- **ui:** word reverted fee estimate as a bundler failure ([f518a084](https://github.com/JustaLab-co/jaw-mono/commit/f518a084))
+- **ui:** trust estimation revert over preview for permissioned calls ([084ee92d](https://github.com/JustaLab-co/jaw-mono/commit/084ee92d))
+- **ui:** keep fee-path reverts retryable in fee estimation ([f37d9fcb](https://github.com/JustaLab-co/jaw-mono/commit/f37d9fcb))
+- **ui:** stringify bigint fields in decoded struct arguments ([cfa2b07a](https://github.com/JustaLab-co/jaw-mono/commit/cfa2b07a))
+- **ui:** skip unresolved abi entries when matching selector ([acafedc7](https://github.com/JustaLab-co/jaw-mono/commit/acafedc7))
+- **ui:** match abi by selector and keep suffixed calls decoded ([7f91817c](https://github.com/JustaLab-co/jaw-mono/commit/7f91817c))
+- **ui:** decode calldata with the overload the selector names ([ea8695a9](https://github.com/JustaLab-co/jaw-mono/commit/ea8695a9))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.12.0 (2026-11-05)
+
+### 🚀 Features
+
+- **ui:** show the SIWE request id as a code to compare ([c56bcfff](https://github.com/JustaLab-co/jaw-mono/commit/c56bcfff))
+
+### 🩹 Fixes
+
+- **ui:** show only a strict request code and refuse mid-line field blocks ([873d7bcc](https://github.com/JustaLab-co/jaw-mono/commit/873d7bcc))
+
+### ❤️ Thank You
+
+- Ghadi Mhawej
+
+## 1.11.7 (2026-11-03)
+
+### 🩹 Fixes
+
+- **ui:** word the unpaired approval for several deposits ([cb7ab8f6](https://github.com/JustaLab-co/jaw-mono/commit/cb7ab8f6))
+- **ui:** drop bridge warnings the owner cannot act on ([baf2a202](https://github.com/JustaLab-co/jaw-mono/commit/baf2a202))
+- **ui:** align unreadable marks with their text ([e8928ed5](https://github.com/JustaLab-co/jaw-mono/commit/e8928ed5))
+- **ui:** address review of unreadable call icon ([8a851831](https://github.com/JustaLab-co/jaw-mono/commit/8a851831))
+- **ui:** show unreadable bridge calls as a warning icon ([bf6d1794](https://github.com/JustaLab-co/jaw-mono/commit/bf6d1794))
+- **ui:** name unreadable steps in the bridge alert line ([0d030c4b](https://github.com/JustaLab-co/jaw-mono/commit/0d030c4b))
+- **ui:** show unreadable bridge calls as one compact line ([ff3ad068](https://github.com/JustaLab-co/jaw-mono/commit/ff3ad068))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.11.6 (2026-11-03)
+
+### 🩹 Fixes
+
+- **ui:** read a reverting fee estimation as will-fail ([fa2b5331](https://github.com/JustaLab-co/jaw-mono/commit/fa2b5331))
+- **ui:** show retry in flight on the fee row ([4196aa5f](https://github.com/JustaLab-co/jaw-mono/commit/4196aa5f))
+- **ui:** report will-fail when the calls revert for another reason ([dd46637b](https://github.com/JustaLab-co/jaw-mono/commit/dd46637b))
+- **ui:** name bridge rows by the bridge's own token read ([53570cc0](https://github.com/JustaLab-co/jaw-mono/commit/53570cc0))
+- **ui:** hold fee retry while an estimation runs ([36f4331d](https://github.com/JustaLab-co/jaw-mono/commit/36f4331d))
+- **ui:** strip every control and format character from fee failures ([9f496a33](https://github.com/JustaLab-co/jaw-mono/commit/9f496a33))
+- **ui:** let a fee estimation failure outrank dust eth ([d0fa5ee5](https://github.com/JustaLab-co/jaw-mono/commit/d0fa5ee5))
+- **ui:** keep symbolless token rows and shorten base units notes ([a8f84e65](https://github.com/JustaLab-co/jaw-mono/commit/a8f84e65))
+- **ui:** fall back to bytes32 symbol only on decode errors ([97b1e3f6](https://github.com/JustaLab-co/jaw-mono/commit/97b1e3f6))
+- **ui:** replace stale fee failures when a round throws ([2b65e3fe](https://github.com/JustaLab-co/jaw-mono/commit/2b65e3fe))
+- **ui:** treat fee tokens missing from a quote as unproven ([e4c7402d](https://github.com/JustaLab-co/jaw-mono/commit/e4c7402d))
+- **ui:** read every fee rejection message the same way ([ebf55040](https://github.com/JustaLab-co/jaw-mono/commit/ebf55040))
+- **ui:** show unreadable token decimals in base units ([4274495a](https://github.com/JustaLab-co/jaw-mono/commit/4274495a))
+- **ui:** read bytes32 token symbols ([73d564af](https://github.com/JustaLab-co/jaw-mono/commit/73d564af))
+- **ui:** clear stale estimation failure on unquoted fee tokens ([65b0fbfb](https://github.com/JustaLab-co/jaw-mono/commit/65b0fbfb))
+- **ui:** bound and sanitize fee estimation failure text ([dacd63fa](https://github.com/JustaLab-co/jaw-mono/commit/dacd63fa))
+- **ui:** tell estimation failures apart from insufficient funds ([2d7626bf](https://github.com/JustaLab-co/jaw-mono/commit/2d7626bf))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.11.5 (2026-11-03)
+
+### 🩹 Fixes
+
+- **ui:** show relay orders that refund another recipient ([#623](https://github.com/JustaLab-co/jaw-mono/pull/623))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.11.4 (2026-11-02)
+
+### 🩹 Fixes
+
+- **ui:** show ens names without waiting on records ([#621](https://github.com/JustaLab-co/jaw-mono/pull/621))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.11.3 (2026-11-02)
+
+### 🩹 Fixes
+
+- **ui:** show Relay orders whose solver chain is outside the route ([#618](https://github.com/JustaLab-co/jaw-mono/pull/618))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.11.2 (2026-10-30)
+
+### 🩹 Fixes
+
+- **ui:** drop the unverified tag from bridge tokens ([#610](https://github.com/JustaLab-co/jaw-mono/pull/610))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
+## 1.11.1 (2026-10-30)
+
+### 🩹 Fixes
+
+- **ui:** name the dApp when fetching the bridge table ([#611](https://github.com/JustaLab-co/jaw-mono/pull/611))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.3
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.11.0 (2026-10-30)
+
+### 🚀 Features
+
+- **ui:** show bridge notices compact under the transfer ([#608](https://github.com/JustaLab-co/jaw-mono/pull/608))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.2
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.10.4 (2026-10-30)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.1
+
+## 1.10.3 (2026-10-29)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.10.0
+
+## 1.10.2 (2026-10-29)
+
+### 🩹 Fixes
+
+- **ui:** read across swaps that pay the app fee ([#597](https://github.com/JustaLab-co/jaw-mono/pull/597))
+
+### ❤️ Thank You
+
+- Mariano Aguero
+
 ## 1.10.1 (2026-10-28)
 
 ### 🩹 Fixes

@@ -8,6 +8,7 @@ import {
   hexToBytes,
   isAddress,
   isAddressEqual,
+  pad,
   parseAbi,
   parseAbiParameters,
   size,
@@ -19,10 +20,11 @@ import {
 import { JAW_FEE_RECIPIENT, type AcrossContracts } from './contracts';
 import type { BridgeContracts } from './table';
 import {
+  callValue,
   pinnedToken,
   tokenAmount,
-  tokenOf,
   type BridgeCall,
+  type Inert,
   type Received,
   type TokenAmount,
   type Unreadable,
@@ -45,6 +47,7 @@ const LIFI_ABI = parseAbi([
   'function swapTokensSingleV3ERC20ToERC20(bytes32 transactionId, string integrator, string referrer, address receiver, uint256 minAmountOut, SwapData swapData)',
 ]);
 const EMITTER_ABI = parseAbi(['function emitData(bytes data)']);
+const STORE_ABI = parseAbi(['function store(bytes32 orderId, address token, uint256 amount)']);
 const ROUTER_ABI = parseAbi([
   'function execute(bytes commands, bytes[] inputs)',
   'function execute(bytes commands, bytes[] inputs, uint256 deadline)',
@@ -72,8 +75,11 @@ const WITHDRAW_ALL = encodeFunctionData({
   functionName: 'withdraw',
   args: [0n],
 });
-// Across appends an optional integrator tag and its own tag after the ABI payload.
-const TAG_SUFFIX = /^(1dc0de[0-9a-f]{4})?73c0de$/;
+// The periphery takes a fillDeadline of up to a year as an offset from the block the deposit lands
+// in, so the date the screen shows would not be the deadline. Across quotes send a timestamp.
+const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+// Solidity ignores calldata after the arguments, where Across and other front ends append their tags.
+const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;
 
 export type AcrossFee = { amount: TokenAmount; recipient: Address; jaw: boolean };
@@ -90,10 +96,13 @@ export type AcrossDeposit = {
   fillDeadline: number;
 };
 
+/** An Across API v1 deposit: the destination, recipient and output live in the order, not in the call. */
+export type AcrossOrder = { kind: 'order'; provider: 'across'; send: TokenAmount; orderId: Hex };
+
 type Call = { target: Address; callData: Hex; value: bigint };
 type Program = { calls: readonly Call[]; fallbackRecipient: Address };
 type Fee = { recipient: Address; amount: bigint };
-type Payout = { recipient: Address; received: Address; fee?: Fee; swapped?: true; minimum?: bigint };
+type Payout = { recipient: Address; received: Address; fee?: Fee; minimum?: bigint };
 type Fields = {
   depositor: Address;
   recipient: Address;
@@ -106,36 +115,85 @@ type Fields = {
   message: Hex;
 };
 
-class TableMiss extends Error {}
-
-/** A table entry the call needs. Without it the call is unreadable, and a newer table might have it. */
+/** A table entry the call needs. Without it the call is unreadable. */
 function required<T>(entry: T | undefined): T {
-  if (entry === undefined) throw new TableMiss();
+  if (entry === undefined) throw new Error('not in the table');
   return entry;
 }
 
-const unreadable = (outsideTable = false): Unreadable => ({
-  kind: 'unreadable',
-  provider: 'across',
-  ...(outsideTable && { outsideTable: true as const }),
-});
+const UNREADABLE: Unreadable = { kind: 'unreadable', what: 'deposit' };
 
-/** Undefined when the call is not to a pinned Across contract; unreadable when it is and breaks a rule. */
-export function readAcrossCall(contracts: BridgeContracts, call: BridgeCall): AcrossDeposit | Unreadable | undefined {
+/**
+ * Undefined when the call is not to a pinned Across contract; inert when it can only revert; unreadable
+ * when it breaks a rule.
+ */
+export function readAcrossCall(
+  contracts: BridgeContracts,
+  call: BridgeCall
+): AcrossDeposit | Inert | Unreadable | undefined {
   const across = contracts.chain(call.chainId)?.across;
   if (!across || !isAddress(call.to, { strict: false })) return undefined;
   const toPool = isAddressEqual(call.to, across.spokePool);
-  if (!toPool && !isAddressEqual(call.to, across.periphery)) return undefined;
+  const toPeriphery =
+    isAddressEqual(call.to, across.periphery) ||
+    (across.previousPeriphery !== undefined && isAddressEqual(call.to, across.previousPeriphery));
+  if (!toPool && !toPeriphery) return undefined;
   try {
+    if (toPool && revertsOnPool(call, across)) return { kind: 'inert' };
     const fields = fieldsOf(contracts, call, across, toPool);
-    if (!fields) return unreadable();
-    const destination = contracts.chain(fields.destinationChainId)?.across;
-    if (!destination) return unreadable(true);
-    return depositOf(contracts, call.chainId, fields, destination) ?? unreadable();
-  } catch (error) {
-    return unreadable(error instanceof TableMiss);
+    return (fields && depositOf(contracts, call.chainId, fields)) ?? UNREADABLE;
+  } catch {
+    return UNREADABLE;
   }
 }
+
+/** Undefined when the call is not to the pinned prefunded store; unreadable when it breaks a rule. */
+export function readAcrossStore(contracts: BridgeContracts, call: BridgeCall): AcrossOrder | Unreadable | undefined {
+  const store = contracts.chain(call.chainId)?.across?.prefundedStore;
+  if (!store || !isAddress(call.to, { strict: false }) || !isAddressEqual(call.to, store)) return undefined;
+  return orderOf(contracts, call) ?? UNREADABLE;
+}
+
+// A native deposit stores token zero and amount 0 and sends the amount as value; an ERC-20 one sends no value.
+function orderOf(contracts: BridgeContracts, call: BridgeCall): AcrossOrder | undefined {
+  const decoded = decodeStore(call.data);
+  if (!decoded) return undefined;
+  const [orderId, token, amount] = decoded.args;
+  const value = callValue(call.value);
+  const order = (sent: bigint): AcrossOrder => ({
+    kind: 'order',
+    provider: 'across',
+    send: tokenAmount(contracts, call.chainId, token, sent),
+    orderId,
+  });
+  if (token === zeroAddress) return amount === 0n && value ? order(value) : undefined;
+  return value === 0n && amount > 0n ? order(amount) : undefined;
+}
+
+export function decodeStore(data: string | undefined) {
+  const hex = (data ?? '0x').toLowerCase() as Hex;
+  try {
+    const call = decodeFunctionData({ abi: STORE_ABI, data: hex });
+    return encodeFunctionData({ abi: STORE_ABI, ...call }) === hex ? call : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The SpokePool has no depositNative or swapAndBridge, and its deposit takes a value only as the
+// whole input amount in its wrapped native token (SpokePool._depositV3). Any other selector fails to
+// decode and stays unreadable, and so does a value when the table pins no wrapped native token.
+function revertsOnPool(call: BridgeCall, across: AcrossContracts): boolean {
+  const decoded = decodeFunctionData({ abi: DEPOSIT_ABI, data: (call.data ?? '0x').toLowerCase() as Hex });
+  if (decoded.functionName !== 'deposit') return true;
+  const { 2: inputToken, 4: inputAmount } = decoded.args;
+  const value = BigInt(call.value ?? 0);
+  if (value === 0n || !across.wrappedNative) return false;
+  return !wrapsValue(inputToken, inputAmount, value, across.wrappedNative);
+}
+
+const wrapsValue = (inputToken: Hex, inputAmount: bigint, value: bigint, wrapped: Address) =>
+  value === inputAmount && inputToken === pad(wrapped, { size: 32 }).toLowerCase();
 
 function fieldsOf(
   contracts: BridgeContracts,
@@ -147,17 +205,19 @@ function fieldsOf(
   const data = call.data.toLowerCase() as Hex;
   const decoded = decodeFunctionData({ abi: DEPOSIT_ABI, data });
   const payload = encodeFunctionData({ abi: DEPOSIT_ABI, ...decoded });
-  if (!data.startsWith(payload) || !TAG_SUFFIX.test(data.slice(payload.length))) return undefined;
+  if (!data.startsWith(payload) || !WHOLE_BYTES.test(data.slice(payload.length))) return undefined;
   const value = BigInt(call.value ?? 0);
 
   if (decoded.functionName === 'deposit') {
-    if (!toPool || value !== 0n) return undefined;
+    if (!toPool) return undefined;
     const [depositor, recipient, inputToken, outputToken, inputAmount, outputAmount, destinationChainId] = decoded.args;
     const { 9: fillDeadline, 11: message } = decoded.args;
+    const native = value !== 0n;
+    if (native && !wrapsValue(inputToken, inputAmount, value, required(origin.wrappedNative))) return undefined;
     return {
       depositor: addressOf(depositor),
       recipient: addressOf(recipient),
-      sendToken: tokenWord(inputToken),
+      sendToken: native ? zeroAddress : tokenWord(inputToken),
       sendAmount: inputAmount,
       outputToken: tokenWord(outputToken),
       outputAmount,
@@ -174,6 +234,7 @@ function fieldsOf(
     const { 10: fillDeadline, 12: message } = decoded.args;
     if (!isAddressEqual(spokePool, origin.spokePool) || value !== inputAmount) return undefined;
     if (!isAddressEqual(inputToken, required(origin.wrappedNative))) return undefined;
+    if (fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
     return {
       depositor: getAddress(depositor),
       recipient: addressOf(recipient),
@@ -190,6 +251,7 @@ function fieldsOf(
   const [{ submissionFees, depositData, swapToken, swapTokenAmount, minExpectedInputTokenAmount, spokePool }] =
     decoded.args;
   if (!isAddressEqual(spokePool, origin.spokePool) || submissionFees.amount !== 0n) return undefined;
+  if (depositData.fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
   // The periphery deposits whatever the exchange returns and only checks it against
   // minExpectedInputTokenAmount, so that floor must cover the output the screen shows.
   if (!floorCoversOutput(contracts, call.chainId, depositData, minExpectedInputTokenAmount)) return undefined;
@@ -220,28 +282,17 @@ function floorCoversOutput(contracts: BridgeContracts, chainId: number, deposit:
   return floor * 10n ** BigInt(output.decimals) >= deposit.outputAmount * 10n ** BigInt(input.decimals);
 }
 
-function depositOf(
-  contracts: BridgeContracts,
-  chainId: number,
-  fields: Fields,
-  destination: AcrossContracts
-): AcrossDeposit | undefined {
+function depositOf(contracts: BridgeContracts, chainId: number, fields: Fields): AcrossDeposit | undefined {
   const { destinationChainId, outputAmount } = fields;
-  const payout = payoutOf(fields, destination);
-  if (!payout || (payout.fee && payout.fee.amount > outputAmount)) return undefined;
+  const destination = contracts.chain(destinationChainId)?.across;
+  const payout = destination ? payoutOf(fields, destination) : plainPayout(contracts, fields);
+  if (!payout) return undefined;
+  // A swap payout's minimum is in the bought token and already net of its fee.
+  if (payout.minimum === undefined && payout.fee && payout.fee.amount > outputAmount) return undefined;
 
   const { fee, received } = payout;
-  const receive: Received = payout.swapped
-    ? { kind: 'swap', chainId: destinationChainId, token: tokenOf(contracts, destinationChainId, received) }
-    : {
-        kind: 'minimum',
-        amount: tokenAmount(
-          contracts,
-          destinationChainId,
-          received,
-          payout.minimum ?? outputAmount - (fee?.amount ?? 0n)
-        ),
-      };
+  const minimum = payout.minimum ?? outputAmount - (fee?.amount ?? 0n);
+  const receive: Received = { kind: 'minimum', amount: tokenAmount(contracts, destinationChainId, received, minimum) };
   return {
     kind: 'deposit',
     provider: 'across',
@@ -274,6 +325,17 @@ function payoutOf(
     swapPayout(program, outputToken, outputAmount, across) ??
     lifiPayout(program, outputToken, outputAmount, across)
   );
+}
+
+// With no Across contracts for the destination there is no handler to read a message for, so only a
+// plain deposit reads. Tokens left in a handler with no instructions are anyone's to take, so a pinned
+// handler as the recipient stays unreadable, and so does a chain id the title could not show exactly.
+function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undefined {
+  const { recipient, outputToken, message, destinationChainId } = fields;
+  if (message !== '0x' || !Number.isSafeInteger(destinationChainId)) return undefined;
+  const handlers = Object.values(contracts.chains).flatMap(({ across }) => (across ? [across.multicallHandler] : []));
+  if (handlers.some((handler) => isAddressEqual(handler, recipient))) return undefined;
+  return { recipient, received: outputToken };
 }
 
 function addressOf(word: Hex): Address {
@@ -335,41 +397,71 @@ function unwrapPayout({ calls, fallbackRecipient }: Program, weth: Address, acro
   return emitsOnly(calls.slice(i + 2), across) ? { recipient, received: zeroAddress, fee } : undefined;
 }
 
-// Drain to the pinned router, its `execute`, drain the bought token [and the bridged one left], emits.
-// The router sets the amount, so any other router could keep the whole bridged amount.
+// Drain to the pinned router, its `execute`, [fee transfer of the bought token], drain the bought token
+// [and the bridged one left], emits. The router sets the amount, so any other router could keep the
+// whole bridged amount.
 function swapPayout({ calls, fallbackRecipient }: Program, bridged: Address, amount: bigint, across: AcrossContracts) {
   const drained = drainedTo(calls[0], bridged, across);
   if (!drained || !calls[1] || !isAddressEqual(calls[1].target, drained)) return undefined;
   const router = required(across.swapRouter);
   if (drained !== router) return undefined;
-  const bought = drainOf(calls[2], across);
-  if (!bought || isAddressEqual(bought.token, bridged)) return undefined;
-  if (!routerSwaps(calls[1], router, { from: bridged, to: bought.token, amount }, across)) return undefined;
+  const after = boughtAfterSwap(calls, 2, across);
+  if (!after || isAddressEqual(after.bought.token, bridged)) return undefined;
+  const { bought, fee, next } = after;
+  const floor = routerSwaps(calls[1], router, { from: bridged, to: bought.token, amount }, across);
+  if (floor === undefined) return undefined;
+  const minimum = netOfFee(floor, fee);
+  if (minimum === undefined) return undefined;
   const { token, destination: recipient } = bought;
   if (fallbackRecipient !== zeroAddress && !isAddressEqual(fallbackRecipient, recipient)) return undefined;
-  const i = drainedTo(calls[3], bridged, across) === recipient ? 4 : 3;
-  return emitsOnly(calls.slice(i), across) ? { recipient, received: token, swapped: true as const } : undefined;
+  const i = next + (drainedTo(calls[next], bridged, across) === recipient ? 1 : 0);
+  return emitsOnly(calls.slice(i), across) ? { recipient, received: token, fee, minimum } : undefined;
 }
 
-// Approve the pinned LiFi diamond, its swap of the whole bridged amount paid to the handler, drain the
-// bought token and the bridged one the diamond hands back, emits. LiFi's allow list governs the exchange call and the
-// diamond reverts below minAmountOut, so only that floor is promised and callTo, approveTo and the
-// exchange calldata are not read.
+// Approve the pinned LiFi diamond, its swap of the whole bridged amount paid to the handler, [fee transfer
+// of the bought token], drain the bought token and the bridged one the diamond hands back, emits. LiFi's
+// allow list governs the exchange call and the diamond reverts below minAmountOut, so only that floor is
+// promised and callTo, approveTo and the exchange calldata are not read.
 function lifiPayout({ calls, fallbackRecipient }: Program, bridged: Address, amount: bigint, across: AcrossContracts) {
   const spender = approvedTo(calls[0], bridged);
   if (!spender || !calls[1] || !isAddressEqual(calls[1].target, spender)) return undefined;
   if (!isAddressEqual(spender, required(across.lifiDiamond))) return undefined;
   const swap = lifiSwap(calls[1]);
-  const bought = drainOf(calls[2], across);
-  if (!swap || !bought || bought.token === zeroAddress || isAddressEqual(bought.token, bridged)) return undefined;
-  if (!isAddressEqual(swap.receiver, across.multicallHandler) || swap.minAmountOut === 0n) return undefined;
+  const after = boughtAfterSwap(calls, 2, across);
+  if (!swap || !after) return undefined;
+  const { bought, fee, next } = after;
+  if (bought.token === zeroAddress || isAddressEqual(bought.token, bridged)) return undefined;
+  if (!isAddressEqual(swap.receiver, across.multicallHandler)) return undefined;
   const { sendingAssetId, receivingAssetId, fromAmount } = swap.data;
   if (!isAddressEqual(sendingAssetId, bridged) || !isAddressEqual(receivingAssetId, bought.token)) return undefined;
   if (fromAmount !== amount) return undefined;
   const { token, destination: recipient } = bought;
   if (fallbackRecipient !== zeroAddress && !isAddressEqual(fallbackRecipient, recipient)) return undefined;
-  if (drainedTo(calls[3], bridged, across) !== recipient) return undefined;
-  return emitsOnly(calls.slice(4), across) ? { recipient, received: token, minimum: swap.minAmountOut } : undefined;
+  if (drainedTo(calls[next], bridged, across) !== recipient) return undefined;
+  const minimum = netOfFee(swap.minAmountOut, fee);
+  if (minimum === undefined) return undefined;
+  return emitsOnly(calls.slice(next + 1), across) ? { recipient, received: token, fee, minimum } : undefined;
+}
+
+// The fee comes out of what the swap returns, so the recipient gets at least the floor less the fee.
+// A zero floor leaves the swap without slippage protection. Nothing upstream bounds JAW's fee, so one
+// above 1% of the floor is unreadable.
+function netOfFee(floor: bigint, fee: Fee | undefined): bigint | undefined {
+  if (floor === 0n) return undefined;
+  if (!fee) return floor;
+  if (fee.amount >= floor) return undefined;
+  if (isAddressEqual(fee.recipient, JAW_FEE_RECIPIENT) && fee.amount * 100n > floor) return undefined;
+  return floor - fee.amount;
+}
+
+// The bought token's drain, after an optional transfer of that token to the fee recipient.
+function boughtAfterSwap(calls: readonly Call[], at: number, across: AcrossContracts) {
+  const drain = drainOf(calls[at], across);
+  if (drain) return { bought: drain, next: at + 1 };
+  const fee = calls[at] && feeTransfer(calls[at]);
+  const bought = fee && drainOf(calls[at + 1], across);
+  if (!fee || !bought || !isAddressEqual(calls[at].target, bought.token)) return undefined;
+  return { bought, fee, next: at + 2 };
 }
 
 function approvedTo(call: Call | undefined, token: Address): Address | undefined {
@@ -416,34 +508,38 @@ type Swap = { from: Address; to: Address; amount: bigint };
 // The router pays each step to the recipient in its inputs and keeps what no step spends, where
 // anyone can sweep it. So every step must swap the bridged token into the bought one and pay the
 // handler, and the steps must spend the whole bridged amount. Any other command is unreadable.
-// Uniswap appends a tag after the arguments, so trailing bytes are allowed.
-function routerSwaps(call: Call | undefined, router: Address, swap: Swap, across: AcrossContracts): boolean {
-  if (!call || call.value !== 0n || !isAddressEqual(call.target, router)) return false;
+// Uniswap appends a tag after the arguments, so trailing bytes are allowed. Returns the sum of the
+// steps' minimum outputs, the least the handler receives.
+function routerSwaps(call: Call | undefined, router: Address, swap: Swap, across: AcrossContracts) {
+  if (!call || call.value !== 0n || !isAddressEqual(call.target, router)) return undefined;
   const [commands, inputs] = decodeFunctionData({ abi: ROUTER_ABI, data: call.callData }).args;
   const steps = [...hexToBytes(commands)];
-  if (steps.length === 0 || steps.length !== inputs.length) return false;
+  if (steps.length === 0 || steps.length !== inputs.length) return undefined;
   let spent = 0n;
+  let floor = 0n;
   for (const [i, command] of steps.entries()) {
     const step = swapStep(command, inputs[i]);
-    if (!step || !isAddressEqual(step.recipient, across.multicallHandler)) return false;
-    if (!isAddressEqual(step.from, swap.from) || !isAddressEqual(step.to, swap.to)) return false;
+    if (!step || !isAddressEqual(step.recipient, across.multicallHandler)) return undefined;
+    if (!isAddressEqual(step.from, swap.from) || !isAddressEqual(step.to, swap.to)) return undefined;
     spent += step.amountIn;
+    floor += step.amountOutMin;
   }
-  return spent === swap.amount;
+  return spent === swap.amount ? floor : undefined;
 }
 
 // Inputs are read by offset, as the router reads them, so arguments after these five, which some
 // routers take, are allowed. A V3 path is a token and then a 3-byte fee and a token per pool.
 function swapStep(command: number, input: Hex) {
   if (command === 0x00) {
-    const [recipient, amountIn, , path, payerIsUser] = decodeAbiParameters(V3_SWAP, input);
+    const [recipient, amountIn, amountOutMin, path, payerIsUser] = decodeAbiParameters(V3_SWAP, input);
     if (payerIsUser || size(path) < 43 || (size(path) - 20) % 23 !== 0) return undefined;
-    return { recipient, amountIn, from: getAddress(slice(path, 0, 20)), to: getAddress(slice(path, -20)) };
+    const [from, to] = [getAddress(slice(path, 0, 20)), getAddress(slice(path, -20))];
+    return { recipient, amountIn, amountOutMin, from, to };
   }
   if (command === 0x08) {
-    const [recipient, amountIn, , path, payerIsUser] = decodeAbiParameters(V2_SWAP, input);
+    const [recipient, amountIn, amountOutMin, path, payerIsUser] = decodeAbiParameters(V2_SWAP, input);
     if (payerIsUser || path.length < 2) return undefined;
-    return { recipient, amountIn, from: path[0], to: path[path.length - 1] };
+    return { recipient, amountIn, amountOutMin, from: path[0], to: path[path.length - 1] };
   }
   if (command === 0x10) return v4Step(input);
   return undefined;
@@ -455,14 +551,14 @@ function swapStep(command: number, input: Hex) {
 function v4Step(input: Hex) {
   const [actions, params] = decodeAbiParameters(V4_SWAP, input);
   if (actions !== V4_ACTIONS || params.length !== 3) return undefined;
-  const [{ currencyIn, path, amountIn }] = decodeAbiParameters(V4_EXACT_IN, params[0]);
+  const [{ currencyIn, path, amountIn, amountOutMinimum }] = decodeAbiParameters(V4_EXACT_IN, params[0]);
   const [settled, settleAmount, payerIsUser] = decodeAbiParameters(V4_SETTLE, params[1]);
   const [taken, recipient, takeAmount] = decodeAbiParameters(V4_TAKE, params[2]);
   const last = path.at(-1);
   if (!last || path.some((hop) => !isAddressEqual(hop.hooks, zeroAddress) || hop.hookData !== '0x')) return undefined;
   if (!isAddressEqual(settled, currencyIn) || settleAmount !== 0n || payerIsUser) return undefined;
   if (!isAddressEqual(taken, last.intermediateCurrency) || takeAmount !== 0n) return undefined;
-  return { recipient, amountIn, from: currencyIn, to: last.intermediateCurrency };
+  return { recipient, amountIn, amountOutMin: amountOutMinimum, from: currencyIn, to: last.intermediateCurrency };
 }
 
 // emitData only logs swap metadata.

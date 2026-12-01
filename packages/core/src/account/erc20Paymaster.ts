@@ -1,5 +1,14 @@
-import { Address, Hex, createPublicClient, encodeFunctionData, erc20Abi, formatUnits, getAddress } from 'viem';
-import { SmartAccount, entryPoint08Address } from 'viem/account-abstraction';
+import {
+    Address,
+    Hex,
+    RpcRequestError,
+    createPublicClient,
+    encodeFunctionData,
+    erc20Abi,
+    formatUnits,
+    getAddress,
+} from 'viem';
+import { SmartAccount, UserOperationExecutionError, entryPoint08Address } from 'viem/account-abstraction';
 import { getBundlerClient } from './smartAccount.js';
 import { Chain, getClient, store } from '../store/index.js';
 import { ERC20_PAYMASTER_ADDRESS, JAW_PROXY_URL, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
@@ -12,12 +21,19 @@ import { simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimul
 import { jawHttp } from '../utils/jawHttp.js';
 
 /**
- * Token quote from Pimlico's ERC-20 paymaster
+ * Token quote from the JAW ERC-20 paymaster
  */
 export interface TokenQuote {
     tokenAddress: Address;
     postOpGas: bigint;
+    /** Native wei to the token's smallest unit, per 1e18 wei, with the paymaster's markup. */
     exchangeRate: bigint;
+    /**
+     * Native wei to USD with 6 decimals, per 1e18 wei, with the same markup as `exchangeRate`.
+     * The markup cancels in `amount * exchangeRateNativeToUsd / exchangeRate / 1e6`, which is
+     * the token amount's market value in USD. Absent when the paymaster does not send it.
+     */
+    exchangeRateNativeToUsd?: bigint;
     paymasterAddress: Address;
 }
 
@@ -37,17 +53,25 @@ export interface TokenEstimate {
     tokenCostFormatted: string;
     /**
      * Worst-case ceiling: the maximum the paymaster can charge for this userOp
-     * (full gas limits at maxFeePerGas). This is the amount to approve and the
-     * amount the balance must cover.
+     * (full gas limits at maxFeePerGas). The approve and the balance check add
+     * the approval margin on top: see tokenCostApproved.
      */
     tokenCostMax: bigint;
     tokenCostMaxFormatted: string;
+    /**
+     * What the wallet approves: `tokenCostMax` with the approval margin on top.
+     * Shown as "Up to" and checked against the balance.
+     */
+    tokenCostApproved: bigint;
+    tokenCostApprovedFormatted: string;
     paymasterAddress: Address;
     exchangeRate: bigint;
+    /** From the quote: see {@link TokenQuote.exchangeRateNativeToUsd}. */
+    exchangeRateNativeToUsd?: bigint;
     /**
      * Whether the user has sufficient balance to pay with this token.
-     * Checked against tokenCostMax so a transaction is never started that could
-     * fail at the paymaster's postOp transfer in the worst case.
+     * Checked against tokenCostApproved so the account can always cover the
+     * allowance it is about to grant.
      */
     hasSufficientBalance: boolean;
 }
@@ -76,6 +100,75 @@ export interface UserOpGasFields {
     maxPriorityFeePerGas?: bigint;
 }
 
+/** The step of `estimateErc20PaymasterCosts` that failed. */
+export type Erc20EstimationPhase = 'quote' | 'permission' | 'userOp';
+
+/** Why the bundler refused the userOp, read from its JSON-RPC code. */
+export type Erc20EstimationReason = 'call-reverted' | 'account-validation' | 'paymaster-validation' | 'unknown';
+
+/** ERC-7769 codes, set by the bundler rather than by any contract. */
+const BUNDLER_REASONS: Record<number, Erc20EstimationReason> = {
+    [-32521]: 'call-reverted',
+    [-32500]: 'account-validation',
+    [-32501]: 'paymaster-validation',
+};
+
+/**
+ * A failure of `estimateErc20PaymasterCosts`, with the phase it happened in.
+ * The message is the original error's, and the original error is the cause.
+ */
+export class Erc20EstimationError extends Error {
+    readonly phase: Erc20EstimationPhase;
+    /** Read from the bundler only in the `userOp` phase; `'unknown'` in the others. */
+    readonly reason: Erc20EstimationReason;
+
+    constructor(
+        phase: Erc20EstimationPhase,
+        public override readonly cause: unknown
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause));
+        this.name = 'Erc20EstimationError';
+        this.phase = phase;
+        this.reason = phase === 'userOp' ? bundlerReason(cause) : 'unknown';
+    }
+}
+
+/**
+ * viem keeps the code from the response body on the RpcRequestError deep in the
+ * cause chain. The errors wrapping it are picked from the message, so they can
+ * name the wrong failure. Only the bundler's errors come wrapped in a
+ * UserOperationExecutionError; the paymaster's calls in the same phase do not.
+ *
+ * Our bundler also answers a validation failure (AA23, AA33) with -32521 and a
+ * FailedOp message, so that pair says nothing about which side failed.
+ */
+function bundlerReason(error: unknown): Erc20EstimationReason {
+    const execution = findInChain(error, UserOperationExecutionError);
+    const rpc = findInChain(execution, RpcRequestError);
+    if (!rpc) return 'unknown';
+    if (rpc.code === -32521 && /^FailedOp(WithRevert)?\(/.test(rpc.details)) return 'unknown';
+    return BUNDLER_REASONS[rpc.code] ?? 'unknown';
+}
+
+function findInChain<T>(error: unknown, type: new (...args: never[]) => T): T | undefined {
+    const seen = new Set<unknown>();
+    let current = error;
+    while (current instanceof Error && !seen.has(current)) {
+        if (current instanceof type) return current;
+        seen.add(current);
+        current = current.cause;
+    }
+    return undefined;
+}
+
+async function inPhase<T>(phase: Erc20EstimationPhase, run: () => Promise<T>): Promise<T> {
+    try {
+        return await run();
+    } catch (error) {
+        throw new Erc20EstimationError(phase, error);
+    }
+}
+
 /**
  * Buffer applied to the current base fee when pricing the displayed estimate.
  * EIP-1559 lets the base fee rise up to 12.5% per block, so 1.25x absorbs a
@@ -85,6 +178,18 @@ export interface UserOpGasFields {
  */
 const DISPLAY_BASE_FEE_BUFFER_BPS = 12500n;
 const BPS_DENOMINATOR = 10000n;
+
+/**
+ * Margin on the ERC-20 approve. The paymaster refuses an op whose allowance is
+ * under the max fee it computes when it signs, and that fee moves after the
+ * estimate the ceiling came from.
+ */
+const APPROVAL_MARGIN_BPS = 12500n;
+
+/** The amount with the approval margin on top, rounded up. */
+export function withApprovalMargin(amount: bigint): bigint {
+    return (amount * APPROVAL_MARGIN_BPS + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
+}
 
 /** Buffer on simulated verification gas: state drift between simulation and inclusion. */
 const VERIFICATION_GAS_BUFFER_BPS = 10500n;
@@ -142,7 +247,7 @@ export function computeEffectiveGasPrice(
 }
 
 /**
- * Fetches token quotes from Pimlico's ERC-20 paymaster.
+ * Fetches token quotes from the ERC-20 paymaster.
  * This gets the exchange rate and postOpGas for each token.
  *
  * @param paymasterUrl - The paymaster URL (e.g., JAW_PAYMASTER_URL with chainId)
@@ -155,13 +260,13 @@ export async function fetchTokenQuotes(
     chainId: number,
     tokens: Address[]
 ): Promise<TokenQuote[]> {
-    // Pimlico expects:
+    // The paymaster expects:
     // - id as a number (not UUID string)
     // - params as [{tokens: [...]}, entryPointAddress, chainIdHex]
     const requestBody = {
         jsonrpc: '2.0',
         id: 1,
-        method: 'pimlico_getTokenQuotes',
+        method: 'jaw_getTokenQuotes',
         params: [{ tokens }, entryPoint08Address, `0x${chainId.toString(16)}`],
     };
 
@@ -184,27 +289,32 @@ export async function fetchTokenQuotes(
     // surfaced as "no quotes array" and hid the status the proxy answered with.
     if (!response.ok) {
         const body = await response.text();
-        throw new Error(
-            `pimlico_getTokenQuotes failed with ${response.status}${body ? `: ${body.slice(0, 200)}` : ''}`
-        );
+        throw new Error(`jaw_getTokenQuotes failed with ${response.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
     }
 
     const data = await response.json();
 
     if (data.error) {
-        throw new Error(`pimlico_getTokenQuotes error: ${data.error.message || JSON.stringify(data.error)}`);
+        throw new Error(`jaw_getTokenQuotes error: ${data.error.message || JSON.stringify(data.error)}`);
     }
 
     const result = data.result;
     if (!result?.quotes || !Array.isArray(result.quotes)) {
-        throw new Error('Invalid response from pimlico_getTokenQuotes: no quotes array');
+        throw new Error('Invalid response from jaw_getTokenQuotes: no quotes array');
     }
 
     const quotes = result.quotes.map(
-        (q: { token: string; postOpGas: string; exchangeRate: string; paymaster: string }) => ({
+        (q: {
+            token: string;
+            postOpGas: string;
+            exchangeRate: string;
+            exchangeRateNativeToUsd?: string;
+            paymaster: string;
+        }) => ({
             tokenAddress: q.token as Address,
             postOpGas: BigInt(q.postOpGas),
             exchangeRate: BigInt(q.exchangeRate),
+            ...(q.exchangeRateNativeToUsd ? { exchangeRateNativeToUsd: BigInt(q.exchangeRateNativeToUsd) } : {}),
             paymasterAddress: q.paymaster as Address,
         })
     );
@@ -217,7 +327,7 @@ export async function fetchTokenQuotes(
  * This:
  * 1. Gets token quotes from the paymaster
  * 2. Prepares a UserOp WITH the paymaster (so estimation works without ETH)
- * 3. Calculates the token cost for each using Pimlico's formula
+ * 3. Calculates the token cost for each from the paymaster's exchange rate
  *
  * When `permissionId` is provided, calls are routed through the permissions manager
  *
@@ -243,11 +353,13 @@ export async function estimateErc20PaymasterCosts(
 
     // 1. Get quotes for all tokens in one call
     const tokenAddresses = tokens.map((t) => t.address);
-    const quotes = await fetchTokenQuotes(paymasterUrl, chain.id, tokenAddresses);
-
-    if (quotes.length === 0) {
-        throw new Error('No token quotes returned from paymaster');
-    }
+    const quotes = await inPhase('quote', async () => {
+        const fetched = await fetchTokenQuotes(paymasterUrl, chain.id, tokenAddresses);
+        if (fetched.length === 0) {
+            throw new Error('No token quotes returned from paymaster');
+        }
+        return fetched;
+    });
 
     // 2. Build calls with dummy approval for estimation
     // Use MaxUint256 for approval - amount doesn't affect gas estimation
@@ -256,10 +368,12 @@ export async function estimateErc20PaymasterCosts(
     // Use the first quote's paymaster address (should be same for all)
     const paymasterAddress = quotes[0]?.paymasterAddress || ERC20_PAYMASTER_ADDRESS;
 
-    // Create a dummy approval call (we'll use the first token for estimation)
-    // Gas cost is similar regardless of which token we approve
+    // Create a dummy approval call. Gas cost is similar regardless of which token
+    // we approve, but it has to be one the paymaster priced: the stub request
+    // below names it, and a token it cannot price fails the estimate for all.
+    const estimationToken = quotes[0].tokenAddress;
     const approvalCall = {
-        to: tokens[0].address,
+        to: estimationToken,
         value: 0n,
         data: encodeFunctionData({
             abi: erc20Abi,
@@ -272,8 +386,10 @@ export async function estimateErc20PaymasterCosts(
     // directly — they must be routed through the permissions manager.
     let preparedCalls: Array<{ to: Address; value: bigint; data: Hex }>;
     if (options?.permissionId) {
-        const relayPermission = await getPermissionFromRelay(options.permissionId, options.apiKey);
-        const permission = relayPermissionToPermission(relayPermission);
+        const { permissionId, apiKey } = options;
+        const permission = await inPhase('permission', async () =>
+            relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey))
+        );
 
         const formattedCalls = calls.map((call) => ({
             target: getAddress(call.to),
@@ -300,7 +416,7 @@ export async function estimateErc20PaymasterCosts(
 
     // 3. Prepare UserOp WITH the paymaster configured
     // This is key - the paymaster being included means estimation won't fail with AA21
-    const bundlerClient = getBundlerClient(chain, paymasterUrl, { token: tokens[0].address });
+    const bundlerClient = getBundlerClient(chain, paymasterUrl, { token: estimationToken });
 
     // Fire the base-fee fetch in parallel with the userOp preparation — the two are
     // independent and the block is only consumed after the userOp resolves. Reuse the
@@ -309,10 +425,12 @@ export async function estimateErc20PaymasterCosts(
     const publicClient = getClient(chain.id) ?? createPublicClient({ transport: jawHttp(chain.rpcUrl) });
     const blockPromise = publicClient.getBlock({ blockTag: 'latest' }).catch(() => null);
 
-    const userOp = await bundlerClient.prepareUserOperation({
-        account: smartAccount,
-        calls: preparedCalls,
-    });
+    const userOp = await inPhase('userOp', () =>
+        bundlerClient.prepareUserOperation({
+            account: smartAccount,
+            calls: preparedCalls,
+        })
+    );
 
     // 4. Extract gas fields from userOp
     const gas: UserOpGasFields = {
@@ -360,7 +478,7 @@ function sumGasLimitsExceptPostOp(gas: UserOpGasFields): bigint {
 
 /**
  * Calculates the required prefund (total gas cost in wei) from userOp gas fields.
- * This follows Pimlico's getRequiredPrefund formula for EntryPoint v0.7/0.8.
+ * This follows the EntryPoint's getRequiredPrefund formula for v0.7/0.8.
  */
 export function getRequiredPrefund(gas: UserOpGasFields): bigint {
     const totalGas = sumGasLimitsExceptPostOp(gas) + (gas.paymasterPostOpGasLimit || 0n);
@@ -379,8 +497,8 @@ export function getRequiredPrefund(gas: UserOpGasFields): bigint {
  * appears here in addition to the postOp limit — that is not a double count for
  * the ceiling, it's the contract's exact worst case.
  *
- * Use this for the approval amount and the balance check. For the fee shown to
- * the user, use calculateDisplayTokenCost.
+ * The approval amount and the balance check are this plus withApprovalMargin.
+ * For the fee shown to the user, use calculateDisplayTokenCost.
  *
  * @param gas - Gas fields from a prepared userOp
  * @param quote - Token quote from fetchTokenQuotes
@@ -459,9 +577,11 @@ export function calculateTokenEstimatesFromGas(
         // The shown estimate can never exceed the ceiling being reserved.
         if (tokenCost > tokenCostMax) tokenCost = tokenCostMax;
 
-        const hasSufficientBalance = balance >= tokenCostMax;
+        const tokenCostApproved = withApprovalMargin(tokenCostMax);
+        const hasSufficientBalance = balance >= tokenCostApproved;
         const tokenCostFormatted = formatTokenAmount(tokenCost, decimals);
         const tokenCostMaxFormatted = formatTokenAmount(tokenCostMax, decimals);
+        const tokenCostApprovedFormatted = formatTokenAmount(tokenCostApproved, decimals);
 
         return {
             tokenAddress: quote.tokenAddress,
@@ -471,8 +591,13 @@ export function calculateTokenEstimatesFromGas(
             tokenCostFormatted,
             tokenCostMax,
             tokenCostMaxFormatted,
+            tokenCostApproved,
+            tokenCostApprovedFormatted,
             paymasterAddress: quote.paymasterAddress,
             exchangeRate: quote.exchangeRate,
+            ...(quote.exchangeRateNativeToUsd !== undefined
+                ? { exchangeRateNativeToUsd: quote.exchangeRateNativeToUsd }
+                : {}),
             hasSufficientBalance,
         };
     });
@@ -481,11 +606,14 @@ export function calculateTokenEstimatesFromGas(
 /**
  * Builds the paymaster context for paying gas with an estimated ERC-20 token.
  *
- * `gas` is the amount the bundled approval must cover: the worst-case ceiling
- * (`tokenCostMax`), NOT the displayed estimate — the paymaster's postOp can
- * charge up to the ceiling, and an insufficient allowance reverts the whole
- * operation. Every UI that lets a user pay in ERC-20 should build its
- * paymaster context through this helper so the rule lives in one place.
+ * `gas` is the worst-case ceiling (`tokenCostMax`), not the displayed
+ * estimate: the paymaster's postOp can charge up to the ceiling, and an
+ * insufficient allowance reverts the whole operation. The SDK approves no more
+ * than it, and no more than its own estimate at send time, then adds the
+ * approval margin on top, so `gas` carries none. The spender is always the
+ * paymaster the SDK's own quote names. Every UI that lets a user pay in ERC-20
+ * should build its paymaster context through this helper so the rule lives in
+ * one place.
  */
 export function buildErc20PaymasterContext(estimate: TokenEstimate): { token: Address; gas: string } {
     return {

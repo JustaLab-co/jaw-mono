@@ -245,6 +245,9 @@ export interface BaseUIRequest {
     type: UIRequestType;
 }
 
+// @public
+export const BRIDGE_APP_NAME_MAX_LENGTH = 64;
+
 // @public (undocumented)
 export function buildAddRecoveryCall(account: Address_2, method: RecoveryMethodInput): {
     to: Address_2;
@@ -629,6 +632,22 @@ export type EncryptedData = {
 // @public
 export function ensureIntNumber(num: unknown): IntNumber;
 
+// @public
+export class Erc20EstimationError extends Error {
+    constructor(phase: Erc20EstimationPhase, cause: unknown);
+    // (undocumented)
+    readonly cause: unknown;
+    // (undocumented)
+    readonly phase: Erc20EstimationPhase;
+    readonly reason: Erc20EstimationReason;
+}
+
+// @public
+export type Erc20EstimationPhase = 'quote' | 'permission' | 'userOp';
+
+// @public
+export type Erc20EstimationReason = 'call-reverted' | 'account-validation' | 'paymaster-validation' | 'unknown';
+
 // @public (undocumented)
 export const errorValues: {
     '-32700': {
@@ -772,7 +791,12 @@ export type FeeToken = {
 
 // @public
 export type FeeTokenCapability = {
-    supported: boolean;
+    supported: true;
+    mode: 'dynamic';
+    tokens?: never;
+} | {
+    supported: true;
+    mode?: never;
     tokens: FeeToken[];
 };
 
@@ -811,6 +835,7 @@ export function getSupportedChains(showTestnets?: boolean): readonly Chain_2[];
 
 // @public
 export interface GrantPermissionsOptions {
+    note?: string;
     prefund?: SpenderPrefund;
 }
 
@@ -1110,6 +1135,7 @@ export type ModeType = (typeof Mode)[keyof typeof Mode];
 
 // @public
 export interface NativeCredentialResult {
+    authenticator?: PasskeyAuthenticatorInfo;
     // (undocumented)
     id: string;
     // (undocumented)
@@ -1169,6 +1195,9 @@ export interface NormalizedStartRecoveryParams {
 }
 
 // @public
+export function normalizePermissionNote(note: unknown): string | undefined;
+
+// @public
 export function normalizeRecoveryRequestParams(params: unknown, method: 'wallet_approveRecovery' | 'wallet_getRecoveryStatus'): NormalizedRecoveryRequestParams;
 
 // @public
@@ -1177,8 +1206,8 @@ export function normalizeSetupRecoveryParams(params: unknown): NormalizedSetupRe
 // @public
 export function normalizeStartRecoveryParams(params: unknown): NormalizedStartRecoveryParams;
 
-// @public (undocumented)
-export interface PasskeyAccount {
+// @public
+export interface PasskeyAccount extends PasskeyAuthenticatorInfo {
     account?: AccountRecord;
     // (undocumented)
     address?: `0x${string}`;
@@ -1192,6 +1221,14 @@ export interface PasskeyAccount {
     publicKey: `0x${string}`;
     // (undocumented)
     username: string;
+}
+
+// @public
+export interface PasskeyAuthenticatorInfo {
+    aaguid?: string;
+    backupEligible?: boolean;
+    backupState?: boolean;
+    prfSupported?: boolean;
 }
 
 // @public (undocumented)
@@ -1226,6 +1263,7 @@ export class PasskeyManager {
         publicKey: `0x${string}`;
         webAuthnAccount: WebAuthnAccount;
         passkeyAccount: PasskeyAccount;
+        authenticator: PasskeyAuthenticatorInfo;
     }>;
     fetchAccountRecord(credentialId: string, dev?: boolean): Promise<AccountRecord>;
     fetchAccounts(): PasskeyAccount[];
@@ -1237,6 +1275,7 @@ export class PasskeyManager {
     // Warning: (ae-forgotten-export) The symbol "ImportWebAuthnAuthenticationResult" needs to be exported by the entry point index.d.ts
     importPasskeyAccount(getFn?: PasskeyGetFn, rpId?: string): Promise<ImportWebAuthnAuthenticationResult>;
     logout(): void;
+    recordAuthenticatorInfo(credentialId: string, observed: PasskeyAuthenticatorInfo, dev?: boolean): Promise<PasskeyAuthenticatorInfo>;
     removeAccount(credentialId: string): void;
     setAccountAddress(credentialId: string, address: `0x${string}`): void;
     setAccountAddresses(entries: Array<{
@@ -1245,7 +1284,7 @@ export class PasskeyManager {
         account?: AccountRecord;
     }>): void;
     storeAuthState(address: Address_2, credentialId: string): void;
-    storePasskeyAccount(name: string, credentialId: string, publicKey: `0x${string}`, address: Address_2, dev?: boolean, account?: AccountRecord): Promise<void>;
+    storePasskeyAccount(name: string, credentialId: string, publicKey: `0x${string}`, address: Address_2, dev?: boolean, account?: AccountRecord, authenticator?: PasskeyAuthenticatorInfo): Promise<void>;
     storePasskeyAccountForLogin(credentialId: string, address: Address_2, dev?: boolean, account?: AccountRecord): Promise<void>;
     updatePreference(preference: Partial<JawProviderPreference>): void;
 }
@@ -1314,6 +1353,7 @@ export interface PermissionUIRequest extends BaseUIRequest {
             }>;
         };
         capabilities?: RequestCapabilities;
+        note?: string;
     };
     // (undocumented)
     type: 'wallet_grantPermissions';
@@ -1931,6 +1971,9 @@ export type RPCResponseNativeCurrency = {
     decimal?: number;
 };
 
+// @public
+export function sanitizeBridgeAppName(raw: string, maxLength?: number): string;
+
 // @public (undocumented)
 export const SDK_NAME: string;
 
@@ -2284,6 +2327,7 @@ export interface TokenEstimate {
     decimals: number;
     // (undocumented)
     exchangeRate: bigint;
+    exchangeRateNativeToUsd?: bigint;
     hasSufficientBalance: boolean;
     // (undocumented)
     paymasterAddress: Address_2;
@@ -2292,6 +2336,9 @@ export interface TokenEstimate {
     // (undocumented)
     tokenAddress: Address_2;
     tokenCost: bigint;
+    tokenCostApproved: bigint;
+    // (undocumented)
+    tokenCostApprovedFormatted: string;
     // (undocumented)
     tokenCostFormatted: string;
     tokenCostMax: bigint;
@@ -2312,8 +2359,8 @@ export interface TokenInfo {
 
 // @public
 export interface TokenQuote {
-    // (undocumented)
     exchangeRate: bigint;
+    exchangeRateNativeToUsd?: bigint;
     // (undocumented)
     paymasterAddress: Address_2;
     // (undocumented)
@@ -2584,6 +2631,7 @@ export type WalletGrantPermissionsRequest = {
         permissions: PermissionsDetail;
         address?: Address_2;
         chainId?: string;
+        note?: string;
         capabilities?: RequestCapabilities;
     }
     ];
@@ -2600,6 +2648,7 @@ export type WalletGrantPermissionsResponse = {
     spends: SpendPermissionDetail[];
     permissionId: Hex;
     chainId: Hex;
+    note?: string;
 };
 
 // @public

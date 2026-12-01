@@ -2,9 +2,11 @@ export { PasskeyManager } from './passkeyManager.js';
 export type {
     PasskeyCredential,
     PasskeyAccount,
+    PasskeyAuthenticatorInfo,
     AuthCheckResult,
     AuthState,
     PasskeyRegistrationRequest,
+    PasskeyUpdateRequest,
     AddAccountPasskeyRequest,
     PasskeyLookupResponse,
     BackendResponse,
@@ -13,6 +15,7 @@ export type {
 } from './types.js';
 export {
     registerPasskeyInBackend,
+    updatePasskeyInBackend,
     addPasskeyToAccountInBackend,
     lookupPasskeyFromBackend,
     PasskeyRegistrationError,

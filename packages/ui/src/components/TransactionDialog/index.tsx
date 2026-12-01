@@ -16,6 +16,7 @@ import { useBridgeBatch } from '../../hooks/useBridgeBatch';
 import { useBridgeContracts } from '../../hooks/useBridgeContracts';
 import { getDisplayAddress } from '../../utils';
 import { formatNativeValue, subscriptDecimal } from '../../utils/displayFormat';
+import { resolveNativeSymbol } from '../../utils/nativeSymbol';
 import { IdentityAvatar } from '../IdentityAvatar';
 import { AppAvatar } from '../AppAvatar';
 import { DialogAppHeader } from '../DialogAppHeader';
@@ -23,11 +24,11 @@ import { TokenIcon } from '../TokenIcon';
 import { SubText } from '../SubText';
 import { AssetPreview } from './AssetPreview';
 import { callTitle } from './DecodedCalldata';
-import { resolveBlockReason } from '../../utils/transactionFailure';
+import { resolveFeeBlock } from '../../utils/transactionFailure';
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
-import { BatchStep, BridgeDetails, NAME_SOURCES, SingleCallData } from './CallSections';
-import { InlineWarning, PartyRow, Row, ValueAmount, WarningNotice } from '../primitives';
+import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, SingleCallData } from './CallSections';
+import { InlineWarning, PartyRow, Row, ValueAmount } from '../primitives';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 
 export const TransactionDialog = ({
@@ -39,10 +40,14 @@ export const TransactionDialog = ({
   gasFee,
   gasFeeLoading,
   gasEstimationError,
+  onRetryEstimation,
+  estimatingTokenCosts,
   sponsored,
   assetsOut,
   assetsIn,
   assetPreviewError,
+  assetPreviewLoading,
+  assetPreviewSimulated,
   assetPreviewWillRevert,
   assetPreviewRevertCause,
   onBehalfOf,
@@ -73,12 +78,14 @@ export const TransactionDialog = ({
   const chainIcon = useChainIconURI(currentTransaction?.chainId || 1, apiKey, 24);
 
   const nativeToken = feeTokens?.find((t) => t.isNative);
-  const nativeSymbol = nativeToken?.symbol || nativeCurrencySymbol || 'ETH';
-  const nativeTokenPrice = useFeeTokenPrice(nativeSymbol);
-
-  // If feeTokens isn't loaded yet (null/undefined/empty), assume there are selectable options.
-  const hasSelectablePaymentOption =
-    !feeTokens || feeTokens.length === 0 ? true : feeTokens.some((t) => t.isSelectable);
+  const knownNativeSymbol = resolveNativeSymbol({
+    feeTokenSymbol: nativeToken?.symbol,
+    nativeCurrencySymbol,
+    chainId: currentTransaction?.chainId,
+  });
+  const nativeSymbol = knownNativeSymbol ?? '';
+  // No symbol, no price: an amount without a dollar figure beats one priced as another coin.
+  const nativeTokenPrice = useFeeTokenPrice(knownNativeSymbol);
 
   // Inside a Radix modal, native wheel scrolling of a nested container can get eaten —
   // drive scrollTop manually (mirrors the signing dialogs).
@@ -107,17 +114,22 @@ export const TransactionDialog = ({
   });
   const displayWalletAddress = getDisplayAddress(wallet.name, walletAddress);
 
-  const blockReason = resolveBlockReason({
-    hasSelectablePaymentOption,
-    gasEstimationError,
-    sponsored,
-    isPayingWithErc20: !!isPayingWithErc20,
-    revertCause: assetPreviewRevertCause,
-  });
-
   // A permissioned execution is still "permissioned" while the granter is in flight, and after a
   // lookup that failed — the extra row and the delegation badge must not flicker in and out.
   const isPermissioned = !!onBehalfOf || !!onBehalfOfLoading || !!permissionProblem;
+
+  const feePending = !!gasFeeLoading || !!estimatingTokenCosts;
+  // Under a permission the preview simulates the raw calls from the granter, but the fee estimation
+  // runs them through the permissions manager, which can reject what the granter alone would not.
+  const { blockReason, hasSelectablePaymentOption } = resolveFeeBlock({
+    feeTokens,
+    gasEstimationError,
+    sponsored,
+    isPayingWithErc20: !!isPayingWithErc20,
+    pending: feePending,
+    revertCause: assetPreviewRevertCause,
+    callsSimulated: !!assetPreviewSimulated && !isPermissioned,
+  });
 
   // A failed lookup is uncertainty about the lookup, not a certain revert — it warns below but
   // must not dead-end the dialog the way a genuinely broken permission does.
@@ -127,6 +139,10 @@ export const TransactionDialog = ({
   // the banner already explains precisely. Name the cause once, at the top.
   const feeBlockReason = permissionBlocks ? null : blockReason;
 
+  // A reverted estimation waits for the preview's verdict on the calls, so the row doesn't read
+  // "will fail" and then turn into a retry when the preview lands.
+  const verdictPending = !isPermissioned && !!assetPreviewLoading && !!feeTokens?.some((t) => t.estimationReverted);
+
   const { contracts: bridgeContracts, settled: bridgeSettled } = useBridgeContracts(apiKey);
 
   // An ERC-20 fee can't be confirmed until its worst-case ceiling has settled, nor when the
@@ -134,8 +150,11 @@ export const TransactionDialog = ({
   // unpayable state; the in-flight remainder of this gate renders there as "Estimating...".
   const erc20CannotPay =
     isPayingWithErc20 && (!selectedFeeToken?.gasCostMaxFormatted || !selectedFeeToken?.isSelectable);
-  const canConfirm =
-    !isProcessing && !gasFeeLoading && !blockReason && !erc20CannotPay && !permissionBlocks && bridgeSettled;
+
+  // Until the preview has run, the ERC-20 estimate counts no outflow, so it can offer a token the
+  // batch itself spends. Under a permission the preview reads the granter, not the payer.
+  const outflowPending = !!isPayingWithErc20 && !isPermissioned && !!assetPreviewLoading;
+  const erc20Estimating = !!isPayingWithErc20 && (!!estimatingTokenCosts || outflowPending);
 
   // Reverts, but gas estimated fine, so it stays submittable: warn rather than block.
   const softRevertWarning = !blockReason && !permissionBlocks && !!assetPreviewWillRevert;
@@ -157,12 +176,23 @@ export const TransactionDialog = ({
     apiKey
   );
   // Under a permission the granter's funds move; until it is known, the batch is not read.
-  const bridge = useBridgeBatch(
+  const { bridge, tokensAndQuoteChecked } = useBridgeBatch(
     bridgeContracts,
     transactions,
     isPermissioned ? onBehalfOf : walletAddress,
-    capabilities?.jawRelayOrder
+    capabilities,
+    apiKey
   );
+  const canConfirm =
+    !isProcessing &&
+    !feePending &&
+    !verdictPending &&
+    !blockReason &&
+    !erc20CannotPay &&
+    !outflowPending &&
+    !permissionBlocks &&
+    bridgeSettled &&
+    tokensAndQuoteChecked;
   const transfer = bridge?.transfer;
   const title =
     transfer?.title ?? (isNativeSend ? "You're Sending" : (callTitle(singleCallDecode) ?? 'Review Transaction'));
@@ -208,7 +238,10 @@ export const TransactionDialog = ({
                 />
               </div>
             )}
-            <h2 className="text-foreground text-title-xl truncate pr-9">{title}</h2>
+            <div className="flex items-center gap-2 pr-9">
+              <h2 className="text-foreground text-title-xl min-w-0 truncate">{title}</h2>
+              {bridge && <BridgeAlerts messages={bridge.alerts} />}
+            </div>
             {totalTransactions > 1 && currentTransaction?.description && (
               <p className="text-muted-foreground text-body mt-1">
                 {currentTransaction.action}: {currentTransaction.description}
@@ -322,13 +355,6 @@ export const TransactionDialog = ({
               </div>
             )}
 
-            {bridge?.alerts.map((alert) => (
-              <div key={alert} role="alert">
-                <InlineWarning text={alert} />
-              </div>
-            ))}
-            {bridge && <WarningNotice messages={bridge.notices} />}
-
             {/* Asset changes — a native send shows the same information in its hero. */}
             {!isNativeSend && (
               <AssetPreview
@@ -341,12 +367,17 @@ export const TransactionDialog = ({
                 error={assetPreviewError ?? false}
                 nativeSymbol={nativeSymbol}
                 chainId={currentTransaction?.chainId}
+                simulated={assetPreviewSimulated}
+                willRevert={assetPreviewWillRevert}
                 bridge={transfer}
+                contracts={bridgeContracts}
                 apiKey={apiKey}
               />
             )}
 
-            {transfer && (
+            {bridge && <BridgeNotices messages={bridge.notices} />}
+
+            {transfer && transfer.details.length > 0 && (
               <Accordion type="single" collapsible>
                 <BridgeDetails details={transfer.details} />
               </Accordion>
@@ -403,14 +434,14 @@ export const TransactionDialog = ({
           {/* Pinned fee row + actions */}
           <div className="border-border/40 flex-none space-y-2 border-t px-6 pb-5 pt-3">
             <NetworkFeeRow
-              blockReason={feeBlockReason}
+              blockReason={verdictPending ? null : feeBlockReason}
               fundsShortfallDetail={
                 assetPreviewRevertCause === 'balance'
                   ? "This account doesn't hold enough of the asset this transaction spends."
                   : undefined
               }
               gasFee={gasFee}
-              gasFeeLoading={gasFeeLoading}
+              gasFeeLoading={gasFeeLoading || verdictPending}
               sponsored={sponsored}
               nativeSymbol={nativeSymbol}
               nativeTokenPrice={nativeTokenPrice}
@@ -424,6 +455,8 @@ export const TransactionDialog = ({
               showFeeTokenSelector={showFeeTokenSelector}
               isPayingWithErc20={isPayingWithErc20}
               hasSelectablePaymentOption={hasSelectablePaymentOption}
+              onRetryEstimation={onRetryEstimation}
+              estimatingTokenCosts={estimatingTokenCosts || outflowPending}
               disabled={isProcessing}
             />
 
@@ -449,9 +482,11 @@ export const TransactionDialog = ({
                   ? 'Insufficient Funds'
                   : isProcessing
                     ? 'Processing...'
-                    : isPermissioned
-                      ? 'Execute'
-                      : 'Confirm'}
+                    : erc20Estimating
+                      ? 'Estimating...'
+                      : isPermissioned
+                        ? 'Execute'
+                        : 'Confirm'}
               </Button>
             </div>
           </div>

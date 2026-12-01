@@ -1,4 +1,5 @@
 import { buildHandleJawRpcUrl, JAW_RPC_URL } from '@jaw.id/core';
+import { dappOriginHeader } from '@jaw.id/core/internal';
 import { overlay } from './overlay';
 import { parse, tableProblem } from './parse';
 import { BridgeContracts, snapshotContracts } from './table';
@@ -38,9 +39,7 @@ function accept(body: unknown, fetchedAt?: number): boolean {
     return false;
   }
   const { version, chains } = result.contracts;
-  const snapshot = snapshotContracts();
-  if (version < snapshot.version) return false;
-  const merged = overlay(snapshot.chains, chains);
+  const merged = overlay(snapshotContracts().chains, chains);
   const problem = tableProblem(merged);
   if (problem) {
     console.warn(`Bridge contracts rejected: ${problem}`);
@@ -63,7 +62,7 @@ export function currentContracts(): BridgeContracts {
 async function fetchTable(apiKey: string | undefined, have: number | undefined) {
   const response = await fetch(buildHandleJawRpcUrl(JAW_RPC_URL, apiKey), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...dappOriginHeader() },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
