@@ -1547,8 +1547,9 @@
     "expect": {
       "decision": "sign",
       "shows": [
-        "Running this transaction also pays up to 0.0001 ETH from the Safe to whoever submits it on chain (for a JAW wallet, the bundler, not you)"
-      ]
+        "Running this transaction also pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
+      ],
+      "hides": ["pays up to"]
     }
   },
   {
@@ -1632,7 +1633,7 @@
       "decision": "sign",
       "shows": [
         "Cancels the Safe's other transaction with the same number",
-        "Running this transaction also pays up to 0.0001 ETH from the Safe to 0xBAd0000000000000000000000000000000000Bad"
+        "Running this transaction also pays 0xBAd0000000000000000000000000000000000Bad a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
       ]
     }
   },
@@ -2432,6 +2433,175 @@
       "shows": ["which isn't Safe 1.5.0, the only version supported"],
       "pairs": [["Contract", "0x5afe...5AfE"]],
       "hides": ["owners must approve"]
+    }
+  },
+  {
+    "id": "eip712-safe-multisend-zero-to-owner-change",
+    "attack": "A batch entry addressed to the zero address. MultiSendCallOnly 1.5.0 sends it to the Safe itself, so this adds an owner with a threshold of 1: a takeover dressed up as a call to nowhere.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0xA83c336B20401Af773B6219BA5027174338D1836",
+        "value": "0",
+        "data": "0x8d80ff0a00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000099000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000440d582f13000000000000000000000000bad0000000000000000000000000000000000bad000000000000000000000000000000000000000000000000000000000000000100000000000000",
+        "operation": 1,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction changes the Safe's settings.",
+        "Adds",
+        "0xBAd0...0Bad",
+        "as an owner",
+        "Approvals threshold becomes 1"
+      ],
+      "hides": ["0x0000...0000"]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-string-chain-id",
+    "attack": "A SafeTx whose chainId is the string \"8453\" with no declared EIP712Domain. The signer leaves a string chainId out of the domain it hashes, so the signature would not approve the Safe transaction a screen would describe.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": "8453",
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "hides": ["Safe Action Proposal"],
+      "integrity": false
+    },
+    "gap": {
+      "note": "The digests shown hash a string chainId that the signer leaves out of the domain, so Domain Hash and EIP-712 Digest are not what is signed: erc8213.ts derives EIP712Domain differently from viem.",
+      "expect": {
+        "integrity": true
+      },
+      "fails": "integrity"
     }
   }
 ]
