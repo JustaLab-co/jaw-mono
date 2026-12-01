@@ -28,6 +28,7 @@ import { sanitizeDisplayName } from '../../utils/sanitize';
 import {
   nonceText,
   safeAllowanceWarningTexts,
+  safeCallOutOfGasText,
   safeIdentityWarning,
   safeSummaryText,
   safeTxWarningTexts,
@@ -37,6 +38,7 @@ import {
 } from '../../utils/safeTxText';
 import { SafeCreationView } from './SafeCreationView';
 import { SAFE_LOGO_URL } from '../../utils/safeLogo';
+import { safeCallGasNeeded } from '../../utils/safeGas';
 
 export interface SafeTxViewProps {
   /** The chain the Safe is on: the SafeTx domain's chain, or the transaction's. */
@@ -107,10 +109,22 @@ export function SafeTxView({
     enabled: previewable,
   });
 
+  // With gasPrice above 0 Safe gives the call safeTxGas and no more: when the simulated calls need
+  // more, they fail on chain, so their balance changes are not shown and the owner is told.
+  const gasNeeded = useMemo(
+    () =>
+      tx.gasPrice > 0n && tx.safeTxGas > 0n && assets.gasUsed && !assets.willRevert
+        ? safeCallGasNeeded(calls, assets.gasUsed, { batch })
+        : undefined,
+    [tx.gasPrice, tx.safeTxGas, assets.gasUsed, assets.willRevert, calls, batch]
+  );
+  const outOfGas = gasNeeded !== undefined && gasNeeded > tx.safeTxGas;
+
   const refundUnit = useRefundUnit(warnings, chainId, apiKey, nativeSymbol);
   const warningTexts = [
     ...safeTxWarningTexts(warnings, { callCount: calls.length, refundUnit }),
     ...safeAllowanceWarningTexts(calls),
+    ...(outOfGas ? [safeCallOutOfGasText(tx.safeTxGas, gasNeeded)] : []),
   ];
   // A signature proposes (or approves) the action; execTransaction carries it out.
   const heading = nonce === undefined ? 'Safe Action' : 'Safe Action Proposal';
@@ -150,7 +164,7 @@ export function SafeTxView({
         ))}
       </div>
 
-      {previewable && (
+      {previewable && !outOfGas && (
         <AssetPreview
           onBehalf
           assetsOut={assets.assetsOut}

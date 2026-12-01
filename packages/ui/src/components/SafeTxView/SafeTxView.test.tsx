@@ -26,15 +26,25 @@ vi.mock('../../hooks/useSafeRead', async (importOriginal) => ({
   },
 }));
 
-const preview = vi.hoisted(() => ({ calls: [] as unknown[] }));
+const preview = vi.hoisted(() => ({ calls: [] as unknown[], result: {} as Record<string, unknown> }));
 vi.mock('../../hooks/useAssetPreview', () => ({
   useAssetPreview: (config: unknown) => {
     preview.calls.push(config);
-    return { assetsOut: [], assetsIn: [], error: false, loading: false, simulated: true, willRevert: false };
+    return {
+      assetsOut: [],
+      assetsIn: [],
+      error: false,
+      loading: false,
+      simulated: true,
+      willRevert: false,
+      ...preview.result,
+    };
   },
 }));
+// What the calldata decodes to: nothing by default, as for an unknown ABI.
+const decoding = vi.hoisted(() => ({ decoded: null as unknown }));
 vi.mock('../../hooks/useDecodedCalldata', () => ({
-  useDecodedCalldata: () => ({ clearSigned: null, decoded: null, isLoading: false }),
+  useDecodedCalldata: () => ({ clearSigned: null, decoded: decoding.decoded, isLoading: false }),
 }));
 vi.mock('../../hooks/useAddressIdentities', async (original) => ({
   ...(await original<typeof import('../../hooks/useAddressIdentities')>()),
@@ -106,6 +116,8 @@ afterEach(() => {
   document.body.innerHTML = '';
   root = null;
   preview.calls = [];
+  preview.result = {};
+  decoding.decoded = null;
   tokens.clear();
   safeState.read = { status: 'loading' };
 });
@@ -180,6 +192,26 @@ describe('SafeTxView', () => {
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
 
+  it('warns that a call given less gas than it needs will fail, and shows no balance changes for it', async () => {
+    // With gasPrice above 0 Safe gives the call safeTxGas and no more. A shown preview reads
+    // "Could not simulate" here, so its absence says it isn't on screen.
+    readSafe();
+    preview.result = { gasUsed: [60_000n], error: true };
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 20_000n }) }));
+    expect(alerts().join(' ')).toContain(
+      'This transaction gives its call 20,000 gas (safeTxGas), but the call needs about'
+    );
+    expect(text()).not.toContain('Could not simulate');
+  });
+
+  it('says nothing about gas when safeTxGas covers the call, and shows its balance changes', async () => {
+    readSafe();
+    preview.result = { gasUsed: [60_000n], error: true };
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 100_000n }) }));
+    expect(alerts().join(' ')).not.toContain('but the call needs about');
+    expect(text()).toContain('Could not simulate');
+  });
+
   it('shows no balance changes before the Safe is read', async () => {
     await render(view());
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
@@ -188,7 +220,7 @@ describe('SafeTxView', () => {
   it("names an address that answers like a Safe, but hasn't a Safe's code, as a contract, and warns", async () => {
     notSafe();
     await render(view());
-    expect(text()).toContain('Contract');
+    expect(text()).toContain('Contract0xCebA...bEF0');
     expect(document.body.innerHTML).not.toContain('%2312FF80');
     expect(alerts().join(' ')).toContain(`${SAFE} answers like a Safe, but its code isn't a Safe 1.5.0's`);
   });
@@ -209,14 +241,14 @@ describe('SafeTxView', () => {
   it("warns about an address whose code isn't a Safe's, even when it doesn't answer the Safe calls", async () => {
     notSafe(null, false);
     await render(view());
-    expect(text()).toContain('Contract');
+    expect(text()).toContain('Contract0xCebA...bEF0');
     expect(alerts().join(' ')).toContain(`${SAFE} isn't a Safe: its code isn't a Safe 1.5.0's`);
   });
 
   it('names a contract running anything but Safe 1.5.0 as a contract, and warns', async () => {
     notSafe(USDC);
     await render(view());
-    expect(text()).toContain('Contract');
+    expect(text()).toContain('Contract0xCebA...bEF0');
     // Its reads aren't a Safe's to rely on, so no approvals line.
     expect(text()).not.toContain('owners must approve');
     expect(document.body.innerHTML).not.toContain('%2312FF80');
@@ -287,6 +319,32 @@ describe('SafeTxView', () => {
     expect(alerts()).toContain("This transaction changes the Safe's settings.");
   });
 
+  it('warns about a plain unlimited approve the Safe makes, in the alerts and on the call', async () => {
+    readSafe();
+    const approveMax = encodeFunctionData({
+      abi: parseAbi(['function approve(address spender, uint256 amount)']),
+      args: [RECIPIENT, 2n ** 256n - 1n],
+    });
+    decoding.decoded = {
+      functionName: 'approve',
+      signature: 'approve(address, uint256)',
+      params: [
+        { name: 'spender', type: 'address', value: RECIPIENT, rawValue: RECIPIENT },
+        {
+          name: 'amount',
+          type: 'uint256',
+          value: (2n ** 256n - 1n).toString(),
+          rawValue: (2n ** 256n - 1n).toString(),
+        },
+      ],
+    };
+    await render(view({ tx: tx({ to: USDC, data: approveMax }) }));
+    expect(alerts().join(' ')).toContain(
+      `This transaction lets ${RECIPIENT} spend all of the Safe's ${USDC} tokens, with no limit (an unlimited allowance).`
+    );
+    expect(text()).toContain('Unlimited');
+  });
+
   it('does not take a delegatecall to a token for an allowance the Safe grants', async () => {
     // It runs the token's code in the Safe's own storage, so no allowance on the token is granted.
     readSafe();
@@ -294,6 +352,20 @@ describe('SafeTxView', () => {
       abi: parseAbi(['function approve(address spender, uint256 amount)']),
       args: [RECIPIENT, 2n ** 256n - 1n],
     });
+    // Decoded as the plain approve is, so the call's flag would show if the delegatecall weren't excluded.
+    decoding.decoded = {
+      functionName: 'approve',
+      signature: 'approve(address, uint256)',
+      params: [
+        { name: 'spender', type: 'address', value: RECIPIENT, rawValue: RECIPIENT },
+        {
+          name: 'amount',
+          type: 'uint256',
+          value: (2n ** 256n - 1n).toString(),
+          rawValue: (2n ** 256n - 1n).toString(),
+        },
+      ],
+    };
     await render(view({ tx: tx({ to: USDC, operation: 1, data: approveMax }) }));
     expect(alerts().join(' ')).toContain(`lets ${USDC} run its own code as the Safe`);
     expect(alerts().join(' ')).not.toContain('unlimited allowance');

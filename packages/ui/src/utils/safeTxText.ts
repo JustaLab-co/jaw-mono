@@ -190,6 +190,14 @@ export function safeIdentityWarning(safe: string, read: SafeRead): string | null
 }
 
 /**
+ * The call gets less gas than it needs: with `gasPrice` above 0, Safe 1.5.0 gives it `safeTxGas`
+ * and no more, and doesn't revert when it fails.
+ */
+export function safeCallOutOfGasText(safeTxGas: bigint, needed: bigint): string {
+  return `This transaction gives its call ${groupNumber(safeTxGas.toString())} gas (safeTxGas), but the call needs about ${groupNumber(needed.toString())}, so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.`;
+}
+
+/**
  * A warning for each call the Safe makes that grants an unlimited allowance, or access to a
  * whole collection. Read from the calldata alone, so it shows whether or not the call decodes.
  * A delegatecall is skipped: it runs that code in the Safe's own storage, so it grants no
