@@ -416,6 +416,36 @@ describe('assertSignableTypedData', () => {
         }
     });
 
+    it.each([
+        ['EIP712Domain as the primary type', { primaryType: 'EIP712Domain' }, '"EIP712Domain"'],
+        [
+            'a field name with a closing paren',
+            {
+                primaryType: 'Permit',
+                types: {
+                    Permit: [
+                        { name: 'owner', type: 'Holder' },
+                        { name: 'a)b', type: 'uint256' },
+                    ],
+                    Holder: [{ name: 'wallet', type: 'address' }],
+                },
+                message: { owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }, 'a)b': '1' },
+            },
+            '"a)b"',
+        ],
+    ])('rejects %s with invalid params', (_label, change, named) => {
+        const payload = { ...JSON.parse(VALID), ...change };
+        if (change.primaryType === 'EIP712Domain') payload.message = payload.domain;
+        try {
+            assertSignableTypedData(payload);
+            throw new Error('expected a throw');
+        } catch (error) {
+            const e = error as { code?: number; message: string };
+            expect(e.code).toBe(-32602);
+            expect(e.message).toContain(named);
+        }
+    });
+
     it('rejects a non-JSON string', () => {
         expect(() => assertSignableTypedData('not json at all')).toThrow(/not valid JSON/i);
     });

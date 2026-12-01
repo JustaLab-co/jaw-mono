@@ -256,11 +256,8 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
         async signTypedData(parameters) {
             const { domain = {}, types, primaryType, message } = parameters as TypedDataDefinition<TypedData, string>;
 
-            if (!isSignablePrimaryType(primaryType)) {
-                throw new BaseError(
-                    `Cannot sign typed data with primary type ${JSON.stringify(primaryType)}: the account only accepts a primary type made of ASCII letters, digits and underscores that does not start with a lowercase letter.`
-                );
-            }
+            const unsignable = unsignableReason(primaryType, types);
+            if (unsignable) throw new BaseError(`Cannot sign typed data: ${unsignable}.`);
 
             const address = await this.getAddress();
 
@@ -496,10 +493,32 @@ export function wrapSignature(parameters: { ownerIndex?: number | undefined; sig
  * Whether a signature over typed data with this primary type can validate.
  * Solady's ERC1271 corrupts the hash of a contents name that starts with a-z,
  * and viem's ERC-7739 hash reads a type name only up to its first non-word
- * character, so it signs a different hash than the contract rebuilds.
+ * character, so it signs a different hash than the contract rebuilds. With
+ * EIP712Domain as the primary type the app's hash leaves the struct out, so it
+ * never matches the contents the envelope carries.
  */
 export function isSignablePrimaryType(name: string): boolean {
-    return /^(?![a-z])\w+$/.test(name);
+    return name !== 'EIP712Domain' && /^(?![a-z])\w+$/.test(name);
+}
+
+/**
+ * Why no signature over this typed data could validate, or undefined when one
+ * can. Besides the primary type, the envelope sorts the contents type by
+ * splitting it after each ')', so a ')' in any type or field name reorders it.
+ */
+export function unsignableReason(
+    primaryType: string,
+    types: Record<string, readonly { name: string; type: string }[]>
+): string | undefined {
+    if (!isSignablePrimaryType(primaryType)) {
+        return `the primary type ${JSON.stringify(primaryType)} must be made of ASCII letters, digits and underscores, not start with a lowercase letter, and not be EIP712Domain`;
+    }
+    for (const [type, fields] of Object.entries(types)) {
+        for (const name of [type, ...fields.flatMap((f) => [f.name, f.type])]) {
+            if (name.includes(')')) return `${JSON.stringify(name)} in the types contains a ")"`;
+        }
+    }
+    return undefined;
 }
 
 /**

@@ -99,10 +99,20 @@ describe('isSignablePrimaryType', () => {
         expect(isSignablePrimaryType(n)).toBe(true);
     });
 
-    it.each(['', 'permit', 'mail', 'Per mit', 'Per,mit', 'Per)mit', 'Per(mit', 'Permit\x00', 'A:B', 'Foo$', 'Émail'])(
-        'refuses %j',
-        (n) => {
-            expect(isSignablePrimaryType(n)).toBe(false);
-        }
-    );
+    it.each([
+        '',
+        'permit',
+        'mail',
+        'Per mit',
+        'Per,mit',
+        'Per)mit',
+        'Per(mit',
+        'Permit\x00',
+        'A:B',
+        'Foo$',
+        'Émail',
+        'EIP712Domain',
+    ])('refuses %j', (n) => {
+        expect(isSignablePrimaryType(n)).toBe(false);
+    });
 });

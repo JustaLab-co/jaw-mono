@@ -1,0 +1,199 @@
+/**
+ * Replays the signature envelope through Solady's own verification and checks
+ * that whatever the account agrees to sign would validate on chain.
+ *
+ * `soladyHash` follows `_erc1271IsValidSignatureViaNestedEIP712` in
+ * solady/src/accounts/ERC1271.sol (v0.1.10, pinned by the justanaccount
+ * submodule) for the `TypedDataSign` branch: it reads the app domain, contents
+ * hash and contents description off the end of the signature, splits explicit
+ * from implicit mode, checks the contents name and rebuilds the hash.
+ */
+import { readFileSync } from 'node:fs';
+import fc from 'fast-check';
+import {
+    bytesToString,
+    concat,
+    createPublicClient,
+    custom,
+    encodeAbiParameters,
+    hashTypedData,
+    hexToNumber,
+    keccak256,
+    pad,
+    size,
+    slice,
+    stringToHex,
+    toBytes,
+    type Hex,
+} from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
+import { foundry } from 'viem/chains';
+import { hashTypedData as erc7739HashTypedData } from 'viem/experimental/erc7739';
+import { describe, expect, it } from 'vitest';
+import { toJustanAccount, unsignableReason } from './toJustanAccount.js';
+import { CONTRACT_NAME, CONTRACT_VERSION } from '../constants.js';
+
+const owner = privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
+const address = '0xf470E70a46414C7aCb92aD6771da22b611C97303';
+const client = createPublicClient({
+    chain: foundry,
+    transport: custom({
+        request: async ({ method }) => (method === 'eth_getCode' ? '0x01' : null),
+    }),
+});
+const verifier = {
+    name: CONTRACT_NAME,
+    version: CONTRACT_VERSION,
+    chainId: foundry.id,
+    verifyingContract: address,
+    salt: pad('0x0'),
+} as const;
+
+type Field = { name: string; type: string };
+type Request = {
+    domain: Record<string, unknown>;
+    types: Record<string, Field[]>;
+    primaryType: string;
+    message: object;
+};
+
+/** The hash the contract would check the passkey signature against, or null when it never could. */
+function soladyHash(dappHash: Hex, signature: Hex): Hex | null {
+    const end = size(signature) - 2;
+    const c = hexToNumber(slice(signature, end));
+    const description = toBytes(slice(signature, end - c, end));
+    const app = slice(signature, end - c - 64, end - c - 32);
+    const contents = slice(signature, end - c - 32, end - c);
+
+    // Otherwise the contract takes the PersonalSign path, which this signature is not.
+    if (keccak256(concat(['0x1901', app, contents])) !== dappHash) return null;
+
+    let name = description;
+    let type = description;
+    if (description[c - 1] !== 0x29) {
+        let e = 0;
+        do e++;
+        while (e < c && description[c - 1 - e] !== 0x29);
+        type = description.slice(0, c - e);
+        name = description.slice(c - e);
+    }
+    const scan = [...name, 0x28];
+    let d = (0x7fffffe000000000000010000000000n >> BigInt(scan[0])) & 1n;
+    let i = 0;
+    for (; scan[i] !== 0x28; i++) d |= (0x120100000001n >> BigInt(scan[i])) & 1n;
+    if (d) return null;
+
+    const typehash = keccak256(
+        stringToHex(
+            `TypedDataSign(${bytesToString(new Uint8Array(scan.slice(0, i)))} contents,string name,string version,uint256 chainId,address verifyingContract,bytes32 salt)` +
+                bytesToString(type)
+        )
+    );
+    const struct = keccak256(
+        encodeAbiParameters(
+            ['bytes32', 'bytes32', 'bytes32', 'bytes32', 'uint256', 'address', 'bytes32'].map((t) => ({ type: t })),
+            [
+                typehash,
+                contents,
+                keccak256(stringToHex(verifier.name)),
+                keccak256(stringToHex(verifier.version)),
+                BigInt(verifier.chainId),
+                verifier.verifyingContract,
+                verifier.salt,
+            ]
+        )
+    );
+    return keccak256(concat(['0x1901', app, struct]));
+}
+
+/** Signs `request` and says whether the contract would accept it, or 'refused' when the account will not sign. */
+async function onChain(request: Request): Promise<'valid' | 'invalid' | 'refused'> {
+    const account = await toJustanAccount({ client, owners: [owner], address });
+    let signature: Hex;
+    try {
+        signature = await account.signTypedData(request as never);
+    } catch {
+        return 'refused';
+    }
+    const signed = erc7739HashTypedData({ ...request, verifierDomain: verifier } as never);
+    return soladyHash(hashTypedData(request as never), signature) === signed ? 'valid' : 'invalid';
+}
+
+const DOMAIN = { name: 'App', version: '1', chainId: 1 };
+
+/** Read rather than imported, so the vectors stay plain data with no build wiring. */
+const vectors: { primaryType: string; field: string; signable: boolean }[] = JSON.parse(
+    readFileSync(new URL('./signableTypedData.vectors.json', import.meta.url), 'utf8')
+);
+
+// Two structs, so the primary sorts either side of its dependency and both
+// implicit and explicit mode come up. Names draw on the characters Solady and
+// the envelope's type sort read.
+const ident = fc
+    .array(
+        fc.oneof(
+            { arbitrary: fc.constantFrom('A', 'M', 'Z', '_', '0'), weight: 6 },
+            { arbitrary: fc.constantFrom('a', 'z', ')', '(', ',', ' ', ':', '$'), weight: 1 }
+        ),
+        { minLength: 1, maxLength: 4 }
+    )
+    .map((cs) => cs.join(''));
+const request = fc
+    .record({ primary: ident, dep: ident, field: ident, depField: ident })
+    .filter(({ primary, dep, field }) => primary !== dep && field !== 'p')
+    .map(
+        ({ primary, dep, field, depField }): Request => ({
+            domain: DOMAIN,
+            types: {
+                [primary]: [
+                    { name: 'p', type: dep },
+                    { name: field, type: 'uint256' },
+                ],
+                [dep]: [{ name: depField, type: 'string' }],
+            },
+            primaryType: primary,
+            message: { p: { [depField]: 'x' }, [field]: 1n },
+        })
+    );
+
+describe('a signature the account agrees to make', () => {
+    it('validates on chain', async () => {
+        await fc.assert(
+            fc.asyncProperty(request, async (r) => {
+                expect(await onChain(r)).not.toBe('invalid');
+            }),
+            { numRuns: 400 }
+        );
+    });
+
+    it.each([
+        ['implicit mode', 'Mail', 'Person'],
+        ['explicit mode', 'Zed', 'Alpha'],
+    ])('validates in %s', async (_mode, primary, dep) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { [primary]: [{ name: 'p', type: dep }], [dep]: [{ name: 'n', type: 'string' }] },
+            primaryType: primary,
+            message: { p: { n: 'x' } },
+        };
+        expect(await onChain(r)).toBe('valid');
+    });
+
+    // The same cases the Lean model of this rule pins in lean/Model/SignableTypedData.lean.
+    it.each(vectors)('replays $primaryType with field $field', async ({ primaryType, field, signable }) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: {
+                [primaryType]: [
+                    { name: 'p', type: 'Holder' },
+                    { name: field, type: 'uint256' },
+                ],
+                Holder: [{ name: 'wallet', type: 'address' }],
+            },
+            primaryType,
+            message: { p: { wallet: address }, [field]: 1n },
+        };
+        expect(unsignableReason(r.primaryType, r.types) === undefined).toBe(signable);
+        expect(await onChain(r)).toBe(signable ? 'valid' : 'refused');
+    });
+});

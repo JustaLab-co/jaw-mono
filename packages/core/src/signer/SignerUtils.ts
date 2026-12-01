@@ -7,7 +7,7 @@ import { hashTypedData, isAddress, isHex, hexToString, type Address } from 'viem
 import { WalletConnectResponse } from '../rpc/index.js';
 
 import { get } from '../utils/index.js';
-import { isSignablePrimaryType } from '../account/toJustanAccount.js';
+import { unsignableReason } from '../account/toJustanAccount.js';
 
 /**
  * Decodes a hex-encoded message to a readable string.
@@ -144,13 +144,6 @@ export function assertSignableTypedData(raw: unknown): void {
         });
     }
 
-    if (!isSignablePrimaryType(primaryType)) {
-        throw standardErrors.rpc.invalidParams({
-            message: `"primaryType" ${JSON.stringify(primaryType)} cannot be signed by this account: it must be made of ASCII letters, digits and underscores and not start with a lowercase letter`,
-            data: { primaryType },
-        });
-    }
-
     // Whatever the checks above can't name — an unresolvable field type, a value that
     // doesn't fit its declared type. Keep our own message and put the underlying reason in
     // `data`, so a dependency's wording never becomes our API surface.
@@ -160,6 +153,15 @@ export function assertSignableTypedData(raw: unknown): void {
         throw standardErrors.rpc.invalidParams({
             message: 'typed data could not be hashed for signing',
             data: { reason: error instanceof Error ? error.message.split('\n')[0] : 'unknown error' },
+        });
+    }
+
+    // Hashing has checked the shape, so the types can be read as EIP-712 definitions.
+    const unsignable = unsignableReason(primaryType, types as Record<string, { name: string; type: string }[]>);
+    if (unsignable) {
+        throw standardErrors.rpc.invalidParams({
+            message: `typed data cannot be signed by this account: ${unsignable}`,
+            data: { primaryType },
         });
     }
 }

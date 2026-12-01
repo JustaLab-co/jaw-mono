@@ -61,6 +61,45 @@ describe('Account.signTypedData primary type', () => {
         expect(getFn).not.toHaveBeenCalled();
     });
 
+    it('refuses EIP712Domain as the primary type before the passkey prompt', async () => {
+        const { account, getFn } = await restore();
+        const domain = { name: 'Token', version: '1', chainId: 1 };
+        const request = {
+            domain,
+            types: {
+                EIP712Domain: [
+                    { name: 'name', type: 'string' },
+                    { name: 'version', type: 'string' },
+                    { name: 'chainId', type: 'uint256' },
+                ],
+            },
+            primaryType: 'EIP712Domain',
+            message: domain,
+        };
+
+        await expect(account.signTypedData(request as never)).rejects.toThrow(/"EIP712Domain"/);
+        expect(getFn).not.toHaveBeenCalled();
+    });
+
+    it('refuses a field name with a closing paren before the passkey prompt', async () => {
+        const { account, getFn } = await restore();
+        const request = {
+            domain: { name: 'Mail', version: '1', chainId: 1 },
+            types: {
+                Mail: [
+                    { name: 'from', type: 'Person' },
+                    { name: 'a)b', type: 'uint256' },
+                ],
+                Person: [{ name: 'name', type: 'string' }],
+            },
+            primaryType: 'Mail',
+            message: { from: { name: 'Cow' }, 'a)b': 1n },
+        };
+
+        await expect(account.signTypedData(request as never)).rejects.toThrow(/"a\)b"/);
+        expect(getFn).not.toHaveBeenCalled();
+    });
+
     it('reaches the passkey prompt for a capitalized primary type', async () => {
         const { account, getFn } = await restore();
 
