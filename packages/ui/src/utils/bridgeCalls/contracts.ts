@@ -515,6 +515,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       approvalProxies: RELAY_PROXIES,
       solvers: ROBINHOOD_SOLVERS,
     },
+    lifi: { diamond: '0xB477751B76CF82d00a686A1232f5fCD772414Af3' },
     // Checked on chain by symbol and decimals. The stock tokens are not pinned, so they read by address.
     tokens: {
       '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73': weth,
