@@ -1,0 +1,63 @@
+# Mutations for mutate.py. Each one swaps a piece of SignableTypedData.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation accept a lowercase first letter, the bug ENGR-1500 fixes
+-      | c :: _ => !isLower c) &&
++      | c :: _ => true) &&
+
+mutation accept an empty primary type
+-      | [] => false
++      | [] => true
+
+mutation accept EIP712Domain as the primary type
+-   name != codes "EIP712Domain" &&
++   true &&
+
+mutation accept any character, not only word characters
+-     name.all isWord
++     true
+
+mutation take '$' as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 36
+
+mutation take '(' as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 40
+
+mutation take a space as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 32
+
+mutation stop the lowercase range one letter short
+- def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 122
++ def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 121
+
+mutation leave struct names out of the paren check
+-     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
++     types.all fun (t, fs) => fs.all fun f => !hasParen f.name && !hasParen f.type
+
+mutation leave field names out of the paren check
+-     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
++     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.type
+
+mutation leave field types out of the paren check
+-     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
++     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name
+
+mutation check the opening paren instead of the closing one
+- def hasParen (s : List Nat) : Bool := s.contains 41
++ def hasParen (s : List Nat) : Bool := s.contains 40
+
+mutation read Solady's start mask without the '(' bit
+- def startMask : Nat := 0x7fffffe000000000000010000000000
++ def startMask : Nat := 0x7fffffe000000000000000000000000
+
+mutation read Solady's body mask without the space bit
+- def bodyMask : Nat := 0x120100000001
++ def bodyMask : Nat := 0x120000000001
+
+mutation let Solady scan past the first '('
+-   !flagged startMask (name.headD 40) && (name.takeWhile (· != 40)).all (!flagged bodyMask ·)
++   !flagged startMask (name.headD 40) && name.all (!flagged bodyMask ·)
