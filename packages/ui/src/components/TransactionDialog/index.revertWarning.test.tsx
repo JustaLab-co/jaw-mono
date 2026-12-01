@@ -35,13 +35,13 @@ describe('TransactionDialog likely-to-fail warning', () => {
   it('names the reason the simulation saw', () => {
     const html = reverts('0x19abf40e');
     expect(html).toContain('Transaction is likely to fail');
-    expect(html).toContain('Revert reason: 0x19abf40e');
+    expect(html).toContain('Contract says: 0x19abf40e');
   });
 
   it('says no reason when the revert gave none', () => {
     const html = reverts();
     expect(html).toContain('Transaction is likely to fail');
-    expect(html).not.toContain('Revert reason');
+    expect(html).not.toContain('Contract says');
   });
 
   it('shows no reason without the warning', () => {
@@ -52,30 +52,30 @@ describe('TransactionDialog likely-to-fail warning', () => {
 
   it('strips bidi and control characters from a reason the contract wrote', () => {
     const html = reverts('Safe‮ to\u0000 sign');
-    expect(html).toContain('Revert reason: Safe to sign');
+    expect(html).toContain('Contract says: Safe to sign');
   });
 
   it('keeps only printable ASCII, so no invisible or look-alike character reaches the screen', () => {
     const html = reverts('Paused\u061C\u{E0041}\u3164\u115F\u180E\u034F\uFFF9 now\u{1F600}');
-    expect(html).toContain('Revert reason: Paused now<');
+    expect(html).toContain('Contract says: Paused now<');
   });
 
   it('closes up the spacing of a reason', () => {
-    expect(reverts('  Too   little\treceived  ')).toContain('Revert reason: Too little received<');
+    expect(reverts('  Too   little\treceived  ')).toContain('Contract says: Too little received<');
   });
 
   it('keeps a reason of exactly the limit whole', () => {
     const html = reverts('x'.repeat(120));
-    expect(html).toContain(`Revert reason: ${'x'.repeat(120)}<`);
+    expect(html).toContain(`Contract says: ${'x'.repeat(120)}<`);
   });
 
   it('cuts a long reason short', () => {
     const html = reverts('x'.repeat(500));
-    expect(html).toContain(`Revert reason: ${'x'.repeat(120)}…`);
+    expect(html).toContain(`Contract says: ${'x'.repeat(120)}…`);
     expect(html).not.toContain('x'.repeat(121));
   });
 
   it('says no reason when nothing legible is left of it', () => {
-    expect(reverts('​‮')).not.toContain('Revert reason');
+    expect(reverts('​‮')).not.toContain('Contract says');
   });
 });
