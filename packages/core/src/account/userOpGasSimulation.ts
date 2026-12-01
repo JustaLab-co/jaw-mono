@@ -1,4 +1,4 @@
-import { Address, Client, Hex, encodeFunctionData, erc20Abi } from 'viem';
+import { Address, Client, Hex, encodeFunctionData, erc20Abi, hexToBigInt, size } from 'viem';
 import { readContract, simulateBlocks } from 'viem/actions';
 import {
     entryPoint08Abi,
@@ -143,7 +143,8 @@ const EIP7702_FACTORIES = ['0x7702', '0x7702000000000000000000000000000000000000
  *
  * Best-effort: the map is empty when the replay reverts, the RPC fails, the
  * EntryPoint is not v0.8, or the sender is a 7702 account not yet delegated,
- * whose deploy the replay cannot make. A token whose read fails is left out.
+ * whose deploy the replay cannot make. A token whose read fails or answers
+ * anything but one word, as a codeless address does, is left out.
  */
 export async function balancesAfterCalls(
     client: Client,
@@ -163,19 +164,16 @@ export async function balancesAfterCalls(
             callData: await account.encodeCalls(calls),
         });
         const replay = deploy ? [deploy, execute] : [execute];
-        const reads = tokens.map((token) => ({
-            to: token,
-            abi: erc20Abi,
-            functionName: 'balanceOf' as const,
-            args: [account.address] as const,
-        }));
+        // Raw data, decoded here: viem decodes every call of the block at once, so
+        // one token answering garbage would lose the reads of all the others.
+        const balanceOf = encodeFunctionData({ abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
+        const reads = tokens.map((token) => ({ to: token, data: balanceOf }));
 
         const [block] = await simulateBlocks(client, { blocks: [{ calls: [...replay, ...reads] }] });
         if (block.calls.slice(0, replay.length).some((call) => call.status !== 'success')) return balances;
 
         block.calls.slice(replay.length).forEach((call, i) => {
-            // A codeless token answers success with no data, which decodes to null.
-            if (typeof call.result === 'bigint') balances.set(tokens[i], call.result);
+            if (call.status === 'success' && size(call.data) === 32) balances.set(tokens[i], hexToBigInt(call.data));
         });
         return balances;
     } catch {

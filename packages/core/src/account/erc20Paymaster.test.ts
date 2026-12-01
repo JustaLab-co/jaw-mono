@@ -754,8 +754,8 @@ describe('the fee balance after the calls', () => {
     ];
 
     interface Network {
-        /** balanceOf(sender) after the calls, per token; a missing token's read reverts, a null one has no code. */
-        after?: Record<string, bigint | null>;
+        /** balanceOf(sender) after the calls, per token; a missing token's read reverts, a null one has no code, a hex one answers that data. */
+        after?: Record<string, bigint | null | Hex>;
         replayStatus?: '0x1' | '0x0';
         simulateDown?: boolean;
         paymasterData?: { code: number; message: string; data?: unknown };
@@ -807,7 +807,10 @@ describe('the fee balance after the calls', () => {
                                 return { status: '0x0', gasUsed: '0x5208', returnData: '0x', logs: [] };
                             if (balance === null)
                                 return { status: '0x1', gasUsed: '0x5208', returnData: '0x', logs: [] };
-                            const returnData = encodeAbiParameters([{ type: 'uint256' }], [balance]);
+                            const returnData =
+                                typeof balance === 'string'
+                                    ? balance
+                                    : encodeAbiParameters([{ type: 'uint256' }], [balance]);
                             return { status: '0x1', gasUsed: '0x5208', returnData, logs: [] };
                         });
                         return reply({
@@ -1085,6 +1088,15 @@ describe('the fee balance after the calls', () => {
 
     it('leaves a token with no code unchecked after the calls', async () => {
         stubNetwork({ after: { [USDC]: null, [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate();
+
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+        expect(byToken(estimates, DAI).feeAfterCalls?.status).toBe('covered');
+    });
+
+    it('keeps the other reads after the calls when one token answers garbage', async () => {
+        stubNetwork({ after: { [USDC]: '0x01', [DAI]: 10n ** 12n } });
 
         const estimates = await estimate();
 
