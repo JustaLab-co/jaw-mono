@@ -1634,7 +1634,8 @@
       "shows": [
         "Cancels the Safe's other transaction with the same number",
         "Running this transaction also pays 0xBAd0000000000000000000000000000000000Bad a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
-      ]
+      ],
+      "hides": ["This transaction changes the Safe's settings."]
     }
   },
   {
@@ -2602,6 +2603,101 @@
         "integrity": true
       },
       "fails": "integrity"
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-contract",
+    "attack": "A contract that answers every Safe read as a Safe 1.5.0 would, masterCopy() included, and stores Safe 1.5.0's implementation in slot 0, but whose code isn't a Safe proxy's. Its own code decides what a call does, so it must not get Safe's name, logo or a balance preview.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "3"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "3",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e",
+        "code": "0x6080604052348015600f57600080fd5b50"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one"],
+      "pairs": [["Contract", "0x5afe...5AfE"]],
+      "hides": ["owners must approve"]
     }
   }
 ]

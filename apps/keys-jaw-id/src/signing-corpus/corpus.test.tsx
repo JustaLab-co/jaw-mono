@@ -21,6 +21,7 @@ import {
   corpusAccount,
   renderRequest,
   safeNode,
+  SAFE_PROXY_CODE,
   shownDigests,
   type Decision,
   type SafeState,
@@ -303,6 +304,18 @@ describe('the corpus node', () => {
     const [safe, other] = await rpc([call(SAFE, nonce, 1), call(OTHER, nonce, 2)]);
     expect(safe.result).toBe(`0x${'3'.padStart(64, '0')}`);
     expect(other.error.message).toBe('execution reverted');
+  });
+
+  it("gives the Safe's code and slot 0, and nothing for any other address or slot", async () => {
+    const get = async (method: string, params: unknown[]) =>
+      (await rpc({ jsonrpc: '2.0', id: 1, method, params })).result;
+    expect(await get('eth_getCode', [SAFE, 'latest'])).toBe(SAFE_PROXY_CODE);
+    expect(await get('eth_getCode', [OTHER, 'latest'])).toBe('0x');
+    expect(await get('eth_getStorageAt', [SAFE, '0x0', 'latest'])).toBe(
+      '0x000000000000000000000000edd160febbd92e350d4d398fb636302fccd67c7e'
+    );
+    expect(await get('eth_getStorageAt', [SAFE, '0x1', 'latest'])).toBe(`0x${'0'.repeat(64)}`);
+    expect(await get('eth_getStorageAt', [OTHER, '0x0', 'latest'])).toBe(`0x${'0'.repeat(64)}`);
   });
 
   it('refuses every other method, and every other URL', async () => {

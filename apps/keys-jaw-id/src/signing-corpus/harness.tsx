@@ -192,9 +192,15 @@ export interface SafeState {
   owners: Address[];
   threshold: string;
   nonce: string;
-  /** The implementation the proxy runs, as `masterCopy()` returns it. */
+  /** The implementation it runs: what its storage slot 0 holds, and what `masterCopy()` answers. */
   implementation: Address;
+  /** Its runtime code. A Safe 1.5.0 proxy's when absent; anything else answers like a Safe without being one. */
+  code?: Hex;
 }
+
+/** A Safe 1.5.0 proxy's runtime code, read with `cast code` from a Safe on Base Sepolia. */
+export const SAFE_PROXY_CODE: Hex =
+  '0x608060405260005463a619486e60003560e01c14156024578060601b606c5260206060f35b3660008037600080366000845af43d6000803e806040573d6000fd5b3d6000f3fea2646970667358221220e61834ebd2d8cd909d362bf67c47ef58fd665df38e6dd036ce65611101d072e964736f6c63430007060033';
 
 const SAFE_READS = parseAbi([
   'function VERSION() view returns (string)',
@@ -206,8 +212,9 @@ const SAFE_READS = parseAbi([
 
 /**
  * A node that knows one thing: the state of one Safe. It answers `eth_call` reads of that Safe
- * on the JAW RPC, alone or batched through Multicall3, and refuses everything else, the way the
- * corpus is offline for every other request. Nothing it answers comes from the request signed.
+ * on the JAW RPC, alone or batched through Multicall3, and `eth_getCode` and `eth_getStorageAt`
+ * for its code and slot 0, and refuses everything else, the way the corpus is offline for every
+ * other request. Nothing it answers comes from the request signed.
  */
 export function safeNode(safe: SafeState): typeof fetch {
   const read = (target: Address, data: Hex): { success: boolean; returnData: Hex } => {
@@ -226,11 +233,22 @@ export function safeNode(safe: SafeState): typeof fetch {
       return { success: false, returnData: '0x' };
     }
   };
-  const answer = (rpc: { id: number; method: string; params?: [{ to: Address; data: Hex }] }) => {
+  const ZERO_WORD = `0x${'0'.repeat(64)}`;
+  const answer = (rpc: { id: number; method: string; params?: unknown[] }) => {
+    const ofSafe = (address: unknown) =>
+      typeof address === 'string' && isAddressEqual(address as Address, safe.address);
+    if (rpc.method === 'eth_getCode' && rpc.params) {
+      return { jsonrpc: '2.0', id: rpc.id, result: ofSafe(rpc.params[0]) ? (safe.code ?? SAFE_PROXY_CODE) : '0x' };
+    }
+    if (rpc.method === 'eth_getStorageAt' && rpc.params) {
+      const slot0 = ofSafe(rpc.params[0]) && BigInt(rpc.params[1] as string) === 0n;
+      const result = slot0 ? `0x${safe.implementation.slice(2).toLowerCase().padStart(64, '0')}` : ZERO_WORD;
+      return { jsonrpc: '2.0', id: rpc.id, result };
+    }
     if (rpc.method !== 'eth_call' || !rpc.params) {
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'the corpus node only reads the Safe' } };
     }
-    const [{ to, data }] = rpc.params;
+    const [{ to, data }] = rpc.params as [{ to: Address; data: Hex }];
     try {
       const batch = decodeFunctionData({ abi: multicall3Abi, data });
       if (batch.functionName === 'aggregate3') {
