@@ -54,12 +54,15 @@ export const ACCOUNT_RECIPE_V1 = {
 /**
  * The recipe of accounts created once the recovery module shipped: v1's owners
  * followed by the recovery manager, so recovery works on any network the
- * account is deployed on, with no setup transaction. Frozen like v1.
+ * account is deployed on, with no setup transaction. Frozen like v1: the
+ * manager is a literal equal to `RECOVERY_MANAGER_ADDRESS`, and a test holds
+ * the two equal, so a manager at another address needs a new recipe rather
+ * than an edit here.
  */
 export const ACCOUNT_RECIPE_V2 = {
     ...ACCOUNT_RECIPE_V1,
     version: 2,
-    recoveryManager: '0x9D1df5AeBE2CdBe6051687C0ab2c788890907E45',
+    recoveryManager: '0xdC1131981F1679Ab68B3a58F0FD89E210c0ffb57',
 } as const satisfies {
     version: number;
     factory: Address;

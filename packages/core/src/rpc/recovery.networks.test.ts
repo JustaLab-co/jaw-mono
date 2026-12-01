@@ -4,7 +4,13 @@
  * its dry run, so only networks where the batch passes are `ready`.
  */
 import { describe, expect, it } from 'vitest';
-import { planRecoveryNetworks, toOwnerBytes, computeRecoveryId, type RecoveryChainConfig } from './recovery.js';
+import {
+    planRecoveryNetworks,
+    toOwnerBytes,
+    computeRecoveryId,
+    type ReachableRecoveryChainConfig,
+    type UnreachableRecoveryChainConfig,
+} from './recovery.js';
 import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 
 const ACCOUNT = '0x201bcE6e444BA385F9c79d972D6b8E7dCc58e98c' as const;
@@ -17,11 +23,24 @@ function method(commitment: `0x${string}`, delay = 60) {
     return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
 }
 
-function chain(chainId: number, overrides: Partial<RecoveryChainConfig> = {}): RecoveryChainConfig {
-    return { chainId, deployed: true, enrolled: true, threshold: 1, recoveries: [method(A)], ...overrides };
+function chain(chainId: number, overrides: Partial<ReachableRecoveryChainConfig> = {}): ReachableRecoveryChainConfig {
+    return {
+        chainId,
+        status: 'OK',
+        deployed: true,
+        enrolled: true,
+        threshold: 1,
+        recoveries: [method(A)],
+        ...overrides,
+    };
 }
 
-const NOT_DEPLOYED = { deployed: false, enrolled: false, threshold: 0, recoveries: [] };
+/** A network that did not answer the config read. */
+function unreachable(chainId: number): UnreachableRecoveryChainConfig {
+    return { chainId, status: 'UNREACHABLE', deployed: null, enrolled: null, threshold: null, recoveries: null };
+}
+
+const NOT_DEPLOYED = { deployed: false, enrolled: false, threshold: 1, recoveries: [] };
 
 /** The signing key owns the account on every network listed. */
 function owners(...chainIds: number[]) {
@@ -33,7 +52,7 @@ describe('planRecoveryNetworks', () => {
         const chains = [
             chain(CONNECTED),
             chain(10, NOT_DEPLOYED),
-            chain(8453, { enrolled: false, threshold: 0, recoveries: [] }),
+            chain(8453, { enrolled: false, threshold: 1, recoveries: [] }),
             chain(42_161),
         ];
 
@@ -89,7 +108,7 @@ describe('planRecoveryNetworks', () => {
         ['another guardian', { recoveries: [method(B)] }],
         ['another wait', { recoveries: [method(A, 120)] }],
         ['another threshold', { recoveries: [method(A), method(B)], threshold: 2 }],
-        ['no guardians yet', { threshold: 0, recoveries: [] }],
+        ['no guardians yet', { threshold: 1, recoveries: [] }],
     ])('marks a network with %s as out of sync with the base', (_, change) => {
         const plan = planRecoveryNetworks([chain(CONNECTED), chain(10, change)], owners(CONNECTED, 10), CONNECTED);
 
@@ -111,12 +130,35 @@ describe('planRecoveryNetworks', () => {
 
     it('has no base when no network is ready, so nothing can be relayed', () => {
         const plan = planRecoveryNetworks(
-            [chain(CONNECTED, NOT_DEPLOYED), chain(10, { enrolled: false, threshold: 0, recoveries: [] })],
+            [chain(CONNECTED, NOT_DEPLOYED), chain(10, { enrolled: false, threshold: 1, recoveries: [] })],
             new Map(),
             CONNECTED
         );
 
         expect(plan.base).toBeUndefined();
         expect(plan.networks.map(({ status }) => status)).toEqual(['not-deployed', 'not-available']);
+    });
+
+    it('marks a network that did not answer as unreachable, never as undeployed or unenrolled', () => {
+        const plan = planRecoveryNetworks([chain(CONNECTED), unreachable(10)], owners(CONNECTED, 10), CONNECTED);
+
+        expect(plan.networks.map(({ chainId, status }) => [chainId, status])).toEqual([
+            [CONNECTED, 'ready'],
+            [10, 'unreachable'],
+        ]);
+    });
+
+    it('never plans from a network that did not answer, even the connected one', () => {
+        const plan = planRecoveryNetworks([unreachable(CONNECTED), chain(10)], owners(CONNECTED, 10), CONNECTED);
+
+        expect(plan.base?.chainId).toBe(10);
+        expect(plan.networks.map(({ status }) => status)).toEqual(['unreachable', 'ready']);
+    });
+
+    it('has no base when every network that answered cannot take the change', () => {
+        const plan = planRecoveryNetworks([unreachable(CONNECTED), chain(10, NOT_DEPLOYED)], new Map(), CONNECTED);
+
+        expect(plan.base).toBeUndefined();
+        expect(plan.networks.map(({ status }) => status)).toEqual(['unreachable', 'not-deployed']);
     });
 });

@@ -16,7 +16,9 @@ import {
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
     isFirstRecoverySetup,
+    listAllCeremonies,
     listCeremonies,
+    MAX_CEREMONY_LIST_PAGES,
     minimumRecoveryDelay,
     normalizeCancelRecoveryParams,
     normalizeRecoveryRequestParams,
@@ -28,6 +30,8 @@ import {
     submitAdminBatch,
     toOwnerBytes,
     type Ceremony,
+    type CeremonyListEntry,
+    type ReachableRecoveryChainConfig,
     type RecoveryChainConfig,
 } from './recovery.js';
 import { RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
@@ -54,7 +58,7 @@ function sentCall() {
 describe('the backend client', () => {
     beforeEach(() => {
         vi.mocked(restCall).mockReset();
-        vi.mocked(restCall).mockResolvedValue({ ceremonies: [] } as never);
+        vi.mocked(restCall).mockResolvedValue({ ceremonies: [], nextCursor: null } as never);
     });
 
     test('Given an API key, When the configs are read, Then the account is a path param and the key a header', async () => {
@@ -120,7 +124,7 @@ describe('the backend client', () => {
         expect(sentCall()).toEqual(['GET_CEREMONY', 'GET', {}, { 'x-api-key': KEY }, { requestId: ID }]);
     });
 
-    test('Given an executed filter, When ceremonies are listed, Then it travels as the string the backend reads and the list is unwrapped', async () => {
+    test('Given an executed filter, When ceremonies are listed, Then it travels as the string the backend reads and the page comes back with its cursor', async () => {
         const entry = {
             requestId: ID,
             account: ACCOUNT,
@@ -128,9 +132,9 @@ describe('the backend client', () => {
             expiry: '2026-11-01T00:00:00.000Z',
             chains: [],
         };
-        vi.mocked(restCall).mockResolvedValue({ ceremonies: [entry] } as never);
+        vi.mocked(restCall).mockResolvedValue({ ceremonies: [entry], nextCursor: 'next-page' } as never);
 
-        const listed = await listCeremonies(ACCOUNT, { executed: false }, KEY);
+        const page = await listCeremonies(ACCOUNT, { executed: false }, KEY);
 
         expect(sentCall()).toEqual([
             'LIST_CEREMONIES',
@@ -138,7 +142,18 @@ describe('the backend client', () => {
             { account: ACCOUNT, executed: 'false' },
             { 'x-api-key': KEY },
         ]);
-        expect(listed).toEqual([entry]);
+        expect(page).toEqual({ ceremonies: [entry], nextCursor: 'next-page' });
+    });
+
+    test('Given a subject and a cursor, When ceremonies are listed, Then both travel as the backend reads them', async () => {
+        await listCeremonies(ACCOUNT, { pending: true, subject: SUBJECT, before: 'MTc5NTc5NDMyMjMyNDoweGFi' }, KEY);
+
+        expect(sentCall()[2]).toEqual({
+            account: ACCOUNT,
+            pending: 'true',
+            subject: SUBJECT,
+            before: 'MTc5NTc5NDMyMjMyNDoweGFi',
+        });
     });
 
     test('Given no filter, When ceremonies are listed, Then only the account travels', async () => {
@@ -168,6 +183,72 @@ describe('the backend client', () => {
     });
 });
 
+/** A ceremony list entry, told apart by its request id. */
+function listed(n: number): CeremonyListEntry {
+    return {
+        requestId: `0x${n.toString(16).padStart(64, '0')}`,
+        account: ACCOUNT,
+        subject: SUBJECT,
+        expiry: '2030-01-01T00:00:00.000Z',
+        createdAt: '2029-12-01T00:00:00.000Z',
+        chains: [],
+    };
+}
+
+/** A backend that serves `pages` in order, each page's cursor naming the next and the last none. */
+function servePages(pages: CeremonyListEntry[][]) {
+    vi.mocked(restCall).mockImplementation((async (route: string, _method: string, query: { before?: string }) => {
+        if (route !== 'LIST_CEREMONIES') return { chains: [] };
+        const index = query.before === undefined ? 0 : Number(query.before.replace('page-', ''));
+        return { ceremonies: pages[index], nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null };
+    }) as never);
+}
+
+describe('listAllCeremonies', () => {
+    beforeEach(() => {
+        vi.mocked(restCall).mockReset();
+    });
+
+    it('follows nextCursor to the last page, sending each back as before with the same filters', async () => {
+        servePages([[listed(1), listed(2)], [listed(3)], [listed(4)]]);
+
+        const all = await listAllCeremonies(ACCOUNT, { pending: true }, KEY);
+
+        expect(all).toEqual([listed(1), listed(2), listed(3), listed(4)]);
+        expect(vi.mocked(restCall).mock.calls.map((call) => call[2])).toEqual([
+            { account: ACCOUNT, pending: 'true' },
+            { account: ACCOUNT, pending: 'true', before: 'page-1' },
+            { account: ACCOUNT, pending: 'true', before: 'page-2' },
+        ]);
+    });
+
+    it('reads one page when the first carries no cursor', async () => {
+        servePages([[listed(1)]]);
+
+        expect(await listAllCeremonies(ACCOUNT, undefined, KEY)).toEqual([listed(1)]);
+        expect(restCall).toHaveBeenCalledTimes(1);
+    });
+
+    it(`reads every page of a list exactly ${MAX_CEREMONY_LIST_PAGES} pages long`, async () => {
+        servePages(Array.from({ length: MAX_CEREMONY_LIST_PAGES }, (_, i) => [listed(i)]));
+
+        const all = await listAllCeremonies(ACCOUNT, { pending: true }, KEY);
+
+        expect(all).toHaveLength(MAX_CEREMONY_LIST_PAGES);
+        expect(restCall).toHaveBeenCalledTimes(MAX_CEREMONY_LIST_PAGES);
+    });
+
+    it(`stops after ${MAX_CEREMONY_LIST_PAGES} pages from a backend that never stops paging, and fails rather than answer with part of the list`, async () => {
+        vi.mocked(restCall).mockResolvedValue({ ceremonies: [listed(1)], nextCursor: 'the-same-again' } as never);
+
+        await expect(listAllCeremonies(ACCOUNT, { pending: true }, KEY)).rejects.toMatchObject({
+            code: -32603,
+            message: expect.stringContaining(`${MAX_CEREMONY_LIST_PAGES} pages`),
+        });
+        expect(restCall).toHaveBeenCalledTimes(MAX_CEREMONY_LIST_PAGES);
+    });
+});
+
 describe('the typed data the owner and the guardians sign', () => {
     it('carries no chainId in either domain, so one signature serves every chain', () => {
         const admin = recoveryAdminTypedData({ account: ACCOUNT, ops: [], salt: ID, expiry: 2_000_000_000 });
@@ -183,6 +264,36 @@ describe('the typed data the owner and the guardians sign', () => {
             version: '1',
             verifyingContract: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
         });
+    });
+
+    it("names the recovery manager in a guardian's approval, so it verifies only when that manager submits it", () => {
+        const recover = recoverTypedData({ account: ACCOUNT, subject: SUBJECT, salt: ID, expiry: 2_000_000_000 });
+
+        expect(recover.message).toEqual({
+            manager: RECOVERY_MANAGER_ADDRESS,
+            account: ACCOUNT,
+            subject: SUBJECT,
+            salt: ID,
+            expiry: 2_000_000_000n,
+        });
+    });
+
+    it('binds the manager and provider it is given in place of the SDK constants', () => {
+        const manager = '0x3c6219F33Ac8932c211a2A72c2B6fF71Ee40336c';
+        const provider = '0xB84BEC6336b50E30FAE68eA676F6343bAD9Ca865';
+
+        const recover = recoverTypedData(
+            { account: ACCOUNT, subject: SUBJECT, salt: ID, expiry: 2_000_000_000 },
+            { manager, provider }
+        );
+        const admin = recoveryAdminTypedData(
+            { account: ACCOUNT, ops: [], salt: ID, expiry: 2_000_000_000 },
+            { manager }
+        );
+
+        expect(recover.message.manager).toBe(manager);
+        expect(recover.domain?.verifyingContract).toBe(provider);
+        expect(admin.domain?.verifyingContract).toBe(manager);
     });
 
     it('hashes the ISO expiry the backend returns and the unix seconds it signed over to the same digest', () => {
@@ -233,8 +344,9 @@ function registered(commitment: Hex, delay = 60) {
 }
 
 /** Three guardians, any two approve: the config the demo account carries. */
-const ON_CHAIN: RecoveryChainConfig = {
+const ON_CHAIN: ReachableRecoveryChainConfig = {
     chainId: 84_532,
+    status: 'OK',
     deployed: true,
     enrolled: true,
     threshold: 2,
@@ -339,11 +451,11 @@ describe('planRecoveryChanges', () => {
 
 describe('isFirstRecoverySetup', () => {
     it('is a first setup where the manager is not an owner yet', () => {
-        expect(isFirstRecoverySetup({ ...ON_CHAIN, enrolled: false, threshold: 0, recoveries: [] })).toBe(true);
+        expect(isFirstRecoverySetup({ ...ON_CHAIN, enrolled: false, threshold: 1, recoveries: [] })).toBe(true);
     });
 
     it('is a first setup where the manager is an owner but holds no method', () => {
-        expect(isFirstRecoverySetup({ ...ON_CHAIN, threshold: 0, recoveries: [] })).toBe(true);
+        expect(isFirstRecoverySetup({ ...ON_CHAIN, threshold: 1, recoveries: [] })).toBe(true);
     });
 
     it('is an edit where the account holds methods', () => {
@@ -386,6 +498,7 @@ describe('handleGetRecoveryRequest', () => {
     const CONNECTED = '0x2222222222222222222222222222222222222222' as const;
     const CHAIN: RecoveryChainConfig = {
         chainId: 84_532,
+        status: 'OK',
         deployed: true,
         enrolled: true,
         threshold: 1,
@@ -402,7 +515,9 @@ describe('handleGetRecoveryRequest', () => {
     beforeEach(() => {
         vi.mocked(restCall).mockReset();
         vi.mocked(restCall).mockImplementation(async (route: string) =>
-            route === 'GET_RECOVERY_CONFIG' ? ({ chains: [CHAIN] } as never) : ({ ceremonies: [PENDING] } as never)
+            route === 'GET_RECOVERY_CONFIG'
+                ? ({ chains: [CHAIN] } as never)
+                : ({ ceremonies: [PENDING], nextCursor: null } as never)
         );
     });
 
@@ -421,6 +536,17 @@ describe('handleGetRecoveryRequest', () => {
             ['GET_RECOVERY_CONFIG', 'GET', {}, { 'x-api-key': KEY }, { account: ACCOUNT }],
             ['LIST_CEREMONIES', 'GET', { account: ACCOUNT, pending: 'true' }, { 'x-api-key': KEY }],
         ]);
+    });
+
+    test('Given a pending list longer than a page, When handled, Then every page is read', async () => {
+        servePages([[listed(1)], [listed(2)]]);
+
+        const state = await handleGetRecoveryRequest(
+            { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
+            KEY
+        );
+
+        expect(state.pending).toEqual([listed(1), listed(2)]);
     });
 
     test('Given no address but a connected account, When handled, Then the connected address is injected', async () => {
@@ -813,6 +939,7 @@ describe('approveRecovery', () => {
             salt: SALT,
             expiry: '2030-01-01T00:00:00.000Z',
             createdAt: '2029-12-31T00:00:00.000Z',
+            configChainId: 84_532,
             threshold: 2,
             collected: 0,
             guardians: [guardian(OTHER_GUARDIAN), guardian(toOwnerBytes(GUARDIAN.address))],
@@ -881,6 +1008,19 @@ describe('approveRecovery', () => {
         });
 
         expect(guardianSigner.signTypedData).not.toHaveBeenCalled();
+        expect(posted()).toBeUndefined();
+    });
+
+    it('refuses when the network its guardians are read from did not answer, before anything is signed or posted', async () => {
+        ceremony = { ...ceremony, threshold: null, collected: null, guardians: null };
+        const signer = spied(GUARDIAN);
+
+        await expect(approveRecovery({ requestId: REQUEST_ID, signer })).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('chain 84532 did not answer'),
+        });
+
+        expect(signer.signTypedData).not.toHaveBeenCalled();
         expect(posted()).toBeUndefined();
     });
 

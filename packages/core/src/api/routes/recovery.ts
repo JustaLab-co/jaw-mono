@@ -1,4 +1,4 @@
-import type { Address } from 'viem';
+import type { Address, Hex } from 'viem';
 import type {
     AdminBatch,
     ApproveCeremonyRequest,
@@ -25,8 +25,16 @@ export interface ListCeremoniesRequest {
     account: Address;
     /** 'true' keeps the ceremonies executed on at least one chain, 'false' the others; absent keeps all */
     executed?: 'true' | 'false';
-    /** 'true' keeps the ceremonies collecting, pending or requested on at least one chain, 'false' the others; absent keeps all */
+    /**
+     * 'true' keeps the ceremonies COLLECTING, QUEUE_BLOCKED, PENDING, REQUESTED,
+     * DISABLED or CANCEL_NOT_DELIVERED on at least one chain, 'false' the others;
+     * absent keeps all
+     */
     pending?: 'true' | 'false';
+    /** Keeps the ceremonies that would install this new owner: 32 bytes (padded address) or 64 bytes (passkey x, y) */
+    subject?: Hex;
+    /** The `nextCursor` of the previous page, as it came; absent for the first page */
+    before?: string;
 }
 
 /**

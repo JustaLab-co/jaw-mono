@@ -25,23 +25,37 @@
  */
 import fc from 'fast-check';
 import { decodeAbiParameters, getAddress, parseAbiParameters, type Address, type Hex } from 'viem';
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 
+import { restCall } from '../api/index.js';
 import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 import {
     AdminOpType,
     addRecoveryOp,
+    assertRecoveryAdminBatchLimits,
     cancelRequestOp,
     computeRecoveryId,
     diffRecoveryConfig,
+    listAllCeremonies,
+    MAX_CEREMONY_LIST_PAGES,
+    planRecoveryNetworks,
+    recoveryAdminExpirySeconds,
     removeRecoveryOp,
     setThresholdOp,
     toOwnerBytes,
     type AdminOp,
+    type CeremonyListEntry,
+    type ReachableRecoveryChainConfig,
     type RecoveryChainConfig,
     type RecoveryConfig,
     type RecoveryMethod,
 } from './recovery.js';
+
+// Only the call that reaches the backend is faked, for the paging properties.
+vi.mock('../api/index.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../api/index.js')>()),
+    restCall: vi.fn(),
+}));
 
 // A fixed seed, so a red build means someone broke something rather than that
 // the generator picked differently today.
@@ -208,13 +222,14 @@ const methods = fc.uniqueArray(
     { selector: (m) => m.commitment, maxLength: 4 }
 );
 
-const current: fc.Arbitrary<RecoveryChainConfig> = methods.chain((ms) =>
+const current: fc.Arbitrary<ReachableRecoveryChainConfig> = methods.chain((ms) =>
     fc.record({
         chainId: fc.constant(84_532),
+        status: fc.constant('OK' as const),
         deployed: fc.constant(true),
         enrolled: fc.boolean(),
-        // A stored zero is "never set"; the contract then treats it as 1.
-        threshold: ms.length === 0 ? fc.constant(0) : fc.integer({ min: 1, max: ms.length }),
+        // `recoveryThreshold` answers 1 for a threshold never set, so the read never reports 0.
+        threshold: ms.length === 0 ? fc.constant(1) : fc.integer({ min: 1, max: ms.length }),
         recoveries: fc.constant(
             ms.map((m) => ({
                 ...m,
@@ -229,7 +244,7 @@ const desired: fc.Arbitrary<RecoveryConfig> = methods
     .filter((ms) => ms.length > 0)
     .chain((ms) => fc.record({ recoveries: fc.constant(ms), threshold: fc.integer({ min: 1, max: ms.length }) }));
 
-function asManager(config: RecoveryChainConfig): Manager {
+function asManager(config: ReachableRecoveryChainConfig): Manager {
     return {
         registered: new Map(config.recoveries.map((m) => [key(m.provider, m.commitment), m])),
         threshold: config.threshold,
@@ -266,6 +281,184 @@ describe('the batch that takes the on-chain config to the desired one', () => {
                     expect(diffRecoveryConfig(from, same)).toEqual([]);
                 }
             )
+        );
+    });
+});
+
+const anyOp: fc.Arbitrary<AdminOp> = fc.oneof(
+    fc.record({ commitment: commitment, delay: fc.integer({ min: 0, max: 2 ** 32 - 1 }) }).map(addRecoveryOp),
+    bytes32.map(removeRecoveryOp),
+    fc.integer({ min: 1, max: 16 }).map(setThresholdOp),
+    bytes32.map(cancelRequestOp)
+);
+
+describe('how long a signed batch stays submittable', () => {
+    it('is a day less ten minutes for a cancel that travels alone, inside the most the backend accepts', () => {
+        // `assertExpiry` in the backend's admin-batch write service refuses a cancel whose expiry
+        // is more than 86,400 s after its own clock.
+        const backendMaximum = 86_400;
+        fc.assert(
+            fc.property(bytes32, (requestId) => {
+                const seconds = recoveryAdminExpirySeconds([cancelRequestOp(requestId)]);
+                expect(seconds).toBe(85_800);
+                expect(backendMaximum - seconds).toBe(600);
+            })
+        );
+    });
+
+    it('is ten minutes for any other batch, the most the backend accepts for one', () => {
+        fc.assert(
+            fc.property(
+                fc
+                    .array(anyOp, { minLength: 1, maxLength: 20 })
+                    .filter((ops) => !(ops.length === 1 && ops[0].opType === AdminOpType.CANCEL_REQUEST)),
+                (ops) => {
+                    expect(recoveryAdminExpirySeconds(ops)).toBe(600);
+                }
+            )
+        );
+    });
+});
+
+describe('the size of a batch the backend accepts', () => {
+    const batch = (opCount: number) => Array.from({ length: opCount }, () => setThresholdOp(1));
+    const chainIds = (count: number) => Array.from({ length: count }, (_, i) => i + 1);
+
+    it('lets through any batch of at most 16 ops for at most 32 networks', () => {
+        fc.assert(
+            fc.property(fc.integer({ min: 1, max: 16 }), fc.integer({ min: 1, max: 32 }), (ops, chains) => {
+                expect(() => assertRecoveryAdminBatchLimits(batch(ops), chainIds(chains))).not.toThrow();
+            })
+        );
+    });
+
+    it('refuses with -32602 any batch of more than 16 ops, before anything is signed', () => {
+        fc.assert(
+            fc.property(fc.integer({ min: 17, max: 64 }), fc.integer({ min: 1, max: 32 }), (ops, chains) => {
+                expect(() => assertRecoveryAdminBatchLimits(batch(ops), chainIds(chains))).toThrow(
+                    expect.objectContaining({ code: -32602, message: expect.stringContaining('at most 16') })
+                );
+            })
+        );
+    });
+
+    it('refuses with -32602 any batch for more than 32 networks, before anything is signed', () => {
+        fc.assert(
+            fc.property(fc.integer({ min: 1, max: 16 }), fc.integer({ min: 33, max: 96 }), (ops, chains) => {
+                expect(() => assertRecoveryAdminBatchLimits(batch(ops), chainIds(chains))).toThrow(
+                    expect.objectContaining({ code: -32602, message: expect.stringContaining('at most 32') })
+                );
+            })
+        );
+    });
+});
+
+/** A network the backend could not read, or one it read in any of the states a read can return. */
+const networkConfig = (chainId: number): fc.Arbitrary<RecoveryChainConfig> =>
+    fc.oneof(
+        fc.constant({
+            chainId,
+            status: 'UNREACHABLE' as const,
+            deployed: null,
+            enrolled: null,
+            threshold: null,
+            recoveries: null,
+        }),
+        current.chain((config) =>
+            fc.record({ deployed: fc.boolean() }).map(({ deployed }) => ({
+                ...config,
+                chainId,
+                deployed,
+                enrolled: deployed && config.enrolled,
+            }))
+        )
+    );
+
+const networks = fc
+    .uniqueArray(fc.integer({ min: 1, max: 100_000 }), { minLength: 1, maxLength: 6 })
+    .chain((ids) => fc.tuple(...ids.map(networkConfig)));
+
+describe('a network that did not answer the config read', () => {
+    it('is unreachable, never the base, and leaves every other network where it would be without it', () => {
+        fc.assert(
+            fc.property(networks, fc.func(fc.boolean()), (chains, owns) => {
+                const owners = new Map(chains.map((chain) => [chain.chainId, owns(chain.chainId)]));
+                const connected = chains[0].chainId;
+
+                const plan = planRecoveryNetworks(chains, owners, connected);
+                const answered = planRecoveryNetworks(
+                    chains.filter((chain) => chain.status === 'OK'),
+                    owners,
+                    connected
+                );
+
+                for (const network of plan.networks) {
+                    if (network.config.status === 'UNREACHABLE') expect(network.status).toBe('unreachable');
+                }
+                expect(plan.base?.status ?? 'OK').toBe('OK');
+                expect(plan.base).toEqual(answered.base);
+                expect(plan.networks.filter((network) => network.config.status === 'OK')).toEqual(answered.networks);
+            })
+        );
+    });
+});
+
+describe('reading every page of the ceremony list', () => {
+    beforeEach(() => {
+        vi.mocked(restCall).mockReset();
+    });
+
+    const entry = (page: number, index: number): CeremonyListEntry => ({
+        requestId: `0x${page.toString(16).padStart(32, '0')}${index.toString(16).padStart(32, '0')}`,
+        account: ACCOUNT,
+        subject: `0x${'44'.repeat(64)}`,
+        expiry: '2030-01-01T00:00:00.000Z',
+        createdAt: '2029-12-01T00:00:00.000Z',
+        chains: [],
+    });
+
+    /** A backend serving pages of these sizes, each page's cursor naming the next and the last none. */
+    function serve(sizes: number[]) {
+        const pages = sizes.map((size, page) => Array.from({ length: size }, (_, index) => entry(page, index)));
+        vi.mocked(restCall).mockImplementation((async (_route: string, _method: string, query: { before?: string }) => {
+            const page = query.before === undefined ? 0 : Number(query.before);
+            return { ceremonies: pages[page], nextCursor: page + 1 < pages.length ? String(page + 1) : null };
+        }) as never);
+        return pages.flat();
+    }
+
+    it('returns every entry of every page in order, one request per page, up to the page cap', async () => {
+        await fc.assert(
+            fc.asyncProperty(
+                fc.array(fc.integer({ min: 0, max: 50 }), { minLength: 1, maxLength: MAX_CEREMONY_LIST_PAGES }),
+                async (sizes) => {
+                    vi.mocked(restCall).mockClear();
+                    const all = serve(sizes);
+
+                    expect(await listAllCeremonies(ACCOUNT, { pending: true })).toEqual(all);
+                    expect(restCall).toHaveBeenCalledTimes(sizes.length);
+                }
+            ),
+            { numRuns: 50 }
+        );
+    });
+
+    it('fails after the page cap rather than answer with part of a longer list', async () => {
+        await fc.assert(
+            fc.asyncProperty(
+                fc.array(fc.integer({ min: 0, max: 5 }), {
+                    minLength: MAX_CEREMONY_LIST_PAGES + 1,
+                    maxLength: MAX_CEREMONY_LIST_PAGES + 10,
+                }),
+                async (sizes) => {
+                    vi.mocked(restCall).mockClear();
+                    serve(sizes);
+
+                    await expect(listAllCeremonies(ACCOUNT, { pending: true })).rejects.toMatchObject({ code: -32603 });
+                    expect(restCall).toHaveBeenCalledTimes(MAX_CEREMONY_LIST_PAGES);
+                }
+            ),
+            { numRuns: 20 }
         );
     });
 });

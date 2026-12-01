@@ -18,12 +18,34 @@ import { standardErrors } from '../errors/errors.js';
 import type { RequestArguments } from '../provider/index.js';
 import type { RequestCapabilities } from './permissions.js';
 import { isHexString, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
+import { RECOVERY_MANAGER_ABI } from './recoveryAbi.js';
 
 /**
- * How long a signed admin batch stays submittable, in seconds. The backend
- * refuses an expiry further than 15 minutes ahead.
+ * How long a signed config batch stays submittable, in seconds. The backend
+ * refuses a config batch whose expiry is more than 15 minutes ahead.
  */
 export const DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS = 600;
+
+/**
+ * How long a signed cancel stays submittable, in seconds: a day less ten
+ * minutes. The backend refuses a cancel whose expiry is more than a day after
+ * its own clock, so the ten minutes absorb a client clock running ahead of it.
+ * A cancel races a hostile request, so it may wait for a network to take it.
+ */
+export const DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS = 85_800;
+
+/** The most ops the backend accepts in one admin batch. */
+export const MAX_RECOVERY_ADMIN_OPS = 16;
+
+/** The most networks the backend relays one admin batch to. */
+export const MAX_RECOVERY_ADMIN_CHAINS = 32;
+
+/**
+ * The most ceremony list pages `listAllCeremonies` reads. A page holds at most
+ * 50 ceremonies, so this is room for 1,000; past it the read fails rather than
+ * follow a server that never stops paging.
+ */
+export const MAX_CEREMONY_LIST_PAGES = 20;
 
 /**
  * `IRecoveryManager.AdminOpType`, in the Solidity enum order
@@ -61,19 +83,39 @@ export type RecoveryMethod = {
 };
 
 /**
- * The account's recovery state on one chain, read from the chain by the backend
+ * The account's recovery state on a chain that answered the backend's read
  */
-export type RecoveryChainConfig = {
+export type ReachableRecoveryChainConfig = {
     chainId: number;
+    status: 'OK';
     /** Whether the account has code on this chain */
     deployed: boolean;
     /** Whether the recovery manager is an owner of the account */
     enrolled: boolean;
-    /** The stored recovery threshold, zero when never set */
+    /** The approvals a recovery request needs, as the manager reports it: 1 when never set */
     threshold: number;
     /** The methods the manager holds for the account */
     recoveries: RecoveryMethod[];
 };
+
+/**
+ * A chain that did not answer the backend's read: nothing about the account
+ * there is known, not even whether it is deployed
+ */
+export type UnreachableRecoveryChainConfig = {
+    chainId: number;
+    status: 'UNREACHABLE';
+    deployed: null;
+    enrolled: null;
+    threshold: null;
+    recoveries: null;
+};
+
+/**
+ * The account's recovery state on one chain, read from the chain by the
+ * backend. Narrow on `status` before reading the other fields.
+ */
+export type RecoveryChainConfig = ReachableRecoveryChainConfig | UnreachableRecoveryChainConfig;
 
 /**
  * Response from the configs read: one entry per recovery-supported chain
@@ -104,9 +146,21 @@ export type RecoveryConfig = {
 };
 
 /**
- * Status of a relayer job on one chain
+ * Status of a relayer job on one chain. `NOT_DELIVERED`: a cancel that expired
+ * before it was sent, so the request it targets was not stopped there.
+ * `DISABLED`: recovery is switched off on that chain; the job waits there
+ * until it is on again or the batch expires.
  */
-export type AdminBatchStatus = 'PENDING' | 'CLAIMED' | 'SUBMITTED' | 'COMPLETED' | 'SKIPPED' | 'EXPIRED' | 'DEAD';
+export type AdminBatchStatus =
+    | 'PENDING'
+    | 'CLAIMED'
+    | 'SUBMITTED'
+    | 'COMPLETED'
+    | 'SKIPPED'
+    | 'EXPIRED'
+    | 'DEAD'
+    | 'NOT_DELIVERED'
+    | 'DISABLED';
 
 export type AdminBatchChain = {
     chainId: number;
@@ -146,17 +200,38 @@ export type SubmitAdminBatchRequest = {
 };
 
 /**
- * Status of a ceremony on one chain
+ * Status of a ceremony on one chain:
+ * - `COLLECTING`: approvals are still short of the threshold; nothing is queued.
+ * - `QUEUE_BLOCKED`: the threshold was reached but a daily job quota refused to
+ *   queue the request; sending any approval again queues it once the quota allows.
+ * - `NOT_INCLUDED`: the chain was enrolled after the request was queued on the
+ *   others; this ceremony never reaches it.
+ * - `PENDING`: the request job is queued or in flight.
+ * - `REQUESTED`: the request landed and waits out its delay.
+ * - `EXECUTED`: the new owner is registered there.
+ * - `CANCELLED`: the owner's cancel landed there.
+ * - `CANCEL_NOT_DELIVERED`: the owner's cancel ended there without landing. The
+ *   request is pending there, or still may be, and anyone can execute it once
+ *   its delay passes; the owner signs a new cancel.
+ * - `EXPIRED`: the proofs or the ceremony expired before the request landed.
+ * - `FAILED`: a job died there.
+ * - `SKIPPED`: a job found nothing to do there.
+ * - `DISABLED`: recovery is switched off on that chain; nothing there moves
+ *   until it is on again.
  */
 export type CeremonyChainStatus =
     | 'COLLECTING'
+    | 'QUEUE_BLOCKED'
+    | 'NOT_INCLUDED'
     | 'PENDING'
     | 'REQUESTED'
     | 'EXECUTED'
     | 'CANCELLED'
+    | 'CANCEL_NOT_DELIVERED'
     | 'EXPIRED'
     | 'FAILED'
-    | 'SKIPPED';
+    | 'SKIPPED'
+    | 'DISABLED';
 
 export type CeremonyGuardian = RecoveryMethod & {
     /** When this guardian's approval verified, ISO 8601; null when it has not approved */
@@ -170,6 +245,12 @@ export type CeremonyChain = {
     executeAt: string | null;
     requestTxHash: Hex | null;
     executeTxHash: Hex | null;
+    /**
+     * For `QUEUE_BLOCKED`, the error the approval that reached the threshold was
+     * refused with (`quota_exceeded: account`, `quota_exceeded: source` or
+     * `quota_exceeded: workspace`); else null
+     */
+    reason: string | null;
 };
 
 /**
@@ -186,11 +267,18 @@ export type Ceremony = {
     expiry: string;
     /** When the recovering user opened the request, ISO 8601 */
     createdAt: string;
-    /** Approvals the request needs */
-    threshold: number;
-    /** Verified approvals so far */
-    collected: number;
-    guardians: CeremonyGuardian[];
+    /**
+     * The chain the guardians and the threshold are read from: the lowest
+     * enrolled chain when the ceremony was created
+     */
+    configChainId: number;
+    /** Approvals the request needs, read from `configChainId`; null when that chain did not answer */
+    threshold: number | null;
+    /** Verified approvals from guardians still registered on `configChainId`; null when that chain did not answer */
+    collected: number | null;
+    /** The guardians registered on `configChainId`; null when that chain did not answer */
+    guardians: CeremonyGuardian[] | null;
+    /** The ceremony on every enrolled chain; while the chains do not answer, only those with jobs and `configChainId` */
     chains: CeremonyChain[];
 };
 
@@ -199,9 +287,29 @@ export type Ceremony = {
  */
 export type CeremonyListEntry = Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'expiry' | 'createdAt' | 'chains'>;
 
+/**
+ * One page of the ceremony list
+ */
 export type CeremonyListResponse = {
-    /** The account's newest ceremonies first, at most 50 */
+    /** The account's ceremonies that pass the filters, newest first, at most 50; a filtered page may hold fewer while `nextCursor` is set */
     ceremonies: CeremonyListEntry[];
+    /** Pass as `before`, with the same filters, for the next page; null on the last page */
+    nextCursor: string | null;
+};
+
+/**
+ * Filters for the ceremony list. They combine.
+ */
+export type CeremonyListFilter = {
+    /** true keeps the ceremonies executed on at least one chain, false the others */
+    executed?: boolean;
+    /**
+     * true keeps the ceremonies COLLECTING, QUEUE_BLOCKED, PENDING, REQUESTED,
+     * DISABLED or CANCEL_NOT_DELIVERED on at least one chain, false the others
+     */
+    pending?: boolean;
+    /** Keeps the ceremonies that would install this new owner: 32 bytes (padded address) or 64 bytes (passkey x, y) */
+    subject?: Hex;
 };
 
 export type CreateCeremonyRequest = {
@@ -282,7 +390,11 @@ export type RecoverySetupResult = {
 export type RecoveryState = {
     /** The recovery config on every recovery-supported chain */
     chains: RecoveryChainConfig[];
-    /** The account's requests that can still complete: collecting approvals or waiting to execute on a chain, newest first */
+    /**
+     * The account's requests that can still complete, from every page of the
+     * list: collecting approvals, waiting to execute, or with a cancel that did
+     * not land, on a chain; newest first
+     */
     pending: CeremonyListEntry[];
 };
 
@@ -464,10 +576,13 @@ export const RECOVERY_ADMIN_TYPES = {
 } as const;
 
 /**
- * EIP-712 types of a guardian's approval, `SignatureRecoveryProvider.RECOVER_TYPEHASH`
+ * EIP-712 types of a guardian's approval, `SignatureRecoveryProvider.RECOVER_TYPEHASH`.
+ * `manager` is the recovery manager that submits the approval: the provider
+ * binds its caller, so an approval verifies only on the manager it names.
  */
 export const RECOVER_TYPES = {
     Recover: [
+        { name: 'manager', type: 'address' },
         { name: 'account', type: 'address' },
         { name: 'subject', type: 'bytes' },
         { name: 'salt', type: 'bytes32' },
@@ -499,12 +614,19 @@ function expirySeconds(expiry: number | string): bigint {
  * The typed data an owner signs to authorize an admin batch. The domain omits
  * chainId and the manager has one address on every chain, so the digest is the
  * same everywhere and the relayer can land one signature on each.
+ *
+ * @param contracts.manager - The manager the batch is for; `RECOVERY_MANAGER_ADDRESS` when omitted
  */
 export function recoveryAdminTypedData(
-    message: RecoveryAdminMessage
+    message: RecoveryAdminMessage,
+    contracts?: { manager?: Address }
 ): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'> {
     return {
-        domain: { name: 'JustaRecoveryManager', version: '1', verifyingContract: RECOVERY_MANAGER_ADDRESS },
+        domain: {
+            name: 'JustaRecoveryManager',
+            version: '1',
+            verifyingContract: contracts?.manager ?? RECOVERY_MANAGER_ADDRESS,
+        },
         types: RECOVERY_ADMIN_TYPES,
         primaryType: 'RecoveryAdmin',
         message: { ...message, expiry: BigInt(message.expiry) },
@@ -513,18 +635,31 @@ export function recoveryAdminTypedData(
 
 /**
  * The typed data a guardian signs to approve a ceremony, under the signature
- * provider's domain. Chain-free for the same reason as the admin batch.
+ * provider's domain. Chain-free for the same reason as the admin batch, and
+ * bound to the manager that submits it.
+ *
+ * @param contracts.manager - The manager the approval is for; `RECOVERY_MANAGER_ADDRESS` when omitted
+ * @param contracts.provider - The provider that verifies it; `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` when omitted
  */
-export function recoverTypedData(message: RecoverMessage): TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'> {
+export function recoverTypedData(
+    message: RecoverMessage,
+    contracts?: { manager?: Address; provider?: Address }
+): TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'> {
     return {
         domain: {
             name: 'SignatureRecoveryProvider',
             version: '1',
-            verifyingContract: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+            verifyingContract: contracts?.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
         },
         types: RECOVER_TYPES,
         primaryType: 'Recover',
-        message: { ...message, expiry: expirySeconds(message.expiry) },
+        message: {
+            manager: contracts?.manager ?? RECOVERY_MANAGER_ADDRESS,
+            account: message.account,
+            subject: message.subject,
+            salt: message.salt,
+            expiry: expirySeconds(message.expiry),
+        },
     };
 }
 
@@ -551,6 +686,38 @@ export function setThresholdOp(threshold: number): AdminOp {
  */
 export function cancelRequestOp(requestId: Hex): AdminOp {
     return { opType: AdminOpType.CANCEL_REQUEST, data: encodeAbiParameters([{ type: 'bytes32' }], [requestId]) };
+}
+
+/**
+ * How long a batch of these ops stays submittable once signed, as the backend
+ * bounds it: a lone cancel may wait a day less ten minutes, any other batch
+ * ten minutes.
+ * @internal
+ */
+export function recoveryAdminExpirySeconds(ops: AdminOp[]): number {
+    return ops.length === 1 && ops[0].opType === AdminOpType.CANCEL_REQUEST
+        ? DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS
+        : DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS;
+}
+
+/**
+ * Refuses, before anything is signed, a batch the backend would refuse for its
+ * size: more than `MAX_RECOVERY_ADMIN_OPS` ops or more than
+ * `MAX_RECOVERY_ADMIN_CHAINS` networks.
+ * @throws -32602 naming the limit and the size asked for
+ * @internal
+ */
+export function assertRecoveryAdminBatchLimits(ops: AdminOp[], chainIds: number[]): void {
+    if (ops.length > MAX_RECOVERY_ADMIN_OPS) {
+        throw standardErrors.rpc.invalidParams({
+            message: `This recovery change needs ${ops.length} operations; one signed change carries at most ${MAX_RECOVERY_ADMIN_OPS}`,
+        });
+    }
+    if (chainIds.length > MAX_RECOVERY_ADMIN_CHAINS) {
+        throw standardErrors.rpc.invalidParams({
+            message: `This recovery change targets ${chainIds.length} networks; one signed change reaches at most ${MAX_RECOVERY_ADMIN_CHAINS}`,
+        });
+    }
 }
 
 function methodKey(provider: Address, commitment: Hex): string {
@@ -587,7 +754,7 @@ export type RecoveryChange =
  * set before the removals for the same reason. Both doors apply the list
  * atomically, so no intermediate state ever exists on chain.
  */
-export function planRecoveryChanges(current: RecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[] {
+export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[] {
     assertThreshold(desired);
 
     const registered = new Map(
@@ -640,7 +807,7 @@ function changeToOp(change: RecoveryChange): AdminOp {
  * The admin-door batch that takes the on-chain config to the desired one, as
  * the owner signs it: one signature, relayed to every enrolled chain.
  */
-export function diffRecoveryConfig(current: RecoveryChainConfig, desired: RecoveryConfig): AdminOp[] {
+export function diffRecoveryConfig(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): AdminOp[] {
     return planRecoveryChanges(current, desired).map(changeToOp);
 }
 
@@ -654,8 +821,16 @@ export function diffRecoveryConfig(current: RecoveryChainConfig, desired: Recove
  * - `not-owner`: the key signing the change is not an owner there.
  * - `out-of-sync`: its guardians or threshold differ from the base network's,
  *   so the same change would not apply there.
+ * - `unreachable`: the network did not answer the config read, so nothing about
+ *   the account there is known; the change is not relayed there.
  */
-export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' | 'not-owner' | 'out-of-sync';
+export type RecoveryNetworkStatus =
+    | 'ready'
+    | 'not-deployed'
+    | 'not-available'
+    | 'not-owner'
+    | 'out-of-sync'
+    | 'unreachable';
 
 /** One network, whether it can take a relayed recovery change, and its config there. */
 export type RecoveryNetwork = {
@@ -676,7 +851,7 @@ export type RecoveryNetwork = {
  * planned from; absent when no network is ready, so nothing can be relayed.
  */
 export type RecoveryNetworksPlan = {
-    base?: RecoveryChainConfig;
+    base?: ReachableRecoveryChainConfig;
     networks: RecoveryNetwork[];
 };
 
@@ -684,7 +859,9 @@ export type RecoveryNetworksPlan = {
  * Where one signed recovery change can be relayed. The backend dry-runs a
  * batch on every network it names and rejects the whole batch if one fails,
  * so only networks where it passes are `ready`: deployed, the manager an
- * owner, the signing key an owner, and the same config as the base.
+ * owner, the signing key an owner, and the same config as the base. A network
+ * that did not answer the config read is `unreachable`, never assumed to be
+ * undeployed or unenrolled.
  *
  * The base is the connected network when it can take the change, otherwise
  * the first network that can, in the order given.
@@ -698,20 +875,22 @@ export function planRecoveryNetworks(
     connectedChainId: number
 ): RecoveryNetworksPlan {
     const reachable = (chain: RecoveryChainConfig): RecoveryNetworkStatus => {
+        if (chain.status !== 'OK') return 'unreachable';
         if (!chain.deployed) return 'not-deployed';
         if (!chain.enrolled) return 'not-available';
         if (signerIsOwner.get(chain.chainId) !== true) return 'not-owner';
         return 'ready';
     };
 
-    const candidates = chains.filter((chain) => reachable(chain) === 'ready');
+    const candidates = chains.filter((chain): chain is ReachableRecoveryChainConfig => reachable(chain) === 'ready');
     const base = candidates.find((chain) => chain.chainId === connectedChainId) ?? candidates[0];
 
     const networks = chains.map((config) => {
         const status = reachable(config);
+        const inSync = config.status !== 'OK' || !base || sameRecoveryConfig(config, base);
         return {
             chainId: config.chainId,
-            status: status === 'ready' && base && !sameRecoveryConfig(config, base) ? 'out-of-sync' : status,
+            status: status === 'ready' && !inSync ? 'out-of-sync' : status,
             config,
         } satisfies RecoveryNetwork;
     });
@@ -720,8 +899,8 @@ export function planRecoveryNetworks(
 }
 
 /** Whether two networks hold the same threshold and the same methods, each with the same wait. */
-function sameRecoveryConfig(a: RecoveryChainConfig, b: RecoveryChainConfig): boolean {
-    const methods = (config: RecoveryChainConfig) =>
+function sameRecoveryConfig(a: ReachableRecoveryChainConfig, b: ReachableRecoveryChainConfig): boolean {
+    const methods = (config: ReachableRecoveryChainConfig) =>
         new Set(config.recoveries.map((method) => `${methodKey(method.provider, method.commitment)}:${method.delay}`));
     const [left, right] = [methods(a), methods(b)];
     return a.threshold === b.threshold && left.size === right.size && [...left].every((key) => right.has(key));
@@ -732,7 +911,7 @@ function sameRecoveryConfig(a: RecoveryChainConfig, b: RecoveryChainConfig): boo
  * yet, or holds no method for the account. Anything else is an edit. Both are
  * relayed the same way; the screens only name them differently.
  */
-export function isFirstRecoverySetup(current: RecoveryChainConfig): boolean {
+export function isFirstRecoverySetup(current: ReachableRecoveryChainConfig): boolean {
     return !current.enrolled || current.recoveries.length === 0;
 }
 
@@ -857,27 +1036,60 @@ export async function getCeremony(requestId: Hex, apiKey?: string): Promise<Cere
 }
 
 /**
- * The account's ceremonies, newest first
+ * One page of the account's ceremonies, newest first. Pass the page's
+ * `nextCursor` back as `before`, with the same filters, for the next one;
+ * `listAllCeremonies` follows them all.
  *
  * @param options.executed - true keeps the ceremonies executed on at least one chain, false the others
- * @param options.pending - true keeps the ceremonies still collecting approvals or waiting to execute on at least one chain, false the others
+ * @param options.pending - true keeps the ceremonies still collecting approvals, waiting to execute, or with a cancel that did not land, on at least one chain; false the others
+ * @param options.subject - Keeps the ceremonies that would install this new owner
+ * @param options.before - The `nextCursor` of the previous page; omitted for the first page
  */
 export async function listCeremonies(
     account: Address,
-    options?: { executed?: boolean; pending?: boolean },
+    options?: CeremonyListFilter & { before?: string },
     apiKey?: string
-): Promise<CeremonyListEntry[]> {
-    const response = await restCall(
+): Promise<CeremonyListResponse> {
+    return await restCall(
         'LIST_CEREMONIES',
         'GET',
         {
             account,
             ...(options?.executed === undefined ? {} : { executed: options.executed ? 'true' : 'false' }),
             ...(options?.pending === undefined ? {} : { pending: options.pending ? 'true' : 'false' }),
+            ...(options?.subject === undefined ? {} : { subject: options.subject }),
+            ...(options?.before === undefined ? {} : { before: options.before }),
         },
         apiKeyHeaders(apiKey)
     );
-    return response.ceremonies;
+}
+
+/**
+ * Every ceremony of the account that passes the filters, newest first: each
+ * page `listCeremonies` returns, following `nextCursor` until the last.
+ *
+ * @throws -32603 when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+ */
+export async function listAllCeremonies(
+    account: Address,
+    filter?: CeremonyListFilter,
+    apiKey?: string
+): Promise<CeremonyListEntry[]> {
+    const ceremonies: CeremonyListEntry[] = [];
+    let before: string | undefined;
+    for (let page = 0; page < MAX_CEREMONY_LIST_PAGES; page++) {
+        const response = await listCeremonies(
+            account,
+            { ...filter, ...(before === undefined ? {} : { before }) },
+            apiKey
+        );
+        ceremonies.push(...response.ceremonies);
+        if (!response.nextCursor) return ceremonies;
+        before = response.nextCursor;
+    }
+    throw standardErrors.rpc.internal({
+        message: `Could not read the account's recovery requests: the backend was still paging after ${MAX_CEREMONY_LIST_PAGES} pages`,
+    });
 }
 
 /**
@@ -892,7 +1104,7 @@ export async function listCeremonies(
  * @param params.signer - The guardian's address and typed-data signer
  * @param params.apiKey - API key for the recovery backend, if the caller has one
  * @returns The approvals collected so far, and whether this one queued the request
- * @throws -32602 when the ceremony's id does not match it, or the signer is not one of its guardians; nothing is signed
+ * @throws -32602 when the ceremony's id does not match it, the signer is not one of its guardians, or the network its guardians are read from did not answer; nothing is signed
  *
  * @example
  * ```typescript
@@ -933,6 +1145,11 @@ export async function approveCeremonyAs(
         });
     }
 
+    if (ceremony.guardians === null) {
+        throw standardErrors.rpc.invalidParams({
+            message: `The guardians of recovery request ${requestId} could not be read: chain ${ceremony.configChainId} did not answer; try again`,
+        });
+    }
     const guardian = ceremony.guardians.find(
         (candidate) =>
             candidate.provider.toLowerCase() === SIGNATURE_RECOVERY_PROVIDER_ADDRESS.toLowerCase() &&
@@ -1125,7 +1342,7 @@ export async function handleGetRecoveryRequest(
 
     const [{ chains }, pending] = await Promise.all([
         getRecoveryConfig(address, apiKey),
-        listCeremonies(address, { pending: true }, apiKey),
+        listAllCeremonies(address, { pending: true }, apiKey),
     ]);
     return { chains, pending };
 }
@@ -1148,223 +1365,3 @@ export async function handleGetRecoveryStatusRequest(
     const { requestId } = normalizeRecoveryRequestParams(request.params, STATUS_METHOD);
     return await getCeremony(requestId, apiKey);
 }
-
-const ADMIN_OP_COMPONENTS = [
-    { name: 'opType', type: 'uint8' },
-    { name: 'data', type: 'bytes' },
-] as const;
-
-const RECOVERY_COMPONENTS = [
-    { name: 'provider', type: 'address' },
-    { name: 'commitment', type: 'bytes' },
-    { name: 'delay', type: 'uint32' },
-] as const;
-
-/**
- * ABI for the JustaRecoveryManager contract
- */
-export const RECOVERY_MANAGER_ABI = [
-    {
-        name: 'addRecovery',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'provider', type: 'address' },
-            { name: 'commitment', type: 'bytes' },
-            { name: 'delay', type: 'uint32' },
-        ],
-        outputs: [{ name: 'recoveryId', type: 'bytes32' }],
-    },
-    {
-        name: 'removeRecovery',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'recoveryId', type: 'bytes32' },
-        ],
-        outputs: [],
-    },
-    {
-        name: 'setRecoveryThreshold',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'threshold', type: 'uint256' },
-        ],
-        outputs: [],
-    },
-    {
-        name: 'executeRecoveryAdmin',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'ops', type: 'tuple[]', components: ADMIN_OP_COMPONENTS },
-            { name: 'salt', type: 'bytes32' },
-            { name: 'expiry', type: 'uint256' },
-            { name: 'ownerBytes', type: 'bytes' },
-            { name: 'proof', type: 'bytes' },
-        ],
-        outputs: [],
-    },
-    {
-        name: 'requestRecovery',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'subject', type: 'bytes' },
-            { name: 'salt', type: 'bytes32' },
-            { name: 'expiry', type: 'uint256' },
-            {
-                name: 'approvals',
-                type: 'tuple[]',
-                components: [
-                    { name: 'recoveryId', type: 'bytes32' },
-                    { name: 'proof', type: 'bytes' },
-                ],
-            },
-        ],
-        outputs: [{ name: 'requestId', type: 'bytes32' }],
-    },
-    {
-        name: 'executeRecoveryRequest',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [{ name: 'requestId', type: 'bytes32' }],
-        outputs: [],
-    },
-    {
-        name: 'cancelRecoveryRequest',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [{ name: 'requestId', type: 'bytes32' }],
-        outputs: [],
-    },
-    {
-        name: 'computeRecoveryId',
-        type: 'function',
-        stateMutability: 'pure',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'provider', type: 'address' },
-            { name: 'commitment', type: 'bytes' },
-        ],
-        outputs: [{ name: '', type: 'bytes32' }],
-    },
-    {
-        name: 'hasRecovery',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'recoveryId', type: 'bytes32' },
-        ],
-        outputs: [{ name: '', type: 'bool' }],
-    },
-    {
-        name: 'getRecoveries',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [{ name: 'account', type: 'address' }],
-        outputs: [{ name: 'recoveries', type: 'tuple[]', components: RECOVERY_COMPONENTS }],
-    },
-    {
-        name: 'getRecovery',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'recoveryId', type: 'bytes32' },
-        ],
-        outputs: [{ name: '', type: 'tuple', components: RECOVERY_COMPONENTS }],
-    },
-    {
-        name: 'recoveryCount',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [{ name: 'account', type: 'address' }],
-        outputs: [{ name: '', type: 'uint256' }],
-    },
-    {
-        name: 'recoveryThreshold',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [{ name: 'account', type: 'address' }],
-        outputs: [{ name: '', type: 'uint256' }],
-    },
-    {
-        name: 'isSaltUsed',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'salt', type: 'bytes32' },
-        ],
-        outputs: [{ name: '', type: 'bool' }],
-    },
-    {
-        name: 'recoveryAdminDigest',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'ops', type: 'tuple[]', components: ADMIN_OP_COMPONENTS },
-            { name: 'salt', type: 'bytes32' },
-            { name: 'expiry', type: 'uint256' },
-        ],
-        outputs: [{ name: '', type: 'bytes32' }],
-    },
-    {
-        name: 'recoveryRequest',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [{ name: 'requestId', type: 'bytes32' }],
-        outputs: [
-            {
-                name: '',
-                type: 'tuple',
-                components: [
-                    { name: 'account', type: 'address' },
-                    { name: 'executeAt', type: 'uint64' },
-                    { name: 'subject', type: 'bytes' },
-                ],
-            },
-        ],
-    },
-] as const;
-
-/**
- * ABI for the SignatureRecoveryProvider contract
- */
-export const SIGNATURE_RECOVERY_PROVIDER_ABI = [
-    {
-        name: 'verify',
-        type: 'function',
-        stateMutability: 'nonpayable',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'subject', type: 'bytes' },
-            { name: 'salt', type: 'bytes32' },
-            { name: 'expiry', type: 'uint256' },
-            { name: 'commitment', type: 'bytes' },
-            { name: 'proof', type: 'bytes' },
-        ],
-        outputs: [],
-    },
-    {
-        name: 'recoverDigest',
-        type: 'function',
-        stateMutability: 'view',
-        inputs: [
-            { name: 'account', type: 'address' },
-            { name: 'subject', type: 'bytes' },
-            { name: 'salt', type: 'bytes32' },
-            { name: 'expiry', type: 'uint256' },
-        ],
-        outputs: [{ name: '', type: 'bytes32' }],
-    },
-] as const;

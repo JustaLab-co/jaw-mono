@@ -24,9 +24,12 @@ import {
     toOwnerBytes,
     type Ceremony,
     type CeremonyChainStatus,
+    type CeremonyListEntry,
     type CreateCeremonyRequest,
+    type ReachableRecoveryChainConfig,
     type RecoveryChainConfig,
     type SubmitAdminBatchRequest,
+    type UnreachableRecoveryChainConfig,
 } from '../rpc/recovery.js';
 
 const { ACCOUNT, TX_HASH } = vi.hoisted(() => ({
@@ -103,9 +106,25 @@ function method(commitment: Hex, delay = 60) {
     return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
 }
 
-function chain(chainId: number, overrides: Partial<RecoveryChainConfig> = {}): RecoveryChainConfig {
-    return { chainId, deployed: true, enrolled: true, threshold: 1, recoveries: [method(G1)], ...overrides };
+function chain(chainId: number, overrides: Partial<ReachableRecoveryChainConfig> = {}): ReachableRecoveryChainConfig {
+    return {
+        chainId,
+        status: 'OK',
+        deployed: true,
+        enrolled: true,
+        threshold: 1,
+        recoveries: [method(G1)],
+        ...overrides,
+    };
 }
+
+/** A network that did not answer the backend's config read. */
+function unreachable(chainId: number): UnreachableRecoveryChainConfig {
+    return { chainId, status: 'UNREACHABLE', deployed: null, enrolled: null, threshold: null, recoveries: null };
+}
+
+/** The account has no code there; the manager still answers its default threshold of 1. */
+const NOT_DEPLOYED = { deployed: false, enrolled: false, threshold: 1, recoveries: [] };
 
 function ceremony(statuses: Array<[number, CeremonyChainStatus]>): Ceremony {
     return {
@@ -115,6 +134,7 @@ function ceremony(statuses: Array<[number, CeremonyChainStatus]>): Ceremony {
         salt: `0x${'22'.repeat(32)}`,
         expiry: '2026-11-01T00:00:00.000Z',
         createdAt: '2026-10-31T00:00:00.000Z',
+        configChainId: CONNECTED,
         threshold: 1,
         collected: 1,
         guardians: [],
@@ -124,6 +144,7 @@ function ceremony(statuses: Array<[number, CeremonyChainStatus]>): Ceremony {
             executeAt: null,
             requestTxHash: null,
             executeTxHash: null,
+            reason: null,
         })),
     };
 }
@@ -132,6 +153,8 @@ function ceremony(statuses: Array<[number, CeremonyChainStatus]>): Ceremony {
 let backend: {
     chains: RecoveryChainConfig[];
     ceremony: Ceremony;
+    /** The pending list, page by page; one page holding the ceremony when unset */
+    pages?: CeremonyListEntry[][];
     submitted: SubmitAdminBatchRequest[];
     /** A failure the passkey link answers with, when set */
     linkError?: Error;
@@ -139,11 +162,7 @@ let backend: {
 
 beforeEach(() => {
     backend = {
-        chains: [
-            chain(CONNECTED),
-            chain(10),
-            chain(8453, { deployed: false, enrolled: false, threshold: 0, recoveries: [] }),
-        ],
+        chains: [chain(CONNECTED), chain(10), chain(8453, NOT_DEPLOYED)],
         ceremony: ceremony([
             [CONNECTED, 'REQUESTED'],
             [10, 'PENDING'],
@@ -173,8 +192,12 @@ beforeEach(() => {
             }
             case 'GET_CEREMONY':
                 return backend.ceremony;
-            case 'LIST_CEREMONIES':
-                return { ceremonies: [backend.ceremony] };
+            case 'LIST_CEREMONIES': {
+                const pages = backend.pages ?? [[backend.ceremony]];
+                const { before } = request as { before?: string };
+                const page = before === undefined ? 0 : Number(before);
+                return { ceremonies: pages[page], nextCursor: page + 1 < pages.length ? String(page + 1) : null };
+            }
             case 'CREATE_CEREMONY': {
                 const { account, subject, salt } = request as CreateCeremonyRequest;
                 return {
@@ -256,14 +279,95 @@ describe('setupRecovery', () => {
         });
     });
 
-    it('signs an expiry inside the window the backend accepts', async () => {
+    it('signs a config change that stays submittable for ten minutes, inside the window the backend accepts', async () => {
         const before = Math.floor(Date.now() / 1000);
         await (await account()).setupRecovery(TWO_OF_TWO);
         const after = Math.floor(Date.now() / 1000);
 
         const [batch] = backend.submitted;
-        expect(batch.expiry).toBeGreaterThan(before);
+        expect(batch.expiry).toBeGreaterThanOrEqual(before + 600);
         expect(batch.expiry).toBeLessThanOrEqual(after + 600);
+    });
+
+    /** The connected network's guardian plus `count` new ones, any one approving. */
+    function withNewGuardians(count: number) {
+        const added = Array.from({ length: count }, (_, i) => ({
+            commitment: toOwnerBytes(`0x${(i + 1).toString(16).padStart(40, '0')}`),
+            delay: 60,
+        }));
+        return { recoveries: [{ commitment: G1, delay: 60 }, ...added], threshold: 1 };
+    }
+
+    it('relays a change of exactly 16 operations', async () => {
+        await (await account()).setupRecovery(withNewGuardians(16));
+
+        expect(backend.submitted[0].ops).toHaveLength(16);
+    });
+
+    it('refuses a change of more than 16 operations before anything is signed or sent', async () => {
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(opened.setupRecovery(withNewGuardians(17))).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('needs 17 operations'),
+        });
+
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
+    });
+
+    /** `count` networks where the change can land. */
+    function readyNetworks(count: number) {
+        const chainIds = Array.from({ length: count }, (_, i) => 1_000 + i);
+        backend.chains = chainIds.map((chainId) => chain(chainId));
+        ownerReads.owned = new Map(chainIds.map((chainId) => [chainId, true]));
+        return chainIds;
+    }
+
+    it('relays a change to exactly 32 networks', async () => {
+        const chainIds = readyNetworks(32);
+
+        await (await account()).setupRecovery(TWO_OF_TWO);
+
+        expect(backend.submitted[0].chainIds).toEqual(chainIds);
+    });
+
+    it('refuses a change for more than 32 networks before anything is signed or sent', async () => {
+        readyNetworks(33);
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(opened.setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('targets 33 networks'),
+        });
+
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
+    });
+
+    it('leaves out a network that did not answer, and asks it nothing', async () => {
+        backend.chains.push(unreachable(42_161));
+        ownerReads.owned.set(42_161, true);
+
+        await (await account()).setupRecovery(TWO_OF_TWO);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED, 10]);
+        expect(ownerReads.asked.map(({ chainId }) => chainId)).not.toContain(42_161);
+    });
+
+    it('names the networks that did not answer when none that answered can take the change', async () => {
+        backend.chains = [unreachable(CONNECTED), chain(10, NOT_DEPLOYED)];
+
+        await expect((await account()).setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(`chain ${CONNECTED} did not answer`),
+        });
+
+        expect(backend.submitted).toEqual([]);
     });
 
     it('sends nothing when the chain already holds the config', async () => {
@@ -278,9 +382,9 @@ describe('setupRecovery', () => {
 
     it('relays a first setup as one signed batch, with no transaction', async () => {
         backend.chains = [
-            chain(CONNECTED, { threshold: 0, recoveries: [] }),
-            chain(10, { threshold: 0, recoveries: [] }),
-            chain(8453, { deployed: false, enrolled: false, threshold: 0, recoveries: [] }),
+            chain(CONNECTED, { threshold: 1, recoveries: [] }),
+            chain(10, { threshold: 1, recoveries: [] }),
+            chain(8453, NOT_DEPLOYED),
         ];
 
         const result = await (await account()).setupRecovery(TWO_OF_TWO);
@@ -317,7 +421,7 @@ describe('setupRecovery', () => {
     });
 
     it('leaves out a network where the manager is not an owner', async () => {
-        backend.chains[1] = chain(10, { enrolled: false, threshold: 0, recoveries: [] });
+        backend.chains[1] = chain(10, { enrolled: false, threshold: 1, recoveries: [] });
 
         await (await account()).setupRecovery(TWO_OF_TWO);
 
@@ -341,7 +445,7 @@ describe('setupRecovery', () => {
     });
 
     it('plans from the first ready network when the connected one has no account', async () => {
-        backend.chains[0] = chain(CONNECTED, { deployed: false, enrolled: false, threshold: 0, recoveries: [] });
+        backend.chains[0] = chain(CONNECTED, NOT_DEPLOYED);
         backend.chains[1] = chain(10, { recoveries: [method(G1), method(G2)], threshold: 2 });
 
         const result = await (await account()).setupRecovery(TWO_OF_TWO);
@@ -360,7 +464,7 @@ describe('setupRecovery', () => {
     });
 
     it('refuses when no network can take the change, before anything is signed or sent', async () => {
-        backend.chains = [chain(CONNECTED, { deployed: false, enrolled: false, threshold: 0, recoveries: [] })];
+        backend.chains = [chain(CONNECTED, NOT_DEPLOYED)];
 
         await expect((await account()).setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({ code: -32602 });
 
@@ -394,6 +498,18 @@ describe('getRecoveryNetworks', () => {
         ]);
     });
 
+    it('marks a network that did not answer as unreachable, not as undeployed or unenrolled, and no transaction fixes it', async () => {
+        backend.chains = [chain(CONNECTED), unreachable(10)];
+
+        const { networks } = await (await account({ eip7702: true })).getRecoveryNetworks();
+
+        expect(networks.map(({ chainId, status }) => [chainId, status])).toEqual([
+            [CONNECTED, 'ready'],
+            [10, 'unreachable'],
+        ]);
+        expect(networks[1].enabledByTransaction).toBeUndefined();
+    });
+
     it.each([
         [
             'a 7702 account, whose sends delegate it and add the manager and itself',
@@ -409,8 +525,8 @@ describe('getRecoveryNetworks', () => {
         ['a passkey account created before recovery', () => passkeyAccount(deriveAccountRecordV1(PUBLIC_KEY)), []],
     ])('marks the networks one transaction would fix, for %s', async (_, open, fixed) => {
         backend.chains = [
-            chain(CONNECTED, { deployed: false, enrolled: false, threshold: 0, recoveries: [] }),
-            chain(10, { enrolled: false, threshold: 0, recoveries: [] }),
+            chain(CONNECTED, NOT_DEPLOYED),
+            chain(10, { enrolled: false, threshold: 1, recoveries: [] }),
             chain(8453),
             chain(42_161),
         ];
@@ -435,6 +551,44 @@ describe('cancelRecovery', () => {
         expect(result.door).toBe('relay');
         expect(sendTransaction).not.toHaveBeenCalled();
     });
+
+    it('signs a cancel that stays submittable a day less ten minutes, so a backend clock ten minutes behind still takes it', async () => {
+        const before = Math.floor(Date.now() / 1000);
+        await (await account()).cancelRecovery(REQUEST_ID);
+        const after = Math.floor(Date.now() / 1000);
+
+        const [batch] = backend.submitted;
+        expect(batch.expiry).toBeGreaterThanOrEqual(before + 85_800);
+        expect(batch.expiry).toBeLessThanOrEqual(after + 85_800);
+        // The backend refuses an expiry more than 86,400 s after its own clock.
+        expect(batch.expiry - before + 600).toBeLessThanOrEqual(86_400);
+    });
+
+    it('relays the cancel again to a network where an earlier cancel did not land', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'CANCEL_NOT_DELIVERED'],
+            [10, 'CANCELLED'],
+        ]);
+
+        await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(backend.submitted[0].ops.map((op) => op.opType)).toEqual([AdminOpType.CANCEL_REQUEST]);
+    });
+
+    it.each<CeremonyChainStatus>(['COLLECTING', 'QUEUE_BLOCKED', 'NOT_INCLUDED', 'DISABLED'])(
+        'leaves out a network where the request is %s, with nothing there to cancel',
+        async (status) => {
+            backend.ceremony = ceremony([
+                [CONNECTED, 'REQUESTED'],
+                [10, status],
+            ]);
+
+            await (await account()).cancelRecovery(REQUEST_ID);
+
+            expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        }
+    );
 
     it('refuses a request that is pending nowhere, and sends nothing', async () => {
         backend.ceremony = ceremony([
@@ -481,6 +635,22 @@ describe('getRecovery', () => {
         const list = vi.mocked(restCall).mock.calls.find((call) => call[0] === 'LIST_CEREMONIES');
         expect(list?.[2]).toEqual({ account: ACCOUNT, pending: 'true' });
     });
+
+    it('follows nextCursor through every page of the pending list', async () => {
+        const second = { ...backend.ceremony, requestId: `0x${'ef'.repeat(32)}` as Hex };
+        const third = { ...backend.ceremony, requestId: `0x${'ab'.repeat(32)}` as Hex };
+        backend.pages = [[backend.ceremony], [second], [third]];
+
+        const { pending } = await (await account()).getRecovery();
+
+        expect(pending.map(({ requestId }) => requestId)).toEqual([REQUEST_ID, second.requestId, third.requestId]);
+        const lists = vi.mocked(restCall).mock.calls.filter((call) => call[0] === 'LIST_CEREMONIES');
+        expect(lists.map((call) => call[2])).toEqual([
+            { account: ACCOUNT, pending: 'true' },
+            { account: ACCOUNT, pending: 'true', before: '1' },
+            { account: ACCOUNT, pending: 'true', before: '2' },
+        ]);
+    });
 });
 
 describe('Account.startRecovery', () => {
@@ -512,14 +682,11 @@ describe('Account.startRecovery', () => {
     }
 
     it.each([
-        [
-            'no network has the account',
-            [chain(CONNECTED, { deployed: false, enrolled: false, threshold: 0, recoveries: [] })],
-        ],
+        ['no network has the account', [chain(CONNECTED, NOT_DEPLOYED)]],
         ['the manager is an owner nowhere', [chain(CONNECTED, { enrolled: false })]],
         [
             'no network holds a recovery method',
-            [chain(CONNECTED, { threshold: 0, recoveries: [] }), chain(10, { threshold: 0, recoveries: [] })],
+            [chain(CONNECTED, { threshold: 1, recoveries: [] }), chain(10, { threshold: 1, recoveries: [] })],
         ],
     ])('refuses before any passkey prompt when %s', async (_, chains) => {
         backend.chains = chains;
@@ -532,6 +699,26 @@ describe('Account.startRecovery', () => {
         expect(createPasskeyUtils).not.toHaveBeenCalled();
         expect(sent('CREATE_CEREMONY')).toEqual([]);
         expect(sent('ADD_ACCOUNT_PASSKEY')).toEqual([]);
+    });
+
+    it('refuses before any passkey prompt when no network that answered has recovery and another did not answer', async () => {
+        backend.chains = [chain(CONNECTED, NOT_DEPLOYED), unreachable(10)];
+
+        await expect(start()).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('chain 10 did not answer'),
+        });
+
+        expect(createPasskeyUtils).not.toHaveBeenCalled();
+        expect(sent('CREATE_CEREMONY')).toEqual([]);
+    });
+
+    it('opens the request when a network that answered has recovery, though another did not answer', async () => {
+        backend.chains = [unreachable(CONNECTED), chain(10)];
+
+        await start();
+
+        expect(sent('CREATE_CEREMONY')).toHaveLength(1);
     });
 
     it("opens a request whose subject is the new passkey's public key, with a fresh salt", async () => {

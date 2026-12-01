@@ -12,6 +12,7 @@ import {
     resolveAccountRecord,
 } from './accountRecord.js';
 import { factoryAbi } from './toJustanAccount.js';
+import { RECOVERY_MANAGER_ADDRESS } from '../constants.js';
 
 /**
  * Expected addresses come from the deployed factory, not from this code:
@@ -43,21 +44,21 @@ const FACTORY_VECTORS: { publicKey: Hex; address: Hex }[] = [
  * Base Sepolia alike:
  * cast call 0x5803c076563C85799989d42Fc00292A8aE52fa9E \
  *   'getAddress(bytes[],uint256)(address)' \
- *   '[<publicKey>,0x000000000000000000000000f1b40E3D5701C04d86F7828f0EB367B9C90901D8,0x0000000000000000000000009D1df5AeBE2CdBe6051687C0ab2c788890907E45]' 0 \
+ *   '[<publicKey>,0x000000000000000000000000f1b40E3D5701C04d86F7828f0EB367B9C90901D8,0x000000000000000000000000dC1131981F1679Ab68B3a58F0FD89E210c0ffb57]' 0 \
  *   --rpc-url https://mainnet.base.org
  */
 const FACTORY_VECTORS_V2: { publicKey: Hex; address: Hex }[] = [
     {
         publicKey: FACTORY_VECTORS[0].publicKey,
-        address: '0x6644F4510907965B878ab6b93b0a0334f86A56CB',
+        address: '0xDbf2377182E2596Bb59fe636bC5e537fC069106F',
     },
     {
         publicKey: FACTORY_VECTORS[1].publicKey,
-        address: '0x201bcE6e444BA385F9c79d972D6b8E7dCc58e98c',
+        address: '0xEa08e2aB22b6610Fe8082D5795D8fCA1C7b68B7E',
     },
     {
         publicKey: FACTORY_VECTORS[2].publicKey,
-        address: '0xF5080CEBf6Be3091F6fC58524a242A4EF22F41FF',
+        address: '0xE394F762c32E9048C3a379C3137cb8852A4B7988',
     },
 ];
 
@@ -88,6 +89,10 @@ describe('deriveAccountRecordV1', () => {
 });
 
 describe('deriveAccountRecordV2', () => {
+    it("gives the v2 recipe the SDK's recovery manager, the one recovery is set up and approved against", () => {
+        expect(ACCOUNT_RECIPE_V2.recoveryManager).toBe(RECOVERY_MANAGER_ADDRESS);
+    });
+
     it.each(FACTORY_VECTORS_V2)('derives the address the factory reports for $publicKey', ({ publicKey, address }) => {
         expect(deriveAccountRecordV2(publicKey).address).toBe(address);
     });

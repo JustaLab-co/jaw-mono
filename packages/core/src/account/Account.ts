@@ -90,16 +90,17 @@ import {
     type RecoverySetupResult,
     type RecoveryState,
     type StartedRecovery,
-    DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS,
     approveCeremonyAs,
+    assertRecoveryAdminBatchLimits,
     cancelRequestOp,
     createCeremony,
     diffRecoveryConfig,
     getCeremony,
     getRecoveryConfig,
-    listCeremonies,
+    listAllCeremonies,
     planRecoveryNetworks,
     randomSalt,
+    recoveryAdminExpirySeconds,
     recoveryAdminTypedData,
     submitAdminBatch,
     toOwnerBytes,
@@ -1617,7 +1618,7 @@ export class Account {
      * @param config - Account configuration
      * @param options - The account to recover and the new passkey's username
      * @returns The request to share with the guardians, and the new passkey
-     * @throws -32602 when recovery is not set up for the account on any network; no passkey is created
+     * @throws -32602 when recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
      * @throws {PasskeyRegistrationError} when the backend refuses the link; the request stays open until it expires
      *
      * @example
@@ -1634,8 +1635,17 @@ export class Account {
         const { account, username } = options;
 
         const { chains } = await getRecoveryConfig(account, apiKey);
-        if (!chains.some((chain) => chain.deployed && chain.enrolled && chain.recoveries.length > 0)) {
-            throw standardErrors.rpc.invalidParams({ message: 'Recovery is not set up for this account' });
+        const setUp = chains.some(
+            (chain) => chain.status === 'OK' && chain.deployed && chain.enrolled && chain.recoveries.length > 0
+        );
+        if (!setUp) {
+            const unanswered = chains.filter((chain) => chain.status !== 'OK').map((chain) => chain.chainId);
+            throw standardErrors.rpc.invalidParams({
+                message:
+                    unanswered.length > 0
+                        ? `Could not tell whether recovery is set up for this account: chain ${unanswered.join(', ')} did not answer; try again`
+                        : 'Recovery is not set up for this account',
+            });
         }
 
         const resolved = resolvePasskeyOptions({
@@ -1697,9 +1707,12 @@ export class Account {
      * relayed like an edit. The result carries a batch id to poll with
      * `getAdminBatch` until no network is in flight.
      *
+     * A network that did not answer the config read is not relayed to; it shows
+     * as `unreachable` in `getRecoveryNetworks`.
+     *
      * @param config - The desired methods and threshold
      * @returns The status per network; a change that changes nothing sends nothing
-     * @throws -32602 when no network can take the change (for example the account is deployed nowhere)
+     * @throws -32602 when no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
      * @throws -32603 when a network's owners cannot be read; nothing is signed
      *
      * @example
@@ -1716,9 +1729,13 @@ export class Account {
     async setupRecovery(config: RecoveryConfig): Promise<RecoverySetupResult> {
         const { base, networks } = await this.getRecoveryNetworks();
         if (!base) {
+            const unanswered = networks
+                .filter((network) => network.status === 'unreachable')
+                .map((network) => network.chainId);
             throw standardErrors.rpc.invalidParams({
-                message:
-                    'No network can take this recovery change: the account must be deployed on a network where recovery is available and this key is an owner',
+                message: `No network can take this recovery change: the account must be deployed on a network where recovery is available and this key is an owner${
+                    unanswered.length > 0 ? `; chain ${unanswered.join(', ')} did not answer, try again` : ''
+                }`,
             });
         }
 
@@ -1731,7 +1748,10 @@ export class Account {
 
     /**
      * Veto a pending recovery request on every network it reached where this
-     * key is an owner. One owner signature, relayed.
+     * key is an owner: where its request is queued or waiting out its delay, or
+     * where an earlier cancel did not land. One owner signature, relayed, that
+     * stays submittable for a day less ten minutes
+     * (`DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS`).
      *
      * @param requestId - The ceremony's request id
      * @returns The status per network
@@ -1739,7 +1759,12 @@ export class Account {
     async cancelRecovery(requestId: Hex): Promise<RecoverySetupResult> {
         const ceremony = await getCeremony(requestId, this._apiKey);
         const pending = ceremony.chains
-            .filter((chain) => chain.status === 'PENDING' || chain.status === 'REQUESTED')
+            .filter(
+                (chain) =>
+                    chain.status === 'PENDING' ||
+                    chain.status === 'REQUESTED' ||
+                    chain.status === 'CANCEL_NOT_DELIVERED'
+            )
             .map((chain) => chain.chainId);
         if (pending.length === 0) {
             throw standardErrors.rpc.invalidParams({
@@ -1766,7 +1791,9 @@ export class Account {
      */
     async getRecoveryNetworks(): Promise<RecoveryNetworksPlan> {
         const { chains } = await getRecoveryConfig(this.address, this._apiKey);
-        const readable = chains.filter((chain) => chain.deployed && chain.enrolled).map((chain) => chain.chainId);
+        const readable = chains
+            .filter((chain) => chain.status === 'OK' && chain.deployed && chain.enrolled)
+            .map((chain) => chain.chainId);
         const [owned, clearable] = await Promise.all([
             this.readRecoveryOwnership(readable),
             this.recoveryStatusesATransactionClears(),
@@ -1782,24 +1809,28 @@ export class Account {
 
     /**
      * The account's recovery config on every supported chain, and its
-     * requests that can still complete: what a veto banner needs.
+     * requests that can still complete, from every page of the list: what a
+     * veto banner needs.
      */
     async getRecovery(): Promise<RecoveryState> {
         const [{ chains }, pending] = await Promise.all([
             getRecoveryConfig(this.address, this._apiKey),
-            listCeremonies(this.address, { pending: true }, this._apiKey),
+            listAllCeremonies(this.address, { pending: true }, this._apiKey),
         ]);
         return { chains, pending };
     }
 
     /**
-     * The admin door: sign the ops once, chain-free, and hand them to the relayer.
+     * The admin door: sign the ops once, chain-free, and hand them to the
+     * relayer. A batch above the backend's size limits is refused before the
+     * signing prompt; the expiry is the one the backend allows for its kind.
      * @internal
      */
     private async relayRecoveryOps(ops: AdminOp[], chainIds: number[]): Promise<RecoverySetupResult> {
+        assertRecoveryAdminBatchLimits(ops, chainIds);
         const account = this.address;
         const salt = randomSalt();
-        const expiry = Math.floor(Date.now() / 1000) + DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS;
+        const expiry = Math.floor(Date.now() / 1000) + recoveryAdminExpirySeconds(ops);
         const { ownerBytes, proof } = await this.signRecoveryDigest(
             hashTypedData(recoveryAdminTypedData({ account, ops, salt, expiry }))
         );

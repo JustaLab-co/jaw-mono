@@ -88,6 +88,8 @@ export {
     type AdminOp,
     type RecoveryMethod,
     type RecoveryChainConfig,
+    type ReachableRecoveryChainConfig,
+    type UnreachableRecoveryChainConfig,
     type RecoveryNetwork,
     type RecoveryNetworkStatus,
     type RecoveryNetworksPlan,
@@ -104,6 +106,7 @@ export {
     type Ceremony,
     type CeremonyListEntry,
     type CeremonyListResponse,
+    type CeremonyListFilter,
     type CreateCeremonyRequest,
     type CreatedCeremony,
     type ApproveCeremonyRequest,
@@ -128,6 +131,9 @@ export {
     type NormalizedRecoveryRequestParams,
     AdminOpType,
     DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS,
+    DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS,
+    MAX_RECOVERY_ADMIN_OPS,
+    MAX_RECOVERY_ADMIN_CHAINS,
     RECOVERY_ADMIN_TYPES,
     RECOVER_TYPES,
     toOwnerBytes,
@@ -157,6 +163,7 @@ export {
     approveCeremony,
     getCeremony,
     listCeremonies,
+    listAllCeremonies,
     approveRecovery,
     normalizeSetupRecoveryParams,
     normalizeCancelRecoveryParams,
@@ -164,6 +171,6 @@ export {
     normalizeRecoveryRequestParams,
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
-    RECOVERY_MANAGER_ABI,
-    SIGNATURE_RECOVERY_PROVIDER_ABI,
 } from './recovery.js';
+
+export { RECOVERY_MANAGER_ABI, SIGNATURE_RECOVERY_PROVIDER_ABI } from './recoveryAbi.js';

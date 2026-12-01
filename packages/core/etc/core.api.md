@@ -143,7 +143,7 @@ export type AdminBatchChain = {
 };
 
 // @public
-export type AdminBatchStatus = 'PENDING' | 'CLAIMED' | 'SUBMITTED' | 'COMPLETED' | 'SKIPPED' | 'EXPIRED' | 'DEAD';
+export type AdminBatchStatus = 'PENDING' | 'CLAIMED' | 'SUBMITTED' | 'COMPLETED' | 'SKIPPED' | 'EXPIRED' | 'DEAD' | 'NOT_DELIVERED' | 'DISABLED';
 
 // @public
 export type AdminOp = {
@@ -391,9 +391,10 @@ export type Ceremony = {
     salt: Hex;
     expiry: string;
     createdAt: string;
-    threshold: number;
-    collected: number;
-    guardians: CeremonyGuardian[];
+    configChainId: number;
+    threshold: number | null;
+    collected: number | null;
+    guardians: CeremonyGuardian[] | null;
     chains: CeremonyChain[];
 };
 
@@ -411,10 +412,11 @@ export type CeremonyChain = {
     executeAt: string | null;
     requestTxHash: Hex | null;
     executeTxHash: Hex | null;
+    reason: string | null;
 };
 
 // @public
-export type CeremonyChainStatus = 'COLLECTING' | 'PENDING' | 'REQUESTED' | 'EXECUTED' | 'CANCELLED' | 'EXPIRED' | 'FAILED' | 'SKIPPED';
+export type CeremonyChainStatus = 'COLLECTING' | 'QUEUE_BLOCKED' | 'NOT_INCLUDED' | 'PENDING' | 'REQUESTED' | 'EXECUTED' | 'CANCELLED' | 'CANCEL_NOT_DELIVERED' | 'EXPIRED' | 'FAILED' | 'SKIPPED' | 'DISABLED';
 
 // @public (undocumented)
 export type CeremonyGuardian = RecoveryMethod & {
@@ -424,9 +426,17 @@ export type CeremonyGuardian = RecoveryMethod & {
 // @public
 export type CeremonyListEntry = Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'expiry' | 'createdAt' | 'chains'>;
 
-// @public (undocumented)
+// @public
+export type CeremonyListFilter = {
+    executed?: boolean;
+    pending?: boolean;
+    subject?: Hex;
+};
+
+// @public
 export type CeremonyListResponse = {
     ceremonies: CeremonyListEntry[];
+    nextCursor: string | null;
 };
 
 // @public (undocumented)
@@ -594,6 +604,9 @@ export function decryptContent<R extends RPCRequest | RPCResponse>(encryptedData
 export const DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS = 600;
 
 // @public
+export const DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS = 85800;
+
+// @public
 export function deriveAccountRecordV1(publicKey: Hex): AccountRecord;
 
 // @public
@@ -603,7 +616,7 @@ export function deriveAccountRecordV2(publicKey: Hex): AccountRecord;
 export function deriveSharedSecret(ownPrivateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<CryptoKey>;
 
 // @public
-export function diffRecoveryConfig(current: RecoveryChainConfig, desired: RecoveryConfig): AdminOp[];
+export function diffRecoveryConfig(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): AdminOp[];
 
 // @public (undocumented)
 export const EMPTY_CALLDATA_FN_SEL: Hex;
@@ -902,7 +915,7 @@ export function isActionableHttpRequestError(errorObject: unknown): errorObject 
 export function isDelegatedToImplementation(client: Client, eoaAddress: Address_2, implementationAddress: Address_2): Promise<boolean>;
 
 // @public
-export function isFirstRecoverySetup(current: RecoveryChainConfig): boolean;
+export function isFirstRecoverySetup(current: ReachableRecoveryChainConfig): boolean;
 
 // @public
 export function isMobile(userAgent?: string): boolean;
@@ -1078,10 +1091,12 @@ export class KeyManager {
 }
 
 // @public
-export function listCeremonies(account: Address_2, options?: {
-    executed?: boolean;
-    pending?: boolean;
-}, apiKey?: string): Promise<CeremonyListEntry[]>;
+export function listAllCeremonies(account: Address_2, filter?: CeremonyListFilter, apiKey?: string): Promise<CeremonyListEntry[]>;
+
+// @public
+export function listCeremonies(account: Address_2, options?: CeremonyListFilter & {
+    before?: string;
+}, apiKey?: string): Promise<CeremonyListResponse>;
 
 // @public
 export function logAccountIssuance(params: LogAccountIssuanceParams): void;
@@ -1107,6 +1122,12 @@ export function lookupPasskeyFromBackend(credentialId: string, apiKey?: string, 
 
 // @public
 export const MAINNET_CHAINS: readonly Chain_2[];
+
+// @public
+export const MAX_RECOVERY_ADMIN_CHAINS = 32;
+
+// @public
+export const MAX_RECOVERY_ADMIN_OPS = 16;
 
 // @public (undocumented)
 export interface Message {
@@ -1370,7 +1391,7 @@ export interface PersonalSignRequestData {
 }
 
 // @public
-export function planRecoveryChanges(current: RecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[];
+export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[];
 
 // @public
 export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean>, connectedChainId: number): RecoveryNetworksPlan;
@@ -1413,11 +1434,24 @@ export interface ProviderRpcError extends Error {
 export function randomSalt(): Hex;
 
 // @public
+export type ReachableRecoveryChainConfig = {
+    chainId: number;
+    status: 'OK';
+    deployed: boolean;
+    enrolled: boolean;
+    threshold: number;
+    recoveries: RecoveryMethod[];
+};
+
+// @public
 export const RECONNECT_REQUIRED: "JAW_RECONNECT_REQUIRED";
 
 // @public
 export const RECOVER_TYPES: {
     readonly Recover: readonly [{
+        readonly name: "manager";
+        readonly type: "address";
+    }, {
         readonly name: "account";
         readonly type: "address";
     }, {
@@ -1441,7 +1475,10 @@ export type RecoverMessage = {
 };
 
 // @public
-export function recoverTypedData(message: RecoverMessage): TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'>;
+export function recoverTypedData(message: RecoverMessage, contracts?: {
+    manager?: Address_2;
+    provider?: Address_2;
+}): TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'>;
 
 // @public
 export const RECOVERY_ADMIN_TYPES: {
@@ -1469,8 +1506,8 @@ export const RECOVERY_ADMIN_TYPES: {
 
 // @public
 export const RECOVERY_MANAGER_ABI: readonly [{
-    readonly name: "addRecovery";
     readonly type: "function";
+    readonly name: "addRecovery";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly name: "account";
@@ -1490,32 +1527,71 @@ export const RECOVERY_MANAGER_ABI: readonly [{
         readonly type: "bytes32";
     }];
 }, {
-    readonly name: "removeRecovery";
     readonly type: "function";
+    readonly name: "ADMIN_OP_TYPEHASH";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "cancelRecoveryRequest";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }, {
-        readonly name: "recoveryId";
+        readonly name: "requestId";
         readonly type: "bytes32";
     }];
     readonly outputs: readonly [];
 }, {
-    readonly name: "setRecoveryThreshold";
     readonly type: "function";
-    readonly stateMutability: "nonpayable";
+    readonly name: "computeRecoveryId";
+    readonly stateMutability: "pure";
     readonly inputs: readonly [{
         readonly name: "account";
         readonly type: "address";
     }, {
-        readonly name: "threshold";
-        readonly type: "uint256";
+        readonly name: "provider";
+        readonly type: "address";
+    }, {
+        readonly name: "commitment";
+        readonly type: "bytes";
     }];
-    readonly outputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
 }, {
-    readonly name: "executeRecoveryAdmin";
     readonly type: "function";
+    readonly name: "eip712Domain";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "fields";
+        readonly type: "bytes1";
+    }, {
+        readonly name: "name";
+        readonly type: "string";
+    }, {
+        readonly name: "version";
+        readonly type: "string";
+    }, {
+        readonly name: "chainId";
+        readonly type: "uint256";
+    }, {
+        readonly name: "verifyingContract";
+        readonly type: "address";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }, {
+        readonly name: "extensions";
+        readonly type: "uint256[]";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "executeRecoveryAdmin";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly name: "account";
@@ -1545,8 +1621,204 @@ export const RECOVERY_MANAGER_ABI: readonly [{
     }];
     readonly outputs: readonly [];
 }, {
-    readonly name: "requestRecovery";
     readonly type: "function";
+    readonly name: "executeRecoveryRequest";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly name: "requestId";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly type: "function";
+    readonly name: "getRecoveries";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "recoveries";
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly name: "provider";
+            readonly type: "address";
+        }, {
+            readonly name: "commitment";
+            readonly type: "bytes";
+        }, {
+            readonly name: "delay";
+            readonly type: "uint32";
+        }];
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "getRecovery";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly name: "provider";
+            readonly type: "address";
+        }, {
+            readonly name: "commitment";
+            readonly type: "bytes";
+        }, {
+            readonly name: "delay";
+            readonly type: "uint32";
+        }];
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "hasRecovery";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bool";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "isAdminSaltUsed";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bool";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "isSaltUsed";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bool";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "RECOVERY_ADMIN_TYPEHASH";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "recoveryAdminDigest";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "ops";
+        readonly type: "tuple[]";
+        readonly components: readonly [{
+            readonly name: "opType";
+            readonly type: "uint8";
+        }, {
+            readonly name: "data";
+            readonly type: "bytes";
+        }];
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }, {
+        readonly name: "expiry";
+        readonly type: "uint256";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "recoveryCount";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "uint256";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "recoveryRequest";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "requestId";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "tuple";
+        readonly components: readonly [{
+            readonly name: "account";
+            readonly type: "address";
+        }, {
+            readonly name: "executeAt";
+            readonly type: "uint64";
+        }, {
+            readonly name: "subject";
+            readonly type: "bytes";
+        }];
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "recoveryThreshold";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "uint256";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "removeRecovery";
+    readonly stateMutability: "nonpayable";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly type: "function";
+    readonly name: "requestRecovery";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly name: "account";
@@ -1576,192 +1848,316 @@ export const RECOVERY_MANAGER_ABI: readonly [{
         readonly type: "bytes32";
     }];
 }, {
-    readonly name: "executeRecoveryRequest";
     readonly type: "function";
+    readonly name: "setRecoveryThreshold";
     readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly name: "requestId";
-        readonly type: "bytes32";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "cancelRecoveryRequest";
-    readonly type: "function";
-    readonly stateMutability: "nonpayable";
-    readonly inputs: readonly [{
-        readonly name: "requestId";
-        readonly type: "bytes32";
-    }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "computeRecoveryId";
-    readonly type: "function";
-    readonly stateMutability: "pure";
     readonly inputs: readonly [{
         readonly name: "account";
         readonly type: "address";
     }, {
+        readonly name: "threshold";
+        readonly type: "uint256";
+    }];
+    readonly outputs: readonly [];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryAdded";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "delay";
+        readonly type: "uint32";
+        readonly indexed: false;
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+        readonly indexed: true;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryAdminExecuted";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+        readonly indexed: false;
+    }, {
+        readonly name: "opsCount";
+        readonly type: "uint256";
+        readonly indexed: false;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryRemoved";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+        readonly indexed: true;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryRequestCancelled";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "requestId";
+        readonly type: "bytes32";
+        readonly indexed: true;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryRequested";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "requestId";
+        readonly type: "bytes32";
+        readonly indexed: true;
+    }, {
+        readonly name: "recoveryIds";
+        readonly type: "bytes32[]";
+        readonly indexed: false;
+    }, {
+        readonly name: "subject";
+        readonly type: "bytes";
+        readonly indexed: false;
+    }, {
+        readonly name: "executeAt";
+        readonly type: "uint64";
+        readonly indexed: false;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryRequestExecuted";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "requestId";
+        readonly type: "bytes32";
+        readonly indexed: true;
+    }, {
+        readonly name: "subject";
+        readonly type: "bytes";
+        readonly indexed: false;
+    }];
+}, {
+    readonly type: "event";
+    readonly name: "RecoveryThresholdChanged";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+        readonly indexed: true;
+    }, {
+        readonly name: "oldThreshold";
+        readonly type: "uint256";
+        readonly indexed: false;
+    }, {
+        readonly name: "newThreshold";
+        readonly type: "uint256";
+        readonly indexed: false;
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_AccountHasNoCode";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_DuplicateRecovery";
+    readonly inputs: readonly [{
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_EmptyAdminOps";
+    readonly inputs: readonly [];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_EmptyCommitment";
+    readonly inputs: readonly [];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidAdminOp";
+    readonly inputs: readonly [{
+        readonly name: "opType";
+        readonly type: "uint8";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidApprovalCount";
+    readonly inputs: readonly [{
+        readonly name: "submitted";
+        readonly type: "uint256";
+    }, {
+        readonly name: "required";
+        readonly type: "uint256";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidOwnerProof";
+    readonly inputs: readonly [];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidProviderResponse";
+    readonly inputs: readonly [{
         readonly name: "provider";
         readonly type: "address";
-    }, {
-        readonly name: "commitment";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidSubject";
+    readonly inputs: readonly [{
+        readonly name: "subject";
         readonly type: "bytes";
     }];
-    readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "bytes32";
-    }];
 }, {
-    readonly name: "hasRecovery";
-    readonly type: "function";
-    readonly stateMutability: "view";
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidSubjectLength";
     readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }, {
-        readonly name: "recoveryId";
-        readonly type: "bytes32";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "bool";
-    }];
-}, {
-    readonly name: "getRecoveries";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "recoveries";
-        readonly type: "tuple[]";
-        readonly components: readonly [{
-            readonly name: "provider";
-            readonly type: "address";
-        }, {
-            readonly name: "commitment";
-            readonly type: "bytes";
-        }, {
-            readonly name: "delay";
-            readonly type: "uint32";
-        }];
-    }];
-}, {
-    readonly name: "getRecovery";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }, {
-        readonly name: "recoveryId";
-        readonly type: "bytes32";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly name: "provider";
-            readonly type: "address";
-        }, {
-            readonly name: "commitment";
-            readonly type: "bytes";
-        }, {
-            readonly name: "delay";
-            readonly type: "uint32";
-        }];
-    }];
-}, {
-    readonly name: "recoveryCount";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "";
+        readonly name: "length";
         readonly type: "uint256";
     }];
 }, {
-    readonly name: "recoveryThreshold";
-    readonly type: "function";
-    readonly stateMutability: "view";
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_InvalidThreshold";
     readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "";
+        readonly name: "requested";
+        readonly type: "uint256";
+    }, {
+        readonly name: "recoveryCount";
         readonly type: "uint256";
     }];
 }, {
-    readonly name: "isSaltUsed";
-    readonly type: "function";
-    readonly stateMutability: "view";
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_ManagerNotAccountOwner";
     readonly inputs: readonly [{
         readonly name: "account";
         readonly type: "address";
-    }, {
-        readonly name: "salt";
-        readonly type: "bytes32";
-    }];
-    readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "bool";
     }];
 }, {
-    readonly name: "recoveryAdminDigest";
-    readonly type: "function";
-    readonly stateMutability: "view";
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_NotAccount";
     readonly inputs: readonly [{
-        readonly name: "account";
+        readonly name: "caller";
         readonly type: "address";
     }, {
-        readonly name: "ops";
-        readonly type: "tuple[]";
-        readonly components: readonly [{
-            readonly name: "opType";
-            readonly type: "uint8";
-        }, {
-            readonly name: "data";
-            readonly type: "bytes";
-        }];
-    }, {
-        readonly name: "salt";
-        readonly type: "bytes32";
-    }, {
+        readonly name: "account";
+        readonly type: "address";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_ProofsExpired";
+    readonly inputs: readonly [{
         readonly name: "expiry";
         readonly type: "uint256";
     }];
-    readonly outputs: readonly [{
-        readonly name: "";
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_ProviderNotContract";
+    readonly inputs: readonly [{
+        readonly name: "provider";
+        readonly type: "address";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_RecoveryAlreadyAdded";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "recoveryId";
         readonly type: "bytes32";
     }];
 }, {
-    readonly name: "recoveryRequest";
-    readonly type: "function";
-    readonly stateMutability: "view";
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_RecoveryNotRegistered";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "recoveryId";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_RemovalBelowThreshold";
+    readonly inputs: readonly [{
+        readonly name: "newCount";
+        readonly type: "uint256";
+    }, {
+        readonly name: "threshold";
+        readonly type: "uint256";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_RequestNotPending";
     readonly inputs: readonly [{
         readonly name: "requestId";
         readonly type: "bytes32";
     }];
-    readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "tuple";
-        readonly components: readonly [{
-            readonly name: "account";
-            readonly type: "address";
-        }, {
-            readonly name: "executeAt";
-            readonly type: "uint64";
-        }, {
-            readonly name: "subject";
-            readonly type: "bytes";
-        }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_RequestNotReady";
+    readonly inputs: readonly [{
+        readonly name: "requestId";
+        readonly type: "bytes32";
+    }, {
+        readonly name: "executeAt";
+        readonly type: "uint64";
     }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_SaltAlreadyUsed";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_SignerNotAccountOwner";
+    readonly inputs: readonly [{
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "ownerBytes";
+        readonly type: "bytes";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_SubjectAlreadyOwner";
+    readonly inputs: readonly [{
+        readonly name: "subject";
+        readonly type: "bytes";
+    }];
+}, {
+    readonly type: "error";
+    readonly name: "JustaRecoveryManager_ZeroProvider";
+    readonly inputs: readonly [];
+}, {
+    readonly type: "error";
+    readonly name: "Reentrancy";
+    readonly inputs: readonly [];
 }];
 
 // @public
@@ -1776,7 +2172,9 @@ export type RecoveryAdminMessage = {
 };
 
 // @public
-export function recoveryAdminTypedData(message: RecoveryAdminMessage): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'>;
+export function recoveryAdminTypedData(message: RecoveryAdminMessage, contracts?: {
+    manager?: Address_2;
+}): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'>;
 
 // @public
 export interface RecoveryCapability {
@@ -1785,13 +2183,7 @@ export interface RecoveryCapability {
 }
 
 // @public
-export type RecoveryChainConfig = {
-    chainId: number;
-    deployed: boolean;
-    enrolled: boolean;
-    threshold: number;
-    recoveries: RecoveryMethod[];
-};
+export type RecoveryChainConfig = ReachableRecoveryChainConfig | UnreachableRecoveryChainConfig;
 
 // @public
 export type RecoveryChange = {
@@ -1847,12 +2239,12 @@ export type RecoveryNetwork = {
 
 // @public
 export type RecoveryNetworksPlan = {
-    base?: RecoveryChainConfig;
+    base?: ReachableRecoveryChainConfig;
     networks: RecoveryNetwork[];
 };
 
 // @public
-export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' | 'not-owner' | 'out-of-sync';
+export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' | 'not-owner' | 'out-of-sync' | 'unreachable';
 
 // @public
 export class RecoveryNotFinishedError extends Error {
@@ -2057,8 +2449,68 @@ export interface SetupRecoveryUIRequest extends BaseUIRequest {
 
 // @public
 export const SIGNATURE_RECOVERY_PROVIDER_ABI: readonly [{
-    readonly name: "verify";
     readonly type: "function";
+    readonly name: "eip712Domain";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "fields";
+        readonly type: "bytes1";
+    }, {
+        readonly name: "name";
+        readonly type: "string";
+    }, {
+        readonly name: "version";
+        readonly type: "string";
+    }, {
+        readonly name: "chainId";
+        readonly type: "uint256";
+    }, {
+        readonly name: "verifyingContract";
+        readonly type: "address";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }, {
+        readonly name: "extensions";
+        readonly type: "uint256[]";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "RECOVER_TYPEHASH";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "recoverDigest";
+    readonly stateMutability: "view";
+    readonly inputs: readonly [{
+        readonly name: "manager";
+        readonly type: "address";
+    }, {
+        readonly name: "account";
+        readonly type: "address";
+    }, {
+        readonly name: "subject";
+        readonly type: "bytes";
+    }, {
+        readonly name: "salt";
+        readonly type: "bytes32";
+    }, {
+        readonly name: "expiry";
+        readonly type: "uint256";
+    }];
+    readonly outputs: readonly [{
+        readonly name: "";
+        readonly type: "bytes32";
+    }];
+}, {
+    readonly type: "function";
+    readonly name: "verify";
     readonly stateMutability: "nonpayable";
     readonly inputs: readonly [{
         readonly name: "account";
@@ -2079,28 +2531,18 @@ export const SIGNATURE_RECOVERY_PROVIDER_ABI: readonly [{
         readonly name: "proof";
         readonly type: "bytes";
     }];
-    readonly outputs: readonly [];
-}, {
-    readonly name: "recoverDigest";
-    readonly type: "function";
-    readonly stateMutability: "view";
-    readonly inputs: readonly [{
-        readonly name: "account";
-        readonly type: "address";
-    }, {
-        readonly name: "subject";
-        readonly type: "bytes";
-    }, {
-        readonly name: "salt";
-        readonly type: "bytes32";
-    }, {
-        readonly name: "expiry";
-        readonly type: "uint256";
-    }];
     readonly outputs: readonly [{
-        readonly name: "";
-        readonly type: "bytes32";
+        readonly name: "magicValue";
+        readonly type: "bytes4";
     }];
+}, {
+    readonly type: "error";
+    readonly name: "SignatureRecoveryProvider_InvalidCommitment";
+    readonly inputs: readonly [];
+}, {
+    readonly type: "error";
+    readonly name: "SignatureRecoveryProvider_InvalidSignature";
+    readonly inputs: readonly [];
 }];
 
 // @public (undocumented)
@@ -2490,6 +2932,16 @@ export interface UIResponse<T = unknown> {
     // (undocumented)
     id: string;
 }
+
+// @public
+export type UnreachableRecoveryChainConfig = {
+    chainId: number;
+    status: 'UNREACHABLE';
+    deployed: null;
+    enrolled: null;
+    threshold: null;
+    recoveries: null;
+};
 
 // @public
 export interface UserOpGasFields {

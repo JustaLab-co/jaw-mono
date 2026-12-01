@@ -41,7 +41,7 @@
     "description": "buildEnrollRecoveryCall: addOwnerAddress(manager) on the account itself",
     "encoder": "buildEnrollRecoveryCall",
     "input": { "account": "0x1111111111111111111111111111111111111111" },
-    "expected": "0x0f0f3f240000000000000000000000009d1df5aebe2cdbe6051687c0ab2c788890907e45"
+    "expected": "0x0f0f3f24000000000000000000000000dc1131981f1679ab68b3a58f0fd89e210c0ffb57"
   },
   {
     "description": "buildAddRecoveryCall: addRecovery with a 32-byte commitment",
@@ -92,7 +92,7 @@
       "salt": "0xabababababababababababababababababababababababababababababababab",
       "expiry": 2000000000
     },
-    "expected": "0xb8d486f8cf259b7fd971104c56a76ac92aedfb37c65b4abd50bbc865bf2700f9"
+    "expected": "0x168af49402bccafa15d2c8e364bef4473312a8d6ad02abc671be42f593f37f46"
   },
   {
     "description": "recoveryAdminDigest: no ops at all, where an array-hash mistake would show",
@@ -103,7 +103,7 @@
       "salt": "0xabababababababababababababababababababababababababababababababab",
       "expiry": 2000000000
     },
-    "expected": "0x9b7bf69d96d1cd1eb91183d4ed45146dad2e9720503aa1da720e42af5fc86cc9"
+    "expected": "0x495b6cc619daebdc14c6069c6f9a9ba0504fc7cce0d8be71f9f8044bde7cfc81"
   },
   {
     "description": "recoverDigest: a 32-byte subject, as the provider hashes it",
@@ -114,7 +114,7 @@
       "salt": "0xabababababababababababababababababababababababababababababababab",
       "expiry": 2000000000
     },
-    "expected": "0xe3354687aa643d475b1386181e51c045dea09e01b9aab569b8096302143a6bf9"
+    "expected": "0x9ad1060affa4e516b9dbb83fac1ae3e917976bfefc836961e2c332b12ef43813"
   },
   {
     "description": "recoverDigest: a 64-byte subject",
@@ -125,7 +125,7 @@
       "salt": "0xabababababababababababababababababababababababababababababababab",
       "expiry": 2000000000
     },
-    "expected": "0x33e87e2fbbf8b92afac6392efd6d2516372ff993910c245b26307d865dd9e6ff"
+    "expected": "0xb819fb860d743a5ab6f0c405aa137a68b74e3c6dffc117c510db6bb6b5d17121"
   },
   {
     "description": "computeRecoveryId: a 32-byte commitment, as the manager computes it",
