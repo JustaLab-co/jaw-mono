@@ -368,7 +368,7 @@ export const TransactionDialog = ({
                 />
                 {revertReason && (
                   <p className="text-muted-foreground text-body-sm break-all font-mono">
-                    Revert reason: {revertReason}
+                    Contract says: {revertReason}
                   </p>
                 )}
               </div>
