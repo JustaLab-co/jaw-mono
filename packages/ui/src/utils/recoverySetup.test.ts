@@ -3,15 +3,22 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
   toOwnerBytes,
-  type RecoveryChainConfig,
+  type ReachableRecoveryChainConfig,
+  type RecoveryNetwork,
+  type RecoveryNetworksPlan,
 } from '@jaw.id/core';
 import {
+  RECOVERY_RELAY_STATE_TEXT,
+  RECOVERY_UNAVAILABLE_TEXT,
   formatRecoveryDelay,
   recoveryDelayWarning,
   recoveryMethodAddress,
   recoveryMethodLabel,
+  recoveryNetworkNote,
   recoveryRelayState,
   recoveryGuardianRows,
+  recoveryUnavailable,
+  recoveryUnreachableNetworkIds,
 } from './recoverySetup';
 
 const HOUR = 3600;
@@ -89,14 +96,58 @@ describe('recoveryRelayState', () => {
     ['SKIPPED', 'up-to-date'],
     ['EXPIRED', 'failed'],
     ['DEAD', 'failed'],
+    // A cancel that expired before it was sent: it never reached the network.
+    ['NOT_DELIVERED', 'failed'],
+    // Recovery is switched off there: the change waits and has not landed.
+    ['DISABLED', 'paused'],
   ] as const)('shows %s as %s', (status, state) => {
     expect(recoveryRelayState(status)).toBe(state);
+  });
+
+  it('says a paused network has not taken the change', () => {
+    expect(RECOVERY_RELAY_STATE_TEXT.paused).toBe('Paused, not applied');
+  });
+});
+
+describe('a network that did not answer the read', () => {
+  const unreachable: RecoveryNetwork = {
+    chainId: 8453,
+    status: 'unreachable',
+    config: { chainId: 8453, status: 'UNREACHABLE', deployed: null, enrolled: null, threshold: null, recoveries: null },
+  };
+  const notDeployed: RecoveryNetwork = {
+    chainId: 84_532,
+    status: 'not-deployed',
+    enabledByTransaction: true,
+    config: { chainId: 84_532, status: 'OK', deployed: false, enrolled: false, threshold: 1, recoveries: [] },
+  };
+
+  it('is noted as not reached, never as a network the account isn’t on', () => {
+    expect(recoveryNetworkNote(unreachable)).toBe('Couldn’t be reached');
+  });
+
+  it('is named, and offers no transaction, when the connected network did not answer', () => {
+    const plan: RecoveryNetworksPlan = { networks: [unreachable] };
+
+    expect(recoveryUnavailable(plan, 8453)).toBe('unreachable');
+    expect(recoveryUnreachableNetworkIds(plan)).toEqual([8453]);
+    expect(RECOVERY_UNAVAILABLE_TEXT.unreachable.detail('Base')).toBe(
+      'Base didn’t answer, so recovery can’t be changed yet. Close this and try again in a moment.'
+    );
+  });
+
+  // The account may hold recovery on the network that did not answer: an activation here could
+  // cost a fee for nothing.
+  it('offers no activation elsewhere while one did not answer', () => {
+    expect(recoveryUnavailable({ networks: [notDeployed, unreachable] }, 84_532)).toBe('unreachable');
+    expect(recoveryUnavailable({ networks: [notDeployed] }, 84_532)).toBe('deploy');
   });
 });
 
 describe('recoveryGuardianRows', () => {
-  const current: RecoveryChainConfig = {
+  const current: ReachableRecoveryChainConfig = {
     chainId: 84_532,
+    status: 'OK',
     deployed: true,
     enrolled: true,
     threshold: 2,

@@ -9,7 +9,7 @@ vi.mock('../../hooks/useChainIcons', () => ({ useChainIcons: () => ({}) }));
 
 const { RecoveryNetworks } = await import('./Sections');
 
-const config = { deployed: true, enrolled: true, threshold: 0, recoveries: [] };
+const config = { status: 'OK', deployed: true, enrolled: true, threshold: 1, recoveries: [] } as const;
 const network = (chainId: number, status: RecoveryNetwork['status']) =>
   ({ chainId, status, config: { ...config, chainId } }) satisfies RecoveryNetwork;
 

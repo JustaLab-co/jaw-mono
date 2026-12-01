@@ -38,6 +38,12 @@ export function chainName(chainId: number): string {
   return SUPPORTED_CHAINS.find((chain) => chain.id === chainId)?.name ?? `Chain ${chainId}`;
 }
 
+/** Networks named inside a sentence: "Base", "Base and Ethereum", "Base, Ethereum and OP Mainnet". */
+export function chainNames(chainIds: number[]): string {
+  const names = chainIds.map(chainName);
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
 function explorerTxUrl(chainId: number, txHash: Hex): string | null {
   const explorer = SUPPORTED_CHAINS.find((chain) => chain.id === chainId)?.blockExplorers?.default?.url;
   return explorer ? `${explorer}/tx/${txHash}` : null;
@@ -500,8 +506,8 @@ export function NetworkFeesRow() {
 }
 
 /**
- * The outcome per network: landed, still on its way, or failed. `labels` renames an outcome for
- * the change at hand (a cancel that landed reads "Cancelled", not "Active").
+ * The outcome per network: landed, still on its way, paused, or failed. `labels` renames an
+ * outcome for the change at hand (a cancel that landed reads "Cancelled", not "Active").
  */
 export function NetworkStatusList({
   chains,
@@ -533,14 +539,16 @@ export function NetworkStatusList({
                 'text-body-sm flex items-center gap-1.5 font-medium',
                 state === 'failed'
                   ? 'text-destructive'
-                  : state === 'updating'
-                    ? 'text-muted-foreground'
-                    : 'text-success'
+                  : state === 'paused'
+                    ? 'text-warning'
+                    : state === 'updating'
+                      ? 'text-muted-foreground'
+                      : 'text-success'
               )}
             >
               {state === 'updating' ? (
                 <Spinner className="size-3.5" />
-              ) : state !== 'failed' ? (
+              ) : state === 'active' || state === 'up-to-date' ? (
                 <SuccessCheck size={16} />
               ) : null}
               {labels?.[state] ?? RECOVERY_RELAY_STATE_TEXT[state]}

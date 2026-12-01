@@ -105,7 +105,7 @@ describe('the terms say how long a recovery waits', () => {
  * outcome takes one row however many networks share it.
  */
 describe('the networks section says where the change goes, before confirming', () => {
-  const config = { deployed: true, enrolled: true, threshold: 0, recoveries: [] };
+  const config = { status: 'OK', deployed: true, enrolled: true, threshold: 1, recoveries: [] } as const;
   const network = (chainId: number, status: RecoveryNetwork['status'], enabledByTransaction?: boolean) =>
     ({ chainId, status, enabledByTransaction, config: { ...config, chainId } }) satisfies RecoveryNetwork;
   const markup = (networks: RecoveryNetwork[], connectedChainId?: number) =>
@@ -134,6 +134,29 @@ describe('the networks section says where the change goes, before confirming', (
 
     expect(reason('not-available')).toContain('Not available for this account');
     expect(reason('not-available', true)).toContain('After your next transaction there');
+  });
+
+  it('shows a network that did not answer as not reached, never as one the account isn’t on', () => {
+    const html = markup([
+      network(84_532, 'ready'),
+      {
+        chainId: 8453,
+        status: 'unreachable',
+        config: {
+          chainId: 8453,
+          status: 'UNREACHABLE',
+          deployed: null,
+          enrolled: null,
+          threshold: null,
+          recoveries: null,
+        },
+      },
+    ]);
+
+    expect(html).toContain('Couldn’t be reached');
+    expect(html).toContain('>Base<');
+    expect(count(html, 'Not included')).toBe(1);
+    expect(html).not.toContain('aren’t covered yet');
   });
 
   it('lists the connected network first', () => {
@@ -207,5 +230,17 @@ describe('the outcome lists each network as the relayer reports it', () => {
     expect(html).toContain('Already up to date');
     expect(html).toContain('Didn’t go through');
     expect(html).toContain('/tx/0xabab');
+  });
+
+  it('shows a change that did not land as not applied, with no success mark', () => {
+    const row = (status: 'DISABLED' | 'NOT_DELIVERED') =>
+      renderToStaticMarkup(<NetworkStatusList chains={[{ chainId: 8453, status, txHash: null }]} />);
+
+    expect(row('DISABLED')).toContain('Paused, not applied');
+    expect(row('NOT_DELIVERED')).toContain('Didn’t go through');
+    for (const html of [row('DISABLED'), row('NOT_DELIVERED')]) {
+      expect(html).not.toContain('text-success');
+      expect(html).not.toContain('<svg');
+    }
   });
 });

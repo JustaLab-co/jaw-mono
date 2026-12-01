@@ -58,6 +58,7 @@ const chain = (chainId: number, status: CeremonyChain['status'], executeAt: stri
   executeAt,
   requestTxHash: null,
   executeTxHash: null,
+  reason: null,
 });
 
 function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
@@ -68,6 +69,7 @@ function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
     salt: `0x${'01'.repeat(32)}`,
     expiry: new Date(Date.now() + 30 * 24 * HOUR).toISOString(),
     createdAt: new Date().toISOString(),
+    configChainId: 8453,
     threshold: 2,
     collected: 0,
     guardians: [guardian(WALLET, null, 1), guardian(PASSKEY, null, 2), guardian(OTHER_PASSKEY, null, 3)],
@@ -210,6 +212,82 @@ describe('during the waiting period', () => {
     expect(text).toContain('Recovered');
     expect(text).toContain('That’s what the wait is for.');
     expect(button('Done')).toBeDefined();
+  });
+});
+
+describe('while the request is held back after enough approvals', () => {
+  it('says it is on hold and keeps the link, so a guardian can approve again', async () => {
+    const text = await show(
+      ceremony({
+        collected: 2,
+        chains: [{ ...chain(8453, 'QUEUE_BLOCKED'), reason: 'quota_exceeded: account' }, chain(1, 'QUEUE_BLOCKED')],
+      })
+    );
+
+    expect(text).toContain('angelo.justan.id · recovery on hold');
+    expect(text).toContain('On hold.');
+    expect(text).toContain('Ask any one of them to open the link below and approve again later.');
+    expect(text).toContain('Guardians · 2 of 2 approved');
+    expect(text).toContain(`keys.jaw.id/recover/approve/${REQUEST_ID}`);
+    expect(text).not.toContain('didn’t go through');
+    expect(button('Start again')).toBeUndefined();
+  });
+});
+
+describe('while recovery is paused', () => {
+  it('names the network it is paused on and says it picks up again there', async () => {
+    const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'DISABLED'), chain(1, 'CANCELLED')] }));
+
+    expect(text).toContain('angelo.justan.id · recovery paused');
+    expect(text).toContain('Recovery is paused on Base. It picks up again there once it’s switched back on.');
+    expect(text).toContain('BasePaused');
+    expect(text).not.toContain('Recovery cancelled.');
+    expect(button('Start again')).toBeUndefined();
+  });
+});
+
+describe('each network’s own status during the wait', () => {
+  it('shows a network the request never reached as left out, not as a failure', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR).toISOString();
+    const text = await show(
+      ceremony({ collected: 2, chains: [chain(8453, 'REQUESTED', executeAt), chain(10, 'NOT_INCLUDED')] })
+    );
+
+    expect(text).toContain('Waiting period.');
+    expect(text).toContain('OP MainnetNot part of this request');
+    expect(text).not.toContain('Didn’t go through');
+  });
+
+  it('shows a network where the owner’s cancel did not land', async () => {
+    const text = await show(
+      ceremony({ collected: 2, chains: [chain(8453, 'CANCEL_NOT_DELIVERED'), chain(1, 'CANCELLED')] })
+    );
+
+    expect(text).toContain('BaseCancel didn’t go through');
+    expect(text).toContain('EthereumCancelled');
+  });
+});
+
+describe('when the guardians could not be read', () => {
+  const unread = { threshold: null, collected: null, guardians: null };
+
+  it('says so while collecting, and shows no count or empty list as if it were real', async () => {
+    const text = await show(ceremony(unread));
+
+    expect(text).toContain('Ask your guardians.');
+    expect(text).toContain('Your guardians couldn’t be loaded');
+    expect(text).toContain('Base didn’t answer. This screen tries again on its own.');
+    expect(text).not.toMatch(/Guardians ·|of 0|NaN|null|Any /);
+  });
+
+  it('says so during the wait, with each network still shown', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR + 12.5 * 60_000).toISOString();
+    const text = await show(ceremony({ ...unread, chains: [chain(8453, 'REQUESTED', executeAt)] }));
+
+    expect(text).toContain('Waiting period.');
+    expect(text).toContain('Your guardians couldn’t be loaded');
+    expect(text).not.toMatch(/Approvals ·|NaN|null/);
+    expect(text).toContain('Base47h 12m left');
   });
 });
 

@@ -33,7 +33,7 @@ import {
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   isFirstRecoverySetup,
-  listCeremonies,
+  listAllCeremonies,
   RecoveryNotFinishedError,
   type Chain,
   type SignInWithEthereumCapabilityRequest,
@@ -910,10 +910,11 @@ async function startRecoveryHere(
 
 /**
  * The request a passkey belongs to when it signs in before its recovery finished: the account's
- * newest request whose subject is this key, whatever its stage, so an ending shows too.
+ * newest request whose subject is this key, whatever its stage, so an ending shows too. Every page
+ * is read: the request may sit past the first.
  */
 async function recoveryRequestOf(error: RecoveryNotFinishedError, apiKey?: string): Promise<Hex | null> {
-  const ceremonies = await listCeremonies(error.account, undefined, apiKey);
+  const ceremonies = await listAllCeremonies(error.account, undefined, apiKey);
   return (
     ceremonies.find((ceremony) => ceremony.subject.toLowerCase() === error.publicKey.toLowerCase())?.requestId ?? null
   );
@@ -4633,7 +4634,9 @@ function GuardianApproveDialogWrapper({
           standardErrorCodes.rpc.invalidParams as UIErrorCode,
           block === 'not-guardian'
             ? 'This account is not a guardian of this recovery request'
-            : 'This recovery request no longer takes approvals'
+            : block === 'unreadable'
+              ? 'The guardians of this recovery request could not be read; try again'
+              : 'This recovery request no longer takes approvals'
         )
       );
     }

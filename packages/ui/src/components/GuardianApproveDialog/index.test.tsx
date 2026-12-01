@@ -39,6 +39,7 @@ const chain = (chainId: number, status: CeremonyChain['status']): CeremonyChain 
   executeAt: null,
   requestTxHash: null,
   executeTxHash: null,
+  reason: null,
 });
 
 function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
@@ -49,6 +50,7 @@ function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
     salt: `0x${'01'.repeat(32)}`,
     expiry: new Date(Date.now() + 30 * 24 * HOUR).toISOString(),
     createdAt: new Date().toISOString(),
+    configChainId: 8453,
     threshold: 2,
     collected: 0,
     guardians: [1, 2, 3].map((n) => ({
@@ -206,11 +208,49 @@ describe('when this guardian can’t approve', () => {
     expect(button('Close')).toBeDefined();
   });
 
+  it('says the guardians could not be loaded and offers only Close, naming the network', async () => {
+    const text = await show({
+      ceremony: ceremony({ threshold: null, collected: null, guardians: null }),
+      block: 'unreadable',
+    });
+
+    expect(text).toContain('This request’s guardians couldn’t be loaded');
+    expect(text).toContain('Base didn’t answer, so you can’t approve until they load.');
+    expect(text).toContain('Waiting periodCouldn’t be loaded');
+    expect(text).not.toMatch(/Not set|NaN|null/);
+    expect(checkboxes()).toHaveLength(0);
+    expect(button('Approve')).toBeUndefined();
+    expect(button('Close')).toBeDefined();
+  });
+
+  it('says a request is paused, not that it can’t be approved any more', async () => {
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'DISABLED')] }), block: 'closed' });
+
+    expect(text).toContain('This request is paused');
+    expect(text).toContain('Recovery is paused on Base. It picks up again there once it’s switched back on.');
+    expect(text).not.toContain('can’t be approved any more');
+    expect(button('Approve')).toBeUndefined();
+  });
+
   it('waits on a spinner until the request is read, with Approve off', async () => {
     const text = await show({ ceremony: null });
 
     expect(text).not.toContain('Approve angelo');
     expect(button('Approve')?.disabled).toBe(true);
+  });
+});
+
+describe('a request on hold after enough approvals', () => {
+  it('says approving again sends it, and keeps Approve', async () => {
+    const text = await show({
+      ceremony: ceremony({ collected: 2, chains: [chain(8453, 'QUEUE_BLOCKED'), chain(1, 'QUEUE_BLOCKED')] }),
+    });
+
+    expect(text).toContain('This request is on hold');
+    expect(text).toContain('Approving again sends it on, even if you already approved.');
+    expect(text).not.toContain('can’t be approved any more');
+    for (const box of checkboxes()) await act(async () => box.click());
+    expect(button('Approve')?.disabled).toBe(false);
   });
 });
 
@@ -228,6 +268,16 @@ describe('once approved', () => {
 
     await act(async () => button('Done')?.click());
     expect(callbacks.onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('names no wait once approved when the guardians could not be read again', async () => {
+    const text = await show({
+      ceremony: ceremony({ threshold: null, collected: null, guardians: null }),
+      approval: { collected: 2, threshold: 2, queued: true },
+    });
+
+    expect(text).toContain('Enough guardians approved, so the request goes on every network.');
+    expect(text).not.toMatch(/waits 0h|NaN|null/);
   });
 
   it('says the wait starts when this approval was the last one needed', async () => {

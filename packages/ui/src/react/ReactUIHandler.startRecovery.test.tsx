@@ -13,7 +13,7 @@ import type { Address, Hex } from 'viem';
 
 const startRecovery = vi.fn();
 const importAccount = vi.fn();
-const listCeremonies = vi.fn();
+const listAllCeremonies = vi.fn();
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
@@ -27,7 +27,7 @@ vi.mock('@jaw.id/core', async (importActual) => {
       getAuthenticatedAddress: () => null,
       backfillStoredAccountAddresses: async () => [],
     },
-    listCeremonies: (...args: unknown[]) => listCeremonies(...args),
+    listAllCeremonies: (...args: unknown[]) => listAllCeremonies(...args),
   };
 });
 vi.mock('../hooks/useChainIconURI', () => ({ useChainIconURI: () => null }));
@@ -113,7 +113,7 @@ beforeEach(() => {
   startRecovery.mockReset();
   startRecovery.mockResolvedValue(STARTED);
   importAccount.mockReset();
-  listCeremonies.mockReset();
+  listAllCeremonies.mockReset();
   startDialog = null;
   onboarding = null;
 });
@@ -243,19 +243,28 @@ describe('ReactUIHandler signs in with a recovered passkey', () => {
     subject,
     expiry: '2026-12-04T12:00:00.000Z',
     createdAt: '2026-11-04T12:00:00.000Z',
-    chains: [{ chainId: 84_532, status: 'COLLECTING', executeAt: null, requestTxHash: null, executeTxHash: null }],
+    chains: [
+      {
+        chainId: 84_532,
+        status: 'COLLECTING',
+        executeAt: null,
+        requestTxHash: null,
+        executeTxHash: null,
+        reason: null,
+      },
+    ],
   });
 
   it('shows the status of the request whose subject is the passkey, when the recovery has not finished', async () => {
     importAccount.mockRejectedValue(new RecoveryNotFinishedError(ACCOUNT, 84_532, NEW_KEY));
-    listCeremonies.mockResolvedValue([
+    listAllCeremonies.mockResolvedValue([
       entry(`0x${'11'.repeat(32)}`, `0x${'cd'.repeat(64)}`),
       entry(REQUEST_ID, NEW_KEY.toUpperCase().replace('0X', '0x') as Hex),
     ]);
     const { isSettled } = await openConnect();
     await act(async () => onboarding?.onImportAccount?.());
 
-    expect(listCeremonies).toHaveBeenCalledWith(ACCOUNT, undefined, 'test-key');
+    expect(listAllCeremonies).toHaveBeenCalledWith(ACCOUNT, undefined, 'test-key');
     expect(startDialog?.requestId).toBe(REQUEST_ID);
     expect(startDialog?.account).toBe(ACCOUNT);
     expect(isSettled()).toBe(false);
@@ -266,7 +275,7 @@ describe('ReactUIHandler signs in with a recovered passkey', () => {
     await openConnect();
     await act(async () => onboarding?.onImportAccount?.());
 
-    expect(listCeremonies).not.toHaveBeenCalled();
+    expect(listAllCeremonies).not.toHaveBeenCalled();
     expect(startDialog).toBeNull();
   });
 
@@ -274,7 +283,7 @@ describe('ReactUIHandler signs in with a recovered passkey', () => {
     importAccount
       .mockRejectedValueOnce(new RecoveryNotFinishedError(ACCOUNT, 84_532, NEW_KEY))
       .mockResolvedValue({ address: ACCOUNT, getMetadata: () => ({ username: 'alice.justan.id' }) });
-    listCeremonies.mockResolvedValue([entry(REQUEST_ID, NEW_KEY)]);
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, NEW_KEY)]);
     const { answer } = await openConnect();
     await act(async () => onboarding?.onImportAccount?.());
     await act(async () => startDialog?.onOpenAccount?.());

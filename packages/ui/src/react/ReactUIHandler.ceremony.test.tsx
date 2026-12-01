@@ -25,7 +25,7 @@ const cancelRecovery = vi.fn();
 const getAccount = vi.fn();
 const restoreAccount = vi.fn();
 const getCeremony = vi.fn();
-const listCeremonies = vi.fn();
+const listAllCeremonies = vi.fn();
 const currentAccount = vi.fn();
 const authenticatedAddress = vi.fn();
 const storedAccounts = vi.fn();
@@ -43,7 +43,7 @@ vi.mock('@jaw.id/core', async (importActual) => {
       backfillStoredAccountAddresses: async () => [],
     },
     getCeremony: (...args: unknown[]) => getCeremony(...args),
-    listCeremonies: (...args: unknown[]) => listCeremonies(...args),
+    listAllCeremonies: (...args: unknown[]) => listAllCeremonies(...args),
   };
 });
 vi.mock('../hooks/useChainIconURI', () => ({ useChainIconURI: () => null }));
@@ -118,6 +118,7 @@ const chain = (chainId: number, status: CeremonyChain['status']): CeremonyChain 
   executeAt: null,
   requestTxHash: null,
   executeTxHash: null,
+  reason: null,
 });
 
 function ceremony(requestId: Hex = REQUEST_ID, chains: CeremonyChain[] = [chain(84_532, 'COLLECTING')]): Ceremony {
@@ -128,6 +129,7 @@ function ceremony(requestId: Hex = REQUEST_ID, chains: CeremonyChain[] = [chain(
     salt: `0x${'01'.repeat(32)}`,
     expiry: '2026-12-04T12:00:00.000Z',
     createdAt: '2026-11-04T12:00:00.000Z',
+    configChainId: 84_532,
     threshold: 2,
     collected: 0,
     guardians: [GUARDIAN_KEY, `0x${'00'.repeat(12)}${'aa'.repeat(20)}` as Hex].map((commitment, n) => ({
@@ -185,13 +187,13 @@ beforeEach(() => {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
-  for (const mock of [approveRecovery, cancelRecovery, getAccount, restoreAccount, getCeremony, listCeremonies]) {
+  for (const mock of [approveRecovery, cancelRecovery, getAccount, restoreAccount, getCeremony, listAllCeremonies]) {
     mock.mockReset();
   }
   getAccount.mockResolvedValue({ approveRecovery, cancelRecovery });
   restoreAccount.mockResolvedValue({ cancelRecovery });
   getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
-  listCeremonies.mockResolvedValue([]);
+  listAllCeremonies.mockResolvedValue([]);
   currentAccount.mockReturnValue(null);
   authenticatedAddress.mockReturnValue(null);
   storedAccounts.mockReturnValue([]);
@@ -213,7 +215,7 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
 
     expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
     expect(approveDialog?.ceremony?.requestId).toBe(REQUEST_ID);
-    expect(listCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
+    expect(listAllCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
     expect(approveDialog?.guardian).toBe(GUARDIAN);
     expect(approveDialog?.block).toBeNull();
   });
@@ -276,6 +278,33 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
       approved: false,
       error: { code: -32602, message: expect.stringContaining('not a guardian') },
     });
+  });
+
+  it('blocks approving while the request’s guardians could not be read, and says so on close', async () => {
+    signedInAs(GUARDIAN_KEY);
+    getCeremony.mockResolvedValue({ ...ceremony(), threshold: null, collected: null, guardians: null });
+    const { answer } = await openApprove();
+
+    expect(approveDialog?.block).toBe('unreadable');
+    await act(async () => approveDialog?.onApprove?.());
+    expect(approveRecovery).not.toHaveBeenCalled();
+
+    await act(async () => approveDialog?.onCancel?.());
+    await expect(answer).resolves.toMatchObject({
+      approved: false,
+      error: { code: -32602, message: expect.stringContaining('could not be read') },
+    });
+  });
+
+  it('approves a request held back after enough approvals', async () => {
+    signedInAs(GUARDIAN_KEY);
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'QUEUE_BLOCKED')]));
+    approveRecovery.mockResolvedValue({ collected: 2, threshold: 2, queued: true });
+    await openApprove();
+
+    expect(approveDialog?.block).toBeNull();
+    await act(async () => approveDialog?.onApprove?.());
+    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID);
   });
 
   it('blocks a request that no longer collects approvals', async () => {
@@ -362,13 +391,13 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
   it('shows no warning while nobody is recovering the account', async () => {
     await openConnect();
 
-    expect(listCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
+    expect(listAllCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
     expect(onboarding?.notice).toBeUndefined();
     expect(document.body.textContent).not.toContain('Someone is recovering this account');
   });
 
   it('warns about a pending request, and "Review and cancel" opens the veto for the newest', async () => {
-    listCeremonies.mockResolvedValue([
+    listAllCeremonies.mockResolvedValue([
       entry(OLDER_ID, '2026-11-03T09:00:00.000Z'),
       entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'),
     ]);
@@ -384,7 +413,7 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
   });
 
   it('vetoes with the passkey stored here, prompting only to sign, and goes back to the connect', async () => {
-    listCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
     getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
     cancelRecovery.mockResolvedValue({ door: 'relay', chains: [] });
     const { isSettled } = await openConnect();
@@ -407,7 +436,7 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
   });
 
   it('keeps a failed veto on screen with the connect still open', async () => {
-    listCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
     cancelRecovery.mockRejectedValue(new Error('relayer down'));
     const { isSettled } = await openConnect();
     await act(async () => reviewButton()?.click());

@@ -14,6 +14,7 @@ import {
   RecoveryNotice,
   SectionHeading,
   chainName,
+  chainNames,
 } from '../RecoveryDialog/Sections';
 import { cn } from '../../lib/utils';
 import { getDisplayAddress } from '../../utils';
@@ -22,10 +23,12 @@ import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import {
   RECOVERY_REQUEST_ENDING_TEXT,
   RECOVERY_REQUEST_NETWORK_TEXT,
+  ceremonyDetailsKnown,
   formatRecoveryMoment,
   formatRecoveryOpenUntil,
   formatRecoveryTimeLeft,
   recoveryApproveLink,
+  recoveryPausedChainIds,
   recoveryRequestStage,
 } from '../../utils/recoveryRequest';
 import { RecoveryScreen, RecoveryScreenTitle } from './RecoveryScreen';
@@ -59,9 +62,11 @@ export interface RecoveryStatusProps {
 
 /**
  * Where a recovery request stands, for the user recovering: one view over the request, whatever
- * stage it is at. Collecting: the guardians, the link to send them and when it closes. Waiting:
- * the approvals and each network's time left. Executed: the networks and the way in. Cancelled,
+ * stage it is at. Collecting, or on hold after enough approvals: the guardians, the link to send
+ * them and when it closes. Waiting: the approvals and each network's time left. Paused: the
+ * networks where recovery is switched off. Executed: the networks and the way in. Cancelled,
  * expired or failed: a plain ending. A network shows its own status whatever the others do.
+ * Guardians that could not be read are never shown as an empty list.
  */
 export function RecoveryStatus({
   ceremony,
@@ -101,8 +106,15 @@ export function RecoveryStatus({
 
   const name = identity.name ?? getDisplayAddress(undefined, ceremony.account);
   const stage = recoveryRequestStage(ceremony);
+  const known = ceremonyDetailsKnown(ceremony);
+  // The guardians and the count come from one network; while it doesn't answer, none are shown.
+  const unread = (
+    <RecoveryNotice tone="warning" title="Your guardians couldn’t be loaded">
+      {`${chainName(ceremony.configChainId)} didn’t answer. This screen tries again on its own.`}
+    </RecoveryNotice>
+  );
 
-  if (stage === 'collecting') {
+  if (stage === 'collecting' || stage === 'held') {
     const link = recoveryApproveLink(approveUrl, ceremony.requestId);
     return (
       <RecoveryScreen
@@ -116,19 +128,35 @@ export function RecoveryStatus({
         }
       >
         <div>
-          <AccountPill>{`${name} · recovery started`}</AccountPill>
-          <RecoveryScreenTitle title="Ask your guardians.">
-            Call or message each one yourself and send them the link below. Any {ceremony.threshold} of{' '}
-            {ceremony.guardians.length} can approve.
-          </RecoveryScreenTitle>
+          {stage === 'held' ? (
+            <>
+              <AccountPill>{`${name} · recovery on hold`}</AccountPill>
+              <RecoveryScreenTitle title="On hold.">
+                Enough guardians approved, but a daily limit held the request back. Ask any one of them to open the link
+                below and approve again later. That sends it on.
+              </RecoveryScreenTitle>
+            </>
+          ) : (
+            <>
+              <AccountPill>{`${name} · recovery started`}</AccountPill>
+              <RecoveryScreenTitle title="Ask your guardians.">
+                Call or message each one yourself and send them the link below.
+                {known && ` Any ${ceremony.threshold} of ${ceremony.guardians.length} can approve.`}
+              </RecoveryScreenTitle>
+            </>
+          )}
         </div>
 
-        <GuardianRows
-          label={`Guardians · ${ceremony.collected} of ${ceremony.threshold} approved`}
-          guardians={ceremony.guardians}
-          mainnetRpcUrl={mainnetRpcUrl}
-          pending={<Badge tone="muted">Waiting</Badge>}
-        />
+        {known ? (
+          <GuardianRows
+            label={`Guardians · ${ceremony.collected} of ${ceremony.threshold} approved`}
+            guardians={ceremony.guardians}
+            mainnetRpcUrl={mainnetRpcUrl}
+            pending={<Badge tone="muted">Waiting</Badge>}
+          />
+        ) : (
+          unread
+        )}
 
         <div className="flex flex-col gap-2">
           <SectionHeading label="Link for your guardians" />
@@ -179,13 +207,17 @@ export function RecoveryStatus({
           </RecoveryScreenTitle>
         </div>
 
-        <GuardianRows
-          label={`Approvals · ${ceremony.collected} of ${ceremony.threshold}`}
-          guardians={ceremony.guardians}
-          mainnetRpcUrl={mainnetRpcUrl}
-          pending={<span className="text-muted-foreground text-body-sm flex-none">Not needed</span>}
-          dimPending
-        />
+        {known ? (
+          <GuardianRows
+            label={`Approvals · ${ceremony.collected} of ${ceremony.threshold}`}
+            guardians={ceremony.guardians}
+            mainnetRpcUrl={mainnetRpcUrl}
+            pending={<span className="text-muted-foreground text-body-sm flex-none">Not needed</span>}
+            dimPending
+          />
+        ) : (
+          unread
+        )}
 
         <div className="flex flex-col gap-2">
           <SectionHeading label="Networks" />
@@ -195,6 +227,24 @@ export function RecoveryStatus({
         <RecoveryNotice tone="info" icon={Clock}>
           Nothing left for you to do. Your old passkey can still cancel this until then. That’s what the wait is for.
         </RecoveryNotice>
+      </RecoveryScreen>
+    );
+  }
+
+  if (stage === 'paused') {
+    return (
+      <RecoveryScreen footer={doneButton('Done')}>
+        <div>
+          <AccountPill>{`${name} · recovery paused`}</AccountPill>
+          <RecoveryScreenTitle title="Paused.">
+            {`Recovery is paused on ${chainNames(recoveryPausedChainIds(ceremony))}. It picks up again there once it’s switched back on. Nothing for you to do now.`}
+          </RecoveryScreenTitle>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <SectionHeading label="Networks" />
+          <CeremonyNetworks chains={ceremony.chains} apiKey={apiKey} />
+        </div>
       </RecoveryScreen>
     );
   }
@@ -353,14 +403,16 @@ function CeremonyNetworkState({ chain }: { chain: CeremonyChain }) {
 
   const text = RECOVERY_REQUEST_NETWORK_TEXT[chain.status];
   const moving = chain.status === 'PENDING' || chain.status === 'REQUESTED';
+  const ended = chain.status === 'CANCELLED' || chain.status === 'EXPIRED' || chain.status === 'FAILED';
   return (
     <span
       className={cn(
         'text-body-sm flex flex-none items-center gap-1.5 font-medium',
         chain.status === 'EXECUTED' && 'text-success font-semibold',
-        (chain.status === 'CANCELLED' || chain.status === 'EXPIRED' || chain.status === 'FAILED') &&
-          'text-destructive dark:text-negative',
-        (moving || chain.status === 'SKIPPED' || chain.status === 'COLLECTING') && 'text-muted-foreground'
+        ended && 'text-destructive dark:text-negative',
+        // Neither landed nor ended: waiting, on hold, paused, left out of the request, or with a
+        // cancel that did not land.
+        chain.status !== 'EXECUTED' && !ended && 'text-muted-foreground'
       )}
     >
       {moving && <Spinner className="size-3.5" />}

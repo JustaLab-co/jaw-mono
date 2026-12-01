@@ -9,12 +9,13 @@
 // under test is what the wrapper estimates, signs, sends and settles.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
-import type {
-  RecoveryChainConfig,
-  RecoveryConfig,
-  RecoveryNetworksPlan,
-  RecoverySetupResult,
-  TransactionCall,
+import {
+  SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  type ReachableRecoveryChainConfig,
+  type RecoveryConfig,
+  type RecoveryNetworksPlan,
+  type RecoverySetupResult,
+  type TransactionCall,
 } from '@jaw.id/core';
 
 const setupRecovery = vi.fn();
@@ -81,16 +82,24 @@ const { ReactUIHandler } = await import('./ReactUIHandler');
 
 const ACCOUNT = '0x1111111111111111111111111111111111111111';
 const ALICE = `0x${'00'.repeat(12)}${'aa'.repeat(20)}` as const;
-const EMPTY: RecoveryChainConfig = { chainId: 84_532, deployed: true, enrolled: true, threshold: 0, recoveries: [] };
-const ENROLLED: RecoveryChainConfig = {
+const EMPTY: ReachableRecoveryChainConfig = {
   chainId: 84_532,
+  status: 'OK',
+  deployed: true,
+  enrolled: true,
+  threshold: 1,
+  recoveries: [],
+};
+const ENROLLED: ReachableRecoveryChainConfig = {
+  chainId: 84_532,
+  status: 'OK',
   deployed: true,
   enrolled: true,
   threshold: 1,
   recoveries: [
     {
       recoveryId: `0x${'01'.repeat(32)}`,
-      provider: '0xf67C870EF05A5038a4225456Cb08e238fF3B59b8',
+      provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment: ALICE,
       delay: 172_800,
     },
@@ -308,6 +317,32 @@ describe('ReactUIHandler activates the connected network when no network can tak
     expect(dialogProps.status).toMatch(/insufficient funds/);
     expect(dialogProps.plan).toEqual(NOT_YET);
     expect(isSettled()).toBe(false);
+  });
+
+  // What the account holds on a network that did not answer is unknown, and may be recovery
+  // already set up: no activation is priced or sent.
+  it('prices nothing while a network did not answer', async () => {
+    getRecoveryNetworks.mockResolvedValue({
+      networks: [
+        ...NOT_YET.networks,
+        {
+          chainId: 8453,
+          status: 'unreachable',
+          config: {
+            chainId: 8453,
+            status: 'UNREACHABLE',
+            deployed: null,
+            enrolled: null,
+            threshold: null,
+            recoveries: null,
+          },
+        },
+      ],
+    } satisfies RecoveryNetworksPlan);
+    await openSetup();
+
+    expect(estimated.calls).toEqual([]);
+    expect(estimated.skipped).toBe(true);
   });
 
   it('sends one transaction however fast the button is pressed', async () => {

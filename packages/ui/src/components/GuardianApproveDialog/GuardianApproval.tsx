@@ -7,14 +7,17 @@ import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { AccountAvatar } from '../AccountAvatar';
 import { SuccessCheck } from '../SuccessCheck';
-import { RecoveryFact, RecoveryNotice } from '../RecoveryDialog/Sections';
+import { RecoveryFact, RecoveryNotice, chainName, chainNames } from '../RecoveryDialog/Sections';
 import { RecoveryScreen, RecoveryScreenTitle } from '../RecoveryStartDialog/RecoveryScreen';
 import { getDisplayAddress } from '../../utils';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import { formatRecoveryDelay } from '../../utils/recoverySetup';
 import {
+  RECOVERY_DETAILS_UNREAD_TEXT,
   RECOVERY_REQUEST_ENDING_TEXT,
+  ceremonyDetailsKnown,
   formatRecoveryOpened,
+  recoveryPausedChainIds,
   recoveryRequestStage,
   type GuardianApprovalBlock,
 } from '../../utils/recoveryRequest';
@@ -33,8 +36,12 @@ export function useRecoveryName(address: Address | undefined, mainnetRpcUrl: str
   return { name: identity.name ?? (address ? getDisplayAddress(undefined, address) : ''), avatar: identity.avatar };
 }
 
-/** The wait a request runs once enough guardians approve, as the rows say it: "48h". */
+/**
+ * The wait a request runs once enough guardians approve, as the rows say it: "48h". Null when
+ * none is set, or when the guardians could not be read.
+ */
 export function ceremonyWait(ceremony: Pick<Ceremony, 'guardians' | 'threshold'>): string | null {
+  if (ceremony.guardians === null || ceremony.threshold === null) return null;
   const delay = minimumRecoveryDelay(ceremony.guardians, ceremony.threshold);
   return delay === null ? null : formatRecoveryDelay(delay);
 }
@@ -85,7 +92,13 @@ export function GuardianRequestFacts({
         </span>
       </RecoveryFact>
       <RecoveryFact label="New passkey">{`Made ${formatRecoveryOpened(ceremony.createdAt, { midSentence: true })}`}</RecoveryFact>
-      <RecoveryFact label="Waiting period">{wait === null ? 'Not set' : `${wait} before it works`}</RecoveryFact>
+      <RecoveryFact label="Waiting period">
+        {!ceremonyDetailsKnown(ceremony)
+          ? RECOVERY_DETAILS_UNREAD_TEXT
+          : wait === null
+            ? 'Not set'
+            : `${wait} before it works`}
+      </RecoveryFact>
       {guardian && (
         <RecoveryFact label="Approving as">
           <GuardianValue address={guardian} mainnetRpcUrl={mainnetRpcUrl} />
@@ -152,14 +165,17 @@ export function GuardianChecks({
   );
 }
 
-/** Why this guardian can't approve: none of the request's guardians, or the request moved on. */
+/**
+ * Why this guardian can't approve: none of the request's guardians, its guardians could not be
+ * read yet, recovery is paused where it would move, or the request moved on.
+ */
 export function GuardianBlockNotice({
   block,
   ceremony,
   owner,
 }: {
   block: GuardianApprovalBlock;
-  ceremony: Pick<Ceremony, 'chains'>;
+  ceremony: Pick<Ceremony, 'chains' | 'configChainId'>;
   owner: string;
 }) {
   if (block === 'not-guardian') {
@@ -170,18 +186,47 @@ export function GuardianBlockNotice({
     );
   }
 
+  if (block === 'unreadable') {
+    return (
+      <RecoveryNotice tone="warning" title="This request’s guardians couldn’t be loaded">
+        {`${chainName(ceremony.configChainId)} didn’t answer, so you can’t approve until they load. This screen tries again on its own.`}
+      </RecoveryNotice>
+    );
+  }
+
   const stage = recoveryRequestStage(ceremony);
+  if (stage === 'paused') {
+    return (
+      <RecoveryNotice tone="info" title="This request is paused">
+        {`Recovery is paused on ${chainNames(recoveryPausedChainIds(ceremony))}. It picks up again there once it’s switched back on.`}
+      </RecoveryNotice>
+    );
+  }
   const detail =
     stage === 'waiting'
       ? 'Enough guardians already approved it. Nothing left for you to do.'
       : stage === 'recovered'
         ? 'The recovery already went through. Nothing left for you to do.'
-        : stage === 'collecting'
+        : stage === 'collecting' || stage === 'held'
           ? null
           : RECOVERY_REQUEST_ENDING_TEXT[stage].detail;
   return (
     <RecoveryNotice tone="info" title="This request can’t be approved any more">
       {detail}
+    </RecoveryNotice>
+  );
+}
+
+/**
+ * A request held back after enough approvals: any guardian approving again sends it, so the
+ * guardian is told why Approve is still offered. Nothing for any other request.
+ */
+export function GuardianHeldNotice({ ceremony }: { ceremony: Pick<Ceremony, 'chains'> }) {
+  if (recoveryRequestStage(ceremony) !== 'held') return null;
+  return (
+    <RecoveryNotice tone="info" title="This request is on hold">
+      Enough guardians approved, but a daily limit held it back. Approving again sends it on, even if you already
+      approved. If the limit still holds, try again later.
     </RecoveryNotice>
   );
 }
@@ -235,7 +280,9 @@ export function GuardianApproved({
   onDone?: () => void;
 }) {
   const { name: owner } = useRecoveryName(ceremony.account, mainnetRpcUrl);
-  const wait = ceremonyWait(ceremony) ?? formatRecoveryDelay(0);
+  // Unknown while the request's guardians can't be read: the sentence then names no wait.
+  const wait = ceremonyDetailsKnown(ceremony) ? (ceremonyWait(ceremony) ?? formatRecoveryDelay(0)) : null;
+  const waits = wait === null ? '' : ` and waits ${wait}`;
   const reached = approval.queued || approval.collected >= approval.threshold;
 
   return (
@@ -263,8 +310,8 @@ export function GuardianApproved({
 
       <RecoveryNotice tone="info" title="What happens now">
         {reached
-          ? `Enough guardians approved, so the request goes on every network and waits ${wait}.`
-          : `Once ${approval.threshold} guardians approve, the request goes on every network and waits ${wait}.`}{' '}
+          ? `Enough guardians approved, so the request goes on every network${waits}.`
+          : `Once ${approval.threshold} guardians approve, the request goes on every network${waits}.`}{' '}
         {owner} can cancel it at any time until then.
       </RecoveryNotice>
     </RecoveryScreen>

@@ -23,9 +23,17 @@ import {
   RECOVERY_UNAVAILABLE_TEXT,
   recoveryGuardianRows,
   recoveryUnavailable,
+  recoveryUnreachableNetworkIds,
 } from '../../utils/recoverySetup';
 import type { RecoveryDialogProps } from './types';
-import { GuardianList, NetworkStatusList, RecoveryNetworks, RecoveryNotice, RecoveryTerms } from './Sections';
+import {
+  GuardianList,
+  NetworkStatusList,
+  RecoveryNetworks,
+  RecoveryNotice,
+  RecoveryTerms,
+  chainNames,
+} from './Sections';
 
 /**
  * The recovery screen works like the permission screen: the app passes the end state, the screen
@@ -180,12 +188,14 @@ export const RecoveryDialog = ({
                 Already set up. Recovery on this account matches what this app asks for.
               </div>
             )}
-            {unavailable && (
+            {unavailable && plan && (
               <RecoveryNotice
                 tone={canActivate ? 'warning' : 'destructive'}
                 title={RECOVERY_UNAVAILABLE_TEXT[unavailable].text}
               >
-                {RECOVERY_UNAVAILABLE_TEXT[unavailable].detail(networkName)}
+                {RECOVERY_UNAVAILABLE_TEXT[unavailable].detail(
+                  unavailable === 'unreachable' ? chainNames(recoveryUnreachableNetworkIds(plan)) : networkName
+                )}
               </RecoveryNotice>
             )}
             <GuardianList rows={rows} approvals={approvals} chainId={chainId} mainnetRpcUrl={mainnetRpcUrl} />

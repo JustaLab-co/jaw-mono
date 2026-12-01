@@ -15,24 +15,35 @@ import {
   RecoveryFact,
   RecoveryNotice,
   SectionHeading,
+  chainNames,
 } from '../RecoveryDialog/Sections';
 import { RecoveryScreen } from '../RecoveryStartDialog/RecoveryScreen';
 import { ceremonyWait, useRecoveryName } from '../GuardianApproveDialog/GuardianApproval';
 import { getDisplayAddress } from '../../utils';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useRecoveryRelayStatus } from '../../hooks/useRecoveryRelayStatus';
-import { recoveryMethodAddress } from '../../utils/recoverySetup';
+import { recoveryMethodAddress, recoveryRelayState } from '../../utils/recoverySetup';
 import {
+  RECOVERY_DETAILS_UNREAD_TEXT,
   RECOVERY_REQUEST_ENDING_TEXT,
+  ceremonyDetailsKnown,
   formatRecoveryCouldFinish,
   formatRecoveryOpened,
   recoveryCancellableChainIds,
+  recoveryPausedChainIds,
   recoveryRequestStage,
 } from '../../utils/recoveryRequest';
 import type { RecoveryCancelDialogProps } from './types';
 
-/** A cancel that landed reads as one; a network where the request wasn't waiting had nothing to cancel. */
-const CANCEL_OUTCOME_TEXT = { active: 'Cancelled', 'up-to-date': 'Nothing to cancel' } as const;
+/**
+ * A cancel that landed reads as one; a network where the request wasn't waiting had nothing to
+ * cancel; a paused network has not taken the cancel.
+ */
+const CANCEL_OUTCOME_TEXT = {
+  active: 'Cancelled',
+  'up-to-date': 'Nothing to cancel',
+  paused: 'Paused, not cancelled',
+} as const;
 
 /**
  * The owner's veto: someone asked to add a new passkey to the account, and the owner, still
@@ -64,6 +75,12 @@ export const RecoveryCancelDialog = ({
 
   const cancellable = ceremony ? recoveryCancellableChainIds(ceremony) : [];
   const canConfirm = cancellable.length > 0 && !isCancelling;
+  // An earlier cancel ended there without landing: the request is still live, and a new cancel
+  // goes there too.
+  const undelivered = ceremony
+    ? ceremony.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED').map((chain) => chain.chainId)
+    : [];
+  const paused = ceremony ? recoveryPausedChainIds(ceremony) : [];
 
   const header = (title: string) => (
     <div className="flex-none px-6 pt-6">
@@ -75,12 +92,23 @@ export const RecoveryCancelDialog = ({
   const renderNothingToCancel = () => {
     if (!ceremony) return null;
     const stage = recoveryRequestStage(ceremony);
-    if (stage === 'collecting') {
+    if (stage === 'collecting' || stage === 'held') {
       const wait = ceremonyWait(ceremony);
       return (
         <RecoveryNotice tone="warning" title="Nothing to cancel yet">
-          The request reaches the networks only once enough guardians approve. Then you can cancel it here
-          {wait ? ` during the ${wait} wait` : ''}. If it wasn’t you, tell your guardians not to approve it.
+          {stage === 'held'
+            ? 'Enough guardians approved, but the request is on hold and hasn’t reached any network. It goes out if a guardian approves again.'
+            : 'The request reaches the networks only once enough guardians approve.'}{' '}
+          Then you can cancel it here
+          {wait ? ` during the ${wait} wait` : ''}. If it wasn’t you, tell your guardians not to approve it
+          {stage === 'held' ? ' again' : ''}.
+        </RecoveryNotice>
+      );
+    }
+    if (stage === 'paused') {
+      return (
+        <RecoveryNotice tone="info" title="Nothing to cancel right now">
+          {`Recovery is paused on ${chainNames(paused)}, so a cancel can’t reach the request there yet. Check again later.`}
         </RecoveryNotice>
       );
     }
@@ -117,7 +145,7 @@ export const RecoveryCancelDialog = ({
               disabled={!canConfirm}
               className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
             >
-              Cancel recovery
+              {undelivered.length > 0 ? 'Cancel again' : 'Cancel recovery'}
             </Button>
           </div>
         }
@@ -147,24 +175,48 @@ export const RecoveryCancelDialog = ({
                     {getDisplayAddress(undefined, recoveryMethodAddress(ceremony.subject) ?? ceremony.subject)}
                   </span>
                 </RecoveryFact>
-                <RecoveryFact label="Approvals">{`${ceremony.collected} of ${ceremony.threshold}`}</RecoveryFact>
+                <RecoveryFact label="Approvals">
+                  {ceremonyDetailsKnown(ceremony)
+                    ? `${ceremony.collected} of ${ceremony.threshold}`
+                    : RECOVERY_DETAILS_UNREAD_TEXT}
+                </RecoveryFact>
                 <RecoveryFact label="Could finish">
-                  {formatRecoveryCouldFinish(ceremony, minimumRecoveryDelay(ceremony.guardians, ceremony.threshold))}
+                  {formatRecoveryCouldFinish(
+                    ceremony,
+                    ceremonyDetailsKnown(ceremony) ? minimumRecoveryDelay(ceremony.guardians, ceremony.threshold) : null
+                  )}
                 </RecoveryFact>
               </div>
             </div>
+
+            {undelivered.length > 0 && (
+              <RecoveryNotice
+                tone="warning"
+                title={`An earlier cancel didn’t go through on ${chainNames(undelivered)}`}
+              >
+                The request is still open there. Cancel again to stop it.
+              </RecoveryNotice>
+            )}
 
             {cancellable.length > 0 ? (
               <div className="flex flex-col gap-2">
                 <SectionHeading label="Networks" />
                 <div className="border-border rounded-box overflow-hidden border">
                   <NetworkGroup
-                    rows={cancellable.map((chainId) => ({ network: { chainId } }))}
+                    rows={cancellable.map((chainId) => ({
+                      network: { chainId },
+                      note: undelivered.includes(chainId) ? 'Earlier cancel didn’t go through' : undefined,
+                    }))}
                     icons={icons}
                     status={<span className="text-foreground text-body-sm flex-none">Included</span>}
                   />
                   <NetworkFeesRow />
                 </div>
+                {paused.length > 0 && (
+                  <p className="text-muted-foreground text-body-sm">
+                    {`Recovery is paused on ${chainNames(paused)}, so this cancel can’t reach the request there yet.`}
+                  </p>
+                )}
               </div>
             ) : (
               renderNothingToCancel()
@@ -222,11 +274,12 @@ function RecoveryCancelled({
   onDone: (result: RecoverySetupResult) => void;
 }) {
   const { chains, timedOut } = useRecoveryRelayStatus(result.batchId, result.chains, apiKey);
-  const failed = chains.some((chain) => chain.status === 'EXPIRED' || chain.status === 'DEAD');
+  const failed = chains.some((chain) => recoveryRelayState(chain.status) === 'failed');
+  const paused = chains.filter((chain) => recoveryRelayState(chain.status) === 'paused').map((chain) => chain.chainId);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {header('Recovery cancelled')}
+      {header(failed || paused.length > 0 ? 'Not cancelled everywhere' : 'Recovery cancelled')}
 
       <RecoveryScreen
         footer={
@@ -242,9 +295,11 @@ function RecoveryCancelled({
         <p className="text-muted-foreground text-body-sm">
           {failed
             ? 'It didn’t go through on every network. Cancel again from this account before the wait ends.'
-            : timedOut
-              ? 'Still updating in the background. Open the app again later to check.'
-              : 'That new passkey can’t be added now. Anyone trying again has to start a new request, and your guardians would have to approve it again.'}
+            : paused.length > 0
+              ? `Recovery is paused on ${chainNames(paused)}, so the cancel hasn’t gone through there yet.`
+              : timedOut
+                ? 'Still updating in the background. Open the app again later to check.'
+                : 'That new passkey can’t be added now. Anyone trying again has to start a new request, and your guardians would have to approve it again.'}
         </p>
       </RecoveryScreen>
     </div>

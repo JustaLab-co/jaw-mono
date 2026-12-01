@@ -14,6 +14,7 @@ import {
   GuardianApproved,
   GuardianBlockNotice,
   GuardianChecks,
+  GuardianHeldNotice,
   GuardianRequestFacts,
   OpenRequestsNotice,
   useRecoveryName,
@@ -126,6 +127,7 @@ export const GuardianApproveDialog = ({
               <GuardianBlockNotice block={block} ceremony={ceremony} owner={owner} />
             ) : (
               <>
+                <GuardianHeldNotice ceremony={ceremony} />
                 <RecoveryNotice tone="warning" title="This app can’t vouch for the request">
                   Only {owner} can. Contact them yourself before you approve.
                 </RecoveryNotice>

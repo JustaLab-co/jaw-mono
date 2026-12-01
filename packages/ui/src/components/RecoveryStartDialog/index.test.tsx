@@ -5,7 +5,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS, type RecoveryChainConfig } from '@jaw.id/core';
+import {
+  SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  type ReachableRecoveryChainConfig,
+  type UnreachableRecoveryChainConfig,
+} from '@jaw.id/core';
 import { getAddress, type Address, type Hex } from 'viem';
 
 const getRecoveryConfig = vi.fn();
@@ -32,8 +36,12 @@ const method = (n: number, delay: number) => ({
   commitment: `0x${'00'.repeat(12)}${String(n).repeat(40)}` as Hex,
   delay,
 });
-const config = (chainId: number, overrides: Partial<RecoveryChainConfig> = {}): RecoveryChainConfig => ({
+const config = (
+  chainId: number,
+  overrides: Partial<ReachableRecoveryChainConfig> = {}
+): ReachableRecoveryChainConfig => ({
   chainId,
+  status: 'OK',
   deployed: true,
   enrolled: true,
   threshold: 2,
@@ -43,6 +51,14 @@ const config = (chainId: number, overrides: Partial<RecoveryChainConfig> = {}): 
 /** Recovery on Base and Ethereum, not on Optimism (never set up there). */
 const RECOVERY_ON = { chains: [config(8453), config(1), config(10, { enrolled: false, recoveries: [] })] };
 const RECOVERY_OFF = { chains: [config(8453, { recoveries: [], threshold: 0 }), config(1, { deployed: false })] };
+const unreachable = (chainId: number): UnreachableRecoveryChainConfig => ({
+  chainId,
+  status: 'UNREACHABLE',
+  deployed: null,
+  enrolled: null,
+  threshold: null,
+  recoveries: null,
+});
 
 let container: HTMLDivElement;
 let root: Root;
@@ -135,6 +151,26 @@ describe('finding the account to recover', () => {
     expect(container.textContent).toContain('Recovery isn’t set up for this account');
     expect(container.textContent).not.toContain('Recovery on');
     expect(button('Continue')?.disabled).toBe(true);
+  });
+
+  it('does not say recovery is off when a network did not answer, and names it', async () => {
+    getRecoveryConfig.mockResolvedValue({ chains: [config(1, { deployed: false }), unreachable(8453)] });
+    await open();
+    await type('angelo.justan.id');
+
+    expect(container.textContent).toContain('This account couldn’t be checked everywhere');
+    expect(container.textContent).toContain('Base didn’t answer, so it isn’t known yet whether recovery is set up.');
+    expect(container.textContent).not.toContain('Recovery isn’t set up for this account');
+    expect(button('Continue')?.disabled).toBe(true);
+  });
+
+  it('marks recovery on from a network that answered while another did not', async () => {
+    getRecoveryConfig.mockResolvedValue({ chains: [unreachable(8453), config(1)] });
+    await open();
+    await type('angelo.justan.id');
+
+    expect(container.textContent).toContain('Recovery on');
+    expect(button('Continue')?.disabled).toBe(false);
   });
 
   it('waits for a pause before looking anything up, and shows nothing while typing', async () => {

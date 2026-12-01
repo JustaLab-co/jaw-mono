@@ -3,7 +3,7 @@ import {
   isFirstRecoverySetup,
   planRecoveryChanges,
   type AdminBatchStatus,
-  type RecoveryChainConfig,
+  type ReachableRecoveryChainConfig,
   type RecoveryConfig,
   type RecoveryMethodInput,
   type RecoveryNetwork,
@@ -94,8 +94,12 @@ export function recoveryMethodAddress(commitment: Hex): Hex | null {
   return size(commitment) === 32 ? `0x${commitment.slice(-40)}` : null;
 }
 
-/** A relayed change on one network, as the status list shows it. */
-export type RecoveryRelayState = 'updating' | 'active' | 'up-to-date' | 'failed';
+/**
+ * A relayed change on one network, as the status list shows it. `paused`: recovery is switched off
+ * there, so the change has not landed; it waits there until recovery is back on or the change
+ * expires.
+ */
+export type RecoveryRelayState = 'updating' | 'active' | 'up-to-date' | 'failed' | 'paused';
 
 export function recoveryRelayState(status: AdminBatchStatus): RecoveryRelayState {
   switch (status) {
@@ -108,9 +112,13 @@ export function recoveryRelayState(status: AdminBatchStatus): RecoveryRelayState
     // Already satisfied, not enrolled there, or no longer pending: nothing left to do.
     case 'SKIPPED':
       return 'up-to-date';
+    // NOT_DELIVERED: a cancel that expired before it was sent, so the request was not stopped there.
     case 'EXPIRED':
     case 'DEAD':
+    case 'NOT_DELIVERED':
       return 'failed';
+    case 'DISABLED':
+      return 'paused';
   }
 }
 
@@ -119,6 +127,7 @@ export const RECOVERY_RELAY_STATE_TEXT: Record<RecoveryRelayState, string> = {
   active: 'Active',
   'up-to-date': 'Already up to date',
   failed: 'Didn’t go through',
+  paused: 'Paused, not applied',
 };
 
 /**
@@ -143,7 +152,7 @@ function sameMethod(a: { provider: string; commitment: string }, b: { provider: 
  * guardian on it is new.
  */
 export function recoveryGuardianRows(
-  current: RecoveryChainConfig | null,
+  current: ReachableRecoveryChainConfig | null,
   desired: RecoveryMethodInput[]
 ): RecoveryGuardianRow[] {
   const wanted = desired.map((method) => ({
@@ -177,18 +186,30 @@ export function recoveryGuardianRows(
  * - `unsupported-network`: recovery doesn't run on the connected network.
  * - `not-owner`: the signing key isn't an owner of the account there.
  * - `not-available`: nothing turns recovery on for this account (created before recovery).
+ * - `unreachable`: a network didn't answer the read. What the account holds there is unknown, and
+ *   may be recovery already set up, so no transaction is offered until it answers.
  */
-export type RecoveryUnavailable = 'deploy' | 'enable' | 'unsupported-network' | 'not-owner' | 'not-available';
+export type RecoveryUnavailable =
+  | 'deploy'
+  | 'enable'
+  | 'unsupported-network'
+  | 'not-owner'
+  | 'not-available'
+  | 'unreachable';
 
 export function recoveryUnavailable(plan: RecoveryNetworksPlan, chainId: number): RecoveryUnavailable | null {
   if (plan.base) return null;
+  if (plan.networks.some((network) => network.status === 'unreachable')) return 'unreachable';
   const connected = plan.networks.find((network) => network.chainId === chainId);
   if (!connected) return 'unsupported-network';
   if (connected.enabledByTransaction) return connected.status === 'not-deployed' ? 'deploy' : 'enable';
   return connected.status === 'not-owner' ? 'not-owner' : 'not-available';
 }
 
-/** Short label and the detail behind it, for the connected network's name. */
+/**
+ * Short label and the detail behind it, for the connected network's name; for `unreachable`, the
+ * names of the networks that didn't answer (`recoveryUnreachableNetworkIds`).
+ */
 export const RECOVERY_UNAVAILABLE_TEXT: Record<
   RecoveryUnavailable,
   { text: string; detail: (network: string) => string }
@@ -213,7 +234,20 @@ export const RECOVERY_UNAVAILABLE_TEXT: Record<
     text: 'Recovery isn’t available for this account',
     detail: () => 'Only accounts created since recovery launched can turn it on.',
   },
+  unreachable: {
+    text: 'Some recovery settings couldn’t be read',
+    detail: (networks) =>
+      `${networks} didn’t answer, so recovery can’t be changed yet. Close this and try again in a moment.`,
+  },
 };
+
+/** The networks of a plan that didn't answer the read, lowest id first. */
+export function recoveryUnreachableNetworkIds(plan: RecoveryNetworksPlan): number[] {
+  return plan.networks
+    .filter((network) => network.status === 'unreachable')
+    .map((network) => network.chainId)
+    .sort((a, b) => a - b);
+}
 
 /** Why a network is left out of a change, or null for one it reaches or the account isn't on. */
 export function recoveryNetworkNote(network: RecoveryNetwork): string | null {
@@ -221,6 +255,8 @@ export function recoveryNetworkNote(network: RecoveryNetwork): string | null {
     case 'ready':
     case 'not-deployed':
       return null;
+    case 'unreachable':
+      return 'Couldn’t be reached';
     case 'out-of-sync':
       return 'Different guardians';
     case 'not-owner':

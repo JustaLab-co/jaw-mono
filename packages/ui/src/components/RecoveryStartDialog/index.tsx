@@ -3,7 +3,7 @@
 import { useEffect, useId, useState, type ReactNode } from 'react';
 import { ScanFace } from 'lucide-react';
 import { getAddress, isAddress, type Address } from 'viem';
-import { getRecoveryConfig, minimumRecoveryDelay, type RecoveryChainConfig } from '@jaw.id/core';
+import { getRecoveryConfig, minimumRecoveryDelay, type ReachableRecoveryChainConfig } from '@jaw.id/core';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
@@ -18,6 +18,7 @@ import {
   RecoveryNotice,
   SectionHeading,
   chainName,
+  chainNames,
 } from '../RecoveryDialog/Sections';
 import { cn } from '../../lib/utils';
 import { useChainIcons } from '../../hooks/useChainIcons';
@@ -41,7 +42,14 @@ type AccountLookup =
   | { state: 'looking' }
   | { state: 'not-found' }
   | { state: 'failed' }
-  | { state: 'found'; address: Address; name: string | null; networks: RecoveryChainConfig[] };
+  | {
+      state: 'found';
+      address: Address;
+      name: string | null;
+      networks: ReachableRecoveryChainConfig[];
+      /** The networks that didn't answer the read: whether recovery is on there is unknown. */
+      unreachable: number[];
+    };
 
 /**
  * A hex address or a complete-looking name (a label, a dot, a suffix of two or more characters):
@@ -94,7 +102,13 @@ function useRecoveryAccount(
       try {
         const { chains } = await getRecoveryConfig(address, apiKey);
         if (cancelled) return;
-        setLookup({ state: 'found', address, name: isName ? settled : null, networks: recoveryOnNetworks(chains) });
+        setLookup({
+          state: 'found',
+          address,
+          name: isName ? settled : null,
+          networks: recoveryOnNetworks(chains),
+          unreachable: chains.filter((chain) => chain.status !== 'OK').map((chain) => chain.chainId),
+        });
       } catch {
         if (!cancelled) setLookup({ state: 'failed' });
       }
@@ -160,9 +174,18 @@ export const RecoveryStartDialog = ({
       badge={step === 'find' && recoveryOn ? <Badge tone="success">Recovery on</Badge> : null}
     />
   );
-  const notSetUp = found && !recoveryOn && (
-    <RecoveryNotice tone="warning" title="Recovery isn’t set up for this account" />
-  );
+  // A network that didn't answer may hold the account's recovery: not set up is said only when
+  // every network answered.
+  const notSetUp =
+    found &&
+    !recoveryOn &&
+    (found.unreachable.length > 0 ? (
+      <RecoveryNotice tone="warning" title="This account couldn’t be checked everywhere">
+        {`${chainNames(found.unreachable)} didn’t answer, so it isn’t known yet whether recovery is set up. Try again in a moment.`}
+      </RecoveryNotice>
+    ) : (
+      <RecoveryNotice tone="warning" title="Recovery isn’t set up for this account" />
+    ));
 
   const renderFind = () => (
     <RecoveryScreen
@@ -380,7 +403,7 @@ function AccountCard({
  * The recovery the guardians will run: how many approve, how long the wait is, and the networks.
  * Read from the lowest network where recovery is on, the one the backend reads the guardians from.
  */
-function RecoveryTermsCard({ networks, apiKey }: { networks: RecoveryChainConfig[]; apiKey?: string }) {
+function RecoveryTermsCard({ networks, apiKey }: { networks: ReachableRecoveryChainConfig[]; apiKey?: string }) {
   const icons = useChainIcons(apiKey);
   const [base] = networks;
   const delay = minimumRecoveryDelay(base.recoveries, base.threshold);

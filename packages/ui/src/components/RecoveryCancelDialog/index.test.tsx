@@ -40,6 +40,7 @@ const chain = (chainId: number, status: CeremonyChain['status'], executeAt: stri
   executeAt,
   requestTxHash: null,
   executeTxHash: null,
+  reason: null,
 });
 
 function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
@@ -50,6 +51,7 @@ function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
     salt: `0x${'01'.repeat(32)}`,
     expiry: new Date(Date.now() + 30 * 24 * HOUR).toISOString(),
     createdAt: new Date().toISOString(),
+    configChainId: 8453,
     threshold: 2,
     collected: 2,
     guardians: [1, 2].map((n) => ({
@@ -151,6 +153,68 @@ describe('reviewing the request', () => {
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
 
+  it('says where an earlier cancel did not go through and offers to cancel again', async () => {
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'CANCEL_NOT_DELIVERED'), chain(1, 'CANCELLED')] }),
+    });
+
+    expect(text).toContain('An earlier cancel didn’t go through on Base');
+    expect(text).toContain('The request is still open there. Cancel again to stop it.');
+    expect(text).toContain('BaseEarlier cancel didn’t go through');
+    expect(text).not.toContain('Ethereum');
+    expect(button('Cancel again')?.disabled).toBe(false);
+
+    await act(async () => button('Cancel again')?.click());
+    expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the cancel can’t reach a network where recovery is paused', async () => {
+    const text = await show({
+      ceremony: ceremony({
+        chains: [chain(8453, 'REQUESTED', new Date(Date.now() + 47 * HOUR).toISOString()), chain(1, 'DISABLED')],
+      }),
+    });
+
+    expect(text).toContain('Recovery is paused on Ethereum, so this cancel can’t reach the request there yet.');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
+  it('has nothing to cancel while recovery is paused everywhere the request would move', async () => {
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'DISABLED')] }) });
+
+    expect(text).toContain('Nothing to cancel right now');
+    expect(text).toContain('Recovery is paused on Base, so a cancel can’t reach the request there yet.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('has nothing to cancel yet while the request is on hold, and says one more approval sends it', async () => {
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'QUEUE_BLOCKED'), chain(1, 'QUEUE_BLOCKED')] }),
+    });
+
+    expect(text).toContain('Nothing to cancel yet');
+    expect(text).toContain('the request is on hold and hasn’t reached any network');
+    expect(text).toContain('tell your guardians not to approve it again.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('says the approvals and the wait could not be loaded, never a count it does not have', async () => {
+    const text = await show({
+      ceremony: ceremony({
+        threshold: null,
+        collected: null,
+        guardians: null,
+        chains: [chain(8453, 'PENDING')],
+      }),
+    });
+
+    expect(text).toContain('ApprovalsCouldn’t be loaded');
+    expect(text).toContain('Could finishCouldn’t be loaded');
+    expect(text).not.toMatch(/NaN|null|0 of 0|Not set/);
+    // The cancel needs only the request's networks.
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
   it('has nothing to cancel once the request ended', async () => {
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'EXECUTED')] }) });
 
@@ -193,5 +257,41 @@ describe('after cancelling', () => {
 
     expect(text).toContain('Didn’t go through');
     expect(text).toContain('It didn’t go through on every network.');
+  });
+
+  it('never says the cancel worked on a network it was not delivered to', async () => {
+    const text = await show({
+      result: {
+        ...result,
+        chains: [
+          { chainId: 8453, status: 'COMPLETED', txHash: null },
+          { chainId: 1, status: 'NOT_DELIVERED', txHash: null },
+        ],
+      },
+    });
+
+    expect(text).toContain('Not cancelled everywhere');
+    expect(text).toContain('BaseCancelled');
+    expect(text).toContain('EthereumDidn’t go through');
+    expect(text).toContain('Cancel again from this account before the wait ends.');
+    expect(text).not.toContain('Recovery cancelled');
+    expect(text).not.toContain('That new passkey can’t be added now.');
+  });
+
+  it('says a paused network has not taken the cancel yet, and names it', async () => {
+    const text = await show({
+      result: {
+        ...result,
+        chains: [
+          { chainId: 8453, status: 'COMPLETED', txHash: null },
+          { chainId: 1, status: 'DISABLED', txHash: null },
+        ],
+      },
+    });
+
+    expect(text).toContain('Not cancelled everywhere');
+    expect(text).toContain('EthereumPaused, not cancelled');
+    expect(text).toContain('Recovery is paused on Ethereum, so the cancel hasn’t gone through there yet.');
+    expect(text).not.toContain('That new passkey can’t be added now.');
   });
 });
