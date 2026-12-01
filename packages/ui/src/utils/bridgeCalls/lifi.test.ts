@@ -358,12 +358,18 @@ describe('readLifiCall, on a bridge call it does not read', () => {
     [
       'an Across fill deadline at the top of the relative range',
       across,
-      (a: Args) => ({ terms: { ...a.terms, fillDeadline: MAX_RELATIVE_TIME_SECONDS } }),
+      (a: Args) => ({
+        terms: {
+          ...a.terms,
+          quoteTimestamp: MAX_RELATIVE_TIME_SECONDS - 3600,
+          fillDeadline: MAX_RELATIVE_TIME_SECONDS,
+        },
+      }),
     ],
     [
       'an Across fill deadline of six hours, which would show as 1970',
       across,
-      (a: Args) => ({ terms: { ...a.terms, fillDeadline: 21_600 } }),
+      (a: Args) => ({ terms: { ...a.terms, quoteTimestamp: 18_000, fillDeadline: 21_600 } }),
     ],
     ['an Across fill deadline in 1971', across, (a: Args) => ({ terms: { ...a.terms, fillDeadline: 40_000_000 } })],
     ['an Across fill deadline in 2001', across, (a: Args) => ({ terms: { ...a.terms, fillDeadline: 1_000_000_000 } })],
