@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { decodeFunctionData, encodeAbiParameters, erc20Abi, type Address, type Hex } from 'viem';
+import { RpcRequestError, decodeFunctionData, encodeAbiParameters, erc20Abi, type Address, type Hex } from 'viem';
 import { entryPoint08Abi, entryPoint08Address, type SmartAccount } from 'viem/account-abstraction';
 import { setDappOrigin } from '../dappOrigin.js';
-import { JAW_PAYMASTER_URL } from '../constants.js';
+import { JAW_PAYMASTER_URL, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import {
     buildErc20PaymasterContext,
     calculateDisplayTokenCost,
@@ -730,7 +730,10 @@ describe('the fee balance after the calls', () => {
         ({
             address: SENDER,
             entryPoint: { address: entryPoint08Address, abi: entryPoint08Abi, version: '0.8' },
-            encodeCalls: async () => '0xb61d27f6',
+            encodeCalls: async (calls: unknown[]) => {
+                encoded.push(calls);
+                return '0xb61d27f6';
+            },
             isDeployed: async () => true,
             getFactoryArgs: async () => ({ factory: FACTORY, factoryData: '0x3ffba36f' }),
             getNonce: async () => 0n,
@@ -762,9 +765,12 @@ describe('the fee balance after the calls', () => {
     // Requests seen, so a test can read what was simulated and which token the
     // paymaster was asked about.
     let seen: Array<{ method: string; params: unknown[] }> = [];
+    // The call lists the account encoded: the replay's first, then the userOp's.
+    let encoded: unknown[][] = [];
 
     function stubNetwork(net: Network = {}) {
         seen = [];
+        encoded = [];
         vi.stubGlobal(
             'fetch',
             vi.fn(async (_url: string, init: { body: string }) => {
@@ -786,8 +792,9 @@ describe('the fee balance after the calls', () => {
                         const results = calls.map((call) => {
                             const data = call.input ?? call.data ?? '0x';
                             if (!data.startsWith(BALANCE_OF)) {
+                                const toSender = call.to.toLowerCase() === SENDER.toLowerCase();
                                 return {
-                                    status: net.replayStatus ?? '0x1',
+                                    status: toSender ? (net.replayStatus ?? '0x1') : '0x1',
                                     gasUsed: '0xea60',
                                     returnData: '0x',
                                     logs: [],
@@ -959,6 +966,58 @@ describe('the fee balance after the calls', () => {
         ]);
     });
 
+    it('replays the calls as sent, and approves the token it estimated with', async () => {
+        stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n } });
+        const userCall = { to: USDC, value: 5n, data: '0xa9059cbb' as Hex };
+
+        await estimate(account(), [userCall, { to: DAI }]);
+
+        const user = [userCall, { to: DAI, value: 0n, data: '0x' }];
+        expect(encoded[0]).toEqual(user);
+        const prepared = encoded.at(-1) as Array<{ to: string; data: Hex }>;
+        expect(prepared.slice(1)).toEqual(user);
+        expect(prepared[0].to).toBe(DAI);
+        expect(decodeFunctionData({ abi: erc20Abi, data: prepared[0].data }).functionName).toBe('approve');
+    });
+
+    it('replays a permission send through the permissions manager after the calls', async () => {
+        stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n } });
+        relayRequest.mockResolvedValue({
+            data: {
+                result: {
+                    data: {
+                        account: SENDER,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        start: 0,
+                        end: 4_102_444_800,
+                        salt: '0x1',
+                        calls: [{ target: USDC, selector: '0xa9059cbb' }],
+                        spends: [],
+                    },
+                },
+            },
+        });
+
+        await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, tokens, {
+            permissionId: `0x${'ab'.repeat(32)}`,
+        });
+        relayRequest.mockReset();
+
+        expect(encoded[0]).toEqual([
+            { to: PERMISSIONS_MANAGER_ADDRESS, value: 0n, data: expect.stringMatching(/^0x.+/) },
+        ]);
+        expect((encoded.at(-1) as unknown[]).slice(1)).toEqual(encoded[0]);
+    });
+
+    it('leaves an undeployed sender unchecked after the calls when its calls revert after the deploy', async () => {
+        stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n }, replayStatus: '0x0' });
+
+        const estimates = await estimate(account({ isDeployed: async () => false }));
+
+        expect(balanceSimulation()).toBeDefined();
+        expect(estimates.map((e) => e.feeAfterCalls)).toEqual([{ status: 'unchecked' }, { status: 'unchecked' }]);
+    });
+
     it('deploys an undeployed sender before replaying the calls', async () => {
         stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n } });
 
@@ -1106,6 +1165,29 @@ describe('the fee balance after the calls', () => {
 
             expect(error.reason).toBe('fee-not-payable-after-calls');
             expect(error.token).toBe(USDC);
+        });
+
+        it('gives no reason when the fee words are not where the paymaster puts them', async () => {
+            const error = await failure(refusal(`sender check failed: insufficient fee balance: of ${USDC}`));
+
+            expect(error.reason).toBe('unknown');
+        });
+
+        it('reads a fee refusal only in the userOp phase', () => {
+            const cause = new RpcRequestError({
+                body: {},
+                error: { code: -32602, message: 'x', data: { reason: 'FEE_BALANCE_AFTER_CALLS' } },
+                url: PAYMASTER_URL,
+            });
+
+            expect(new Erc20EstimationError('quote', cause, USDC)).toMatchObject({
+                reason: 'unknown',
+                token: undefined,
+            });
+            expect(new Erc20EstimationError('userOp', cause, USDC)).toMatchObject({
+                reason: 'fee-not-payable-after-calls',
+                token: USDC,
+            });
         });
 
         it('gives no reason for another -32602 refusal', async () => {

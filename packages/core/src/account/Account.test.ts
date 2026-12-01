@@ -1579,6 +1579,18 @@ describe('Account — ERC-20 paymaster approval', () => {
         ]);
     });
 
+    it('prepends the approve to the calls sendTransaction puts on the wire', async () => {
+        const { sendTransaction } = await import('./smartAccount.js');
+        const account = await makeAccount();
+
+        await account.sendTransaction([{ to: RECIPIENT }]);
+
+        expect(vi.mocked(sendTransaction).mock.calls[0][1]).toEqual([
+            expectedApproval(),
+            { to: RECIPIENT, value: undefined, data: undefined },
+        ]);
+    });
+
     it('hands the approve to a permission send at the spender level', async () => {
         const { sendCallsWithPermission } = await import('./smartAccount.js');
         const account = await makeAccount();
