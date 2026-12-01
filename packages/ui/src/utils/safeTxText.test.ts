@@ -35,6 +35,7 @@ describe('settingsChangeLines', () => {
     [{ kind: 'setFallbackHandler', handler: A }, [`Changes the Safe's fallback handler to <${A}>`]],
     [{ kind: 'rejection' }, ["Cancels the Safe's other transaction with the same number, so it can never run"]],
     [{ kind: 'unknown', selector: null }, ['Sends a value to the Safe itself']],
+    [{ kind: 'empty' }, ['Calls the Safe itself with nothing: it changes nothing']],
   ] as const)('describes %o', (change, expected) => {
     expect(lines(change)).toEqual(expected);
   });

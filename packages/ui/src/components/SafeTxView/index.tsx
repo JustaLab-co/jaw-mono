@@ -92,12 +92,17 @@ export function SafeTxView({
   // Calls run as the Safe can be simulated from its address; a delegatecall cannot.
   const simulatable = calls.every((c) => c.operation === 0) && !warnings.some((w) => w.kind === 'delegatecall');
   const simulationCalls = useMemo(() => calls.map((c) => ({ to: c.to, value: c.value, data: c.data })), [calls]);
+  // Balance changes are shown only for a transaction that can run as shown: from a Safe 1.5.0,
+  // and at a nonce the Safe has not used. A used nonce can never run, and anything else only
+  // answers like a Safe, so its calls don't run as the Safe would make them.
+  const usedNonce = nonce !== undefined && safeInfo.status === 'read' && nonce < safeInfo.nonce;
+  const previewable = simulatable && isKnownSafe(safeInfo) && !usedNonce;
   const assets = useAssetPreview({
     account: safe,
     calls: simulationCalls,
     chainId,
     apiKey,
-    enabled: simulatable,
+    enabled: previewable,
   });
 
   const refundUnit = useRefundUnit(warnings, chainId, apiKey, nativeSymbol);
@@ -143,7 +148,7 @@ export function SafeTxView({
         ))}
       </div>
 
-      {simulatable && (
+      {previewable && (
         <AssetPreview
           onBehalf
           assetsOut={assets.assetsOut}
@@ -234,17 +239,40 @@ export function SafeRequestCall({
     );
   }
   if (approved) {
-    const identityWarning = safeInfo ? safeIdentityWarning(safe, safeInfo) : null;
-    return (
-      <WarningNotice
-        messages={[
-          ...(identityWarning ? [identityWarning] : []),
-          `This approves Safe transaction ${approved} on Safe ${safe}. The request carries only its hash, so this screen can't show what that transaction does. Check it in the Safe app or with the owner who proposed it before you approve.`,
-        ]}
-      />
-    );
+    return <ApproveHashNotice safe={safe} hash={approved} chainId={chainId} apiKey={apiKey} safeInfo={safeInfo} />;
   }
   return null;
+}
+
+/**
+ * An `approveHash` call: which Safe transaction it approves, and that the request carries only
+ * its hash. The address is checked as a Safe here when the host didn't read it, as for a call
+ * in a batch, so a contract that only takes `approveHash` calldata is never called a Safe
+ * unchecked.
+ */
+function ApproveHashNotice({
+  safe,
+  hash,
+  chainId,
+  apiKey,
+  safeInfo: hostRead,
+}: {
+  safe: Address;
+  hash: Hex;
+  chainId: number;
+  apiKey?: string;
+  safeInfo?: SafeRead;
+}) {
+  const ownRead = useSafeRead(hostRead ? undefined : safe, chainId, apiKey);
+  const identityWarning = safeIdentityWarning(safe, hostRead ?? ownRead);
+  return (
+    <WarningNotice
+      messages={[
+        ...(identityWarning ? [identityWarning] : []),
+        `This approves Safe transaction ${hash} on Safe ${safe}. The request carries only its hash, so this screen can't show what that transaction does. Check it in the Safe app or with the owner who proposed it before you approve.`,
+      ]}
+    />
+  );
 }
 
 /** One call the Safe makes: a settings change in words, or the decoded call and its target. */
@@ -273,7 +301,7 @@ function SafeActionCall({
   const flag = allowanceFlag({ to: call.to, data: call.data });
   const value = call.value > 0n ? `${groupNumber(formatEther(call.value))} ${nativeSymbol}` : null;
   const [titleLine, ...detailLines]: SettingsChangePart[][] = toSelf
-    ? settingsChangeLines(describeSafeSelfCall(call))
+    ? settingsChangeLines(describeSafeSelfCall(call, { inBatch: index !== undefined }))
     : [[callLabel(decode, hasData ? 'Contract call' : value ? `Send ${value}` : 'Call')]];
 
   return (

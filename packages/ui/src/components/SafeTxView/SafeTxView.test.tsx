@@ -24,7 +24,7 @@ const safeState = vi.hoisted(() => ({
         owners: string[];
         threshold: bigint;
         nonce: bigint;
-        implementation: string;
+        implementation: string | null;
         known: boolean;
       },
   asked: [] as (string | undefined)[],
@@ -151,10 +151,40 @@ describe('SafeTxView', () => {
     });
   });
 
-  it('says when the transaction number is already used, or waits on others', async () => {
+  it('says when the transaction number is already used, and shows no balance changes for it', async () => {
     readSafe(3n);
     await render(view({ nonce: 1n }));
     expect(alerts().join(' ')).toContain('already used transaction number 1, so this transaction can never run');
+    // It can never run, so what it would move is not shown beside that.
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+  });
+
+  it('still shows balance changes for a transaction that waits on earlier ones', async () => {
+    readSafe(3n);
+    await render(view({ nonce: 5n }));
+    expect(alerts().join(' ')).toContain('This runs only after 2 earlier Safe transactions.');
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: true });
+  });
+
+  it('shows no balance changes for an address that is not a Safe 1.5.0', async () => {
+    readSafe();
+    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    await render(view());
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+  });
+
+  it('shows no balance changes before the Safe is read', async () => {
+    await render(view());
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+  });
+
+  it("names an address that answers like a Safe, but hasn't a Safe's code, as a contract, and warns", async () => {
+    readSafe();
+    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    await render(view());
+    expect(text()).toContain('Contract');
+    expect(document.body.innerHTML).not.toContain('%2312FF80');
+    expect(alerts().join(' ')).toContain(`${SAFE} answers like a Safe, but its code isn't a Safe 1.5.0's`);
   });
 
   it('warns when the Safe cannot be read', async () => {
@@ -282,9 +312,20 @@ describe('SafeRequestCall', () => {
 
   it('says an approveHash only carries a hash it cannot show', async () => {
     const hash = '0x4c3bf8ad4efa4993bc4db69cd00ea4fb2b3b2a57a58af15f7b2937904342df5e';
+    readSafe();
     await render(call(`0xd4d9bdcd${hash.slice(2)}`));
     expect(alerts().join(' ')).toContain(`This approves Safe transaction ${hash} on Safe ${SAFE}`);
     expect(alerts().join(' ')).toContain("can't show what that transaction does");
+  });
+
+  it('checks the address of an approveHash the host did not read, as in a batch, and warns when it is no Safe', async () => {
+    const hash = '0x4c3bf8ad4efa4993bc4db69cd00ea4fb2b3b2a57a58af15f7b2937904342df5e';
+    readSafe();
+    if (safeState.read.status === 'read') safeState.read = { ...safeState.read, implementation: null, known: false };
+    safeState.asked.length = 0;
+    await render(call(`0xd4d9bdcd${hash.slice(2)}`));
+    expect(safeState.asked).toContain(SAFE);
+    expect(alerts().join(' ')).toContain(`${SAFE} answers like a Safe, but its code isn't a Safe 1.5.0's`);
   });
 
   it('renders nothing for any other call', async () => {

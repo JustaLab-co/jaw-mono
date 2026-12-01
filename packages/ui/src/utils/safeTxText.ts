@@ -50,6 +50,8 @@ export function settingsChangeLines(change: SafeSettingsChange): SettingsChangeP
       return [["Changes the Safe's fallback handler to ", { address: change.handler }]];
     case 'rejection':
       return [["Cancels the Safe's other transaction with the same number, so it can never run"]];
+    case 'empty':
+      return [['Calls the Safe itself with nothing: it changes nothing']];
     case 'unknown':
       return [
         [
@@ -175,6 +177,10 @@ export function safeIdentityWarning(safe: string, read: SafeRead): string | null
     return `${safe} didn't answer as a Safe on this network, so what this transaction does to it can't be confirmed.`;
   }
   if (read.status === 'read' && !read.known) {
+    // Not a Safe proxy at all: it answers like one, but nothing it answers is a Safe's.
+    if (read.implementation === null) {
+      return `${safe} answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one. That contract decides what this transaction really does.`;
+    }
     return `${safe} takes Safe calls but runs ${read.implementation}, which isn't Safe 1.5.0, the only version supported. That contract decides what this transaction really does.`;
   }
   return null;
