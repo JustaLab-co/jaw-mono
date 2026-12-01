@@ -15,6 +15,7 @@ Two things are checked per fixture:
 - **Expectations are written by hand from the payload.** Never render the current screen and paste what it shows: that freezes whatever the code does today, bugs included.
 - **Known holes are `gap` entries.** `expect` holds what is right today; `gap.expect` holds what should be true and is not; `gap.fails` is the start of the assertion message it must fail with (every assertion is labelled: `decision`, `shows <text>`, `hides <text>`, `pair <label>`, `integrity`). The gap test passes only while the check fails on that assertion, so it cannot stay green by breaking somewhere else, and it turns red the day the hole is fixed. When that happens, merge `gap.expect` into `expect` and delete the `gap`.
 - Only a gap may set `integrity: false`. A test enforces it.
+- The corpus is offline. A fixture whose screen depends on the chain, such as a Safe transaction's nonce or implementation, sets `node.safe`: the state one Safe reports. `safeNode` in `harness.tsx` answers only `eth_call` reads of that Safe on the JAW RPC and refuses everything else, and the screen is checked once those reads are on it. Nothing it answers comes from the request being signed.
 
 ## Anchors
 
