@@ -127,6 +127,12 @@ describe('safeTxWarningTexts', () => {
     expect(text).not.toContain('up to');
   });
 
+  it('says a call that gets no gas will fail, while its number is used and the refund paid', () => {
+    expect(texts([{ kind: 'callGetsNoGas' }])).toEqual([
+      'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.',
+    ]);
+  });
+
   it("falls back to the token's smallest unit when its decimals are unknown", () => {
     const [text] = texts([{ kind: 'refund', refund: { token: USDC, gasPrice: 1_500n, baseGas: 0n, receiver: B } }]);
     expect(text).toContain("1,500 (in the token's smallest unit) for each unit of gas");

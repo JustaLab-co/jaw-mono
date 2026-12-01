@@ -173,6 +173,13 @@ describe('SafeTxView', () => {
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
 
+  it('warns that a call with no gas will fail, and shows no balance changes for it', async () => {
+    readSafe();
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 0n }) }));
+    expect(alerts().join(' ')).toContain('gives its call no gas');
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+  });
+
   it('shows no balance changes before the Safe is read', async () => {
     await render(view());
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });

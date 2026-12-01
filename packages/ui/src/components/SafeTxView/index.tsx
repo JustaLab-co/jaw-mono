@@ -93,10 +93,12 @@ export function SafeTxView({
   const simulatable = calls.every((c) => c.operation === 0) && !warnings.some((w) => w.kind === 'delegatecall');
   const simulationCalls = useMemo(() => calls.map((c) => ({ to: c.to, value: c.value, data: c.data })), [calls]);
   // Balance changes are shown only for a transaction that can run as shown: from a Safe 1.5.0,
-  // and at a nonce the Safe has not used. A used nonce can never run, and anything else only
-  // answers like a Safe, so its calls don't run as the Safe would make them.
+  // at a nonce the Safe has not used, with gas for its call. A used nonce can never run, and
+  // anything else only answers like a Safe, so its calls don't run as the Safe would make them.
   const usedNonce = nonce !== undefined && safeInfo.status === 'read' && nonce < safeInfo.nonce;
-  const previewable = simulatable && isKnownSafe(safeInfo) && !usedNonce;
+  // A call that gets no gas fails, so what it would move is not shown either.
+  const callFails = warnings.some((w) => w.kind === 'callGetsNoGas');
+  const previewable = simulatable && isKnownSafe(safeInfo) && !usedNonce && !callFails;
   const assets = useAssetPreview({
     account: safe,
     calls: simulationCalls,

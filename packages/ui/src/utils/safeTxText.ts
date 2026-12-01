@@ -106,6 +106,8 @@ export function safeTxWarningTexts(
         const base = refund.baseGas > 0n ? `, plus ${groupNumber(refund.baseGas.toString())} units more` : '';
         return `Running this transaction also pays ${receiver} a gas refund from the Safe: ${perGas} for each unit of gas it uses${base}. The total has no fixed limit.`;
       }
+      case 'callGetsNoGas':
+        return 'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.';
     }
   });
 }
