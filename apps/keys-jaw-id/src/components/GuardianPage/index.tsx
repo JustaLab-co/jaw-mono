@@ -5,6 +5,7 @@ import {
   GuardianApproved,
   GuardianBlockNotice,
   GuardianChecks,
+  GuardianHeldNotice,
   GuardianRequestFacts,
   OpenRequestsNotice,
   ProcessingScreen,
@@ -241,7 +242,8 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
   const primary = `${buttonClass} bg-primary text-primary-foreground hover:bg-primary/90`;
   const secondary = `${buttonClass} bg-secondary text-secondary-foreground hover:bg-secondary/80`;
 
-  const footer = !ceremony ? null : block === 'closed' ? null : block === 'not-guardian' ? (
+  // Nothing to press while the request takes no approval or its guardians can't be read yet.
+  const footer = !ceremony ? null : block === 'closed' || block === 'unreadable' ? null : block === 'not-guardian' ? (
     <button type="button" onClick={back} className={secondary}>
       Back
     </button>
@@ -311,6 +313,7 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
                 {openRequests && (
                   <OpenRequestsNotice requests={openRequests} requestId={ceremony.requestId} owner={owner} />
                 )}
+                <GuardianHeldNotice ceremony={ceremony} />
                 <RecoveryNotice tone="warning" title="Before you approve">
                   A call, a new number or a voice note is not proof. Voices can be faked. Contact {owner} yourself.
                 </RecoveryNotice>

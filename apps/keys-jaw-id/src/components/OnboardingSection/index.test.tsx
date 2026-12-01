@@ -105,7 +105,7 @@ beforeEach(() => {
         { requestId: REQUEST_ID, account: ACCOUNT, subject: NEW_KEY },
       ];
       return {
-        data: { result: { data: { ceremonies }, error: null } },
+        data: { result: { data: { ceremonies, nextCursor: null }, error: null } },
         status: 200,
         statusText: 'OK',
         headers: {},
@@ -170,6 +170,35 @@ describe('a passkey a recovery added, signing in before it finished', () => {
     expect(dialogs.start?.requestId).toBe(REQUEST_ID);
     expect(dialogs.start?.account).toBe(ACCOUNT);
     expect(dialogs.start?.chainId).toBe(84532);
+  });
+
+  it('finds that request past the first page of the account’s requests', async () => {
+    const pages: string[] = [];
+    axios.defaults.adapter = async (request) => {
+      const { before } = request.params as { before?: string };
+      pages.push(before ?? 'first');
+      const page =
+        before === 'page-2'
+          ? { ceremonies: [{ requestId: REQUEST_ID, account: ACCOUNT, subject: NEW_KEY }], nextCursor: null }
+          : {
+              ceremonies: [{ requestId: `0x${'cd'.repeat(32)}`, account: ACCOUNT, subject: `0x${'77'.repeat(64)}` }],
+              nextCursor: 'page-2',
+            };
+      return {
+        data: { result: { data: page, error: null } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: request,
+      };
+    };
+    passkeyLogin.mockRejectedValue(new RecoveryNotFinishedError(ACCOUNT, 84532, NEW_KEY));
+    await render();
+
+    await act(async () => (dialogs.onboarding?.onImportAccount as () => Promise<void>)());
+
+    expect(pages).toEqual(['first', 'page-2']);
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
   });
 
   it('leaves any other sign-in failure on the sign-in screen', async () => {

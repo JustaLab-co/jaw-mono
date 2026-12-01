@@ -39,7 +39,16 @@ const chain = (status: CeremonyChain['status']): CeremonyChain => ({
   executeAt: null,
   requestTxHash: null,
   executeTxHash: null,
+  reason: null,
 });
+
+const WALLET_GUARDIAN_METHOD = {
+  recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, toOwnerBytes(WALLET_GUARDIAN.address)),
+  provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  commitment: toOwnerBytes(WALLET_GUARDIAN.address),
+  delay: 172_800,
+  approvedAt: null,
+};
 
 function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
   return {
@@ -49,20 +58,11 @@ function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
     salt: SALT,
     expiry: '2030-01-01T00:00:00.000Z',
     createdAt: new Date().toISOString(),
+    configChainId: 84532,
     threshold: 2,
     collected: 0,
     guardians: [
-      {
-        recoveryId: computeRecoveryId(
-          ACCOUNT,
-          SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
-          toOwnerBytes(WALLET_GUARDIAN.address)
-        ),
-        provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
-        commitment: toOwnerBytes(WALLET_GUARDIAN.address),
-        delay: 172_800,
-        approvedAt: null,
-      },
+      WALLET_GUARDIAN_METHOD,
       {
         recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, PASSKEY_KEY),
         provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
@@ -127,7 +127,9 @@ beforeEach(() => {
       config: request,
     });
     if (request.method === 'get' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}`) return reply(served);
-    if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') return reply({ ceremonies: [served] });
+    if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
+      return reply({ ceremonies: [served], nextCursor: null });
+    }
     if (request.method === 'post' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}/approvals`) {
       return reply(APPROVAL);
     }
@@ -167,6 +169,38 @@ describe('guardian page', () => {
     expect(button('Approve with a wallet')).toBeUndefined();
   });
 
+  it('keeps a request on hold open to approval and says approving again sends it', async () => {
+    served = { ...ceremony('QUEUE_BLOCKED'), collected: 2 };
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request is on hold'));
+    expect(text()).toContain('Approving again sends it on, even if you already approved.');
+    expect(text()).not.toContain('can’t be approved any more');
+    await checkAll();
+    expect(button('Approve with passkey')?.disabled).toBe(false);
+    expect(button('Approve with a wallet')?.disabled).toBe(false);
+  });
+
+  it('offers no way to approve while the guardians could not be read, and names the network', async () => {
+    served = { ...ceremony(), threshold: null, collected: null, guardians: null };
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request’s guardians couldn’t be loaded'));
+    expect(text()).toContain('Base Sepolia didn’t answer, so you can’t approve until they load.');
+    expect(text()).toContain('Waiting periodCouldn’t be loaded');
+    expect(button('Approve with passkey')).toBeUndefined();
+    expect(button('Approve with a wallet')).toBeUndefined();
+  });
+
+  it('says a request is paused, naming the network, with no way to approve', async () => {
+    served = ceremony('DISABLED');
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request is paused'));
+    expect(text()).toContain('Recovery is paused on Base Sepolia.');
+    expect(button('Approve with passkey')).toBeUndefined();
+  });
+
   it('turns the approve buttons on only once both checks are ticked', async () => {
     await show();
     await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
@@ -196,7 +230,7 @@ describe('guardian page', () => {
     const approval = sent.find((request) => request.method === 'post');
     expect(approval?.headers['x-api-key']).toBe(API_KEY);
     const body = JSON.parse(approval?.data as string) as { recoveryId: Hex; proof: Hex };
-    expect(body.recoveryId).toBe(served.guardians[0].recoveryId);
+    expect(body.recoveryId).toBe(WALLET_GUARDIAN_METHOD.recoveryId);
     // The proof recovers to the wallet over core's Recover typed data for this request.
     const signer = await recoverTypedDataAddress({
       ...recoverTypedData({ account: ACCOUNT, subject: SUBJECT, salt: SALT, expiry: served.expiry }),

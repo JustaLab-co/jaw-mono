@@ -65,6 +65,7 @@ const CREATED = {
 const COLLECTING: Ceremony = {
   ...CREATED,
   createdAt: '2029-12-01T00:00:00.000Z',
+  configChainId: 84532,
   threshold: 2,
   collected: 0,
   guardians: [
@@ -76,7 +77,9 @@ const COLLECTING: Ceremony = {
       approvedAt: null,
     },
   ],
-  chains: [{ chainId: 84532, status: 'COLLECTING', executeAt: null, requestTxHash: null, executeTxHash: null }],
+  chains: [
+    { chainId: 84532, status: 'COLLECTING', executeAt: null, requestTxHash: null, executeTxHash: null, reason: null },
+  ],
 };
 
 const notAllowed = () =>

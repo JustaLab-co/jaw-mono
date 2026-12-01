@@ -141,7 +141,9 @@ export const GuardianApproveModal = ({
         new Error(
           block === 'not-guardian'
             ? 'This account is not a guardian of this recovery request'
-            : 'This recovery request no longer takes approvals'
+            : block === 'unreadable'
+              ? 'The guardians of this recovery request could not be read; try again'
+              : 'This recovery request no longer takes approvals'
         ),
         standardErrorCodes.rpc.invalidParams
       );

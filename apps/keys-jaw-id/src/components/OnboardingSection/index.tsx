@@ -21,7 +21,7 @@ import {
   SubnameTextRecordCapabilityRequest,
   JAW_RPC_URL,
   RecoveryNotFinishedError,
-  listCeremonies,
+  listAllCeremonies,
   type PasskeyAccount,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
@@ -66,10 +66,11 @@ interface SignInScreenProps {
 
 /**
  * The request a passkey belongs to when it signs in before its recovery finished: the account's
- * newest request whose subject is this key, whatever its stage, so an ending shows too.
+ * newest request whose subject is this key, whatever its stage, so an ending shows too. Every page
+ * is read: the request may sit past the first.
  */
 async function recoveryRequestOf(error: RecoveryNotFinishedError, apiKey?: string): Promise<Hex | null> {
-  const ceremonies = await listCeremonies(error.account, undefined, apiKey);
+  const ceremonies = await listAllCeremonies(error.account, undefined, apiKey);
   return (
     ceremonies.find((ceremony) => ceremony.subject.toLowerCase() === error.publicKey.toLowerCase())?.requestId ?? null
   );
