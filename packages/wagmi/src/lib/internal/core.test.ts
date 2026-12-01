@@ -339,6 +339,13 @@ test('approveRecovery asks the JAW provider, connected or not, and nothing else'
 describe('approveRecovery with a wallet other than JAW', () => {
   const API_KEY = 'app-api-key';
   const APPROVAL = { collected: 1, threshold: 2, queued: false };
+  const guardian = {
+    recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, toOwnerBytes(GUARDIAN.address)),
+    provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+    commitment: toOwnerBytes(GUARDIAN.address),
+    delay: 60,
+    approvedAt: null,
+  };
   const ceremony: Ceremony = {
     requestId: REQUEST_ID,
     account: ACCOUNT,
@@ -346,17 +353,10 @@ describe('approveRecovery with a wallet other than JAW', () => {
     salt: SALT,
     expiry: '2030-01-01T00:00:00.000Z',
     createdAt: '2029-12-31T00:00:00.000Z',
+    configChainId: 84_532,
     threshold: 2,
     collected: 0,
-    guardians: [
-      {
-        recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, toOwnerBytes(GUARDIAN.address)),
-        provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
-        commitment: toOwnerBytes(GUARDIAN.address),
-        delay: 60,
-        approvedAt: null,
-      },
-    ],
+    guardians: [guardian],
     chains: [],
   };
 
@@ -402,7 +402,7 @@ describe('approveRecovery with a wallet other than JAW', () => {
     const approval = sent.find((request) => request.method === 'post');
     expect(approval?.headers['x-api-key']).toBe(API_KEY);
     const body = JSON.parse(approval?.data as string) as { recoveryId: Hex; proof: Hex };
-    expect(body.recoveryId).toBe(ceremony.guardians[0].recoveryId);
+    expect(body.recoveryId).toBe(guardian.recoveryId);
     // The proof recovers to the guardian over core's Recover typed data for this
     // ceremony, so that is exactly what the wallet was asked to sign.
     const signer = await recoverTypedDataAddress({
