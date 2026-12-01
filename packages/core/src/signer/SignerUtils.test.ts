@@ -399,6 +399,23 @@ describe('assertSignableTypedData', () => {
         expect(() => assertSignableTypedData(payload)).toThrow(expected);
     });
 
+    // The account contract never accepts a signature over these, so the request is
+    // refused before the approval dialog rather than after the user confirms.
+    it.each(['permit', 'HyperliquidTransaction:UsdSend'])('rejects the unsignable primary type %j', (primaryType) => {
+        const payload = JSON.parse(VALID);
+        payload.primaryType = primaryType;
+        payload.types = { EIP712Domain: payload.types.EIP712Domain, [primaryType]: payload.types.Permit };
+        try {
+            assertSignableTypedData(payload);
+            throw new Error('expected a throw');
+        } catch (error) {
+            const e = error as { code?: number; message: string; data?: { primaryType?: string } };
+            expect(e.code).toBe(-32602);
+            expect(e.message).toContain(JSON.stringify(primaryType));
+            expect(e.data?.primaryType).toBe(primaryType);
+        }
+    });
+
     it('rejects a non-JSON string', () => {
         expect(() => assertSignableTypedData('not json at all')).toThrow(/not valid JSON/i);
     });

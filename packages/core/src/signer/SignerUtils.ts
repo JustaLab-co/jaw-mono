@@ -7,6 +7,7 @@ import { hashTypedData, isAddress, isHex, hexToString, type Address } from 'viem
 import { WalletConnectResponse } from '../rpc/index.js';
 
 import { get } from '../utils/index.js';
+import { isSignablePrimaryType } from '../account/toJustanAccount.js';
 
 /**
  * Decodes a hex-encoded message to a readable string.
@@ -140,6 +141,13 @@ export function assertSignableTypedData(raw: unknown): void {
         throw standardErrors.rpc.invalidParams({
             message: `"primaryType" "${primaryType}" is not defined in "types"`,
             data: { primaryType, definedTypes: defined },
+        });
+    }
+
+    if (!isSignablePrimaryType(primaryType)) {
+        throw standardErrors.rpc.invalidParams({
+            message: `"primaryType" ${JSON.stringify(primaryType)} cannot be signed by this account: it must be made of ASCII letters, digits and underscores and not start with a lowercase letter`,
+            data: { primaryType },
         });
     }
 
