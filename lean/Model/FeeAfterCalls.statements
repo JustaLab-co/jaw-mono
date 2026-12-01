@@ -1,0 +1,2114 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.FeeAfterCalls",
+  "declarations": [
+    {
+      "name": "FeeAfterCalls.AfterCalls",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (t : FeeAfterCalls.AfterCalls) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b)) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → motive FeeAfterCalls.AfterCalls.unchecked → motive t",
+      "typeHash": "32c34072bb2123348e8e0ee5941784aa64a67999d2103ded6f826cd6a2fb07d6",
+      "valueHash": "e784ecee1734fac1340d0baf14d5adfb9ca2e6f90a79efae5dc810179b77f9f4"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered",
+      "kind": "constructor",
+      "type": "Nat → FeeAfterCalls.AfterCalls",
+      "typeHash": "82ab7fb6a9feb4914b2f85085eb5d2c93a7a0ceb2c81ca6adcb4841231d03786",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (t : FeeAfterCalls.AfterCalls) → t.ctorIdx = 0 → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b)) → motive t",
+      "typeHash": "e40361ac9c15037b1543284c1c94da1d59f70f120111e67c3c338d1a5884959c",
+      "valueHash": "dfa58fe7cabf3842653dea6e987a5e9fc03edc02605633959cbadf12abc12575"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered.inj",
+      "kind": "theorem",
+      "type": "∀ {b b_1 : Nat}, FeeAfterCalls.AfterCalls.covered b = FeeAfterCalls.AfterCalls.covered b_1 → b = b_1",
+      "typeHash": "e6957275f646306c35bb15946013b1b59834a3182dc632ccc304b9ff369bb37b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered.injEq",
+      "kind": "theorem",
+      "type": "∀ (b b_1 : Nat), (FeeAfterCalls.AfterCalls.covered b = FeeAfterCalls.AfterCalls.covered b_1) = (b = b_1)",
+      "typeHash": "df3ece5a4da19bd2fffa0b9412270c5d586c4a216878be07b92c80e53cd3c446",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {b b' : Nat} → FeeAfterCalls.AfterCalls.covered b = FeeAfterCalls.AfterCalls.covered b' → (b = b' → P) → P",
+      "typeHash": "bb0d1443d2fe1f33aa88bfced34771da6b696e314089bc6575bea6c3b4452720",
+      "valueHash": "f22c3dd6fa444f9908b094e351abfde3ec65e6c38109ee961509470a6ac97226"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.covered.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (b : Nat), sizeOf (FeeAfterCalls.AfterCalls.covered b) = 1 + sizeOf b",
+      "typeHash": "0cb93ddc14128e7ffbc14ab14c494ab0ec5acb728387026c64dd2d918b0b4de1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.ctorElim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (ctorIdx : Nat) → (t : FeeAfterCalls.AfterCalls) → ctorIdx = t.ctorIdx → FeeAfterCalls.AfterCalls.ctorElimType ctorIdx → motive t",
+      "typeHash": "d55bab5954fb99e2235d6e7d81ea8af4ed468a24480f6dc47be1da5679317020",
+      "valueHash": "c3b76ffb4e7f8105d7479e235c059cf08fc4b6e643e8f9a33192ea8dcc0b94f7"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "225c092a87189e3029c73d7bda12333da73e1855ed8e7dd8afae301a5e400154",
+      "valueHash": "456524768c5dc298848866144bf962dc142ec64f50300ebb0fb319ad1df6d663"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.AfterCalls → Nat",
+      "typeHash": "6cd6d678b2df180347d2d14373a4f977933418f2701fae1696c92839704a1ccd",
+      "valueHash": "a124df7863b224db9080bdf69e070d814aad14506ab1e6c75c3b86a189985f00"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort",
+      "kind": "definition",
+      "type": "FeeAfterCalls.AfterCalls → Bool",
+      "typeHash": "314c6da8395d5295cd609068606c558d3e95acf17bd0aa6551db11cb261af9d4",
+      "valueHash": "b0ea60c90b892c0e9cd38171dfd2767735f979fedb38a9457ce148f832fa670f"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.eq_1",
+      "kind": "theorem",
+      "type": "∀ (b : Nat), (FeeAfterCalls.AfterCalls.short b).isShort = true",
+      "typeHash": "76292632a5c2b6d2175d259fb6e2aff4c07295a75a76c9c73602765fa8e9c15a",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.eq_2",
+      "kind": "theorem",
+      "type": "∀ (x : FeeAfterCalls.AfterCalls), (∀ (b : Nat), x = FeeAfterCalls.AfterCalls.short b → False) → x.isShort = false",
+      "typeHash": "e376cea1fb04050dd436151b3272670dc74f0515b6074967627db930ba108f95",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.AfterCalls → Sort u_1) → (x : FeeAfterCalls.AfterCalls) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → ((x : FeeAfterCalls.AfterCalls) → motive x) → motive x",
+      "typeHash": "6821662b8563241c4baefd7a515026bd0ad24bf0a09ec0719a96823c4a3fc5f9",
+      "valueHash": "a07c32f608e062227459ccc1eb458f1688947db5ddca58fef61ce3b1e15edbcd"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.AfterCalls → Sort u_1) (b : Nat) (h_1 : (b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) (h_2 : (x : FeeAfterCalls.AfterCalls) → motive x), (match FeeAfterCalls.AfterCalls.short b with | FeeAfterCalls.AfterCalls.short b => h_1 b | x => h_2 x) = h_1 b",
+      "typeHash": "d208311d9a037057f3e954f95ac3900587d1fcf5d9c1797ec9d23133a0a98e91",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.AfterCalls → Sort u_1) (x : FeeAfterCalls.AfterCalls) (h_1 : (b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) (h_2 : (x : FeeAfterCalls.AfterCalls) → motive x), (∀ (b : Nat), x = FeeAfterCalls.AfterCalls.short b → False) → (match x with | FeeAfterCalls.AfterCalls.short b => h_1 b | x => h_2 x) = h_2 x",
+      "typeHash": "1324afeb44553bc76a2ccff383e25698830a92bef9d2962705200cc1bc1178c3",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.isShort.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.AfterCalls → Sort u_1) → (x : FeeAfterCalls.AfterCalls) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → ((x : FeeAfterCalls.AfterCalls) → (∀ (b : Nat), x = FeeAfterCalls.AfterCalls.short b → False) → motive x) → motive x",
+      "typeHash": "dad46a78b7372153efa1ad91a1b7d50cc94e4aa2c8a64f871577ab6b2e506601",
+      "valueHash": "b955f010b3fbe02ff7166408451ffe590ac809c151cd11f4914bec7e2192a4e4"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.AfterCalls} → t = t' → FeeAfterCalls.AfterCalls.noConfusionType P t t'",
+      "typeHash": "5f493770c35a6b707e3ce4ed935b9110dc0242bd2c861b2aaca011a60a38abcd",
+      "valueHash": "7e16f9194be62fe77a131d535fb6e59ab23e550c0cb61a8f56ee45b40d5807d5"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.AfterCalls → FeeAfterCalls.AfterCalls → Sort u",
+      "typeHash": "f9106e1639d0f01df64fea1be07ab9e882e88e66808834c039525fdb5226b79d",
+      "valueHash": "3910134122ce65c47fc12fbdff53514a94c8ec4fb5050bcd5af2c9b67b265a5a"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b)) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → motive FeeAfterCalls.AfterCalls.unchecked → (t : FeeAfterCalls.AfterCalls) → motive t",
+      "typeHash": "d8c2cb07341ca546a400fd5431a4cfdb38725a18e5922e8b8044263d33f11231",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (t : FeeAfterCalls.AfterCalls) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b)) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → motive FeeAfterCalls.AfterCalls.unchecked → motive t",
+      "typeHash": "32c34072bb2123348e8e0ee5941784aa64a67999d2103ded6f826cd6a2fb07d6",
+      "valueHash": "2377efb7aa8a0aba4418c25fc0f2d27d5b28aff4a92495c171e93f21fb7d7896"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short",
+      "kind": "constructor",
+      "type": "Nat → FeeAfterCalls.AfterCalls",
+      "typeHash": "82ab7fb6a9feb4914b2f85085eb5d2c93a7a0ceb2c81ca6adcb4841231d03786",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (t : FeeAfterCalls.AfterCalls) → t.ctorIdx = 1 → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b)) → motive t",
+      "typeHash": "1afd0c4472c4e7ad135bcb7341244fc3e299f83caf3a7dda7d9749c7c27de213",
+      "valueHash": "216c51583a5b0df6f42397325055647d0ff9fefb56043e48abcb8b71844178c4"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short.inj",
+      "kind": "theorem",
+      "type": "∀ {b b_1 : Nat}, FeeAfterCalls.AfterCalls.short b = FeeAfterCalls.AfterCalls.short b_1 → b = b_1",
+      "typeHash": "705004413f848dca41057afc3611900a4e7a97a404591141d31613cd513dc00d",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short.injEq",
+      "kind": "theorem",
+      "type": "∀ (b b_1 : Nat), (FeeAfterCalls.AfterCalls.short b = FeeAfterCalls.AfterCalls.short b_1) = (b = b_1)",
+      "typeHash": "bd6ffe0390110c872c1acf446e1c2e3fe36ec420f7c541c248a43bcf6f426a9c",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {b b' : Nat} → FeeAfterCalls.AfterCalls.short b = FeeAfterCalls.AfterCalls.short b' → (b = b' → P) → P",
+      "typeHash": "fdcf9995441261e7e836aea09075988d658022fadc5686615d66597bf7f2ff6b",
+      "valueHash": "4d258f5dfb32f1b217ae3f9278a712b71eb9b1f1b879bb4575727a17c50930d8"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.short.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (b : Nat), sizeOf (FeeAfterCalls.AfterCalls.short b) = 1 + sizeOf b",
+      "typeHash": "e3f5bae5f372ddd7a39dd359754792361823fcacde636fdc5324ba83157a869e",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.unchecked",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.AfterCalls",
+      "typeHash": "35ee2efc8cbb6565aa69e6441952693406b3ea51e6c0156f72e017ebd776e7fc",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.unchecked.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.AfterCalls → Sort u} → (t : FeeAfterCalls.AfterCalls) → t.ctorIdx = 2 → motive FeeAfterCalls.AfterCalls.unchecked → motive t",
+      "typeHash": "7f790e4c38fd276b54cedee6813fcfb12767c0ca710c0458d5c8f28d9c9933bd",
+      "valueHash": "c4f07733efb24c8d40335449a4059f0a5979c6e3bcea0b49f00afc94a4a9941f"
+    },
+    {
+      "name": "FeeAfterCalls.AfterCalls.unchecked.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.AfterCalls.unchecked = 1",
+      "typeHash": "48aa82af26ea5cdbe5e381acdab0d443616c08b5b788fecab5f88046a56905fe",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Gates → Sort u} → (t : FeeAfterCalls.Gates) → ((feePending otherBlock : Bool) → motive { feePending := feePending, otherBlock := otherBlock }) → motive t",
+      "typeHash": "ac411030182a8fa3a5eb87db72dd2b556c170cd2414fa2a11dab86896c956395",
+      "valueHash": "bbdb42c2a7bec789aa855ea43baa17a519bd8d36fd62b5577f52ae5283b272af"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Gates → Nat",
+      "typeHash": "c8b7d81a928ae1fca4f24abdd6ed1fadc92f05bccffc76c596fc63ea562218d6",
+      "valueHash": "97443ae0121d356df2e26e9026f78deaa7df04dfa6b4b5c15eb7983a428e44ed"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.feePending",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Gates → Bool",
+      "typeHash": "d47695ee265db3c8def35f21d90abb6e7fa79105edede37dd4d89c0766558886",
+      "valueHash": "0a74b8ed31f853d8d5a474cb560e2b92bfb8baa5f0ad326669e45a354c4c72d2"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.mk",
+      "kind": "constructor",
+      "type": "Bool → Bool → FeeAfterCalls.Gates",
+      "typeHash": "fc9d02c4499a28388a69b5db62154e46ab1aae681d95b2a8aab9109a72f82dba",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {feePending otherBlock feePending_1 otherBlock_1 : Bool}, { feePending := feePending, otherBlock := otherBlock } = { feePending := feePending_1, otherBlock := otherBlock_1 } → feePending = feePending_1 ∧ otherBlock = otherBlock_1",
+      "typeHash": "bd7e2de8955c1c5b89484e5ec1f1e8311cd5cd2557e8e8d2b29807d5c919e6b0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (feePending otherBlock feePending_1 otherBlock_1 : Bool), ({ feePending := feePending, otherBlock := otherBlock } = { feePending := feePending_1, otherBlock := otherBlock_1 }) = (feePending = feePending_1 ∧ otherBlock = otherBlock_1)",
+      "typeHash": "161fd6bea2b6c7b167aa37bf7994e9cc879b7a56a835373bf72435275ce4f716",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {feePending otherBlock feePending' otherBlock' : Bool} → { feePending := feePending, otherBlock := otherBlock } = { feePending := feePending', otherBlock := otherBlock' } → (feePending = feePending' → otherBlock = otherBlock' → P) → P",
+      "typeHash": "a85bfd140a321c3d91df69ac030e13dd0b4eb5b4ef21cdfb69908abbbdd834f3",
+      "valueHash": "76319f1f22bb1bbec9007a50440a060f5b0fd72bd7a23c84707ddf600b9cf77a"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (feePending otherBlock : Bool), sizeOf { feePending := feePending, otherBlock := otherBlock } = 1 + sizeOf feePending + sizeOf otherBlock",
+      "typeHash": "4c07e9f7cc8e4abce1460ad3a46410f83ee2bf6b19fcfd7292e7abc9c4b8a49e",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.Gates} → t = t' → FeeAfterCalls.Gates.noConfusionType P t t'",
+      "typeHash": "b35a544f051ba3f94b885e9d99d13d672a87acd7bff2e618da42d42ec43a1fae",
+      "valueHash": "7d9c518c3b44c84fc6ee14b71a04ab6152435dd3a8933756b357693838b59030"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.Gates → FeeAfterCalls.Gates → Sort u",
+      "typeHash": "a8badb54366abf3759478cb0f925906f5652bda95329fe7b3bb0da6168a848ab",
+      "valueHash": "49d8895e0769433876665b4a51f1646c02a722e752b6b368550fbbb1e58936dd"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.otherBlock",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Gates → Bool",
+      "typeHash": "d47695ee265db3c8def35f21d90abb6e7fa79105edede37dd4d89c0766558886",
+      "valueHash": "662d7f0073fb1b827bbb180a948b4ed0e4bda9798d1b5af6e8014cd461d08f14"
+    },
+    {
+      "name": "FeeAfterCalls.Gates.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.Gates → Sort u} → ((feePending otherBlock : Bool) → motive { feePending := feePending, otherBlock := otherBlock }) → (t : FeeAfterCalls.Gates) → motive t",
+      "typeHash": "3068ed1c90319e026f98e924675821e69110cd2d6a8fa2756c59010121aa6e6b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Gates.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Gates → Sort u} → (t : FeeAfterCalls.Gates) → ((feePending otherBlock : Bool) → motive { feePending := feePending, otherBlock := otherBlock }) → motive t",
+      "typeHash": "ac411030182a8fa3a5eb87db72dd2b556c170cd2414fa2a11dab86896c956395",
+      "valueHash": "6bbfc5a5e657e79c8ff9d72f55b9e2493510fbc02462d865bb358c4ca23c7459"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → (t : FeeAfterCalls.OwnerPolicy) → motive FeeAfterCalls.OwnerPolicy.keep → motive FeeAfterCalls.OwnerPolicy.handBack → motive t",
+      "typeHash": "05797542448008e0ee7d5746471afd59f84d8418945a4704dbe74c50f022fbf2",
+      "valueHash": "d8bd45c87dc6632a0e7994e97b9f6c9f40c62a2260df5a3d6b1914e2d9ecced2"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.ctorElim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → (ctorIdx : Nat) → (t : FeeAfterCalls.OwnerPolicy) → ctorIdx = t.ctorIdx → FeeAfterCalls.OwnerPolicy.ctorElimType ctorIdx → motive t",
+      "typeHash": "9f9081b8d558580e7fa5cc0c1ae7252b0e00a42388ecb72cda015b1c0f2f7068",
+      "valueHash": "1a16ca362107130704215ffaa7026e82f2c9148f020d6e9e9b764ee9a0b6b726"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "4987cf57c4feb871d3a73cc1b0d1025c1ffe51050d8ebfd729a117f90d3a7bdd",
+      "valueHash": "5c3e90b6c2ee6fab93fa8baecb2dca2936b077cc4206f3977d39c7d099b2a96b"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → Nat",
+      "typeHash": "92d081240faf2640f4be4af2269a2f51cb070a293af5e6d22f8ad30953640757",
+      "valueHash": "5cdb7dc285bb14e93bf65d2e56cffc48bd18f48c402abec479cc2830eca470f2"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.handBack",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.OwnerPolicy",
+      "typeHash": "55bc49542c21a7bcd157f2071622f5d70e80ac615f043b2205b38b9f472c5dcf",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.handBack.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → (t : FeeAfterCalls.OwnerPolicy) → t.ctorIdx = 1 → motive FeeAfterCalls.OwnerPolicy.handBack → motive t",
+      "typeHash": "4c0a0dfc776ea75e3f968bce76d6832603fe64aac2153dbad744b4c59938a5ba",
+      "valueHash": "c4fdb59f5d43aba10ed7d62f667375df9146acfdd4fd833c57d7d34d750d9684"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.handBack.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.OwnerPolicy.handBack = 1",
+      "typeHash": "97b56be64dfd342c2eddbef8e6c9da9029ce237f8707e2d9fbeb3db38c09430d",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.keep",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.OwnerPolicy",
+      "typeHash": "55bc49542c21a7bcd157f2071622f5d70e80ac615f043b2205b38b9f472c5dcf",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.keep.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → (t : FeeAfterCalls.OwnerPolicy) → t.ctorIdx = 0 → motive FeeAfterCalls.OwnerPolicy.keep → motive t",
+      "typeHash": "26c7fe4b2adbd1f595b3120d31eec3544d0974d364e8dc36ee8f915a77705b23",
+      "valueHash": "9cbe8f8493cede52eff969dc28d546ce00dc85df286f251574ff5eeb87369fe0"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.keep.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.OwnerPolicy.keep = 1",
+      "typeHash": "ff281a202d995fe0e402e3b315b4ba14f0ec9a94dfd13537238b105900b65834",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : FeeAfterCalls.OwnerPolicy} → x = y → FeeAfterCalls.OwnerPolicy.noConfusionType P x y",
+      "typeHash": "5785b1778511d07e987887e8dc34bf107f5772d2e650f33899e6e4343fd08d25",
+      "valueHash": "411dd977c56588ce48f31fa2a5962a35ccdcb37d00aa6e7e8b0af86082075f84"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → FeeAfterCalls.OwnerPolicy → FeeAfterCalls.OwnerPolicy → Sort v✝",
+      "typeHash": "50c6e21b6b47def2f2a885183381ccb816bc3e8bb6789943513db5412c985138",
+      "valueHash": "4bda909fbfc225c6fed6df10279a2d484fa4800859f753f98543d637dd35bf0d"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.ofNat",
+      "kind": "definition",
+      "type": "Nat → FeeAfterCalls.OwnerPolicy",
+      "typeHash": "979e36d2130f1d0e36918cb03d25c6cc3502f1cf0753d0da4ddc56ce033b6759",
+      "valueHash": "4fd0001b4d55b10efe5d9006a72f0e63c83f9d9693aa959fff8ca45270584366"
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : FeeAfterCalls.OwnerPolicy), FeeAfterCalls.OwnerPolicy.ofNat x.ctorIdx = x",
+      "typeHash": "ee8319a571042fec5e4eef38484b5ff3bac83e36a0cfda83e6d9204cd4e9ed07",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → motive FeeAfterCalls.OwnerPolicy.keep → motive FeeAfterCalls.OwnerPolicy.handBack → (t : FeeAfterCalls.OwnerPolicy) → motive t",
+      "typeHash": "9b677a2af523adc2b01eb181b2a521ee01eda78df8cf5623f1473b370cc36962",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.OwnerPolicy.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.OwnerPolicy → Sort u} → (t : FeeAfterCalls.OwnerPolicy) → motive FeeAfterCalls.OwnerPolicy.keep → motive FeeAfterCalls.OwnerPolicy.handBack → motive t",
+      "typeHash": "05797542448008e0ee7d5746471afd59f84d8418945a4704dbe74c50f022fbf2",
+      "valueHash": "d8bd45c87dc6632a0e7994e97b9f6c9f40c62a2260df5a3d6b1914e2d9ecced2"
+    },
+    {
+      "name": "FeeAfterCalls.Preview",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Preview → Sort u} → (t : FeeAfterCalls.Preview) → ((loading failed willRevert revertCause simulated : Bool) → (outflow : Nat) → motive { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow }) → motive t",
+      "typeHash": "2eb42e86350f37410b9ba6a64cec9b94d9ceb9732a6726ec2e5736621d6ffcd0",
+      "valueHash": "763bfae1f776645f99951fd13dd4eb99b70bd28ca341bb4d79407782f73873a2"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Nat",
+      "typeHash": "5289c7ca3fd4bd92e65e8db4d69e07dc8e296d6dd50eedad3115ca38f53f4e78",
+      "valueHash": "e55b4c4909574abd558b3a3da2a03c575e9408398850973d24e1682d405885b8"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.failed",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Bool",
+      "typeHash": "91fb09d119f0ca71927b451c78b07947b38af58f63ef0fe9877cd5eacb9fc6d3",
+      "valueHash": "8537ca8e014a6802243c1f0a6cfff8d42c9d61d10a45d976cced07973af39c5b"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.loading",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Bool",
+      "typeHash": "91fb09d119f0ca71927b451c78b07947b38af58f63ef0fe9877cd5eacb9fc6d3",
+      "valueHash": "1717efda6f04ef98336c9acf12b4204b1036b687ce2e1f32208eca4f11ba8f98"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.mk",
+      "kind": "constructor",
+      "type": "Bool → Bool → Bool → Bool → Bool → Nat → FeeAfterCalls.Preview",
+      "typeHash": "624ed933fc406e36a36bb570a32bc865fa0e63ad33c92ca6d742efaa3987fdfb",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {loading failed willRevert revertCause simulated : Bool} {outflow : Nat} {loading_1 failed_1 willRevert_1 revertCause_1 simulated_1 : Bool} {outflow_1 : Nat}, { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow } = { loading := loading_1, failed := failed_1, willRevert := willRevert_1, revertCause := revertCause_1, simulated := simulated_1, outflow := outflow_1 } → loading = loading_1 ∧ failed = failed_1 ∧ willRevert = willRevert_1 ∧ revertCause = revertCause_1 ∧ simulated = simulated_1 ∧ outflow = outflow_1",
+      "typeHash": "ffb52db658609e158f5d48e04d7819ee0deaba2dc4cc15ba2858df7816a7a0e0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (loading failed willRevert revertCause simulated : Bool) (outflow : Nat) (loading_1 failed_1 willRevert_1 revertCause_1 simulated_1 : Bool) (outflow_1 : Nat), ({ loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow } = { loading := loading_1, failed := failed_1, willRevert := willRevert_1, revertCause := revertCause_1, simulated := simulated_1, outflow := outflow_1 }) = (loading = loading_1 ∧ failed = failed_1 ∧ willRevert = willRevert_1 ∧ revertCause = revertCause_1 ∧ simulated = simulated_1 ∧ outflow = outflow_1)",
+      "typeHash": "762b80a765998db79d01ce8d0a3883efae615438b859e06569c0c2b729041111",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {loading failed willRevert revertCause simulated : Bool} → {outflow : Nat} → {loading' failed' willRevert' revertCause' simulated' : Bool} → {outflow' : Nat} → { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow } = { loading := loading', failed := failed', willRevert := willRevert', revertCause := revertCause', simulated := simulated', outflow := outflow' } → (loading = loading' → failed = failed' → willRevert = willRevert' → revertCause = revertCause' → simulated = simulated' → outflow = outflow' → P) → P",
+      "typeHash": "d9deaf3e4eb5452fda3bd6d206e203023ef1f3540cfc86631d03c01dcf067bb8",
+      "valueHash": "9ecd8683440883354f4d844c45e9e46f32d57f0c9cedca93e2c29b286623b881"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (loading failed willRevert revertCause simulated : Bool) (outflow : Nat), sizeOf { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow } = 1 + sizeOf loading + sizeOf failed + sizeOf willRevert + sizeOf revertCause + sizeOf simulated + sizeOf outflow",
+      "typeHash": "5375f2559d9ab773d7cf3decc24e022093304ef8e94ed8c7a2150289f70883b9",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.Preview} → t = t' → FeeAfterCalls.Preview.noConfusionType P t t'",
+      "typeHash": "537f67b860564acbb1ae3b366b499460afd1c28edd9b9cad760063bc9e2b436a",
+      "valueHash": "12940a864432ac026a60c1fb5fda706b3540f5ddef7a998da0e4d751cc74cb0a"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.Preview → FeeAfterCalls.Preview → Sort u",
+      "typeHash": "597de5666a061a095427f383b85720b1d32f64030ee3116c6f817bbed8a33b5b",
+      "valueHash": "41aa9b1c26075514589c34cbd0b0ecd3c87cf973e9055c1ad41e4415cadd96c7"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.outflow",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Nat",
+      "typeHash": "a668078570fffc24bd6c4c738f48716c8697616000f35dd7997f1b00576ceff9",
+      "valueHash": "e8fcf5a785080e19f30074ec7feb8cd9020b98cbc0e03364633e17a596348ede"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.Preview → Sort u} → ((loading failed willRevert revertCause simulated : Bool) → (outflow : Nat) → motive { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow }) → (t : FeeAfterCalls.Preview) → motive t",
+      "typeHash": "780d9b5fb46299d7d2e5c51e053a80d413c179776eb0dc897f9de015a66894d7",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Preview.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Preview → Sort u} → (t : FeeAfterCalls.Preview) → ((loading failed willRevert revertCause simulated : Bool) → (outflow : Nat) → motive { loading := loading, failed := failed, willRevert := willRevert, revertCause := revertCause, simulated := simulated, outflow := outflow }) → motive t",
+      "typeHash": "2eb42e86350f37410b9ba6a64cec9b94d9ceb9732a6726ec2e5736621d6ffcd0",
+      "valueHash": "bb245d63cacfa019dd0cdc6cb6ed738d1729b02a15bd5af291ebe86f97236665"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.revertCause",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Bool",
+      "typeHash": "91fb09d119f0ca71927b451c78b07947b38af58f63ef0fe9877cd5eacb9fc6d3",
+      "valueHash": "89e08aa5532b3f7d57901cfb1d8e83f5fb45d9fcc9b10737303eb7bfff8aca99"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.simulated",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Bool",
+      "typeHash": "91fb09d119f0ca71927b451c78b07947b38af58f63ef0fe9877cd5eacb9fc6d3",
+      "valueHash": "0003d7f9186faba2613ec7e52629700609926262e06dc0664d2f4755ee9f2afc"
+    },
+    {
+      "name": "FeeAfterCalls.Preview.willRevert",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Bool",
+      "typeHash": "91fb09d119f0ca71927b451c78b07947b38af58f63ef0fe9877cd5eacb9fc6d3",
+      "valueHash": "060f0b0d46eff3e75a64316cdc21faba0fbe69dc1be2a4fcab73369495c76ffa"
+    },
+    {
+      "name": "FeeAfterCalls.Reachable",
+      "kind": "inductive",
+      "type": "FeeAfterCalls.Release → Prop",
+      "typeHash": "acd1f28f7fd3febd27e272e14e334a388fc3e122d03eb5866354f49411a7ab57",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.below",
+      "kind": "inductive",
+      "type": "{motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} → {a : FeeAfterCalls.Release} → FeeAfterCalls.Reachable a → Prop",
+      "typeHash": "002749fe8fc093e930828462a7c0da7bee2a24571b298b1e160873b7b8c7b4f0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.below.casesOn",
+      "kind": "definition",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {motive_1 : {a : FeeAfterCalls.Release} → (t : FeeAfterCalls.Reachable a) → FeeAfterCalls.Reachable.below t → Prop} {a : FeeAfterCalls.Release} {t : FeeAfterCalls.Reachable a} (t_1 : FeeAfterCalls.Reachable.below t), motive_1 FeeAfterCalls.Reachable.start ⋯ → (∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r') (ih : FeeAfterCalls.Reachable.below a_1) (a_ih : motive r a_1), motive_1 ⋯ ⋯) → motive_1 t t_1",
+      "typeHash": "2b553df7e0d02c4aa22ccaa2fa9326450fd55ca9f825d1411820560ee08d04e3",
+      "valueHash": "c48322d0aade997a04e7588d97c10c324c99e169365c4e6435306a819a8f74ae"
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.below.rec",
+      "kind": "recursor",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {motive_1 : {a : FeeAfterCalls.Release} → (t : FeeAfterCalls.Reachable a) → FeeAfterCalls.Reachable.below t → Prop}, motive_1 FeeAfterCalls.Reachable.start ⋯ → (∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r') (ih : FeeAfterCalls.Reachable.below a_1) (a_ih : motive r a_1), motive_1 a_1 ih → motive_1 ⋯ ⋯) → ∀ {a : FeeAfterCalls.Release} {t : FeeAfterCalls.Reachable a} (t_1 : FeeAfterCalls.Reachable.below t), motive_1 t t_1",
+      "typeHash": "4e2322a830fe915361ee725c4ba491183d45ced48792013dfb80824feeefb62d",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.below.ship",
+      "kind": "constructor",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r'), FeeAfterCalls.Reachable.below a_1 → motive r a_1 → FeeAfterCalls.Reachable.below ⋯",
+      "typeHash": "3a32f0af71f1728cd6f5ca27d59622f6c6e4e4c7faf63a0284ab58ab44d9ef50",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.below.start",
+      "kind": "constructor",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop}, FeeAfterCalls.Reachable.below FeeAfterCalls.Reachable.start",
+      "typeHash": "cb22edfd4fde2be878f45000a30f3d0d638cf194a9bc1a84a1833dbdf2c41bb8",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.brecOn",
+      "kind": "theorem",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {a : FeeAfterCalls.Release} (t : FeeAfterCalls.Reachable a), (∀ (a : FeeAfterCalls.Release) (t : FeeAfterCalls.Reachable a), FeeAfterCalls.Reachable.below t → motive a t) → motive a t",
+      "typeHash": "09876023005eed77454dace22ac5bee8b649bf2964679b756916c88e2a295c6e",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.casesOn",
+      "kind": "definition",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {a : FeeAfterCalls.Release} (t : FeeAfterCalls.Reachable a), motive FeeAfterCalls.start FeeAfterCalls.Reachable.start → (∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r'), motive r' ⋯) → motive a t",
+      "typeHash": "f9437adaca2fac7c0942f719ede43bcd1713de6fe69d6cbb36026cf4d9fb8a8e",
+      "valueHash": "24bbef9cb4ea149807a73ffe594fd7dece382559be3dedb0e71b36638991da3c"
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.rec",
+      "kind": "recursor",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop}, motive FeeAfterCalls.start FeeAfterCalls.Reachable.start → (∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r'), motive r a_1 → motive r' ⋯) → ∀ {a : FeeAfterCalls.Release} (t : FeeAfterCalls.Reachable a), motive a t",
+      "typeHash": "59ab239dad633c384b3f826176427a409464aa470f420c39639c8117bc21517f",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.recOn",
+      "kind": "definition",
+      "type": "∀ {motive : (a : FeeAfterCalls.Release) → FeeAfterCalls.Reachable a → Prop} {a : FeeAfterCalls.Release} (t : FeeAfterCalls.Reachable a), motive FeeAfterCalls.start FeeAfterCalls.Reachable.start → (∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship) (a_1 : FeeAfterCalls.Reachable r) (a_2 : FeeAfterCalls.ship r a = some r'), motive r a_1 → motive r' ⋯) → motive a t",
+      "typeHash": "dc572b1b2e582db983430e81023ee534ebcd55cef1461d97da96bd0f032c178c",
+      "valueHash": "72b5dce3ec79f2f42c26027ad18e7bcf407c25d086d390e21dc82b2ad53d66d0"
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.ship",
+      "kind": "constructor",
+      "type": "∀ {r r' : FeeAfterCalls.Release} (a : FeeAfterCalls.Ship), FeeAfterCalls.Reachable r → FeeAfterCalls.ship r a = some r' → FeeAfterCalls.Reachable r'",
+      "typeHash": "fcf9899e5aa08fbe914ac85a3ef7c752f182045b9e8e9dab0a02004795f4bcd6",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Reachable.start",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.Reachable FeeAfterCalls.start",
+      "typeHash": "2af41086dc36f71b5b9a01322c912319e60293a0a6facff54c8133f1114c94a9",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Release → Sort u} → (t : FeeAfterCalls.Release) → ((check uiReads keysGatesGone uiGatesGone : Bool) → motive { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone }) → motive t",
+      "typeHash": "ae8c3c7e1bba30aa4c358bec5b02fa94673a76d9eb073970cc4ec0688d676636",
+      "valueHash": "fed7725b516a67dd8e4bb5a9f07477a3df1135e1dda47d41417fe80986c519c7"
+    },
+    {
+      "name": "FeeAfterCalls.Release.check",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Bool",
+      "typeHash": "50bf043b8f7606f38462d6f31460fb2665059c6df332e9c43e87e6a119331c9a",
+      "valueHash": "718743242213ac2a57dd146acd98a3ad2e1e2769c2d8178b1661ed7098fa5994"
+    },
+    {
+      "name": "FeeAfterCalls.Release.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Nat",
+      "typeHash": "6e19961b124febfe947fdba955d32f9907200e9dd60885723e5760769baeccf2",
+      "valueHash": "81aa8b28c138b439d36f04bdc8921b9af8e517d90200890e11efeb3ba910448a"
+    },
+    {
+      "name": "FeeAfterCalls.Release.keysGatesGone",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Bool",
+      "typeHash": "50bf043b8f7606f38462d6f31460fb2665059c6df332e9c43e87e6a119331c9a",
+      "valueHash": "382d7aa7ed23225363830d8c36dae59dab9aea01886adcb21ce9eb331a3de93b"
+    },
+    {
+      "name": "FeeAfterCalls.Release.mk",
+      "kind": "constructor",
+      "type": "Bool → Bool → Bool → Bool → FeeAfterCalls.Release",
+      "typeHash": "b1cbdeca8f5d516984980b47219f37437c8164457a86069be747b8249f3e63d3",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {check uiReads keysGatesGone uiGatesGone check_1 uiReads_1 keysGatesGone_1 uiGatesGone_1 : Bool}, { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone } = { check := check_1, uiReads := uiReads_1, keysGatesGone := keysGatesGone_1, uiGatesGone := uiGatesGone_1 } → check = check_1 ∧ uiReads = uiReads_1 ∧ keysGatesGone = keysGatesGone_1 ∧ uiGatesGone = uiGatesGone_1",
+      "typeHash": "6c02af99760ee6b106c96ba221889d73eca2030cb8c36202bb5bc31492978df1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (check uiReads keysGatesGone uiGatesGone check_1 uiReads_1 keysGatesGone_1 uiGatesGone_1 : Bool), ({ check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone } = { check := check_1, uiReads := uiReads_1, keysGatesGone := keysGatesGone_1, uiGatesGone := uiGatesGone_1 }) = (check = check_1 ∧ uiReads = uiReads_1 ∧ keysGatesGone = keysGatesGone_1 ∧ uiGatesGone = uiGatesGone_1)",
+      "typeHash": "d2facda25d054857c0e7d4f1b89b7c46e707f097c679eb3b4183b6cb53ade265",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {check uiReads keysGatesGone uiGatesGone check' uiReads' keysGatesGone' uiGatesGone' : Bool} → { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone } = { check := check', uiReads := uiReads', keysGatesGone := keysGatesGone', uiGatesGone := uiGatesGone' } → (check = check' → uiReads = uiReads' → keysGatesGone = keysGatesGone' → uiGatesGone = uiGatesGone' → P) → P",
+      "typeHash": "2cef2d428e21ec10cd38922906ef99c8eb67c47acf48e66cf867d1fa2ad9366f",
+      "valueHash": "2f28c28f0991ac05a6fbae711aeb2f4fca33364ade5082cab27bf2c95c1504e0"
+    },
+    {
+      "name": "FeeAfterCalls.Release.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (check uiReads keysGatesGone uiGatesGone : Bool), sizeOf { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone } = 1 + sizeOf check + sizeOf uiReads + sizeOf keysGatesGone + sizeOf uiGatesGone",
+      "typeHash": "350915e6d778db54a3e7a50fdfeaba4bbb5ed68cc06ec179bb05c1c3c15bdf60",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.Release} → t = t' → FeeAfterCalls.Release.noConfusionType P t t'",
+      "typeHash": "558a7ae35e9ae4fe2fe6630750e8b511cc3b65b54cb7b474999d0308fe5114f8",
+      "valueHash": "50a3d6a861da5ba8bfdfd4629875daa67002981e59ceb51ea7bfa3b7b188c38d"
+    },
+    {
+      "name": "FeeAfterCalls.Release.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.Release → FeeAfterCalls.Release → Sort u",
+      "typeHash": "f407e3056d6fef15e5d8f85c492bbeebe4a2a986540b264f925ec028e22e17b7",
+      "valueHash": "c7259ef9f430c7ef87c950cf501a1b23f24d5ad40a7dc772bf91087a6f5d9e2d"
+    },
+    {
+      "name": "FeeAfterCalls.Release.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.Release → Sort u} → ((check uiReads keysGatesGone uiGatesGone : Bool) → motive { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone }) → (t : FeeAfterCalls.Release) → motive t",
+      "typeHash": "2e467c7054648cad2b682de7ebf9082126abd4405803f352a6b3bb908b0c9e97",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Release.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Release → Sort u} → (t : FeeAfterCalls.Release) → ((check uiReads keysGatesGone uiGatesGone : Bool) → motive { check := check, uiReads := uiReads, keysGatesGone := keysGatesGone, uiGatesGone := uiGatesGone }) → motive t",
+      "typeHash": "ae8c3c7e1bba30aa4c358bec5b02fa94673a76d9eb073970cc4ec0688d676636",
+      "valueHash": "9c0f10c8b1ffa25fe46fc2093b023e34a91e751beb3295a7b6afced1dc3662a5"
+    },
+    {
+      "name": "FeeAfterCalls.Release.uiGatesGone",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Bool",
+      "typeHash": "50bf043b8f7606f38462d6f31460fb2665059c6df332e9c43e87e6a119331c9a",
+      "valueHash": "4f0a87987a7d4a501822c785c1fcfe1dc7efcf7942d744690a39f044dfe93f1e"
+    },
+    {
+      "name": "FeeAfterCalls.Release.uiReads",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Bool",
+      "typeHash": "50bf043b8f7606f38462d6f31460fb2665059c6df332e9c43e87e6a119331c9a",
+      "valueHash": "cdbe31a741905c02b458df11e808968d9b33926377963b4747c93fb404948f0d"
+    },
+    {
+      "name": "FeeAfterCalls.Ship",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → motive FeeAfterCalls.Ship.check → motive FeeAfterCalls.Ship.uiReads → motive FeeAfterCalls.Ship.keysGates → motive FeeAfterCalls.Ship.uiGates → motive t",
+      "typeHash": "11d8db95ab160ac01de37b1dbe54ca9f2ed99cb7043b9a9847296e5f4c4293c6",
+      "valueHash": "38a803698db14b4bb72bb33dfceaa4c561805d93805683e7dab7004f62577331"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.check",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.Ship",
+      "typeHash": "c8038b6f92a3ac67d15b33a9db831d100854c9cf53eb1a3cce7b487b431f9d41",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.check.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → t.ctorIdx = 0 → motive FeeAfterCalls.Ship.check → motive t",
+      "typeHash": "f97412efd61f8d25971a55d6ba4109c573c8b403aa57468548a718a63a1ebc34",
+      "valueHash": "647267f1f56c0c8e9cfdf2bdee2bda8ee1c8dcd84233d7b45a09e5b209b25f1f"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.check.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.Ship.check = 1",
+      "typeHash": "2efcf9e40313fc0ace4ba7db9a082a07b06cc74bb89c1c55392d091861454d92",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.ctorElim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (ctorIdx : Nat) → (t : FeeAfterCalls.Ship) → ctorIdx = t.ctorIdx → FeeAfterCalls.Ship.ctorElimType ctorIdx → motive t",
+      "typeHash": "98365c4a89073f2a7e386d70e0f241e7c2d05aeda7d34632657f5265e2d9e755",
+      "valueHash": "4d6f8de754fe3e38ea14a2935f4dc1e35c4ff282a30866c2ee7c12f005efe079"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "42ac7806ad02c6f0e06b388bcfe666944c9df82f11ff79b5ec025742b5d382da",
+      "valueHash": "7768adfe4654a43fe590264704b5e53dd2293ed301212554dc792b5f39204fd1"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Ship → Nat",
+      "typeHash": "5401c85da04d14403d32edb0fcf4f3329e9f9e332c5e3f21c756c052a4a9e496",
+      "valueHash": "b83fc03732f7cb853d463bf9809e2450002e33d9109b3b9197948e6351f9eb6c"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.keysGates",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.Ship",
+      "typeHash": "c8038b6f92a3ac67d15b33a9db831d100854c9cf53eb1a3cce7b487b431f9d41",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.keysGates.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → t.ctorIdx = 2 → motive FeeAfterCalls.Ship.keysGates → motive t",
+      "typeHash": "e327c1655b2355d13df3235fe90ce459cb0f6deb3d87405e810a9f697052edf5",
+      "valueHash": "3810d1b9b7cb1ce074b686f1fa56814eebaab23d2b724f0138e054d1150bb1bf"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.keysGates.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.Ship.keysGates = 1",
+      "typeHash": "e46845865dd561d0b7c9519333377eead94eb4286865b46ba671406828d8d7d0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : FeeAfterCalls.Ship} → x = y → FeeAfterCalls.Ship.noConfusionType P x y",
+      "typeHash": "cdabcb51a4288286e18e40140d397623ef231d03357f7ce5fb6541c6a61d9ca4",
+      "valueHash": "9b2a250708651bc7e7dd87cfe3dbfd1b3b92f54ed34118220d816231747e0249"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → FeeAfterCalls.Ship → FeeAfterCalls.Ship → Sort v✝",
+      "typeHash": "a88a921647dbb6ee5fed3be37b254fd0fe0240da99e9f6f8148fec7f1ec60ded",
+      "valueHash": "06baa673110c6f879e19162b860d7d981f765b08bde7157452851c37d9fabec1"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.ofNat",
+      "kind": "definition",
+      "type": "Nat → FeeAfterCalls.Ship",
+      "typeHash": "e2f41b816a768054ae24626ee1c3447351f08f6d752b896aecb336acb5e62b07",
+      "valueHash": "1ecea5d8d2dd51b62a905e75d653a6c55cc062816637cf0e11578f3d3aad6d61"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : FeeAfterCalls.Ship), FeeAfterCalls.Ship.ofNat x.ctorIdx = x",
+      "typeHash": "4bacdce34901a6120cf308f8fd051a03d9028ffb64c19bad49608fe34fba2d9b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → motive FeeAfterCalls.Ship.check → motive FeeAfterCalls.Ship.uiReads → motive FeeAfterCalls.Ship.keysGates → motive FeeAfterCalls.Ship.uiGates → (t : FeeAfterCalls.Ship) → motive t",
+      "typeHash": "3da026d93e33a5cf1c5264dabb1df4b05680612235286307de5b344ba8e46a88",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → motive FeeAfterCalls.Ship.check → motive FeeAfterCalls.Ship.uiReads → motive FeeAfterCalls.Ship.keysGates → motive FeeAfterCalls.Ship.uiGates → motive t",
+      "typeHash": "11d8db95ab160ac01de37b1dbe54ca9f2ed99cb7043b9a9847296e5f4c4293c6",
+      "valueHash": "38a803698db14b4bb72bb33dfceaa4c561805d93805683e7dab7004f62577331"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiGates",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.Ship",
+      "typeHash": "c8038b6f92a3ac67d15b33a9db831d100854c9cf53eb1a3cce7b487b431f9d41",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiGates.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → t.ctorIdx = 3 → motive FeeAfterCalls.Ship.uiGates → motive t",
+      "typeHash": "de6f40b7ef48c94b88dab6be0967f5159e515976c68c3581a180a0629ff6e674",
+      "valueHash": "d391464dbd24d91609e44f9141bfdc53551f63d5a901d25dab942f8b43de0b41"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiGates.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.Ship.uiGates = 1",
+      "typeHash": "f6066c6b6a8a82987e70283f35b21a26ba273d7317b70f7e67d6f5b87834d627",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiReads",
+      "kind": "constructor",
+      "type": "FeeAfterCalls.Ship",
+      "typeHash": "c8038b6f92a3ac67d15b33a9db831d100854c9cf53eb1a3cce7b487b431f9d41",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiReads.elim",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Ship → Sort u} → (t : FeeAfterCalls.Ship) → t.ctorIdx = 1 → motive FeeAfterCalls.Ship.uiReads → motive t",
+      "typeHash": "236e802b543c97e127dc974a5b9c59cfc54112a15203f407232b6c155b0b474f",
+      "valueHash": "3733d016c69896d57b84cac59f171491bd5b15b15578219bbfb3947d05307617"
+    },
+    {
+      "name": "FeeAfterCalls.Ship.uiReads.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf FeeAfterCalls.Ship.uiReads = 1",
+      "typeHash": "d76581e35bd148362bf713e86434e5d9bed063dd8438678bad68425146e62a57",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.State → Sort u} → (t : FeeAfterCalls.State) → ((sel : Option FeeAfterCalls.Tok) → (ownerPick : Option Nat) → motive { sel := sel, ownerPick := ownerPick }) → motive t",
+      "typeHash": "3cdee0eaa9179deb7952832b3cae9adb7cc470cfae889646fdee46839d249c71",
+      "valueHash": "b369b96e766d2e38843eed1fa9b19ab6c4553014cc17a1eeeb0d1bba6900adf3"
+    },
+    {
+      "name": "FeeAfterCalls.State.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Nat",
+      "typeHash": "ac7ae530f0e0fa930e4a68375f713fd03f6fd8445a2e82603d2334fa1c14b092",
+      "valueHash": "a57271412538ea6775a9edb2ce23b42c453074410a7b91669a6e4f66585c28b3"
+    },
+    {
+      "name": "FeeAfterCalls.State.mk",
+      "kind": "constructor",
+      "type": "Option FeeAfterCalls.Tok → Option Nat → FeeAfterCalls.State",
+      "typeHash": "5f9fc27cea1f4bf2a1edf65758905dc961feaa00215b6a45f620acd8432e8d70",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {sel : Option FeeAfterCalls.Tok} {ownerPick : Option Nat} {sel_1 : Option FeeAfterCalls.Tok} {ownerPick_1 : Option Nat}, { sel := sel, ownerPick := ownerPick } = { sel := sel_1, ownerPick := ownerPick_1 } → sel = sel_1 ∧ ownerPick = ownerPick_1",
+      "typeHash": "830b5b2a8e12aee2ae8981a085b5cd88eefe52c5e27e3e06949449281403635f",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (sel : Option FeeAfterCalls.Tok) (ownerPick : Option Nat) (sel_1 : Option FeeAfterCalls.Tok) (ownerPick_1 : Option Nat), ({ sel := sel, ownerPick := ownerPick } = { sel := sel_1, ownerPick := ownerPick_1 }) = (sel = sel_1 ∧ ownerPick = ownerPick_1)",
+      "typeHash": "c8f268e72fad50ed2a793edbb66496d893ac2a65a659c700b7d6d179023eba74",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {sel : Option FeeAfterCalls.Tok} → {ownerPick : Option Nat} → {sel' : Option FeeAfterCalls.Tok} → {ownerPick' : Option Nat} → { sel := sel, ownerPick := ownerPick } = { sel := sel', ownerPick := ownerPick' } → (sel = sel' → ownerPick = ownerPick' → P) → P",
+      "typeHash": "6117eb82892380daf71531e3d361b12500a436b3f119452675c195a1c53ba644",
+      "valueHash": "83876861e48f945141ec2d924b5fd5a9f4b119010b8d27bc544a523a5020b3b2"
+    },
+    {
+      "name": "FeeAfterCalls.State.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (sel : Option FeeAfterCalls.Tok) (ownerPick : Option Nat), sizeOf { sel := sel, ownerPick := ownerPick } = 1 + sizeOf sel + sizeOf ownerPick",
+      "typeHash": "90e27b12e2a581b2f78a427117e07082cee0104604b0194e39e116bd867ac8fb",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.State} → t = t' → FeeAfterCalls.State.noConfusionType P t t'",
+      "typeHash": "b8b3c9316da2c850737ebb9a36936543729e54006e4a1f6087a39c60eb2d957b",
+      "valueHash": "52761cb50ed2cb4408fde69e21d7a69e13e745a53b12e7e030b13f182f0213c3"
+    },
+    {
+      "name": "FeeAfterCalls.State.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.State → FeeAfterCalls.State → Sort u",
+      "typeHash": "f33cd434dcb1c6164b706e9021184e9063bb9157cf42ba37908085848d30662a",
+      "valueHash": "d1b0c8c70a575cdbb251f7c07cccd40675acb8f15ed933190c5f86a047aaf1c0"
+    },
+    {
+      "name": "FeeAfterCalls.State.ownerPick",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Option Nat",
+      "typeHash": "fea53694b5e31076233c7db257d492efe6bd2f01b0b8306541b27efcf721545c",
+      "valueHash": "2a87dcc0782e85c176326d6cfafae0254704f5d3452cf4309b7333e9c32604b7"
+    },
+    {
+      "name": "FeeAfterCalls.State.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.State → Sort u} → ((sel : Option FeeAfterCalls.Tok) → (ownerPick : Option Nat) → motive { sel := sel, ownerPick := ownerPick }) → (t : FeeAfterCalls.State) → motive t",
+      "typeHash": "d2025f7cc60ba2f2a585a22fcf3cd97cc43f92abcbcea09c18cb13cb53c1c7c3",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.State.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.State → Sort u} → (t : FeeAfterCalls.State) → ((sel : Option FeeAfterCalls.Tok) → (ownerPick : Option Nat) → motive { sel := sel, ownerPick := ownerPick }) → motive t",
+      "typeHash": "3cdee0eaa9179deb7952832b3cae9adb7cc470cfae889646fdee46839d249c71",
+      "valueHash": "5223c26bb036421718761a25b18f05252b3a62b81037c9bbc451834830547f96"
+    },
+    {
+      "name": "FeeAfterCalls.State.sel",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Option FeeAfterCalls.Tok",
+      "typeHash": "1b7388150d51a157227e9304d1c2432f594537515bb2edca72a9477d9632fb67",
+      "valueHash": "9321fe61c4f65cef9ec9be4e9348daee52252e0e256003d6eb2430f530b1edf2"
+    },
+    {
+      "name": "FeeAfterCalls.Tok",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.addr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat",
+      "typeHash": "230c7b9d3529118c8447d4baefc3ca6d28c759a7685997295a161f9369245ca7",
+      "valueHash": "34f611e8b4fe360bb837328fed8d48904536bc95de319d8afbe526ae1a147b69"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.balance",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat",
+      "typeHash": "230c7b9d3529118c8447d4baefc3ca6d28c759a7685997295a161f9369245ca7",
+      "valueHash": "fcef084de13024e5100ed8faaa3f9ee4aa674b4c81dfa411f7b93dabdd8fdae1"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Tok → Sort u} → (t : FeeAfterCalls.Tok) → ((addr : Nat) → (isNative : Bool) → (balance max : Nat) → (sim : Option Nat) → (priced : Bool) → motive { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced }) → motive t",
+      "typeHash": "6e338514aadab86dbc7e2175d03c9b187f90018dad470da0f1c21841942e20b9",
+      "valueHash": "e0f3e43081e9a7d16554685754849aa69468f726b47326708c3a063291cdb484"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.ctorIdx",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat",
+      "typeHash": "debabdaf3c08785f734ef0d0d96ecd122e072f2e61b5ccf23b8d85b28c09960a",
+      "valueHash": "c7ff501e4680fffe574cf9a4f1fa0803cebb2f78278b141d4ae25ec81fb742d6"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.isNative",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "82df1fd4d5bea7db5c34a06b2dc7533adde408f8257bbdead9d9e76901398306",
+      "valueHash": "67036915945b496182479aa7e0794b2f25480ff651b1fb106f5b20f511aa8222"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.max",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat",
+      "typeHash": "230c7b9d3529118c8447d4baefc3ca6d28c759a7685997295a161f9369245ca7",
+      "valueHash": "0c846dc40a57c67f9947c57a08ba02b3d95146928fe0750a0cf3c276b82f352f"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.mk",
+      "kind": "constructor",
+      "type": "Nat → Bool → Nat → Nat → Option Nat → Bool → FeeAfterCalls.Tok",
+      "typeHash": "1871b5c332fa13ce7d85e3484cecb2b8a01eb59e5cf8302a0b530508440f9d1c",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {addr : Nat} {isNative : Bool} {balance max : Nat} {sim : Option Nat} {priced : Bool} {addr_1 : Nat} {isNative_1 : Bool} {balance_1 max_1 : Nat} {sim_1 : Option Nat} {priced_1 : Bool}, { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced } = { addr := addr_1, isNative := isNative_1, balance := balance_1, max := max_1, sim := sim_1, priced := priced_1 } → addr = addr_1 ∧ isNative = isNative_1 ∧ balance = balance_1 ∧ max = max_1 ∧ sim = sim_1 ∧ priced = priced_1",
+      "typeHash": "b2ef10109c7ea57296d37a612c686dbc3e7f3bb0b37e5daae06592bf97f7fae0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (addr : Nat) (isNative : Bool) (balance max : Nat) (sim : Option Nat) (priced : Bool) (addr_1 : Nat) (isNative_1 : Bool) (balance_1 max_1 : Nat) (sim_1 : Option Nat) (priced_1 : Bool), ({ addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced } = { addr := addr_1, isNative := isNative_1, balance := balance_1, max := max_1, sim := sim_1, priced := priced_1 }) = (addr = addr_1 ∧ isNative = isNative_1 ∧ balance = balance_1 ∧ max = max_1 ∧ sim = sim_1 ∧ priced = priced_1)",
+      "typeHash": "be8e103e1ca64bdb995f8474f15852878fdf0f0eada0d6804edcebe780f9c010",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {addr : Nat} → {isNative : Bool} → {balance max : Nat} → {sim : Option Nat} → {priced : Bool} → {addr' : Nat} → {isNative' : Bool} → {balance' max' : Nat} → {sim' : Option Nat} → {priced' : Bool} → { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced } = { addr := addr', isNative := isNative', balance := balance', max := max', sim := sim', priced := priced' } → (addr = addr' → isNative = isNative' → balance = balance' → max = max' → sim = sim' → priced = priced' → P) → P",
+      "typeHash": "9f70654691c3781132ae3b0af579f1344a1acb022e13d3559c85d2e07202b73c",
+      "valueHash": "9d881e1e231557e48fe6301ae47250f6352899ee43c681cd1ce4011ed668ebc1"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (addr : Nat) (isNative : Bool) (balance max : Nat) (sim : Option Nat) (priced : Bool), sizeOf { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced } = 1 + sizeOf addr + sizeOf isNative + sizeOf balance + sizeOf max + sizeOf sim + sizeOf priced",
+      "typeHash": "29ae2540093f64b1052fd6ee303f8a91428350e00035434e86d743f42c491ea1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeeAfterCalls.Tok} → t = t' → FeeAfterCalls.Tok.noConfusionType P t t'",
+      "typeHash": "d065db0dca8d298f87ef1748a61aa2514d268e0e84da030809f88069a707084b",
+      "valueHash": "43e6b1f2c01952de93f6f4e7db4593dfe0661e5e2f547812a0479dcc202c6d98"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeeAfterCalls.Tok → FeeAfterCalls.Tok → Sort u",
+      "typeHash": "9952da88b0d1029a000b5246f158a79c8c8a55fd46215a2ffb0bdbc6c10fe1fe",
+      "valueHash": "8db4b6957290308383929d860fa3d93138091a9d2ffc21af1e38541e40fc4fb2"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.priced",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "82df1fd4d5bea7db5c34a06b2dc7533adde408f8257bbdead9d9e76901398306",
+      "valueHash": "3674ffe9859dd862193d6ff7a0f9329350148793e0086e8b03681f86ff57a081"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.rec",
+      "kind": "recursor",
+      "type": "{motive : FeeAfterCalls.Tok → Sort u} → ((addr : Nat) → (isNative : Bool) → (balance max : Nat) → (sim : Option Nat) → (priced : Bool) → motive { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced }) → (t : FeeAfterCalls.Tok) → motive t",
+      "typeHash": "82c50daad02df719f682d499e291647b4f9498cd31938613c3d84a1f81024c77",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.Tok.recOn",
+      "kind": "definition",
+      "type": "{motive : FeeAfterCalls.Tok → Sort u} → (t : FeeAfterCalls.Tok) → ((addr : Nat) → (isNative : Bool) → (balance max : Nat) → (sim : Option Nat) → (priced : Bool) → motive { addr := addr, isNative := isNative, balance := balance, max := max, sim := sim, priced := priced }) → motive t",
+      "typeHash": "6e338514aadab86dbc7e2175d03c9b187f90018dad470da0f1c21841942e20b9",
+      "valueHash": "7fa20db084e0e5202e67c2a6532ee0df9218bb53d47c19d27955e718826a2070"
+    },
+    {
+      "name": "FeeAfterCalls.Tok.sim",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Option Nat",
+      "typeHash": "f1aa1829892f88e28a2b51aa6d97591e9fbc208b2a3459574a00d25f03fb3848",
+      "valueHash": "140966ffb517ce85c8d3b1722f97c809042d1d96fb148e4ae1bdb129e42f4e27"
+    },
+    {
+      "name": "FeeAfterCalls.afterCalls",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → FeeAfterCalls.AfterCalls",
+      "typeHash": "2e14a11cec18eedbaa1f829651b455859a99fd6d4da566af1119129726fb7dfc",
+      "valueHash": "f84f81ce6e7e2590855c00efb96d1dc525244bb37fcc085456fa4c9b82e43ae0"
+    },
+    {
+      "name": "FeeAfterCalls.afterCalls.eq_1",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.afterCalls t = match t.sim with | some b => if FeeAfterCalls.approved t ≤ b then FeeAfterCalls.AfterCalls.covered b else FeeAfterCalls.AfterCalls.short b | none => FeeAfterCalls.AfterCalls.unchecked",
+      "typeHash": "7c9d6397efc7b56be001d7c54b733ba86ca8570d2870325d52ba3bf8e1f0d4c5",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.afterCalls.match_1",
+      "kind": "definition",
+      "type": "(motive : Option Nat → Sort u_1) → (x : Option Nat) → ((b : Nat) → motive (some b)) → (Unit → motive none) → motive x",
+      "typeHash": "f17dd9b4cbe7d6b6ca7c56dc02a84886e5caafe607413a589868314a526f00ed",
+      "valueHash": "2109998118d76d2c00a8d0c71784daf2f4d0d7dec1ca776f7ae41b5d2f4f8ae6"
+    },
+    {
+      "name": "FeeAfterCalls.approved",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat",
+      "typeHash": "d17b9be64ebc1eb9f8cbf87216961991e4fa75289c0e59847124cb7392d25655",
+      "valueHash": "0ed23cdc766640425e04967fa4cc7e376218857ac624e2eabb5f10487af1273d"
+    },
+    {
+      "name": "FeeAfterCalls.approved.eq_1",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.approved t = FeeAfterCalls.withApprovalMargin t.max",
+      "typeHash": "17c51a93cd0833e7c3a6dc223fb2b5dc3ac4b1c38036e50ca24b2711ab125318",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.approved_rounds_up",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), t.max * 12500 ≤ FeeAfterCalls.approved t * 10000 ∧ FeeAfterCalls.approved t * 10000 < t.max * 12500 + 10000",
+      "typeHash": "2a955352aaa43b2d1af575f23ad02411f6c3840eba819cc9b56a1da4c3c92728",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.canConfirm",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Gates → FeeAfterCalls.State → Nat → FeeAfterCalls.Preview → Bool",
+      "typeHash": "4bf5516f196de69e67934243e29ad761f39b748b0b14244b39ce7e0e51f71aa2",
+      "valueHash": "a5e2277f812ab75af3e9dcedaf8e6ff7072c997afce4616cb74f7db1a1451351"
+    },
+    {
+      "name": "FeeAfterCalls.canConfirm.eq_1",
+      "kind": "theorem",
+      "type": "∀ (g : FeeAfterCalls.Gates) (s : FeeAfterCalls.State) (need : Nat) (_p : FeeAfterCalls.Preview), FeeAfterCalls.canConfirm g s need _p = (!g.feePending && !g.otherBlock && FeeAfterCalls.pays need s.sel)",
+      "typeHash": "7932e620eb1cfcd6c16130e6489dbcd1610e20f1fb2537741001a3c962cb6dcb",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.canConfirm_iff",
+      "kind": "theorem",
+      "type": "∀ (g : FeeAfterCalls.Gates) (s : FeeAfterCalls.State) (need : Nat) (p : FeeAfterCalls.Preview), FeeAfterCalls.canConfirm g s need p = true ↔ g.feePending = false ∧ g.otherBlock = false ∧ FeeAfterCalls.pays need s.sel = true",
+      "typeHash": "eabb465fe68766b84b8b5ef2f46e36943efc232402d4f613c9eef9d91a22bef7",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.confirm_not_short",
+      "kind": "theorem",
+      "type": "∀ (g : FeeAfterCalls.Gates) (s : FeeAfterCalls.State) (need : Nat) (p : FeeAfterCalls.Preview) (t : FeeAfterCalls.Tok) (b : Nat), FeeAfterCalls.canConfirm g s need p = true → s.sel = some t → FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.short b → t.isNative = true",
+      "typeHash": "2579718ca3a2a9f9ebea3bde165e1dd1e3275efc2859c570a31b1551dd4d3c93",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.confirmsFresh",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → FeeAfterCalls.State → List FeeAfterCalls.Tok → Nat → Bool",
+      "typeHash": "b9a652b2d33ca1741db19dd5b3c56e7c55bfdd8b4eac4d771fae290f6aed7fd3",
+      "valueHash": "0272c49e2a67d29491e07d6aaf63e834f75aeea9a61a3b37ce063ccccf59e89c"
+    },
+    {
+      "name": "FeeAfterCalls.few",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok",
+      "typeHash": "7ecb92abf34465c3333cd2b22fa2a3fb7e633db32e250407b71580c17a07531e",
+      "valueHash": "71f1120efb0968a6616ca5772d2de2fcf59ac7d1630d5b98a4bb26d6783f1893"
+    },
+    {
+      "name": "FeeAfterCalls.find_addr",
+      "kind": "theorem",
+      "type": "∀ {ts : List FeeAfterCalls.Tok} {a : Nat} {u : FeeAfterCalls.Tok}, List.find? (fun x => x.addr == a) ts = some u → u.addr = a",
+      "typeHash": "84bcde2781924aab4a003f108f5bc16e892c63e73a6da1fe4e9597ed903adec6",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.find_holds",
+      "kind": "theorem",
+      "type": "∀ {p : FeeAfterCalls.Tok → Bool} {ts : List FeeAfterCalls.Tok} {t : FeeAfterCalls.Tok}, List.find? p ts = some t → p t = true",
+      "typeHash": "926b84ba90bc39fe0f624f95b8405622b0c79f678a5b0fb494d24f3a2afc5803",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.find_unique",
+      "kind": "theorem",
+      "type": "∀ {ts : List FeeAfterCalls.Tok}, (List.map (fun x => x.addr) ts).Nodup → ∀ {t : FeeAfterCalls.Tok}, t ∈ ts → List.find? (fun x => x.addr == t.addr) ts = some t",
+      "typeHash": "fe81f562b82e9e896d0a19309fcf51d68dbdfb3a6f3a13db1b5ce9a097cb2c47",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.freshNotShort",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok → FeeAfterCalls.Tok → Bool",
+      "typeHash": "0cf01ffa98e24a3bf6f3dff7cdd0ec3ff2e15de47159ad482a56e5d7a83508c2",
+      "valueHash": "bfb60f6f2306696aa5ada64a62779992df800fc89cad871c037be44127b7ea64"
+    },
+    {
+      "name": "FeeAfterCalls.gates",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Gates",
+      "typeHash": "eaf549b973ba4adde9e5fe57fe97ac2c48fc0a56c011f40fab7ef751618cf303",
+      "valueHash": "4be0980a307a2279e5207e8869d3bf65f1a320a2473f8fac857a8ac3452749b5"
+    },
+    {
+      "name": "FeeAfterCalls.handBack_holds",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p : FeeAfterCalls.Preview), FeeAfterCalls.ownerHolds { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick } = true → FeeAfterCalls.pays need (FeeAfterCalls.refresh ts s.sel) = true → (FeeAfterCalls.step FeeAfterCalls.OwnerPolicy.handBack s ts need p).sel = FeeAfterCalls.refresh ts s.sel",
+      "typeHash": "aec79a2c4af3a8cc810bbfdee12a5bf58153d6f885c057f00f4c22ba745bf030",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.handBack_returns",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p : FeeAfterCalls.Preview), FeeAfterCalls.pays need (FeeAfterCalls.refresh ts s.sel) = false → (FeeAfterCalls.step FeeAfterCalls.OwnerPolicy.handBack s ts need p).sel = FeeAfterCalls.preselect ts need",
+      "typeHash": "2ea4cc32b2c9bfd1da3a4abb38366b98d8c0e8bb275b0ec9cea4990b5a364219",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.hasSufficientBalance",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "c470d2d5769eb778c43ca1626d35236c7c6ecb46a10adadb8f22e38bca255079",
+      "valueHash": "edf0c01e1581626ddf954c594e242faab66576112f209c5d8d615fcafb8b52b8"
+    },
+    {
+      "name": "FeeAfterCalls.held",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Bool",
+      "typeHash": "b1d36b7fd87c6e4572e8be01415d541329c9cca3df588e0473059d7316ebb8d8",
+      "valueHash": "713680fda9858825b432520b826489ea229dcd0dd3ea1e8c4f025437e303f2df"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqAfterCalls",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.AfterCalls",
+      "typeHash": "89c8cd8d1bf259671e5ca24abcb9ac3efd7ff819bca04343a78d56a3eeb54129",
+      "valueHash": "8935681a21c19f5ce3cdcef355aca4bed78e5030cc076c3a1a6b12885f9559b5"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqAfterCalls.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.AfterCalls) → Decidable (x = x_1)",
+      "typeHash": "81d651cdadec5edd52bc1d99cd894fa0851172d0b956c1d888a85135307f6ded",
+      "valueHash": "d74783b0d2a725c4c0321c54facc2ace37a4695ce04b891501ac6f529de3c03a"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqAfterCalls.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.AfterCalls → FeeAfterCalls.AfterCalls → Sort u_1) → (x x_1 : FeeAfterCalls.AfterCalls) → ((a b : Nat) → motive (FeeAfterCalls.AfterCalls.covered a) (FeeAfterCalls.AfterCalls.covered b)) → ((b b_1 : Nat) → motive (FeeAfterCalls.AfterCalls.covered b) (FeeAfterCalls.AfterCalls.short b_1)) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b) FeeAfterCalls.AfterCalls.unchecked) → ((b b_1 : Nat) → motive (FeeAfterCalls.AfterCalls.short b) (FeeAfterCalls.AfterCalls.covered b_1)) → ((a b : Nat) → motive (FeeAfterCalls.AfterCalls.short a) (FeeAfterCalls.AfterCalls.short b)) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.short b) FeeAfterCalls.AfterCalls.unchecked) → ((b : Nat) → motive FeeAfterCalls.AfterCalls.unchecked (FeeAfterCalls.AfterCalls.covered b)) → ((b : Nat) → motive FeeAfterCalls.AfterCalls.unchecked (FeeAfterCalls.AfterCalls.short b)) → (Unit → motive FeeAfterCalls.AfterCalls.unchecked FeeAfterCalls.AfterCalls.unchecked) → motive x x_1",
+      "typeHash": "c856402ad3819f13f8848ebab5e95b8b4912ce22f7c59ceab4c788f31761cdc7",
+      "valueHash": "de1db68df2c9a726b1440f6e180ef0446f2f3962a9eb31ad50253c247ab18871"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqGates",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.Gates",
+      "typeHash": "bb1410bb9f28f45a8f4af4f723cf4b356df1f0257e0029228a254535e3a72bfa",
+      "valueHash": "7c9fa4dd924e0ad093a3d4aeadf64b0de252a5b4c3a037d4f34f40035a9d15ab"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqGates.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.Gates) → Decidable (x = x_1)",
+      "typeHash": "a20b582f83c9af8b002aa503c04ff1dd9edbb8ab8f524b302265971cca1af552",
+      "valueHash": "06955ee7e0b455fc9f3aec7ba168e7639b81ac6cd3c1c8561a664d4fad9113a9"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqGates.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Gates → FeeAfterCalls.Gates → Sort u_1) → (x x_1 : FeeAfterCalls.Gates) → ((a a_1 b b_1 : Bool) → motive { feePending := a, otherBlock := a_1 } { feePending := b, otherBlock := b_1 }) → motive x x_1",
+      "typeHash": "5407fb3bd3b96c239468081018290664cbf888dc6167a521ba2138e62449c7dc",
+      "valueHash": "27ee9cfd35c96755d134812a57e1986a17fd17759e8c25173773d26cddfb54b2"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqOwnerPolicy",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.OwnerPolicy",
+      "typeHash": "5607b60b7f571b41b17079e7b01de88e09785e1aa22706c3fc3fccd779b81a70",
+      "valueHash": "269ade1d9ffcdb011f1f3286112e2e8d59650aa03e78a503c0ccfdce55a75f99"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqPreview",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.Preview",
+      "typeHash": "a2ed82221a15d8cfb1b22c2c43dd16b41627decb20c88357b59e6aef2163af7f",
+      "valueHash": "b170eb9ce23cb7bb7a4f5199520f51ac31352b310fa43d8846e5a4004294c8bd"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqPreview.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.Preview) → Decidable (x = x_1)",
+      "typeHash": "dc8f164018477a02d624d6b3b1bad8dbc7f55bbd418ca1d60e8de88689c53b45",
+      "valueHash": "0201368ace1af7ad949fa89e7d0e1134caa8daf0cfd60854167b12bba49e42fd"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqPreview.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Preview → FeeAfterCalls.Preview → Sort u_1) → (x x_1 : FeeAfterCalls.Preview) → ((a a_1 a_2 a_3 a_4 : Bool) → (a_5 : Nat) → (b b_1 b_2 b_3 b_4 : Bool) → (b_5 : Nat) → motive { loading := a, failed := a_1, willRevert := a_2, revertCause := a_3, simulated := a_4, outflow := a_5 } { loading := b, failed := b_1, willRevert := b_2, revertCause := b_3, simulated := b_4, outflow := b_5 }) → motive x x_1",
+      "typeHash": "6a2a4edf943dc3bf4473062a52534446f94e90cc2c88eb8f11c38f8d1be14469",
+      "valueHash": "1c8248a1d5ecbbbd0f591080fd6829e2199f795fdcb37019fb8b5b14662d728b"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqRelease",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.Release",
+      "typeHash": "c6977268df8f1d9e8a1c8f414440f99f3506528f16bcdefe733c4a0211e49b3e",
+      "valueHash": "fadac7f945ed5d38b347df667f40504e6c51b794f395cbe85ea948cf00018173"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqRelease.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.Release) → Decidable (x = x_1)",
+      "typeHash": "20987151f7e46046c3ebe9ed698adf12d6263d158d0300ae31bbfdc18db36bc0",
+      "valueHash": "824800e36e7083220a0b22651670b12c62dafc3cff7c600fa1c2dd2bd397c9a2"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqRelease.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Release → FeeAfterCalls.Release → Sort u_1) → (x x_1 : FeeAfterCalls.Release) → ((a a_1 a_2 a_3 b b_1 b_2 b_3 : Bool) → motive { check := a, uiReads := a_1, keysGatesGone := a_2, uiGatesGone := a_3 } { check := b, uiReads := b_1, keysGatesGone := b_2, uiGatesGone := b_3 }) → motive x x_1",
+      "typeHash": "929fe6e616141b7c20c97aadea2c488d67055cb09203916055c0cd5281ccdef1",
+      "valueHash": "85afb6c060ef746a15322013c8fafc3e1129eeb20833fdb32fb0ce944e00432f"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqShip",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.Ship",
+      "typeHash": "40fc63b32095fe2e1a113a87ca703e5843c58e99943bec94b3968a3b34316336",
+      "valueHash": "b2a594b647f3fa6a7ac1c215735bb2256d29d0185507a7808f2164334e2e81a4"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqState",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.State",
+      "typeHash": "18eabbb4538762f51cd1e3a74557e14dc788802019d27ab4ef047953c75b1396",
+      "valueHash": "4c816e2c481a99d494f0b7b41e4d5fa25445377cfd4b267ec49fb7843ba0e21e"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqState.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.State) → Decidable (x = x_1)",
+      "typeHash": "9f1cf810ab1cbc9e9e4b326a4a09c8fa47fdf262f3ca0c1d616c065ac86002b2",
+      "valueHash": "498c338ff7e1e4d944f9c85226e48cf3a571f4136e80f28cdad7fd4f7ef54631"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqState.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.State → FeeAfterCalls.State → Sort u_1) → (x x_1 : FeeAfterCalls.State) → ((a : Option FeeAfterCalls.Tok) → (a_1 : Option Nat) → (b : Option FeeAfterCalls.Tok) → (b_1 : Option Nat) → motive { sel := a, ownerPick := a_1 } { sel := b, ownerPick := b_1 }) → motive x x_1",
+      "typeHash": "c5e6f9a8d877d9d05657a8c541b106aa676bbc3f3e168c0ab50617fd4231d9fd",
+      "valueHash": "ebeec139af33700a28c5c41ba762b0b2f56ff757103990093d17d4cb8844ff93"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqTok",
+      "kind": "definition",
+      "type": "DecidableEq FeeAfterCalls.Tok",
+      "typeHash": "75aaac305472589946b3c44156c09a792f335a99871f6900f5df88e510463c28",
+      "valueHash": "3e0df89d3998478d915a0f1f9107cfebe110c4609bd4b91f5b03fe2dec5a022e"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqTok.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeeAfterCalls.Tok) → Decidable (x = x_1)",
+      "typeHash": "a7790e05837c9533278bc059bf5d9731b497b7b2ebca306fdc6747fefd8d3ebf",
+      "valueHash": "da66b1475ecaf379a409c2ec3ea2c348c27c4f3a85d68c4107628d69a9be6421"
+    },
+    {
+      "name": "FeeAfterCalls.instDecidableEqTok.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Tok → FeeAfterCalls.Tok → Sort u_1) → (x x_1 : FeeAfterCalls.Tok) → ((a : Nat) → (a_1 : Bool) → (a_2 a_3 : Nat) → (a_4 : Option Nat) → (a_5 : Bool) → (b : Nat) → (b_1 : Bool) → (b_2 b_3 : Nat) → (b_4 : Option Nat) → (b_5 : Bool) → motive { addr := a, isNative := a_1, balance := a_2, max := a_3, sim := a_4, priced := a_5 } { addr := b, isNative := b_1, balance := b_2, max := b_3, sim := b_4, priced := b_5 }) → motive x x_1",
+      "typeHash": "2aeb6f9174472ee1a7622a7458c1c0f5a3c17200eae547e076ce2bc9ddd92044",
+      "valueHash": "849377bb0c45ffe701a33e550cedcfd948819fe0c0a218765413b535cbc27625"
+    },
+    {
+      "name": "FeeAfterCalls.instReprAfterCalls",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.AfterCalls",
+      "typeHash": "73d4583bad698e09a387f4ce15239112cdae16ce480554eaa555a907b8673e61",
+      "valueHash": "79b06a249b6e3b0559828ec37b24286ec5ef745c89ec700547ecb55484ae4ddd"
+    },
+    {
+      "name": "FeeAfterCalls.instReprAfterCalls.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.AfterCalls → Nat → Format",
+      "typeHash": "a5585ce812ef7ca9ddc12c604c39f9ce5e31cef4239ce97410070ade99fa1015",
+      "valueHash": "fa165f095d0d1e6a637cf04b6bf62aac5a777c0e397c98a3571eb78566c6a00c"
+    },
+    {
+      "name": "FeeAfterCalls.instReprAfterCalls.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.AfterCalls → Sort u_1) → (x : FeeAfterCalls.AfterCalls) → ((a : Nat) → motive (FeeAfterCalls.AfterCalls.covered a)) → ((a : Nat) → motive (FeeAfterCalls.AfterCalls.short a)) → (Unit → motive FeeAfterCalls.AfterCalls.unchecked) → motive x",
+      "typeHash": "2f67214754e80af5a67d4318aed4ed93aae5bb9f80e4f44d31f0a283524cbf3b",
+      "valueHash": "39dd30046effb534e4868b52b996d37ed74a930f3642caaacdafb36041ec7669"
+    },
+    {
+      "name": "FeeAfterCalls.instReprGates",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.Gates",
+      "typeHash": "e1ac85b60190ec05e7ca09243ba4b39c0c2fb9737398032c198e249471fe498f",
+      "valueHash": "9ca7157c05fda5d90ab35bcdcd9c8afb7023b5261e1838ef29741333d78f1ead"
+    },
+    {
+      "name": "FeeAfterCalls.instReprGates.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Gates → Nat → Format",
+      "typeHash": "a9a4b1775d8845df40673301ed8d848b68c4228793b6a81006dbd5cfac00a428",
+      "valueHash": "1b5bbcda49a6563f3f47dc8d31144a21c0dff93e5a2ad046d921a222116f04f5"
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.OwnerPolicy",
+      "typeHash": "84cc78fd5802a942817b448d016e7f538a2f706176d9f846f55be3500779b530",
+      "valueHash": "5bb24a2e3aeb99548b57fb2e1e7441a30cd5d6253a03bafb45d905ac1a038ddf"
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → Nat → Format",
+      "typeHash": "11807ddb84fb6063eaf1a7873d4673f351403e9ce48ef8d5bb694231695a4a36",
+      "valueHash": "64771fc22bf2bcae7fe049638c020b018aae4a8f52a70c87fc83283d599f37cb"
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.OwnerPolicy → Sort u_1) → (x : FeeAfterCalls.OwnerPolicy) → (Unit → motive FeeAfterCalls.OwnerPolicy.keep) → (Unit → motive FeeAfterCalls.OwnerPolicy.handBack) → motive x",
+      "typeHash": "26c22865a793774f4fc338d3ce329490612c1098ea627e8d6945f2e5b0796164",
+      "valueHash": "e7c123b4a5ae01c201c6214464b5690b82a7bfae9cc737e47b2024bf508e83b0"
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy.repr.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.OwnerPolicy → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.OwnerPolicy.keep) (h_2 : Unit → motive FeeAfterCalls.OwnerPolicy.handBack), (match FeeAfterCalls.OwnerPolicy.keep with | FeeAfterCalls.OwnerPolicy.keep => h_1 () | FeeAfterCalls.OwnerPolicy.handBack => h_2 ()) = h_1 ()",
+      "typeHash": "c143c5cc684192332c0600ba0011a11a7889c1ab8867e272314ba228a3994830",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy.repr.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.OwnerPolicy → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.OwnerPolicy.keep) (h_2 : Unit → motive FeeAfterCalls.OwnerPolicy.handBack), (match FeeAfterCalls.OwnerPolicy.handBack with | FeeAfterCalls.OwnerPolicy.keep => h_1 () | FeeAfterCalls.OwnerPolicy.handBack => h_2 ()) = h_2 ()",
+      "typeHash": "f80fc135f00beb4639f775da4d0ffdcf79724662a4c692c21a251a40b1e9f520",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprOwnerPolicy.repr.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.OwnerPolicy → Sort u_1) → (x : FeeAfterCalls.OwnerPolicy) → (Unit → motive FeeAfterCalls.OwnerPolicy.keep) → (Unit → motive FeeAfterCalls.OwnerPolicy.handBack) → motive x",
+      "typeHash": "26c22865a793774f4fc338d3ce329490612c1098ea627e8d6945f2e5b0796164",
+      "valueHash": "b5465e0d93e8bf911f47a82c3d6871f22093866cf25d3a3b6228a288ae924292"
+    },
+    {
+      "name": "FeeAfterCalls.instReprPreview",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.Preview",
+      "typeHash": "53dd56831a15a57475d1e774dc21b4cf1e1f64973324a00b4cc95ab58adf39c5",
+      "valueHash": "0b1f567628d9580c05bef86ebccbf8f34ac9b22744557521b4a65f13ceb48e9e"
+    },
+    {
+      "name": "FeeAfterCalls.instReprPreview.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview → Nat → Format",
+      "typeHash": "d33ea96e7a6bcb40616c0bcfa920db650fc8289f1fd0df60df7485ab0912eee0",
+      "valueHash": "00728dabb9230c95ac818359f784344a73084a2a2a2d8faf0650bcb77376e3fc"
+    },
+    {
+      "name": "FeeAfterCalls.instReprRelease",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.Release",
+      "typeHash": "a370221029f3f7ba27611eb1c6e61f6b415190874bfc227aa27dc67032db0805",
+      "valueHash": "9de4f042eac3a5137b39f4ddd75a6ab2b9fad38c546a39daac9bc2636bae91cd"
+    },
+    {
+      "name": "FeeAfterCalls.instReprRelease.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Nat → Format",
+      "typeHash": "b233fe6fc977130c7c717000056d2f26897b845d0cabb91b3ed4f4f81f769b79",
+      "valueHash": "7792976bcd895137d23042a098d3289a6fc8c74ae80468611dd9105b934096dc"
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.Ship",
+      "typeHash": "26b24875888bcbb02c418b01a1bf1d789d47acb885c7190e00bd0becd49c8214",
+      "valueHash": "c7f47ba5f10a4b838f319e3142775d47497045727ad1851453d1379482ed5044"
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Ship → Nat → Format",
+      "typeHash": "9960e9b802bcad14bd8a7c152f0f8cb383f4e993f04cb57d0299d676ec20cadf",
+      "valueHash": "2c23dce4ec24f9adb2646b5e63f129bb06d75e06a40509f59217b4f518e50b96"
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Ship → Sort u_1) → (x : FeeAfterCalls.Ship) → (Unit → motive FeeAfterCalls.Ship.check) → (Unit → motive FeeAfterCalls.Ship.uiReads) → (Unit → motive FeeAfterCalls.Ship.keysGates) → (Unit → motive FeeAfterCalls.Ship.uiGates) → motive x",
+      "typeHash": "612552b0357849a8d83d6563fa024619dc228f502c4f515586a5e37f0cdd2c6d",
+      "valueHash": "b04825557e07fac0cbe08fc796b5e3ddef04e7c3250e6d55bb07efc236312c01"
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.Ship → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.Ship.check) (h_2 : Unit → motive FeeAfterCalls.Ship.uiReads) (h_3 : Unit → motive FeeAfterCalls.Ship.keysGates) (h_4 : Unit → motive FeeAfterCalls.Ship.uiGates), (match FeeAfterCalls.Ship.check with | FeeAfterCalls.Ship.check => h_1 () | FeeAfterCalls.Ship.uiReads => h_2 () | FeeAfterCalls.Ship.keysGates => h_3 () | FeeAfterCalls.Ship.uiGates => h_4 ()) = h_1 ()",
+      "typeHash": "b43cee08a343601fb87b2cd560b16390f12c23879a94889aa9d76bf59697598a",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.Ship → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.Ship.check) (h_2 : Unit → motive FeeAfterCalls.Ship.uiReads) (h_3 : Unit → motive FeeAfterCalls.Ship.keysGates) (h_4 : Unit → motive FeeAfterCalls.Ship.uiGates), (match FeeAfterCalls.Ship.uiReads with | FeeAfterCalls.Ship.check => h_1 () | FeeAfterCalls.Ship.uiReads => h_2 () | FeeAfterCalls.Ship.keysGates => h_3 () | FeeAfterCalls.Ship.uiGates => h_4 ()) = h_2 ()",
+      "typeHash": "3b3c8f0f16a84cf00878844b9560fd7b0bfd7d281ea4c3fe047730f3492b58f0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1.eq_3",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.Ship → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.Ship.check) (h_2 : Unit → motive FeeAfterCalls.Ship.uiReads) (h_3 : Unit → motive FeeAfterCalls.Ship.keysGates) (h_4 : Unit → motive FeeAfterCalls.Ship.uiGates), (match FeeAfterCalls.Ship.keysGates with | FeeAfterCalls.Ship.check => h_1 () | FeeAfterCalls.Ship.uiReads => h_2 () | FeeAfterCalls.Ship.keysGates => h_3 () | FeeAfterCalls.Ship.uiGates => h_4 ()) = h_3 ()",
+      "typeHash": "2f5893f8019ca0d5b7c6c916fab7443ed28dc1ca44785cb5e92e55d92aff61f7",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1.eq_4",
+      "kind": "theorem",
+      "type": "∀ (motive : FeeAfterCalls.Ship → Sort u_1) (h_1 : Unit → motive FeeAfterCalls.Ship.check) (h_2 : Unit → motive FeeAfterCalls.Ship.uiReads) (h_3 : Unit → motive FeeAfterCalls.Ship.keysGates) (h_4 : Unit → motive FeeAfterCalls.Ship.uiGates), (match FeeAfterCalls.Ship.uiGates with | FeeAfterCalls.Ship.check => h_1 () | FeeAfterCalls.Ship.uiReads => h_2 () | FeeAfterCalls.Ship.keysGates => h_3 () | FeeAfterCalls.Ship.uiGates => h_4 ()) = h_4 ()",
+      "typeHash": "131570086b9c328af3241d54b1522faf72eaec890fb06c1751f2bda5742ce9ca",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.instReprShip.repr.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.Ship → Sort u_1) → (x : FeeAfterCalls.Ship) → (Unit → motive FeeAfterCalls.Ship.check) → (Unit → motive FeeAfterCalls.Ship.uiReads) → (Unit → motive FeeAfterCalls.Ship.keysGates) → (Unit → motive FeeAfterCalls.Ship.uiGates) → motive x",
+      "typeHash": "612552b0357849a8d83d6563fa024619dc228f502c4f515586a5e37f0cdd2c6d",
+      "valueHash": "a74a9f0b53c12634e606ac9ec48f5e0649b3162165c137d62c458db140f830fd"
+    },
+    {
+      "name": "FeeAfterCalls.instReprState",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.State",
+      "typeHash": "a5db145f2dd34657f6054a7d3a84eb67b66f9e0ef6ca3fcf71a65da546ebf574",
+      "valueHash": "c289d3ed12af5e9f0908f3a50ed0ac013ea627e8bb3032a0f0e3c796e662db3e"
+    },
+    {
+      "name": "FeeAfterCalls.instReprState.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Nat → Format",
+      "typeHash": "267ec136272b021f043309f3a202a1915ed34ceff2bd8d2172e49998e6bfba0b",
+      "valueHash": "ae2e0fd1535f025f99ad8b49951fcea44ddc4927b1570d66d149235aec838d71"
+    },
+    {
+      "name": "FeeAfterCalls.instReprTok",
+      "kind": "definition",
+      "type": "Repr FeeAfterCalls.Tok",
+      "typeHash": "f9c03fafcbe4b78624f4a4b9aaf7b96d19a9ab1f9d822f6c589ccb12de180afe",
+      "valueHash": "aea6ca107a78e1e7d1a7fde765d52a537550df2eff1c194f225568ab4b9e60de"
+    },
+    {
+      "name": "FeeAfterCalls.instReprTok.repr",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Nat → Format",
+      "typeHash": "d8311ecd93ed0b63618ea84d122f15a217ab4548e8e54f681ca7ee8089136b6a",
+      "valueHash": "20a3ddce0b9e5e11a14cce775c624c864c4f50e135f847110399d5701b746e30"
+    },
+    {
+      "name": "FeeAfterCalls.keep_holds",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p : FeeAfterCalls.Preview), FeeAfterCalls.ownerHolds { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick } = true → (FeeAfterCalls.step FeeAfterCalls.OwnerPolicy.keep s ts need p).sel = FeeAfterCalls.refresh ts s.sel",
+      "typeHash": "fbd850fb5e27c435b05462e5272a93c6794292875984faebdd0765bd20949098",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.keepsPick",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → FeeAfterCalls.State → Nat → Bool",
+      "typeHash": "c4fd0653aba936aaca8fdaaa70ec36c18583f258b0c36d67af70bb82b6413ce3",
+      "valueHash": "18c47e105359c2bbd82d792ad831b9d36d995f984dabf833dd55d066c272b080"
+    },
+    {
+      "name": "FeeAfterCalls.keepsPick.eq_1",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State) (need : Nat), FeeAfterCalls.keepsPick FeeAfterCalls.OwnerPolicy.keep s need = FeeAfterCalls.ownerHolds s",
+      "typeHash": "d55792d94cc7ceea474bef050ad81c8baab5d39bdf484b23a16b865a391cb0f0",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.keepsPick.eq_2",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State) (need : Nat), FeeAfterCalls.keepsPick FeeAfterCalls.OwnerPolicy.handBack s need = (FeeAfterCalls.ownerHolds s && FeeAfterCalls.pays need s.sel)",
+      "typeHash": "c139b93d75ed5b6b08fae8b592a24727b07292b11b8333d0fd70d82f39c4e813",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.lists",
+      "kind": "definition",
+      "type": "List (List FeeAfterCalls.Tok)",
+      "typeHash": "90da0cf6bbb5b6c9caeddda00b9dd40f4510e5f7bd7dd7a35138d4bc30330fea",
+      "valueHash": "3c747cf3d4c610e44c2a52c6b98d108305b23bfcf4e7c2b21cd22a5b8738197d"
+    },
+    {
+      "name": "FeeAfterCalls.noninterference",
+      "kind": "theorem",
+      "type": "∀ (pol : FeeAfterCalls.OwnerPolicy) (g : FeeAfterCalls.Gates) (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p₁ p₂ : FeeAfterCalls.Preview), (FeeAfterCalls.step pol s ts need p₁).sel = (FeeAfterCalls.step pol s ts need p₂).sel ∧ FeeAfterCalls.canConfirm g (FeeAfterCalls.step pol s ts need p₁) need p₁ = FeeAfterCalls.canConfirm g (FeeAfterCalls.step pol s ts need p₂) need p₂",
+      "typeHash": "8257fb0009fae56e2c513474ae89ec62177b87d636df0cea95e2d558a2b82e22",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.notShort",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "c470d2d5769eb778c43ca1626d35236c7c6ecb46a10adadb8f22e38bca255079",
+      "valueHash": "2dd18a947bbbd85b4642b0fad1dd0b861708d418e1e61527d74d8ce77f68627b"
+    },
+    {
+      "name": "FeeAfterCalls.ordered",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Prop",
+      "typeHash": "4eb89a2aba2ff04952ea5723b40f6aca7a983f37a4aa0d76d1a6c9cad72e9957",
+      "valueHash": "6953f4deac11b284376bb06934685215eaf9b932a5fe4ba750faca39ea73bcbe"
+    },
+    {
+      "name": "FeeAfterCalls.ordered.eq_1",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.ordered r = ((r.uiReads = true → r.check = true) ∧ (r.keysGatesGone = true → r.uiReads = true) ∧ (r.uiGatesGone = true → r.keysGatesGone = true))",
+      "typeHash": "b1953070fdd6473d9200537756c934b68fbdf0eac22bd41539b4c653af063f2d",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ordered_step",
+      "kind": "theorem",
+      "type": "∀ (r r' : FeeAfterCalls.Release) (a : FeeAfterCalls.Ship), FeeAfterCalls.ordered r → FeeAfterCalls.ship r a = some r' → FeeAfterCalls.ordered r'",
+      "typeHash": "618b958d929b96622da5b45e71c629065ac5b5bd2a9342c93c1e1c9981010f9b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ownerHolds",
+      "kind": "definition",
+      "type": "FeeAfterCalls.State → Bool",
+      "typeHash": "b1d36b7fd87c6e4572e8be01415d541329c9cca3df588e0473059d7316ebb8d8",
+      "valueHash": "db1347b40ffd3d307fde20703c16c51c02ff0cdde06e60be15af0886fb07b7f8"
+    },
+    {
+      "name": "FeeAfterCalls.ownerHolds.eq_1",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State), FeeAfterCalls.ownerHolds s = match s.sel, s.ownerPick with | some t, some a => t.addr == a | x, x_1 => false",
+      "typeHash": "0c1ab1cd92b09183c2eccff4bfc3ebd9ba16b021aedd6e36a18f4673f0dcad2b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ownerHolds.match_1",
+      "kind": "definition",
+      "type": "(motive : Option FeeAfterCalls.Tok → Option Nat → Sort u_1) → (x : Option FeeAfterCalls.Tok) → (x_1 : Option Nat) → ((t : FeeAfterCalls.Tok) → (a : Nat) → motive (some t) (some a)) → ((x : Option FeeAfterCalls.Tok) → (x_2 : Option Nat) → motive x x_2) → motive x x_1",
+      "typeHash": "12456e134fd2a85e83c917e3e1c119a4dc14b812c094dae6328de0639844e6ee",
+      "valueHash": "fce71ab8f36982f255333bb7ca273ce7c9a66d319b506ce9e0adddc3c486280d"
+    },
+    {
+      "name": "FeeAfterCalls.ownerHolds_iff",
+      "kind": "theorem",
+      "type": "∀ (s : FeeAfterCalls.State), FeeAfterCalls.ownerHolds s = true ↔ ∃ t, s.sel = some t ∧ s.ownerPick = some t.addr",
+      "typeHash": "05ec2368bfba4d9ecda6834e33dbf87209085bc316563aa685ced1a121a75f67",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ownerRule",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → FeeAfterCalls.State → List FeeAfterCalls.Tok → Nat → Bool",
+      "typeHash": "b9a652b2d33ca1741db19dd5b3c56e7c55bfdd8b4eac4d771fae290f6aed7fd3",
+      "valueHash": "221e30c567b09302d1e0e043b12226b6419dde709bbebeb878d595d53326fe6d"
+    },
+    {
+      "name": "FeeAfterCalls.payableComplete",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "c470d2d5769eb778c43ca1626d35236c7c6ecb46a10adadb8f22e38bca255079",
+      "valueHash": "cb23b4fad20df721ede97d8c6a751e24b9fa680475e164ba9633f093fa7fc391"
+    },
+    {
+      "name": "FeeAfterCalls.payableSound",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "c470d2d5769eb778c43ca1626d35236c7c6ecb46a10adadb8f22e38bca255079",
+      "valueHash": "cfc1fa63b57d7662dea706ac19f919057cdf1ad8b4ff820d2412cd21abd17358"
+    },
+    {
+      "name": "FeeAfterCalls.payable_after_calls",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.hasSufficientBalance t = true → (∃ b, FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.covered b ∧ FeeAfterCalls.approved t ≤ b ∧ FeeAfterCalls.approved t ≤ t.balance) ∨ FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.unchecked ∧ FeeAfterCalls.approved t ≤ t.balance",
+      "typeHash": "3aa4ffc8ac2d2deab958fcc70e661e6d8eea16b1127c3661988a95bb9ca0f8b8",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.payable_iff",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.hasSufficientBalance t = true ↔ FeeAfterCalls.approved t ≤ t.balance ∧ ∀ (b : Nat), t.sim = some b → FeeAfterCalls.approved t ≤ b",
+      "typeHash": "7d4a1c8c919f573efc2167507c6e74ccc07a3836993032114f9fd61740a74407",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.pays",
+      "kind": "definition",
+      "type": "Nat → Option FeeAfterCalls.Tok → Bool",
+      "typeHash": "ce501f4d6b03f05c4dcb9eac08ea819f29470bee22f67d39ddbd06c2fb0cfec1",
+      "valueHash": "cb0b34a2bdbafe5b0490b44ab3300badf66c4ca5fbbf9a3ddda96dc711049d55"
+    },
+    {
+      "name": "FeeAfterCalls.pays.eq_1",
+      "kind": "theorem",
+      "type": "∀ (need : Nat) (c : FeeAfterCalls.Tok), FeeAfterCalls.pays need (some c) = if c.isNative = true then decide (need ≤ c.balance) else FeeAfterCalls.provenErc20 c",
+      "typeHash": "025892d2864f9f327348457cf767597c10dbb2d0416ce1d87fd96d37d9a3928e",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.pays.eq_2",
+      "kind": "theorem",
+      "type": "∀ (need : Nat), FeeAfterCalls.pays need none = false",
+      "typeHash": "52fde897e082c44f1d67d039976c313b0dbcb595aaa6ad3327319807b1407da4",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.pays_coin",
+      "kind": "theorem",
+      "type": "∀ (need : Nat) (t : FeeAfterCalls.Tok), t.isNative = true → (FeeAfterCalls.pays need (some t) = true ↔ need ≤ t.balance)",
+      "typeHash": "e4eafa129a9387d8572d6f27377d28474f25ed5a5567ae258718e28f68c18578",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.pays_erc20",
+      "kind": "theorem",
+      "type": "∀ (need : Nat) (t : FeeAfterCalls.Tok), t.isNative = false → (FeeAfterCalls.pays need (some t) = true ↔ FeeAfterCalls.provenErc20 t = true)",
+      "typeHash": "e84575fd9c9cefa5f25ee225659fbbfb3fdb95edbf95cbbfa2287f0a7b6c50e2",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok → Nat → Option FeeAfterCalls.Tok",
+      "typeHash": "c8111d6e2a1d16ccea53b67fcf4204be6b663e2303e85e373f2d0cfbbc85b536",
+      "valueHash": "cb88a178e23010a1816d0e732e8eec16e79c3c092986a2d9c6295f00c72c0f12"
+    },
+    {
+      "name": "FeeAfterCalls.preselect.match_1",
+      "kind": "definition",
+      "type": "(motive : Option FeeAfterCalls.Tok → Sort u_1) → (x : Option FeeAfterCalls.Tok) → ((c : FeeAfterCalls.Tok) → motive (some c)) → (Unit → motive none) → motive x",
+      "typeHash": "c0d11c55b747a4c54f26c16ccef47498eb8d3a800aad985c48814f7574562e15",
+      "valueHash": "2713af786962ff27827836359ab7a4dd26c91462971b33ca49c4aa8605d3964d"
+    },
+    {
+      "name": "FeeAfterCalls.preselect.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : Option FeeAfterCalls.Tok → Sort u_1) (c : FeeAfterCalls.Tok) (h_1 : (c : FeeAfterCalls.Tok) → motive (some c)) (h_2 : Unit → motive none), (match some c with | some c => h_1 c | none => h_2 ()) = h_1 c",
+      "typeHash": "8f03ca5652e0d1c3305c08ee421fa99831e15662ba39be7ce9868e1738c67dc1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : Option FeeAfterCalls.Tok → Sort u_1) (h_1 : (c : FeeAfterCalls.Tok) → motive (some c)) (h_2 : Unit → motive none), (match none with | some c => h_1 c | none => h_2 ()) = h_2 ()",
+      "typeHash": "ce1156384796ac8c1d97c2daf6a6e86125b693bbe4367e09a7ca53c85ff41f58",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : Option FeeAfterCalls.Tok → Sort u_1) → (x : Option FeeAfterCalls.Tok) → ((c : FeeAfterCalls.Tok) → motive (some c)) → (Unit → motive none) → motive x",
+      "typeHash": "c0d11c55b747a4c54f26c16ccef47498eb8d3a800aad985c48814f7574562e15",
+      "valueHash": "5f20c4c536acffeed772a463f722972d5f46b463c03410f72e308c3307f7cab1"
+    },
+    {
+      "name": "FeeAfterCalls.preselect_mem",
+      "kind": "theorem",
+      "type": "∀ {ts : List FeeAfterCalls.Tok} {need : Nat} {t : FeeAfterCalls.Tok}, FeeAfterCalls.preselect ts need = some t → t ∈ ts",
+      "typeHash": "3134498d5e45f2f47b1dd96a828d1a9677ea52d2b67bdd52e4ced8282bf1e599",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect_not_short",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok) (need : Nat) (t : FeeAfterCalls.Tok) (b : Nat), FeeAfterCalls.preselect ts need = some t → FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.short b → t.isNative = true",
+      "typeHash": "ae88af7644ade1b26d90fdb81ef7496b53864acdc33fe3c8c9ab725cea58fe6b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect_pays",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok) (need : Nat) (t : FeeAfterCalls.Tok), FeeAfterCalls.preselect ts need = some t → FeeAfterCalls.pays need (some t) = true",
+      "typeHash": "3d10800202f0172deda819dfebcd541434e14f5f09ef315baac6fc7a80a06fb1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.previews",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Preview",
+      "typeHash": "24a192cca2e720c5a96345ea68be7564a7653f2a211ff4abbbee70b0f0748581",
+      "valueHash": "18eb53f987c8c05ef2a51265604bee5c032a8dee39f77e6ceb36277b67c00c1f"
+    },
+    {
+      "name": "FeeAfterCalls.provenErc20",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Tok → Bool",
+      "typeHash": "c470d2d5769eb778c43ca1626d35236c7c6ecb46a10adadb8f22e38bca255079",
+      "valueHash": "3a7c6d7fc76268858f84ed921a043f05a32904671428e115cc29c5a8a3939026"
+    },
+    {
+      "name": "FeeAfterCalls.provenErc20.eq_1",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.provenErc20 t = (!t.isNative && FeeAfterCalls.hasSufficientBalance t && t.priced)",
+      "typeHash": "b426dada9928fe9166a2de9f88a6d6549c4e4629f9814adc4624e7ccb925788b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.provenErc20_iff",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok), FeeAfterCalls.provenErc20 t = true ↔ t.isNative = false ∧ FeeAfterCalls.hasSufficientBalance t = true ∧ t.priced = true",
+      "typeHash": "bea46d72b9fdf518199fe6f89e16ab1c54f65835bfad1e6b09288624d346e9c5",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.proven_not_short",
+      "kind": "theorem",
+      "type": "∀ {t : FeeAfterCalls.Tok} {b : Nat}, FeeAfterCalls.provenErc20 t = true → FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.short b → False",
+      "typeHash": "02533cdd78185ff4aa5853df55f8908c284c737af3b919ba3cda9cec3fe8ef21",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.p₀",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Preview",
+      "typeHash": "168f18a7ee1a56f5d1d6780fb7b657d72087a8c45fb6262f864c8b02f7245012",
+      "valueHash": "71cb0ed71aefcdb4cc41e1b5d04394e685325b2bbc648b50175664023464d028"
+    },
+    {
+      "name": "FeeAfterCalls.quiet",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → FeeAfterCalls.State → List FeeAfterCalls.Tok → Nat → Bool",
+      "typeHash": "b9a652b2d33ca1741db19dd5b3c56e7c55bfdd8b4eac4d771fae290f6aed7fd3",
+      "valueHash": "d23e892ddf8c3ffcc505ca230d40f2dbdafcb88b3661243cea05d4dc1548d049"
+    },
+    {
+      "name": "FeeAfterCalls.reachable_ordered",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.Reachable r → FeeAfterCalls.ordered r",
+      "typeHash": "9f52e0cd927e18d2a4bc2afaff43a43ab5a77b8eace42eb499d72cb518f85fef",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.reachable_safe",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.Reachable r → FeeAfterCalls.safe r = true",
+      "typeHash": "92c9119fb7fb7db836eda166159d87ac3e783e907e143f06f455939b31f82f0e",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.refresh",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok → Option FeeAfterCalls.Tok → Option FeeAfterCalls.Tok",
+      "typeHash": "dca5ce2fb3bf9f9edb6c60b858dcfce0129227e35007e47085e31022a0262752",
+      "valueHash": "e702644655a8cd59f6a03b94159c5bb4730626143b3865d3de28e673b2ebffc0"
+    },
+    {
+      "name": "FeeAfterCalls.refresh.eq_1",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok) (c : FeeAfterCalls.Tok), FeeAfterCalls.refresh ts (some c) = if c.isNative = true then some c else some ((List.find? (fun x => x.addr == c.addr) ts).getD c)",
+      "typeHash": "2c18e591d05af5bff09ea7877286f167c6adad3d27d862f2d10db00060cf5cc1",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.refresh.eq_2",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok), FeeAfterCalls.refresh ts none = none",
+      "typeHash": "3906cb4668a35da67507feca88075c098e2c48244a156ad7945879fc6a24039d",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.releases",
+      "kind": "definition",
+      "type": "Nat → List FeeAfterCalls.Release",
+      "typeHash": "4a0ed5f5c5081138cd45b7fe037b836e7f6f811a8e47027d420ae6007434d75a",
+      "valueHash": "f631985c7781d57e753687c67ebc2256e3a3a29332c1132487634a80f7dfe372"
+    },
+    {
+      "name": "FeeAfterCalls.releases.match_1",
+      "kind": "definition",
+      "type": "(motive : Nat → Sort u_1) → (x : Nat) → (Unit → motive 0) → ((k : Nat) → motive k.succ) → motive x",
+      "typeHash": "78d99ba46d84eac40efb3e8f997c7bca5598f08c1d5d5b3f7efd63e2f44d1dca",
+      "valueHash": "f800c0cf2cfdf8d933a50066be88558429e21af9eea3085b7a5e2defaeac48aa"
+    },
+    {
+      "name": "FeeAfterCalls.rounds",
+      "kind": "definition",
+      "type": "List (FeeAfterCalls.OwnerPolicy × FeeAfterCalls.State × List FeeAfterCalls.Tok × Nat)",
+      "typeHash": "a629e8d8d22849be521e381ae0fde01611d4520e56c903d63428cec5b3ab298c",
+      "valueHash": "5483e3245ebfd2c51d19a7891e9ddd9361c0a75bee9be6cbd48715f97b561bdd"
+    },
+    {
+      "name": "FeeAfterCalls.safe",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → Bool",
+      "typeHash": "9827a9a0bb73579b27282706ed1aeb31ec3ad5d769628d001b95475f81b129bd",
+      "valueHash": "deeef5b4d055b199ac6b1dd17bfa6567ac70ad0824a8aa9c6f5d3068b9f358b8"
+    },
+    {
+      "name": "FeeAfterCalls.safe.eq_1",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.safe r = (!(r.keysGatesGone || r.uiGatesGone) || r.check && r.uiReads)",
+      "typeHash": "4e1ab3664abb332b7deb63d36a5e01ad5834bf80012aaf8ea12e4027d7489949",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.selectionVectors",
+      "kind": "definition",
+      "type": "List (List FeeAfterCalls.Tok × Nat)",
+      "typeHash": "ad02d208bca25f1e2b96bc22dab1f85148fa0b8a0712dc1ae10f40f0a2737a25",
+      "valueHash": "84204824308f32e31eecdb0889d59da95dd91d4864141e4140c6fe2530ac8892"
+    },
+    {
+      "name": "FeeAfterCalls.ship",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release → FeeAfterCalls.Ship → Option FeeAfterCalls.Release",
+      "typeHash": "cff5c7aa0768147d5e9a9e819bd1f39782e8e400a78a5bd413efd3bcd169fd9b",
+      "valueHash": "f6dd56d842c4e83bf62a1704475377824d6b7726447c8756c8fa462d1efc259c"
+    },
+    {
+      "name": "FeeAfterCalls.ship.eq_1",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.ship r FeeAfterCalls.Ship.check = some { check := true, uiReads := r.uiReads, keysGatesGone := r.keysGatesGone, uiGatesGone := r.uiGatesGone }",
+      "typeHash": "64eb9b1bca5aa218289c8e7fe87755719b481f9ee86e74845d891dfa16537f3b",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ship.eq_2",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.ship r FeeAfterCalls.Ship.uiReads = if r.check = true then some { check := r.check, uiReads := true, keysGatesGone := r.keysGatesGone, uiGatesGone := r.uiGatesGone } else none",
+      "typeHash": "04937415f3424caa7f4d1f386874ec94987816d47b08f19e7e9b928564cd449a",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ship.eq_3",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.ship r FeeAfterCalls.Ship.keysGates = if r.uiReads = true then some { check := r.check, uiReads := r.uiReads, keysGatesGone := true, uiGatesGone := r.uiGatesGone } else none",
+      "typeHash": "8bb76df9034d16e574e6da75bef5aa5ee37c5a4897c42f506724230f52e4cf41",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.ship.eq_4",
+      "kind": "theorem",
+      "type": "∀ (r : FeeAfterCalls.Release), FeeAfterCalls.ship r FeeAfterCalls.Ship.uiGates = if r.keysGatesGone = true then some { check := r.check, uiReads := r.uiReads, keysGatesGone := r.keysGatesGone, uiGatesGone := true } else none",
+      "typeHash": "f21a088740bec3abb4458de053af9a5703426529853c4738a3eed4313de125be",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.short_not_payable",
+      "kind": "theorem",
+      "type": "∀ (t : FeeAfterCalls.Tok) (b : Nat), FeeAfterCalls.afterCalls t = FeeAfterCalls.AfterCalls.short b → FeeAfterCalls.hasSufficientBalance t = false",
+      "typeHash": "4c0a99b376e7c0c9dd237c701a07457c0adf674c0a995c0a63608c5f58b2f629",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.start",
+      "kind": "definition",
+      "type": "FeeAfterCalls.Release",
+      "typeHash": "309bff36c6213985f055d4eeebfabda2731d72ffcff9cc2694f126c5d9e7b99a",
+      "valueHash": "a560b72b74b110ffb6a7bed2b6567cee8b1cc32c91b613f94a82d2349c9f7161"
+    },
+    {
+      "name": "FeeAfterCalls.start.eq_1",
+      "kind": "theorem",
+      "type": "FeeAfterCalls.start = { check := false, uiReads := false, keysGatesGone := false, uiGatesGone := false }",
+      "typeHash": "5ba950c6896893c00393d74235f4b7806a3a5cee68552c00b0483906a2546f97",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.states",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok → List FeeAfterCalls.State",
+      "typeHash": "bf5afc7876962e676d183e7301405089f3f7a3ed686c54f7bd6f4a3cd5894eb6",
+      "valueHash": "18f03caca9e2a3a41ff3bb83dd5725b32fd31fe3b49c1069a96cf4bcc45306d0"
+    },
+    {
+      "name": "FeeAfterCalls.step",
+      "kind": "definition",
+      "type": "FeeAfterCalls.OwnerPolicy → FeeAfterCalls.State → List FeeAfterCalls.Tok → Nat → FeeAfterCalls.Preview → FeeAfterCalls.State",
+      "typeHash": "06df1db330c93324b26b14a03804e59b4b04756a31506b50f67062c0859ee9f3",
+      "valueHash": "d91e755c691bc119fbaf5a3d3f8417a23a401e29741693b7b3d540ff2a155bee"
+    },
+    {
+      "name": "FeeAfterCalls.step.eq_1",
+      "kind": "theorem",
+      "type": "∀ (pol : FeeAfterCalls.OwnerPolicy) (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (_p : FeeAfterCalls.Preview), FeeAfterCalls.step pol s ts need _p = { sel := if FeeAfterCalls.keepsPick pol { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick } need = true then { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick }.sel else FeeAfterCalls.preselect ts need, ownerPick := { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick }.ownerPick }",
+      "typeHash": "69b267d3fe3332fabbea8491bc12a446a55141e465c87b22aa065d74df95338c",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.step_confirm_fresh",
+      "kind": "theorem",
+      "type": "∀ (pol : FeeAfterCalls.OwnerPolicy) (g : FeeAfterCalls.Gates) (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p : FeeAfterCalls.Preview), (List.map (fun x => x.addr) ts).Nodup → ∀ (t u : FeeAfterCalls.Tok) (b : Nat), FeeAfterCalls.canConfirm g (FeeAfterCalls.step pol s ts need p) need p = true → (FeeAfterCalls.step pol s ts need p).sel = some t → t.isNative = false → List.find? (fun x => x.addr == t.addr) ts = some u → FeeAfterCalls.afterCalls u = FeeAfterCalls.AfterCalls.short b → False",
+      "typeHash": "cc7f7e9da28963d755b81804dda3accf749f5972e09b139437e7f20356f13e63",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.step_takes_preselect",
+      "kind": "theorem",
+      "type": "∀ (pol : FeeAfterCalls.OwnerPolicy) (s : FeeAfterCalls.State) (ts : List FeeAfterCalls.Tok) (need : Nat) (p : FeeAfterCalls.Preview), FeeAfterCalls.ownerHolds { sel := FeeAfterCalls.refresh ts s.sel, ownerPick := s.ownerPick } = false → (FeeAfterCalls.step pol s ts need p).sel = FeeAfterCalls.preselect ts need",
+      "typeHash": "b7484fa2320f3739ecad46b707b0f0bd350da2fe560c5f695dcaa9127273c594",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.tokenVectors",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok",
+      "typeHash": "7ecb92abf34465c3333cd2b22fa2a3fb7e633db32e250407b71580c17a07531e",
+      "valueHash": "71d0046cd2aba3827302ce6fceb96543be8227c15be5a595ddb0b741acbee807"
+    },
+    {
+      "name": "FeeAfterCalls.toks",
+      "kind": "definition",
+      "type": "List FeeAfterCalls.Tok",
+      "typeHash": "7ecb92abf34465c3333cd2b22fa2a3fb7e633db32e250407b71580c17a07531e",
+      "valueHash": "4ce979d12f58b393d4afb8721d9d30afe7c1ba300d3e3967b529b95c2ffdbd87"
+    },
+    {
+      "name": "FeeAfterCalls.withApprovalMargin",
+      "kind": "definition",
+      "type": "Nat → Nat",
+      "typeHash": "6561694d4ef9f053c4b2f79434b0a1f70dcd69d7e3828687f82ecda8eb478c32",
+      "valueHash": "8fa4c9df4ca716398aacaf7718bc63c06bf550506f1094424608c36d00ebd11a"
+    },
+    {
+      "name": "FeeAfterCalls.withApprovalMargin.eq_1",
+      "kind": "theorem",
+      "type": "∀ (max : Nat), FeeAfterCalls.withApprovalMargin max = (max * 12500 + 9999) / 10000",
+      "typeHash": "16229d132c0546c33abe0de6c564290ce46f03e7ae558a8cb348efb8b03e8b4a",
+      "valueHash": null
+    },
+    {
+      "name": "match_208",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.OwnerPolicy × FeeAfterCalls.State × List FeeAfterCalls.Tok × Nat → Sort u_1) → (x : FeeAfterCalls.OwnerPolicy × FeeAfterCalls.State × List FeeAfterCalls.Tok × Nat) → ((pol : FeeAfterCalls.OwnerPolicy) → (s : FeeAfterCalls.State) → (ts : List FeeAfterCalls.Tok) → (n : Nat) → motive (pol, s, ts, n)) → motive x",
+      "typeHash": "d8b740ced5c53b0905f2a4bba331e6cee0f66f42f0ce663d41afbdf6f3c0e2c0",
+      "valueHash": "ecb88d7bbd8c3f4de0322d7b21defe46bb7c12deef12949e06d717017b6a9e66"
+    },
+    {
+      "name": "match_211",
+      "kind": "definition",
+      "type": "(motive : FeeAfterCalls.AfterCalls → Sort u_1) → (x : FeeAfterCalls.AfterCalls) → ((b : Nat) → motive (FeeAfterCalls.AfterCalls.covered b)) → ((x : FeeAfterCalls.AfterCalls) → motive x) → motive x",
+      "typeHash": "037ec41a0a66d705f9279d67bb4ec7b10b1aaf8b0d6d175ffa542ee80bdf8355",
+      "valueHash": "1316281bd42dd24cb198ef8e04501d64131e02e90d4a506c5b75f0daccd7ae68"
+    },
+    {
+      "name": "match_271",
+      "kind": "definition",
+      "type": "(motive : List FeeAfterCalls.Tok × Nat → Sort u_1) → (x : List FeeAfterCalls.Tok × Nat) → ((ts : List FeeAfterCalls.Tok) → (n : Nat) → motive (ts, n)) → motive x",
+      "typeHash": "8219ea348a40d410a37708645206d64dc5a208cd98c6f8a6426155c2fc597ec0",
+      "valueHash": "88b11552b2906ecf0a501caaaf913b2c81bd2524a6c6637b1fd83e2ca6da87ed"
+    }
+  ]
+}
