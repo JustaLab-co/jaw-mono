@@ -79,7 +79,7 @@ const WITHDRAW_ALL = encodeFunctionData({
 // in, so the date the screen shows would not be the deadline. It takes a quoteTimestamp of up to a
 // year as an age back from that block, so no deadline can be checked against it. Across quotes send
 // timestamps.
-const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+export const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
 // A SpokePool takes a deposit up to depositQuoteTimeBuffer after its quote time and puts no floor
 // on the fill deadline, so a deadline closer to the quote than that can be past when it lands.
 const DEPOSIT_QUOTE_TIME_BUFFER = 3600;
@@ -339,9 +339,14 @@ function payoutOf(
 function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undefined {
   const { recipient, outputToken, message, destinationChainId } = fields;
   if (message !== '0x' || !Number.isSafeInteger(destinationChainId)) return undefined;
-  const handlers = Object.values(contracts.chains).flatMap(({ across }) => (across ? [across.multicallHandler] : []));
-  if (handlers.some((handler) => isAddressEqual(handler, recipient))) return undefined;
+  if (isPinnedHandler(contracts, recipient)) return undefined;
   return { recipient, received: outputToken };
+}
+
+export function isPinnedHandler(contracts: BridgeContracts, address: Address): boolean {
+  return Object.values(contracts.chains).some(
+    ({ across }) => across && isAddressEqual(across.multicallHandler, address)
+  );
 }
 
 /**

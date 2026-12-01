@@ -1,3 +1,27 @@
+## 1.20.0 (2026-12-01)
+
+### 🚀 Features
+
+- **ui:** show lifi swaps and block unread diamond calls ([#696](https://github.com/JustaLab-co/jaw-mono/pull/696))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.19.0 (2026-12-01)
+
+### 🚀 Features
+
+- **core:** send a passkey ownership proof with authenticator info updates (ENGR-1530) ([#688](https://github.com/JustaLab-co/jaw-mono/pull/688))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.15.0
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
 ## 1.18.0 (2026-11-30)
 
 ### 🚀 Features

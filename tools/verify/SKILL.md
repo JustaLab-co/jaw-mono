@@ -40,6 +40,7 @@ Read-only. Prints the checkout's branch and commit, whether both URLs answer 200
 
 ## Drive
 
+- **Layer 1:** `tools/verify/lifi-checks.sh` for the LI.FI read and its Confirm gate (`features/lifi-signing.md`).
 - **Layer 1:** `tools/verify/fee-token-checks.sh`. It runs `useGasEstimation.test.ts` and `feePreselect.test.ts`, then builds `lean/Model/FeePreselect.lean` when `lake` is installed (`~/.elan/bin`).
 - **Layer 2:** the `Dapp` class in `e2e/fixtures.ts` is the harness. It opens `/core`, picks a method with `select(category, method)`, and `execute()` clicks the last `Execute` button and returns the popup. Inside the popup use roles and text: `getByRole('button', { name: 'Confirm' })`, `getByText('Network fee')`, `getByText('Pay with')` (the token picker's popover heading), `getByText('Insufficient funds')`.
 - **Layer 3:** a person follows `features/fee-token-preselection.md`.

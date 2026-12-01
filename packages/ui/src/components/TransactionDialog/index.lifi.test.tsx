@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { ReactNode } from 'react';
+import { identityKey } from '../../utils';
+import { BRIDGE_CHAINS } from '../../utils/bridgeCalls/contracts';
+import {
+  baseSepoliaUsdcWeth,
+  baseSepoliaSepoliaAcross,
+  baseUsdcWeth,
+  LIFI_UNREAD_CALLS,
+  type LifiQuoteFixture,
+} from '../../utils/bridgeCalls/lifi.fixtures';
+import { overlay } from '../../utils/bridgeCalls/overlay';
+import { parse } from '../../utils/bridgeCalls/parse';
+import { BridgeContracts } from '../../utils/bridgeCalls/table';
+import type { BridgeCall } from '../../utils/bridgeCalls/view';
+
+// `live` swaps in a table as load.ts builds it from what the proxy serves.
+const table = vi.hoisted(() => ({ live: undefined as unknown }));
+vi.mock('../../hooks/useBridgeContracts', async (original) => {
+  const real = await original<typeof import('../../hooks/useBridgeContracts')>();
+  return {
+    ...real,
+    useBridgeContracts: (apiKey?: string) => ({
+      ...real.useBridgeContracts(apiKey),
+      ...(table.live ? { contracts: table.live } : {}),
+      settled: true,
+    }),
+  };
+});
+vi.mock('../../utils/publicClient', async (original) => {
+  const real = await original<typeof import('../../utils/publicClient')>();
+  const { createPublicClient, custom } = await import('viem');
+  const client = createPublicClient({ transport: custom({ request: async () => '0x' }, { retryCount: 0 }) });
+  return { ...real, getJawPublicClient: () => client };
+});
+vi.mock('../../hooks', () => ({ useChainIconURI: () => undefined, useFeeTokenPrice: () => undefined }));
+vi.mock('../../utils/tokenPrice', () => ({ fetchTokenPrice: async (s: string) => ({ USDC: 1, WETH: 3000 })[s] ?? 0 }));
+vi.mock('../../hooks/useChainIcons', () => ({ useChainIcons: () => ({}) }));
+vi.mock('../../hooks/useDecodedCalldata', () => ({
+  useDecodedCalldata: () => ({ clearSigned: null, decoded: null, isLoading: false }),
+}));
+vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock('../../hooks/useAddressIdentities', () => {
+  const identity = (address: string, chainId: number) => ({
+    address,
+    chainId,
+    ensName: null,
+    ensPlainName: null,
+    ensAvatar: null,
+    tokenName: null,
+    tokenSymbol: null,
+    tokenIcon: null,
+    clearSigningName: null,
+    clearSigningIcon: null,
+    label: address,
+  });
+  return {
+    useAddressIdentities: (inputs: { address: string; chainId: number }[]) =>
+      Object.fromEntries(inputs.map((i) => [identityKey(i.address, i.chainId), identity(i.address, i.chainId)])),
+    useAddressIdentity: (address: string | undefined, chainId: number | undefined) =>
+      address && chainId ? identity(address, chainId) : null,
+  };
+});
+
+import { TransactionDialog } from './index';
+
+const BLOCKED = 'This screen cannot read this LI.FI call, so it cannot be confirmed.';
+const OTHER = '0x2222222222222222222222222222222222222222';
+
+const word = (hex: string) => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+const approve = (f: LifiQuoteFixture, amount = f.fromAmount): BridgeCall => ({
+  chainId: f.chainId,
+  to: f.fromToken,
+  data: '0x095ea7b3' + word(f.to) + word(amount.toString(16)),
+  value: '0x0',
+});
+const swap = (f: LifiQuoteFixture): BridgeCall => ({ chainId: f.chainId, to: f.to, data: f.data, value: f.value });
+// LI.FI's own Base Sepolia diamond, called with a swap to the native coin, which the screen does not read.
+const unread = { ...LIFI_UNREAD_CALLS[1] };
+
+type Extra = Partial<Parameters<typeof TransactionDialog>[0]>;
+const live: Root[] = [];
+afterEach(() =>
+  act(() => {
+    live.splice(0).forEach((root) => root.unmount());
+    table.live = undefined;
+  })
+);
+
+async function render(transactions: BridgeCall[], extra: Extra = {}) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = document.createElement('div');
+  const react = createRoot(root);
+  live.push(react);
+  await act(async () =>
+    react.render(
+      <TransactionDialog
+        open
+        onOpenChange={() => undefined}
+        transactions={transactions}
+        walletAddress={baseUsdcWeth.receiver}
+        gasFee="0"
+        gasFeeLoading={false}
+        gasEstimationError=""
+        sponsored
+        onConfirm={async () => undefined}
+        onCancel={() => undefined}
+        isProcessing={false}
+        networkName="Base"
+        mainnetRpcUrl=""
+        {...extra}
+      />
+    )
+  );
+  return root;
+}
+
+const title = (root: HTMLElement) => root.querySelector('h2')?.textContent;
+const confirm = (root: HTMLElement) =>
+  [...root.querySelectorAll('button')].find((b) => b.textContent === 'Confirm' || b.textContent === 'Execute') as
+    | HTMLButtonElement
+    | undefined;
+const visible = (root: HTMLElement) => {
+  const copy = root.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll('.sr-only').forEach((e) => e.remove());
+  return copy.textContent ?? '';
+};
+const column = (root: HTMLElement, heading: string) =>
+  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box')
+    ?.textContent ?? '';
+const notices = (root: HTMLElement) => [...root.querySelectorAll('[role="alert"] > p')].map((e) => e.textContent);
+
+describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
+  it.each([
+    ['Base Sepolia', baseSepoliaUsdcWeth],
+    ['Base', baseUsdcWeth],
+  ])('on %s, shows what the swap takes and the least it pays, and lets the account confirm', async (_, f) => {
+    const root = await render([approve(f), swap(f)]);
+
+    expect(title(root)).toBe('Swap through LI.FI');
+    expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
+    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
+    expect(visible(root)).not.toContain(BLOCKED);
+    expect(notices(root)).toEqual([]);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('on Base Sepolia, shows a bridge to Sepolia through LI.FI and lets the account confirm', async () => {
+    const f = baseSepoliaSepoliaAcross;
+    const root = await render([approve(f), swap(f)], { walletAddress: f.receiver });
+
+    expect(title(root)).toBe('Bridge to Sepolia');
+    expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
+    expect(column(root, 'You get via LI.FI')).toMatch(/USDC.*≥ 0\.997/);
+    expect(visible(root)).not.toContain(BLOCKED);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('names the recipient when the swap pays another address', async () => {
+    const root = await render([approve(baseUsdcWeth), swap(baseUsdcWeth)], { walletAddress: OTHER });
+
+    expect(notices(root)).toContain(`The recipient is not this account: ${baseUsdcWeth.receiver}.`);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('warns when the approve lets LI.FI spend more than the swap takes', async () => {
+    const root = await render([approve(baseUsdcWeth, 2n ** 256n - 1n), swap(baseUsdcWeth)]);
+
+    expect(notices(root)).toContain(
+      'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.'
+    );
+  });
+});
+
+describe('TransactionDialog with a LI.FI call it cannot read', () => {
+  const calls = [approve(baseSepoliaUsdcWeth), unread];
+
+  it('keeps Confirm disabled and says why next to it', async () => {
+    const root = await render(calls);
+
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+    expect(title(root)).toBe('Review Transaction');
+  });
+
+  it('keeps Confirm disabled when the granter of a permission could not be looked up', async () => {
+    const root = await render(calls, { permissionProblem: 'lookup-failed', onBehalfOf: undefined });
+
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+  });
+
+  it('keeps Confirm disabled while the granter of a permission is loading', async () => {
+    const root = await render(calls, { onBehalfOfLoading: true });
+
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+  });
+
+  it('keeps Confirm disabled after a live table that names no diamond is loaded', async () => {
+    const { lifi, ...chain } = BRIDGE_CHAINS[84532];
+    expect(lifi).toBeDefined();
+    const parsed = parse({ version: 9, chains: { 84532: chain } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    table.live = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, parsed.contracts.chains) });
+
+    const root = await render(calls);
+
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+  });
+
+  it('closes Confirm when the batch changes to one with an unread call, and opens it when it changes back', async () => {
+    const read = [approve(baseSepoliaUsdcWeth), swap(baseSepoliaUsdcWeth)];
+    const root = await render(read);
+    const rerender = (transactions: BridgeCall[]) =>
+      act(async () =>
+        live
+          .at(-1)
+          ?.render(
+            <TransactionDialog
+              open
+              onOpenChange={() => undefined}
+              transactions={transactions}
+              walletAddress={baseUsdcWeth.receiver}
+              gasFee="0"
+              gasFeeLoading={false}
+              gasEstimationError=""
+              sponsored
+              onConfirm={async () => undefined}
+              onCancel={() => undefined}
+              isProcessing={false}
+              networkName="Base"
+              mainnetRpcUrl=""
+            />
+          )
+      );
+    expect(confirm(root)?.disabled).toBe(false);
+
+    await rerender(calls);
+    expect(confirm(root)?.disabled).toBe(true);
+
+    await rerender(read);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('keeps Confirm disabled when the call to the diamond is the only one', async () => {
+    const root = await render([unread]);
+
+    expect(confirm(root)?.disabled).toBe(true);
+  });
+});

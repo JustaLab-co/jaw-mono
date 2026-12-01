@@ -1,3 +1,13 @@
+## 1.15.0 (2026-12-01)
+
+### 🚀 Features
+
+- **core:** send a passkey ownership proof with authenticator info updates (ENGR-1530) ([#688](https://github.com/JustaLab-co/jaw-mono/pull/688))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
 ## 1.14.0 (2026-11-26)
 
 ### 🚀 Features
