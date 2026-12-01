@@ -542,8 +542,9 @@ function balanceAfter(balances: ReadonlyMap<Address, bigint> | undefined, token:
 
 /**
  * The quote whose token is worth the most in native terms once the calls have
- * run, the earlier one on a tie. The first quote when nothing was read.
- * Compares balance / exchangeRate by cross-multiplying.
+ * run, the earlier one on a tie. The first quote when nothing was read, and
+ * also over a token read as empty. Compares balance / exchangeRate by
+ * cross-multiplying.
  */
 function richestAfterCalls(quotes: TokenQuote[], balances: ReadonlyMap<Address, bigint>): TokenQuote {
     let best = quotes[0];
@@ -551,7 +552,9 @@ function richestAfterCalls(quotes: TokenQuote[], balances: ReadonlyMap<Address, 
     for (const quote of quotes) {
         const balance = balanceAfter(balances, quote.tokenAddress);
         if (balance === undefined) continue;
-        if (bestBalance === undefined || balance * best.exchangeRate > bestBalance * quote.exchangeRate) {
+        const beats =
+            bestBalance === undefined ? balance > 0n : balance * best.exchangeRate > bestBalance * quote.exchangeRate;
+        if (beats) {
             best = quote;
             bestBalance = balance;
         }

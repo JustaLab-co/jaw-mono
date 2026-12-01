@@ -155,7 +155,8 @@ export async function balancesAfterCalls(
     const balances = new Map<Address, bigint>();
     try {
         if (account.entryPoint.version !== '0.8') return balances;
-        const factoryArgs = (await account.isDeployed()) ? {} : await account.getFactoryArgs();
+        // No factory once the account has code, which a delegated 7702 account has.
+        const factoryArgs = await account.getFactoryArgs();
         if (factoryArgs.factory && EIP7702_FACTORIES.includes(factoryArgs.factory)) return balances;
 
         const { deploy, execute } = await entryPointReplay(client, account.entryPoint.address, {

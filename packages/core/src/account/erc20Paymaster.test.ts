@@ -735,7 +735,12 @@ describe('the fee balance after the calls', () => {
                 return '0xb61d27f6';
             },
             isDeployed: async () => true,
-            getFactoryArgs: async () => ({ factory: FACTORY, factoryData: '0x3ffba36f' }),
+            // viem's wrapper: no factory once the account is deployed.
+            async getFactoryArgs(this: { isDeployed: () => Promise<boolean> }) {
+                return (await this.isDeployed())
+                    ? { factory: undefined, factoryData: undefined }
+                    : { factory: FACTORY, factoryData: '0x3ffba36f' };
+            },
             getNonce: async () => 0n,
             getStubSignature: async () => '0x',
             ...overrides,
@@ -758,6 +763,10 @@ describe('the fee balance after the calls', () => {
         after?: Record<string, bigint | null | Hex>;
         replayStatus?: '0x1' | '0x0';
         simulateDown?: boolean;
+        /** Reads that revert with this data, per token. */
+        reverted?: Record<string, Hex>;
+        /** Hold the quotes until the balance simulation has been asked for, or fail them after a second. */
+        quotesAfterSimulation?: boolean;
         paymasterData?: { code: number; message: string; data?: unknown };
         quotes?: unknown;
     }
@@ -771,6 +780,8 @@ describe('the fee balance after the calls', () => {
     function stubNetwork(net: Network = {}) {
         seen = [];
         encoded = [];
+        let simulated = () => {};
+        const simulation = new Promise<void>((resolve) => (simulated = resolve));
         vi.stubGlobal(
             'fetch',
             vi.fn(async (_url: string, init: { body: string }) => {
@@ -779,10 +790,17 @@ describe('the fee balance after the calls', () => {
                 const reply = (body: object) => new Response(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
                 switch (method) {
                     case 'jaw_getTokenQuotes':
+                        if (net.quotesAfterSimulation) {
+                            const timeout = new Promise<'late'>((resolve) => setTimeout(() => resolve('late'), 1_000));
+                            if ((await Promise.race([simulation, timeout])) === 'late') {
+                                return reply({ error: { code: -32000, message: 'no simulation ran alongside' } });
+                            }
+                        }
                         return reply({ result: net.quotes ?? QUOTES });
                     case 'eth_call':
                         return reply({ result: encodeAbiParameters([{ type: 'address' }], [SENDER_CREATOR]) });
                     case 'eth_simulateV1': {
+                        simulated();
                         if (net.simulateDown) return reply({ error: { code: -32601, message: 'not supported' } });
                         const calls = params[0].blockStateCalls[0].calls as Array<{
                             to: string;
@@ -800,6 +818,10 @@ describe('the fee balance after the calls', () => {
                                     logs: [],
                                 };
                             }
+                            const revert = Object.entries(net.reverted ?? {}).find(
+                                ([token]) => token.toLowerCase() === call.to.toLowerCase()
+                            )?.[1];
+                            if (revert) return { status: '0x0', gasUsed: '0x5208', returnData: revert, logs: [] };
                             const balance = Object.entries(net.after ?? {}).find(
                                 ([token]) => token.toLowerCase() === call.to.toLowerCase()
                             )?.[1];
@@ -880,7 +902,7 @@ describe('the fee balance after the calls', () => {
         vi.unstubAllGlobals();
     });
 
-    const estimate = (acc = account(), calls = [{ to: USDC }]) =>
+    const estimate = (acc = account(), calls: Array<{ to: Address; value?: bigint; data?: Hex }> = [{ to: USDC }]) =>
         estimateErc20PaymasterCosts(acc, calls, chain, PAYMASTER_URL, tokens);
 
     /** The balance simulation: the eth_simulateV1 request that reads balanceOf. */
@@ -943,6 +965,46 @@ describe('the fee balance after the calls', () => {
         await estimate();
 
         expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('reads the balances after the calls while the quotes are still pending', async () => {
+        stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n }, quotesAfterSimulation: true });
+
+        const estimates = await estimate();
+
+        expect(byToken(estimates, USDC).feeAfterCalls?.status).toBe('short');
+    });
+
+    it('keeps the first quote over a token read as empty after the calls', async () => {
+        stubNetwork({ after: { [DAI]: 0n } });
+
+        await estimate();
+
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('estimates with a token read after the calls over a first quote it could not read', async () => {
+        stubNetwork({ after: { [DAI]: 1n } });
+
+        await estimate();
+
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === DAI.toLowerCase())).toBe(true);
+    });
+
+    it('keeps a first quote read after the calls over a token it could not read', async () => {
+        stubNetwork({ after: { [USDC]: 1n } });
+
+        await estimate();
+
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('leaves a read that reverts with one word of data unchecked after the calls', async () => {
+        stubNetwork({ after: { [DAI]: 10n ** 12n }, reverted: { [USDC]: `0x${'00'.repeat(31)}01` } });
+
+        const estimates = await estimate();
+
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
     });
 
     it('reads every requested token after the calls in one simulation, from the sender', async () => {
@@ -1168,6 +1230,16 @@ describe('the fee balance after the calls', () => {
             }
         );
 
+        it('names the token it estimated with when that is not the first quote', async () => {
+            const error = await failure({
+                after: { [USDC]: 0n, [DAI]: 10n ** 12n },
+                ...refusal('the fee could not be collected', { reason: 'FEE_BALANCE_AFTER_CALLS', token: DAI }),
+            });
+
+            expect(error.reason).toBe('fee-not-payable-after-calls');
+            expect(error.token).toBe(DAI);
+        });
+
         it.each(['balance', 'allowance'])('falls back to the message for an insufficient fee %s', async (what) => {
             const error = await failure(
                 refusal(
@@ -1257,7 +1329,7 @@ describe('calculateTokenEstimatesFromGas after the calls', () => {
         expect(estimate.hasSufficientBalance).toBe(false);
     });
 
-    // lean/Model/FeeAfterCalls.lean `tokenVectors`: balance, max, sim, approved, and the
+    // lean/Model/FeeAfterCalls.lean `tokenVectors` (jaw-mono#707): balance, max, sim, approved, and the
     // `hasSufficientBalance` its #guard pins.
     const leanVectors: Array<[bigint, bigint, bigint | undefined, bigint, 'covered' | 'short' | 'unchecked', boolean]> =
         [
