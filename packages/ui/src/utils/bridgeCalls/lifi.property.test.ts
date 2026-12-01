@@ -1,10 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { encodeFunctionData, getAddress, parseAbi, toHex, zeroAddress, type Address, type Hex } from 'viem';
+import {
+  decodeFunctionData,
+  encodeFunctionData,
+  getAddress,
+  parseAbi,
+  toHex,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem';
 import { BRIDGE_CHAINS } from './contracts';
 import { readLifiCall } from './lifi';
-import { LIFI_SWAP_QUOTES } from './lifi.fixtures';
+import {
+  baseArbitrumAcrossMcp,
+  baseArbitrumPolymerMcp,
+  LIFI_SWAP_QUOTES,
+  type LifiQuoteFixture,
+} from './lifi.fixtures';
 import { BridgeContracts } from './table';
+import type { BridgeCall } from './view';
 
 const contracts = new BridgeContracts({ version: 1, chains: BRIDGE_CHAINS });
 const pinned = Object.entries(BRIDGE_CHAINS).flatMap(([id, chain]) =>
@@ -108,6 +123,62 @@ describe('readLifiCall, for any input', () => {
           steps: [{ pulls: true, fromAmount: 1n, token: second, takes: second }, ...r.steps],
         });
         expect(readLifiCall(contracts, { chainId, to: diamond, data, value: '0' })).toEqual(UNREADABLE);
+      })
+    );
+  });
+});
+
+const BRIDGE_ABI = parseAbi([
+  'struct SwapData { address callTo; address approveTo; address sendingAssetId; address receivingAssetId; uint256 fromAmount; bytes callData; bool requiresDeposit; }',
+  'struct BridgeData { bytes32 transactionId; string bridge; string integrator; address referrer; address sendingAssetId; address receiver; uint256 minAmount; uint256 destinationChainId; bool hasSourceSwaps; bool hasDestinationCall; }',
+  'struct AcrossV4Data { bytes32 receiverAddress; bytes32 refundAddress; bytes32 sendingAssetId; bytes32 receivingAssetId; uint256 outputAmount; uint128 outputAmountMultiplier; bytes32 exclusiveRelayer; uint32 quoteTimestamp; uint32 fillDeadline; uint32 exclusivityParameter; bytes message; }',
+  'struct PolymerCCTPData { uint256 polymerTokenFee; uint256 maxCCTPFee; bytes32 nonEVMReceiver; bytes32 solanaReceiverATA; uint32 minFinalityThreshold; address refundRecipient; bytes hookData; }',
+  'function swapAndStartBridgeTokensViaAcrossV4(BridgeData bridgeData, SwapData[] swapData, AcrossV4Data acrossData)',
+  'function swapAndStartBridgeTokensViaPolymerCCTP(BridgeData bridgeData, SwapData[] swapData, PolymerCCTPData polymerData)',
+]);
+type Terms = Record<string, unknown>;
+
+// A fixture's bridge call with its minAmount and bridge terms changed.
+function rebridge(f: LifiQuoteFixture, minAmount: bigint, change: (terms: Terms) => Terms): BridgeCall {
+  const { functionName, args } = decodeFunctionData({ abi: BRIDGE_ABI, data: f.data });
+  const [bridge, steps, terms] = args as unknown as [Terms, Terms[], Terms];
+  const data = encodeFunctionData({
+    abi: BRIDGE_ABI,
+    functionName,
+    args: [{ ...bridge, minAmount }, steps, change(terms)],
+  } as never);
+  return { chainId: f.chainId, to: f.to, data, value: f.value };
+}
+
+const shown = (read: ReturnType<typeof readLifiCall>) =>
+  read?.kind === 'deposit' ? read.receive.amount.amount : undefined;
+
+describe('readLifiCall, for any bridge floor', () => {
+  // AcrossFacetV4 deposits at least minAmount and asks for that times the multiplier over 1e18.
+  it('given any Across minAmount and multiplier, then the minimum shown is what the deposit asks for, never more', () => {
+    fc.assert(
+      fc.property(amount, fc.bigInt({ min: 0n, max: 2n ** 128n - 1n }), (minAmount, multiplier) => {
+        const call = rebridge(baseArbitrumAcrossMcp, minAmount, (t) => ({ ...t, outputAmountMultiplier: multiplier }));
+        const guaranteed = (minAmount * multiplier) / 10n ** 18n;
+        const read = readLifiCall(contracts, call);
+
+        if (guaranteed === 0n) expect(read).toEqual(UNREADABLE);
+        else expect(shown(read)).toBe(guaranteed);
+      })
+    );
+  });
+
+  // Polymer burns minAmount less its fee, and CCTP keeps at most maxCCTPFee of that.
+  it('given any Polymer minAmount and fees, then the minimum shown is what arrives after both fees, never more', () => {
+    const fee = fc.bigInt({ min: 0n, max: 2n ** 127n });
+    fc.assert(
+      fc.property(amount, fee, fee, (minAmount, polymerTokenFee, maxCCTPFee) => {
+        const call = rebridge(baseArbitrumPolymerMcp, minAmount, (t) => ({ ...t, polymerTokenFee, maxCCTPFee }));
+        const arrives = minAmount - polymerTokenFee - maxCCTPFee;
+        const read = readLifiCall(contracts, call);
+
+        if (arrives <= 0n) expect(read).toEqual(UNREADABLE);
+        else expect(shown(read)).toBe(arrives);
       })
     );
   });
