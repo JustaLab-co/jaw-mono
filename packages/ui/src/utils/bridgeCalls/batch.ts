@@ -128,7 +128,7 @@ function lifiAllowanceLeft(reads: BridgeRead[], calls: BridgeCall[]): string[] {
     }
   });
   return [...left.values()].flatMap(({ step, amount, token }) => {
-    const name = token.known || token.unverified ? token.symbol : token.address;
+    const name = token.known ? token.symbol : getAddress(token.address);
     return amount > 0n ? [`Step ${step} lets LI.FI spend more ${name} than this batch takes. ${CHECK}`] : [];
   });
 }

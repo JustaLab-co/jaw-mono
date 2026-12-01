@@ -14,6 +14,8 @@ import {
 import { baseUsdcWethMcp, LIFI_BRIDGE_CALLS } from './lifi.fixtures';
 import { overlay } from './overlay';
 import { parse } from './parse';
+import { readTokens } from './readTokens';
+import { nodeFor } from './tokenNode';
 import type { BridgeCall } from './view';
 import { BridgeContracts } from './table';
 import { BRIDGE_CHAINS } from './contracts';
@@ -750,6 +752,17 @@ describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
       `This screen does not know the token ${getAddress(unknown)}. Check it before you confirm.`,
       `Step 1 lets LI.FI spend more ${getAddress(unknown)} than this batch takes. Check it before you confirm.`,
     ]);
+  });
+
+  it('when the approve is of a token outside the table that calls itself USDC, then the notice names it by address', async () => {
+    const fake = '0x5555555555555555555555555555555555555555';
+    const approveFake = { ...approveDiamond(maxUint256), to: fake };
+    const first = readBridgeBatchWithUnread(contracts, [approveFake], account);
+    const reads = await readTokens(first?.unread ?? [], nodeFor({ [fake]: { symbol: 'USDC', decimals: 6n } }));
+
+    expect(readBridgeBatch(contracts.withReads(reads), [approveFake], account)?.notices).toContain(
+      `Step 1 lets LI.FI spend more ${getAddress(fake)} than this batch takes. Check it before you confirm.`
+    );
   });
 
   it('when the diamond call is a facet the screen does not read, then the red alert says it cannot be confirmed', () => {
