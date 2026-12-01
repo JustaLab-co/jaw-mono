@@ -12,6 +12,7 @@ export {
     unpackMultiSend,
     type SafeCall,
     type SafeOperation,
+    type SafeRefund,
     type SafeSettingsChange,
     type SafeTx,
     type SafeTxRequest,

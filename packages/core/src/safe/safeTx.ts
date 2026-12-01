@@ -24,6 +24,8 @@ import {
 
 const UINT256_MAX = 2n ** 256n - 1n;
 
+const isZeroAddress = (address: string) => /^0x0{40}$/i.test(address);
+
 /** `CALL` or `DELEGATECALL`, Safe's `Enum.Operation`. */
 export type SafeOperation = 0 | 1;
 
@@ -111,8 +113,11 @@ function readAddress(value: unknown): Address | null {
     return typeof value === 'string' && isAddress(value, { strict: false }) ? getAddress(value) : null;
 }
 
+/**
+ * A hex string, `0x` included. A missing or null value is not read as empty bytes: the signer
+ * refuses it, so reading it as `0x` would describe something that cannot be signed.
+ */
 function readBytes(value: unknown): Hex | null {
-    if (value === null || value === undefined || value === '') return '0x';
     return typeof value === 'string' && isHex(value, { strict: true }) && value.length % 2 === 0
         ? (value.toLowerCase() as Hex)
         : null;
@@ -189,11 +194,27 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
         return null;
     }
 
-    return {
+    const request: SafeTxRequest = {
         chainId: Number(chainId),
         safe,
         tx: { to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce },
     };
+    return signsAs(typedData, request) ? request : null;
+}
+
+/**
+ * Whether signing the typed data exactly as received approves this Safe transaction. The
+ * signer derives the domain's types from the values when `EIP712Domain` is not declared, and
+ * leaves out a `chainId` given as a string, so a request can read as a SafeTx on one chain
+ * while its signature covers another domain. Comparing the two hashes catches that, and any
+ * other way the reading and the signing could part.
+ */
+function signsAs(typedData: unknown, request: SafeTxRequest): boolean {
+    try {
+        return hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request);
+    } catch {
+        return false;
+    }
 }
 
 /** The hash the Safe's owners approve: Safe's `getTransactionHash` for these fields. */
@@ -263,6 +284,7 @@ export interface SafeCall {
  * The calls packed in `multiSend(bytes)` calldata, in order, or null when it is not a
  * `multiSend` call or the packing is malformed. Each call is
  * `uint8 operation ‖ address to ‖ uint256 value ‖ uint256 dataLength ‖ bytes data`, packed.
+ * Each `to` is as packed: `analyzeSafeTx` resolves a zero `to` to the Safe.
  */
 export function unpackMultiSend(data: Hex): SafeCall[] | null {
     let packed: Hex;
@@ -351,12 +373,24 @@ export function describeSafeSelfCall(call: Pick<SafeCall, 'data' | 'value'>): Sa
     }
 }
 
+/** What the Safe pays whoever runs a transaction, when `gasPrice` is above 0. */
+export interface SafeRefund {
+    /** `gasToken`: a token, or the native coin when it is the zero address. */
+    token: Address | 'native';
+    /** The price per unit of gas, in the token's base units. For the native coin, the most per unit. */
+    gasPrice: bigint;
+    /** Gas paid for on top of the gas the transaction uses. */
+    baseGas: bigint;
+    receiver: Address | 'executor';
+}
+
 /**
- * The most the Safe pays for running the transaction, or null when it pays nothing.
- * When `gasPrice` is above 0, the Safe pays up to `(safeTxGas + baseGas) × gasPrice` in
- * `gasToken` (the native coin when it is the zero address) to `refundReceiver`. With the
- * native coin, Safe caps the price at the transaction's own gas price, so this is an upper
- * bound.
+ * The refund a Safe transaction pays, or null when it pays none. When `gasPrice` is above 0,
+ * Safe 1.5.0 pays `(gasUsed + baseGas) × price` in `gasToken` to `refundReceiver`, where
+ * `gasUsed` is the gas measured around the whole execution, not `safeTxGas`. The total has
+ * no upper bound the fields can give: with a token, `gasPrice` is paid as is; with the native
+ * coin it is capped only at the transaction's own gas price. So this gives the price and the
+ * receiver, never a maximum.
  *
  * `receiver: 'executor'` means `refundReceiver` is the zero address, and Safe then pays
  * `tx.origin`: the account that submitted the transaction on chain, not the `msg.sender`
@@ -365,14 +399,14 @@ export function describeSafeSelfCall(call: Pick<SafeCall, 'data' | 'value'>): Sa
  * the owner who executes it.
  */
 export function getSafeRefund(
-    tx: Pick<SafeTx, 'safeTxGas' | 'baseGas' | 'gasPrice' | 'gasToken' | 'refundReceiver'>
-): { token: Address | 'native'; maxAmount: bigint; receiver: Address | 'executor' } | null {
+    tx: Pick<SafeTx, 'baseGas' | 'gasPrice' | 'gasToken' | 'refundReceiver'>
+): SafeRefund | null {
     if (tx.gasPrice === 0n) return null;
-    const zero = (a: Address) => /^0x0{40}$/i.test(a);
     return {
-        token: zero(tx.gasToken) ? 'native' : tx.gasToken,
-        maxAmount: (tx.safeTxGas + tx.baseGas) * tx.gasPrice,
-        receiver: zero(tx.refundReceiver) ? 'executor' : tx.refundReceiver,
+        token: isZeroAddress(tx.gasToken) ? 'native' : tx.gasToken,
+        gasPrice: tx.gasPrice,
+        baseGas: tx.baseGas,
+        receiver: isZeroAddress(tx.refundReceiver) ? 'executor' : tx.refundReceiver,
     };
 }
 
@@ -387,7 +421,7 @@ export type SafeTxWarning =
     /** A call from the Safe to itself, which changes its own settings. */
     | { kind: 'settingsChange'; index: number; change: SafeSettingsChange }
     /** The Safe pays for running the transaction. */
-    | { kind: 'refund'; refund: NonNullable<ReturnType<typeof getSafeRefund>> };
+    | { kind: 'refund'; refund: SafeRefund };
 
 /**
  * What a Safe transaction does: the calls the Safe makes (each call of a MultiSendCallOnly
@@ -407,7 +441,10 @@ export function analyzeSafeTx(
             const unpacked = unpackMultiSend(tx.data);
             if (unpacked === null) warnings.push({ kind: 'unreadableBatch' });
             else {
-                calls = unpacked;
+                // MultiSendCallOnly sends a call whose `to` is the zero address to `address()`,
+                // which is the Safe itself since the Safe delegatecalls the batch. Such a call is
+                // a call to the Safe, so it is shown and checked as one.
+                calls = unpacked.map((call) => (isZeroAddress(call.to) ? { ...call, to: safe } : call));
                 batch = true;
                 unpacked.forEach((call, index) => {
                     if (call.operation === 1) warnings.push({ kind: 'delegatecallInBatch', index, to: call.to });

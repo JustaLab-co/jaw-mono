@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
+import { encodeFunctionData, hashTypedData, parseAbi, type Address, type Hex } from 'viem';
 
 import {
     analyzeSafeTx,
@@ -7,6 +7,7 @@ import {
     decodeExecTransaction,
     describeSafeSelfCall,
     getSafeRefund,
+    hashSafeTx,
     isSafeMultiSendCallOnly,
     readSafeTxTypedData,
     SAFE_TX_TYPES,
@@ -97,7 +98,7 @@ describe('readSafeTxTypedData', () => {
         const request = readSafeTxTypedData(
             typedData({
                 types: { SafeTx: SAFE_TX_TYPES.SafeTx },
-                domain: { chainId: '0x14a34', verifyingContract: SAFE.toLowerCase() },
+                domain: { chainId: 84532, verifyingContract: SAFE.toLowerCase() },
                 message: { ...typedData().message, value: 5, nonce: 0 },
             })
         );
@@ -108,8 +109,35 @@ describe('readSafeTxTypedData', () => {
         expect(request?.tx.nonce).toBe(0n);
     });
 
-    it('reads empty data as 0x', () => {
-        expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, data: null } }))?.tx.data).toBe('0x');
+    it.each(['84532', '0x14a34'])(
+        'is null for a chainId given as the string %s with no declared EIP712Domain, which the signer leaves out of the domain',
+        (chainId) => {
+            const request = typedData({
+                types: { SafeTx: SAFE_TX_TYPES.SafeTx },
+                domain: { chainId, verifyingContract: SAFE },
+            });
+            // The request signs a domain of verifyingContract alone, so it can't approve the
+            // Safe transaction a screen would describe.
+            expect(
+                hashTypedData(request as Parameters<typeof hashTypedData>[0]) ===
+                    hashTypedData({ ...request, domain: { chainId: 84532, verifyingContract: SAFE } } as never)
+            ).toBe(false);
+            expect(readSafeTxTypedData(request)).toBeNull();
+        }
+    );
+
+    it.each(['84532', '0x14a34'])(
+        'reads a chainId given as the string %s when EIP712Domain is declared, since the signer then hashes it as a uint256',
+        (chainId) => {
+            const request = typedData({ domain: { chainId, verifyingContract: SAFE } });
+            const read = readSafeTxTypedData(request);
+            expect(read?.chainId).toBe(84532);
+            expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(read as never));
+        }
+    );
+
+    it('reads empty data given as 0x', () => {
+        expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, data: '0x' } }))?.tx.data).toBe('0x');
     });
 
     it.each([
@@ -154,6 +182,10 @@ describe('readSafeTxTypedData', () => {
         ['a value past uint256', { value: (2n ** 256n).toString() }],
         ['a malformed address', { to: '0x1234' }],
         ['odd-length data', { data: '0xabc' }],
+        // The signer refuses these, so they are not read as empty data.
+        ['null data', { data: null }],
+        ['missing data', { data: undefined }],
+        ['empty-string data', { data: '' }],
         ['a missing nonce', { nonce: undefined }],
     ])('is null for a message with %s', (_, fields) => {
         expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, ...fields } }))).toBeNull();
@@ -290,18 +322,28 @@ describe('getSafeRefund', () => {
         expect(getSafeRefund(tx({ safeTxGas: 50000n, baseGas: 21000n }))).toBeNull();
     });
 
-    it('is the most the Safe pays, in the token, to the receiver', () => {
+    it('is the price per gas, the base gas and the receiver, never a maximum', () => {
         expect(
             getSafeRefund(
                 tx({ safeTxGas: 50000n, baseGas: 21000n, gasPrice: 2n, gasToken: USDC, refundReceiver: RECIPIENT })
             )
-        ).toEqual({ token: USDC, maxAmount: 142000n, receiver: RECIPIENT });
+        ).toEqual({ token: USDC, gasPrice: 2n, baseGas: 21000n, receiver: RECIPIENT });
+    });
+
+    it('is a refund even when safeTxGas and baseGas are 0, since Safe pays for the gas the call uses', () => {
+        expect(getSafeRefund(tx({ gasPrice: 10n ** 30n, gasToken: USDC }))).toEqual({
+            token: USDC,
+            gasPrice: 10n ** 30n,
+            baseGas: 0n,
+            receiver: 'executor',
+        });
     });
 
     it('names the native coin and the executor when those fields are zero', () => {
         expect(getSafeRefund(tx({ baseGas: 10n, gasPrice: 3n }))).toEqual({
             token: 'native',
-            maxAmount: 30n,
+            gasPrice: 3n,
+            baseGas: 10n,
             receiver: 'executor',
         });
     });
@@ -403,6 +445,18 @@ describe('analyzeSafeTx', () => {
         ).toEqual([{ kind: 'settingsChange', index: 1, change: { kind: 'changeThreshold', threshold: 1n } }]);
     });
 
+    it('checks a batch call to the zero address as a call to the Safe itself, as MultiSendCallOnly sends it', () => {
+        const addOwner = encodeFunctionData({
+            abi: parseAbi(['function addOwnerWithThreshold(address owner, uint256 _threshold)']),
+            args: [RECIPIENT, 1n],
+        });
+        const result = analyzeSafeTx(SAFE, batch(multiSend([{ op: 0, to: ZERO, value: 0n, data: addOwner }])));
+        expect(result.calls).toEqual([{ operation: 0, to: SAFE, value: 0n, data: addOwner }]);
+        expect(result.warnings).toEqual([
+            { kind: 'settingsChange', index: 0, change: { kind: 'addOwner', owner: RECIPIENT, threshold: 1n } },
+        ]);
+    });
+
     it('names a rejection as a settings change', () => {
         expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: '0x' })).warnings).toEqual([
             { kind: 'settingsChange', index: 0, change: { kind: 'rejection' } },
@@ -411,7 +465,7 @@ describe('analyzeSafeTx', () => {
 
     it('flags a refund', () => {
         expect(analyzeSafeTx(SAFE, tx({ baseGas: 10n, gasPrice: 3n })).warnings).toEqual([
-            { kind: 'refund', refund: { token: 'native', maxAmount: 30n, receiver: 'executor' } },
+            { kind: 'refund', refund: { token: 'native', gasPrice: 3n, baseGas: 10n, receiver: 'executor' } },
         ]);
     });
 });
