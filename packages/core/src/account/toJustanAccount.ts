@@ -258,7 +258,7 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
 
             if (!isSignablePrimaryType(primaryType)) {
                 throw new BaseError(
-                    `Cannot sign typed data with primary type ${JSON.stringify(primaryType)}: the account only accepts a primary type made of letters, digits and underscores that does not start with a lowercase letter.`
+                    `Cannot sign typed data with primary type ${JSON.stringify(primaryType)}: the account only accepts a primary type made of ASCII letters, digits and underscores that does not start with a lowercase letter.`
                 );
             }
 
