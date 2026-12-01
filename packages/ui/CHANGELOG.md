@@ -1,3 +1,14 @@
+## 1.20.1 (2026-12-01)
+
+### 🩹 Fixes
+
+- **ui:** refuse a relative across periphery quote timestamp ([0518b373](https://github.com/JustaLab-co/jaw-mono/commit/0518b373))
+- **ui:** refuse across fill deadline under the quote buffer ([fb730c9f](https://github.com/JustaLab-co/jaw-mono/commit/fb730c9f))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.20.0 (2026-12-01)
 
 ### 🚀 Features
