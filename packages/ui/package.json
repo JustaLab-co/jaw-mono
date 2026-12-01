@@ -62,7 +62,8 @@
           "cwd": "{projectRoot}",
           "commands": [
             "vite build",
-            "tsc --build tsconfig.lib.json"
+            "tsc --build tsconfig.lib.json",
+            "node scripts/strip-css-imports.mjs"
           ],
           "parallel": false
         }
