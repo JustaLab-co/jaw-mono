@@ -256,6 +256,12 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
         async signTypedData(parameters) {
             const { domain = {}, types, primaryType, message } = parameters as TypedDataDefinition<TypedData, string>;
 
+            if (!isSignablePrimaryType(primaryType)) {
+                throw new BaseError(
+                    `Cannot sign typed data with primary type ${JSON.stringify(primaryType)}: the account only accepts a primary type made of letters, digits and underscores that does not start with a lowercase letter.`
+                );
+            }
+
             const address = await this.getAddress();
 
             const nestedHash = erc7739HashTypedData({
@@ -485,6 +491,17 @@ export function wrapSignature(parameters: { ownerIndex?: number | undefined; sig
         ]
     );
 }
+
+/**
+ * Whether a signature over typed data with this primary type can validate.
+ * Solady's ERC1271 corrupts the hash of a contents name that starts with a-z,
+ * and viem's ERC-7739 hash reads a type name only up to its first non-word
+ * character, so it signs a different hash than the contract rebuilds.
+ */
+export function isSignablePrimaryType(name: string): boolean {
+    return /^(?![a-z])\w+$/.test(name);
+}
+
 /**
  * ERC-7739 `TypedDataSign` signature. The contract rebuilds the signed type as
  * `TypedDataSign(...)` plus the contents type we send, so the contents types
