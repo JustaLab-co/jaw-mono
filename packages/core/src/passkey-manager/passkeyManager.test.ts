@@ -684,6 +684,57 @@ describe('PasskeyManager', () => {
             );
         });
 
+        it('sends the proof of holding the passkey with the changes, when given one', async () => {
+            manager.addAccountToList(stored());
+            const proof = { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln' };
+
+            await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+            expect(utils.updatePasskeyInBackend).toHaveBeenCalledWith(
+                mockCredentialId,
+                { prfSupported: true, proof },
+                undefined,
+                false,
+                undefined
+            );
+        });
+
+        it('sends nothing, proof included, when nothing changed', async () => {
+            manager.addAccountToList(stored({ prfSupported: true }));
+            const proof = { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln' };
+
+            await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+            expect(utils.updatePasskeyInBackend).not.toHaveBeenCalled();
+        });
+
+        it('records a sign-in with the proof its own assertion gives, without asking the passkey again', async () => {
+            manager.addAccountToList(stored());
+            const proof = { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln' };
+            const signIn = vi.spyOn(utils, 'authenticateWithWebAuthnUtils').mockResolvedValue({
+                credential: { id: mockCredentialId, type: 'public-key' } as never,
+                challenge: new Uint8Array(32),
+                authenticator: { backupEligible: true, backupState: true },
+                proof,
+            });
+
+            try {
+                await manager.authenticateWithWebAuthn('keys.jaw.id', mockCredentialId);
+                await vi.waitFor(() => expect(utils.updatePasskeyInBackend).toHaveBeenCalled());
+
+                expect(signIn).toHaveBeenCalledTimes(1);
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledWith(
+                    mockCredentialId,
+                    { backupEligible: true, backupState: true, proof },
+                    undefined,
+                    false,
+                    undefined
+                );
+            } finally {
+                signIn.mockRestore();
+            }
+        });
+
         it('sends only the fields that changed', async () => {
             manager.addAccountToList(stored({ backupEligible: true, backupState: false }));
 
@@ -788,6 +839,223 @@ describe('PasskeyManager', () => {
                 prfSupported: true,
             });
             expect(manager.fetchAccounts()[0].prfSupported).toBe(true);
+        });
+
+        describe('an update the passkey server did not take', () => {
+            const proof = { authenticatorData: 'YXV0aA', clientDataJSON: 'Y2xpZW50', signature: 'c2ln' };
+            const refused = (status: number) =>
+                new utils.PasskeyRegistrationError(
+                    'Failed to update passkey',
+                    Object.assign(new Error('no'), { status })
+                );
+            // What axios throws when no response came back at all.
+            const networkError = () =>
+                new utils.PasskeyRegistrationError(
+                    'Failed to update passkey',
+                    Object.assign(new Error('Network Error'), { isAxiosError: true, code: 'ERR_NETWORK' })
+                );
+
+            it('is sent again on the next sign-in, with its new proof, though nothing new changed', async () => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(401));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                const nextProof = { ...proof, signature: 'c2lnMg' };
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, nextProof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(2);
+                expect(vi.mocked(utils.updatePasskeyInBackend).mock.lastCall?.[1]).toEqual({
+                    prfSupported: true,
+                    proof: nextProof,
+                });
+            });
+
+            it('is sent again together with what changed since', async () => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(networkError());
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { backupEligible: true, backupState: true });
+
+                expect(vi.mocked(utils.updatePasskeyInBackend).mock.lastCall?.[1]).toEqual({
+                    prfSupported: true,
+                    backupEligible: true,
+                    backupState: true,
+                });
+            });
+
+            it('is sent again with the value stored now, not the one that was refused', async () => {
+                manager.addAccountToList(stored({ backupEligible: true }));
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(500));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { backupState: true }, false, proof);
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(500));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { backupState: false }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, {}, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(3);
+                expect(vi.mocked(utils.updatePasskeyInBackend).mock.lastCall?.[1]).toEqual({
+                    backupState: false,
+                    proof,
+                });
+            });
+
+            it('is not sent again once the server took it', async () => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(503));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(2);
+            });
+
+            it.each([
+                ['a 404: the server does not know the passkey or the route', 404, proof],
+                ['a 400: the server refuses the body as sent', 400, proof],
+                ['a 401 for an update sent without a proof, which this client cannot give', 401, undefined],
+                ['a 403', 403, proof],
+                ['a 405', 405, proof],
+                ['a 410', 410, proof],
+                ['a 422', 422, proof],
+            ])('is not sent again after %s', async (_, status, sentProof) => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(status));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, sentProof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, sentProof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
+
+            it.each([
+                ['a 500', () => refused(500)],
+                ['a 503', () => refused(503)],
+                ['a 408', () => refused(408)],
+                ['a 429', () => refused(429)],
+                ['a 401 for an update sent with a proof, which a fixed clock can pass', () => refused(401)],
+                ['a network error', networkError],
+            ])('is sent again after %s', async (_, failure) => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(failure());
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(2);
+            });
+
+            it('is not sent again after a 2xx answer without data, which no resend changes', async () => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(
+                    new utils.PasskeyRegistrationError('Failed to update passkey', new Error('Something went wrong'))
+                );
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
+
+            it('is given up after 3 failed sends', async () => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValue(refused(401));
+
+                for (let call = 0; call < 5; call++) {
+                    await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+                }
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(3);
+            });
+
+            it('keeps what another call marked while a slow update was in flight', async () => {
+                manager.addAccountToList(stored({ backupEligible: true }));
+                let answerSlow: () => void = () => undefined;
+                vi.mocked(utils.updatePasskeyInBackend)
+                    .mockImplementationOnce(() => new Promise<void>((resolve) => (answerSlow = resolve)))
+                    .mockRejectedValueOnce(refused(503));
+                const slow = manager.recordAuthenticatorInfo(mockCredentialId, { backupState: true }, false, proof);
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+                answerSlow();
+                await slow;
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, {}, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(3);
+                expect(vi.mocked(utils.updatePasskeyInBackend).mock.lastCall?.[1]).toEqual({
+                    prfSupported: true,
+                    proof,
+                });
+            });
+
+            it('keeps a newer value another call marked while a slow update sent the old one', async () => {
+                manager.addAccountToList(stored({ backupEligible: true }));
+                let answerSlow: () => void = () => undefined;
+                vi.mocked(utils.updatePasskeyInBackend)
+                    .mockImplementationOnce(() => new Promise<void>((resolve) => (answerSlow = resolve)))
+                    .mockRejectedValueOnce(refused(503));
+                const slow = manager.recordAuthenticatorInfo(mockCredentialId, { backupState: true }, false, proof);
+                await manager.recordAuthenticatorInfo(mockCredentialId, { backupState: false }, false, proof);
+                answerSlow();
+                await slow;
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, {}, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(3);
+                expect(vi.mocked(utils.updatePasskeyInBackend).mock.lastCall?.[1]).toEqual({
+                    backupState: false,
+                    proof,
+                });
+            });
+
+            it.each([
+                ['the account is removed', (m: PasskeyManager) => m.removeAccount(mockCredentialId)],
+                ['all stored data is cleared', (m: PasskeyManager) => m.clearAll()],
+            ])('is forgotten when %s', async (_, forget) => {
+                manager.addAccountToList(stored());
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(refused(503));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                forget(manager);
+                manager.addAccountToList(stored({ prfSupported: true }));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
+
+            it.each([
+                ['the account is removed', (m: PasskeyManager) => m.removeAccount(mockCredentialId)],
+                ['all stored data is cleared', (m: PasskeyManager) => m.clearAll()],
+            ])('is forgotten when %s while it is in flight, even if it then fails', async (_, forget) => {
+                manager.addAccountToList(stored());
+                let failSlow: () => void = () => undefined;
+                vi.mocked(utils.updatePasskeyInBackend).mockImplementationOnce(
+                    () => new Promise<void>((_resolve, reject) => (failSlow = () => reject(refused(503))))
+                );
+                const slow = manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+                forget(manager);
+                failSlow();
+                await slow;
+
+                manager.addAccountToList(stored({ prfSupported: true }));
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
+
+            it('reads the status of a server error that came back without a result', async () => {
+                manager.addAccountToList(stored());
+                const axiosLike = Object.assign(new Error('Request failed'), { response: { status: 404 } });
+                vi.mocked(utils.updatePasskeyInBackend).mockRejectedValueOnce(
+                    new utils.PasskeyRegistrationError('Failed to update passkey', axiosLike)
+                );
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                await manager.recordAuthenticatorInfo(mockCredentialId, { prfSupported: true }, false, proof);
+
+                expect(utils.updatePasskeyInBackend).toHaveBeenCalledTimes(1);
+            });
         });
 
         it('sends the update to a configured passkey server', async () => {
