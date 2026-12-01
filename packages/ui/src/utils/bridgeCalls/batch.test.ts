@@ -11,7 +11,7 @@ import {
   RELAY_USDC_FEE_DEPOSIT,
   SIGNER,
 } from './fixtures';
-import { baseUsdcWethMcp, LIFI_BRIDGE_CALLS } from './lifi.fixtures';
+import { baseArbitrumAcrossMcp, baseArbitrumPolymerMcp, baseUsdcWethMcp, LIFI_UNREAD_CALLS } from './lifi.fixtures';
 import { overlay } from './overlay';
 import { parse } from './parse';
 import { readTokens } from './readTokens';
@@ -766,15 +766,68 @@ describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
   });
 
   it('when the diamond call is a facet the screen does not read, then the red alert says it cannot be confirmed', () => {
-    const batch = readBridgeBatch(contracts, [approveDiamond(f.fromAmount), LIFI_BRIDGE_CALLS[0]], account);
+    const batch = readBridgeBatch(contracts, [approveDiamond(f.fromAmount), LIFI_UNREAD_CALLS[0]], account);
 
     expect(batch?.transfer).toBeUndefined();
     expect(batch?.alerts).toEqual(['This screen cannot read the LI.FI call in step 2, so it cannot be confirmed.']);
   });
 
   it('when the diamond call stands alone and cannot be read, then the alert names no step', () => {
-    expect(readBridgeBatch(contracts, [LIFI_BRIDGE_CALLS[0]], account)?.alerts).toEqual([
+    expect(readBridgeBatch(contracts, [LIFI_UNREAD_CALLS[0]], account)?.alerts).toEqual([
       'This screen cannot read this LI.FI call, so it cannot be confirmed.',
+    ]);
+  });
+});
+
+describe('given the bridge the MCP server builds through LI.FI from Base to Arbitrum', () => {
+  const f = baseArbitrumAcrossMcp;
+  const account = getAddress(f.receiver);
+  const approve: BridgeCall = {
+    chainId: 8453,
+    to: f.fromToken,
+    data: '0x095ea7b3' + f.to.slice(2).toLowerCase().padStart(64, '0') + f.fromAmount.toString(16).padStart(64, '0'),
+    value: '0',
+  };
+  const bridge: BridgeCall = { chainId: f.chainId, to: f.to, data: f.data, value: f.value };
+
+  it('when it is read, then it shows a bridge to Arbitrum through LI.FI, with the refund and the bridge in the details', () => {
+    const batch = readBridgeBatch(contracts, [approve, bridge], account);
+
+    expect(batch).toMatchObject({
+      transfer: {
+        provider: 'lifi',
+        title: 'Bridge to Arbitrum',
+        send: usdc(8453, BASE_USDC, f.fromAmount),
+        receive: { kind: 'minimum', amount: usdc(42161, ARB_USDC, f.toAmountMin) },
+        details: [
+          { label: 'Recipient', value: 'This account', copy: account },
+          { label: 'Refund to', value: 'This account', copy: account },
+          { label: 'Fill by', value: new Date(1795724146 * 1000).toUTCString() },
+          { label: 'Bridge', value: 'Across V4' },
+        ],
+      },
+      alerts: [],
+      notices: [],
+    });
+  });
+
+  it('when it goes over Polymer, then the details name the bridge and carry no fill deadline', () => {
+    const p = baseArbitrumPolymerMcp;
+    const call: BridgeCall = { chainId: p.chainId, to: p.to, data: p.data, value: p.value };
+
+    expect(readBridgeBatch(contracts, [approve, call], account)?.transfer?.details).toEqual([
+      { label: 'Recipient', value: 'This account', copy: account },
+      { label: 'Refund to', value: 'This account', copy: account },
+      { label: 'Bridge', value: 'Polymer CCTP' },
+    ]);
+  });
+
+  it('when another account signs it, then the recipient and the refund address are named', () => {
+    const batch = readBridgeBatch(contracts, [approve, bridge], getAddress(OTHER));
+
+    expect(batch?.notices).toEqual([
+      notThisAccount('The recipient', account),
+      notThisAccount('The refund address', account),
     ]);
   });
 });

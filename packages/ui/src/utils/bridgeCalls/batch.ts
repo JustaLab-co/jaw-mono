@@ -2,7 +2,7 @@ import { decodeFunctionData, erc20Abi, getAddress, isAddress, type Address, type
 import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
-import { lifiCannotRead, readLifiCall, type LifiSwap } from './lifi';
+import { lifiCannotRead, readLifiCall, type LifiBridge, type LifiSwap } from './lifi';
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
@@ -25,7 +25,7 @@ export type BridgeStep = { unreadable: true } | null;
 /** `alerts` are red: a bridge call this screen cannot read. `notices` are yellow: worth a look, maybe intended. */
 export type BridgeBatch = { transfer?: BridgeTransfer; steps: BridgeStep[]; alerts: string[]; notices: string[] };
 
-type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap;
+type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap | LifiBridge;
 export type BridgeRead = Deposit | BridgeApprove | Inert | Unreadable | undefined;
 
 // A lone call has no step number on screen, so the line names no step.
@@ -122,7 +122,7 @@ function lifiAllowanceLeft(reads: BridgeRead[], calls: BridgeCall[]): string[] {
   reads.forEach((read, at) => {
     if (read?.kind === 'approve' && read.provider === 'lifi') {
       left.set(key(calls[at].chainId, read.token), { step: at + 1, amount: read.amount, token: read.token });
-    } else if (read?.kind === 'swap' && read.provider === 'lifi') {
+    } else if ((read?.kind === 'swap' || read?.kind === 'deposit') && read.provider === 'lifi') {
       const allowance = left.get(key(read.send.chainId, read.send.token));
       if (allowance) allowance.amount -= read.send.amount;
     }

@@ -3,7 +3,7 @@ import { groupNumber } from '../displayFormat';
 import { formatAddress } from '../formatAddress';
 import type { AcrossDeposit, AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
-import type { LifiSwap } from './lifi';
+import type { LifiBridge, LifiSwap } from './lifi';
 import type { BridgeChain } from './contracts';
 import type { RelayDeposit, RelaySwap } from './relay';
 import type { OrderUnshown, RelayOrder } from './relayOrder';
@@ -55,20 +55,26 @@ const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slic
 
 export function transferOf(
   contracts: BridgeContracts,
-  deposit: AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap,
+  deposit: AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap | LifiBridge,
   account: Address,
   relayOrder?: RelayOrder | OrderUnshown,
   acrossOrder: AcrossAttestedOrder | null = null
 ): TransferRead {
-  if (deposit.provider === 'lifi') return lifiSwapTransfer(contracts, deposit, account);
+  if (deposit.provider === 'lifi' && deposit.kind === 'swap') return lifiSwapTransfer(contracts, deposit, account);
+  if (deposit.provider === 'lifi') return acrossTransfer(contracts, deposit, account);
   if (deposit.kind === 'swap') return relaySwapTransfer(contracts, deposit);
   if (deposit.kind === 'order') return acrossOrderTransfer(contracts, deposit, account, acrossOrder);
   if (deposit.provider === 'across') return acrossTransfer(contracts, deposit, account);
   return relayTransfer(contracts, deposit, account, relayOrder);
 }
 
-function acrossTransfer(contracts: BridgeContracts, deposit: AcrossDeposit, account: Address): TransferRead {
-  const { fee } = deposit;
+// Across's own deposits, and LI.FI's bridges, which pay a recipient on the other chain the same way.
+function acrossTransfer(
+  contracts: BridgeContracts,
+  deposit: AcrossDeposit | LifiBridge,
+  account: Address
+): TransferRead {
+  const fee = deposit.provider === 'across' ? deposit.fee : undefined;
   const notices: string[] = [];
   // On a chain the table lacks, the same address may not be this account, so it is never called that.
   const knownChain = contracts.chain(deposit.destinationChainId) !== undefined;
@@ -87,16 +93,17 @@ function acrossTransfer(contracts: BridgeContracts, deposit: AcrossDeposit, acco
     const to = fee.jaw ? 'JAW' : getAddress(fee.recipient);
     details.push({ label: 'Fee', value: `${amountText(fee.amount)} to ${to}`, copy: fee.jaw ? undefined : to });
   }
-  details.push(accountDetail('Refund to', deposit.refundTo, account), {
-    label: 'Fill by',
-    value: new Date(deposit.fillDeadline * 1000).toUTCString(),
-  });
+  details.push(accountDetail('Refund to', deposit.refundTo, account));
+  if (deposit.fillDeadline !== undefined) {
+    details.push({ label: 'Fill by', value: new Date(deposit.fillDeadline * 1000).toUTCString() });
+  }
+  if (deposit.provider === 'lifi') details.push({ label: 'Bridge', value: deposit.via });
 
   const origin = labelOf(contracts, deposit.send.chainId);
   const destination = labelOf(contracts, deposit.destinationChainId);
   return {
     transfer: {
-      provider: 'across',
+      provider: deposit.provider,
       title: `Bridge to ${destination.name}`,
       send: deposit.send,
       origin,
