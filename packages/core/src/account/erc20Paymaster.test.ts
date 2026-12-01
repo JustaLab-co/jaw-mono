@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Address, Hex } from 'viem';
+import fc from 'fast-check';
+import { decodeFunctionData, encodeAbiParameters, erc20Abi, type Address, type Hex } from 'viem';
 import { entryPoint08Abi, entryPoint08Address, type SmartAccount } from 'viem/account-abstraction';
 import { setDappOrigin } from '../dappOrigin.js';
 import { JAW_PAYMASTER_URL } from '../constants.js';
@@ -14,6 +15,7 @@ import {
     estimateErc20PaymasterCosts,
     fetchTokenQuotes,
     withApprovalMargin,
+    type TokenEstimate,
     type TokenInfo,
     type TokenQuote,
     type UserOpGasFields,
@@ -711,5 +713,496 @@ describe('estimateErc20PaymasterCosts failures', () => {
 
         expect(error.phase).toBe('userOp');
         expect(error.reason).toBe('call-reverted');
+    });
+});
+
+describe('the fee balance after the calls', () => {
+    const PAYMASTER_URL = 'https://paymaster.test';
+    const chain = { id: 84532, rpcUrl: 'https://rpc.test' };
+    const USDC = TOKEN;
+    const DAI = '0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb' as const;
+    const SENDER = '0x1111111111111111111111111111111111111111' as const;
+    const SENDER_CREATOR = '0x449ED7C3e6Fee6a97311d4b55475DF59C44AdD33' as const;
+    const FACTORY = '0x5803c076563C85799989d42Fc00292A8aE52fa9E' as const;
+    const BALANCE_OF = '0x70a08231';
+
+    const account = (overrides: Record<string, unknown> = {}) =>
+        ({
+            address: SENDER,
+            entryPoint: { address: entryPoint08Address, abi: entryPoint08Abi, version: '0.8' },
+            encodeCalls: async () => '0xb61d27f6',
+            isDeployed: async () => true,
+            getFactoryArgs: async () => ({ factory: FACTORY, factoryData: '0x3ffba36f' }),
+            getNonce: async () => 0n,
+            getStubSignature: async () => '0x',
+            ...overrides,
+        }) as unknown as SmartAccount;
+
+    // 1 token unit per wei of gas for USDC, 2 for DAI.
+    const QUOTES = {
+        quotes: [
+            { token: USDC, postOpGas: '0x4a38', exchangeRate: '0xde0b6b3a7640000', paymaster: PAYMASTER },
+            { token: DAI, postOpGas: '0x4a38', exchangeRate: '0x1bc16d674ec80000', paymaster: PAYMASTER },
+        ],
+    };
+    const tokens: TokenInfo[] = [
+        { address: USDC, symbol: 'USDC', decimals: 6, balance: 10n ** 12n },
+        { address: DAI, symbol: 'DAI', decimals: 18, balance: 10n ** 12n },
+    ];
+
+    interface Network {
+        /** balanceOf(sender) after the calls, per token; a missing token's read reverts, a null one has no code. */
+        after?: Record<string, bigint | null>;
+        replayStatus?: '0x1' | '0x0';
+        simulateDown?: boolean;
+        paymasterData?: { code: number; message: string; data?: unknown };
+        quotes?: unknown;
+    }
+
+    // Requests seen, so a test can read what was simulated and which token the
+    // paymaster was asked about.
+    let seen: Array<{ method: string; params: unknown[] }> = [];
+
+    function stubNetwork(net: Network = {}) {
+        seen = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init: { body: string }) => {
+                const { id, method, params } = JSON.parse(init.body);
+                seen.push({ method, params });
+                const reply = (body: object) => new Response(JSON.stringify({ jsonrpc: '2.0', id, ...body }));
+                switch (method) {
+                    case 'jaw_getTokenQuotes':
+                        return reply({ result: net.quotes ?? QUOTES });
+                    case 'eth_call':
+                        return reply({ result: encodeAbiParameters([{ type: 'address' }], [SENDER_CREATOR]) });
+                    case 'eth_simulateV1': {
+                        if (net.simulateDown) return reply({ error: { code: -32601, message: 'not supported' } });
+                        const calls = params[0].blockStateCalls[0].calls as Array<{
+                            to: string;
+                            input?: string;
+                            data?: string;
+                        }>;
+                        const results = calls.map((call) => {
+                            const data = call.input ?? call.data ?? '0x';
+                            if (!data.startsWith(BALANCE_OF)) {
+                                return {
+                                    status: net.replayStatus ?? '0x1',
+                                    gasUsed: '0xea60',
+                                    returnData: '0x',
+                                    logs: [],
+                                };
+                            }
+                            const balance = Object.entries(net.after ?? {}).find(
+                                ([token]) => token.toLowerCase() === call.to.toLowerCase()
+                            )?.[1];
+                            if (balance === undefined)
+                                return { status: '0x0', gasUsed: '0x5208', returnData: '0x', logs: [] };
+                            if (balance === null)
+                                return { status: '0x1', gasUsed: '0x5208', returnData: '0x', logs: [] };
+                            const returnData = encodeAbiParameters([{ type: 'uint256' }], [balance]);
+                            return { status: '0x1', gasUsed: '0x5208', returnData, logs: [] };
+                        });
+                        return reply({
+                            result: [
+                                {
+                                    number: '0x1',
+                                    hash: `0x${'11'.repeat(32)}`,
+                                    timestamp: '0x1',
+                                    transactions: [],
+                                    calls: results,
+                                },
+                            ],
+                        });
+                    }
+                    case 'pm_getPaymasterStubData':
+                        return reply({
+                            result: {
+                                paymaster: PAYMASTER,
+                                paymasterData: '0x',
+                                paymasterVerificationGasLimit: '0x10000',
+                                paymasterPostOpGasLimit: '0x10000',
+                                isFinal: false,
+                            },
+                        });
+                    case 'pm_getPaymasterData':
+                        if (net.paymasterData) return reply({ error: net.paymasterData });
+                        return reply({
+                            result: {
+                                paymaster: PAYMASTER,
+                                paymasterData: '0x',
+                                paymasterVerificationGasLimit: '0x10000',
+                                paymasterPostOpGasLimit: '0x10000',
+                            },
+                        });
+                    case 'eth_estimateUserOperationGas':
+                        return reply({
+                            result: {
+                                preVerificationGas: '0xc350',
+                                verificationGasLimit: '0xea60',
+                                callGasLimit: '0x11170',
+                                paymasterVerificationGasLimit: '0x10000',
+                                paymasterPostOpGasLimit: '0x10000',
+                            },
+                        });
+                    case 'eth_chainId':
+                        return reply({ result: '0x14a34' });
+                    case 'eth_maxPriorityFeePerGas':
+                        return reply({ result: '0x1' });
+                    case 'eth_getBlockByNumber':
+                        return reply({
+                            result: {
+                                number: '0x1',
+                                hash: `0x${'11'.repeat(32)}`,
+                                timestamp: '0x1',
+                                baseFeePerGas: '0x1',
+                                transactions: [],
+                            },
+                        });
+                    default:
+                        return reply({ result: null });
+                }
+            })
+        );
+    }
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const estimate = (acc = account(), calls = [{ to: USDC }]) =>
+        estimateErc20PaymasterCosts(acc, calls, chain, PAYMASTER_URL, tokens);
+
+    /** The balance simulation: the eth_simulateV1 request that reads balanceOf. */
+    const balanceSimulation = () =>
+        seen.find(
+            (r) =>
+                r.method === 'eth_simulateV1' &&
+                (
+                    r.params[0] as { blockStateCalls: Array<{ calls: Array<{ input?: string; data?: string }> }> }
+                ).blockStateCalls[0].calls.some((c) => (c.input ?? c.data ?? '').startsWith(BALANCE_OF))
+        );
+
+    const tokensAskedOf = (method: string) =>
+        seen
+            .filter((r) => r.method === method)
+            .map((r) => String((r.params[3] as { token?: string })?.token).toLowerCase());
+
+    const byToken = (estimates: TokenEstimate[], token: string) =>
+        estimates.find((e) => e.tokenAddress.toLowerCase() === token.toLowerCase())!;
+
+    it('marks a token the calls drain short after the calls, and another covered', async () => {
+        stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate();
+        const usdc = byToken(estimates, USDC);
+        const dai = byToken(estimates, DAI);
+
+        expect(usdc.feeAfterCalls).toEqual({ status: 'short', balanceAfter: 0n });
+        expect(usdc.hasSufficientBalance).toBe(false);
+        expect(dai.feeAfterCalls).toEqual({ status: 'covered', balanceAfter: 10n ** 12n });
+        expect(dai.hasSufficientBalance).toBe(true);
+    });
+
+    it('estimates with the token worth the most after the calls, so a drained one fails no other', async () => {
+        stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n } });
+
+        await estimate();
+
+        const asked = [...tokensAskedOf('pm_getPaymasterStubData'), ...tokensAskedOf('pm_getPaymasterData')];
+        expect(asked.length).toBeGreaterThan(1);
+        expect(asked.every((token) => token === DAI.toLowerCase())).toBe(true);
+    });
+
+    it('compares the balances after the calls by their native value, not their raw amount', async () => {
+        // DAI is quoted at 2 units per wei, so 3e12 DAI is worth 1.5e12 wei, under 2e12 USDC.
+        stubNetwork({ after: { [USDC]: 2n * 10n ** 12n, [DAI]: 3n * 10n ** 12n } });
+
+        await estimate();
+
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('keeps the first quote on a tie after the calls', async () => {
+        // Same native value: 1e12 wei each.
+        stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 2n * 10n ** 12n } });
+
+        await estimate();
+
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('reads every requested token after the calls in one simulation, from the sender', async () => {
+        stubNetwork({ after: { [USDC]: 1n, [DAI]: 1n } });
+
+        await estimate();
+
+        const sims = seen.filter((r) => r.method === 'eth_simulateV1' && r === balanceSimulation());
+        expect(sims).toHaveLength(1);
+        const calls = (
+            sims[0].params[0] as {
+                blockStateCalls: Array<{ calls: Array<{ from?: string; to: string; input?: string; data?: string }> }>;
+            }
+        ).blockStateCalls[0].calls;
+        // The calls, from the EntryPoint, then the reads.
+        expect(calls[0]).toMatchObject({ from: entryPoint08Address, to: SENDER });
+        const reads = calls.slice(1).map((c) => ({
+            to: c.to.toLowerCase(),
+            args: decodeFunctionData({ abi: erc20Abi, data: (c.input ?? c.data) as Hex }).args,
+        }));
+        expect(reads).toEqual([
+            { to: USDC.toLowerCase(), args: [SENDER] },
+            { to: DAI.toLowerCase(), args: [SENDER] },
+        ]);
+    });
+
+    it('deploys an undeployed sender before replaying the calls', async () => {
+        stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate(account({ isDeployed: async () => false }));
+
+        const calls = (
+            balanceSimulation()!.params[0] as {
+                blockStateCalls: Array<{ calls: Array<{ from?: string; to: string }> }>;
+            }
+        ).blockStateCalls[0].calls;
+        expect(calls[0]).toMatchObject({ from: entryPoint08Address, to: SENDER_CREATOR });
+        expect(calls[1]).toMatchObject({ from: entryPoint08Address, to: SENDER });
+        expect(byToken(estimates, USDC).feeAfterCalls?.status).toBe('covered');
+    });
+
+    it('leaves a 7702 sender not yet delegated unchecked after the calls, and estimates with the first quote', async () => {
+        stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate(
+            account({
+                isDeployed: async () => false,
+                getFactoryArgs: async () => ({ factory: '0x7702', factoryData: '0x' }),
+            })
+        );
+
+        expect(balanceSimulation()).toBeUndefined();
+        expect(estimates.map((e) => e.feeAfterCalls)).toEqual([{ status: 'unchecked' }, { status: 'unchecked' }]);
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('treats the padded 7702 marker the same after the calls', async () => {
+        stubNetwork({ after: { [USDC]: 0n } });
+
+        const estimates = await estimate(
+            account({
+                isDeployed: async () => false,
+                getFactoryArgs: async () => ({
+                    factory: '0x7702000000000000000000000000000000000000',
+                    factoryData: '0x',
+                }),
+            })
+        );
+
+        expect(balanceSimulation()).toBeUndefined();
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+    });
+
+    it('leaves every token unchecked after the calls when the replay reverts', async () => {
+        stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n }, replayStatus: '0x0' });
+
+        const estimates = await estimate();
+
+        expect(balanceSimulation()).toBeDefined();
+        expect(estimates.map((e) => e.feeAfterCalls)).toEqual([{ status: 'unchecked' }, { status: 'unchecked' }]);
+    });
+
+    it('leaves only the token whose read fails unchecked after the calls', async () => {
+        stubNetwork({ after: { [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate();
+
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+        expect(byToken(estimates, DAI).feeAfterCalls?.status).toBe('covered');
+    });
+
+    it('leaves a token with no code unchecked after the calls', async () => {
+        stubNetwork({ after: { [USDC]: null, [DAI]: 10n ** 12n } });
+
+        const estimates = await estimate();
+
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+        expect(byToken(estimates, DAI).feeAfterCalls?.status).toBe('covered');
+    });
+
+    it('falls back to the balance before the calls when the simulation cannot run', async () => {
+        stubNetwork({ simulateDown: true });
+
+        const estimates = await estimate();
+
+        expect(estimates.map((e) => e.feeAfterCalls)).toEqual([{ status: 'unchecked' }, { status: 'unchecked' }]);
+        expect(estimates.every((e) => e.hasSufficientBalance)).toBe(true);
+        expect(tokensAskedOf('pm_getPaymasterStubData').every((t) => t === USDC.toLowerCase())).toBe(true);
+    });
+
+    it('leaves every token unchecked after the calls on an EntryPoint other than v0.8', async () => {
+        stubNetwork({ after: { [USDC]: 0n } });
+
+        const estimates = await estimate(
+            account({ entryPoint: { address: entryPoint08Address, abi: entryPoint08Abi, version: '0.7' } })
+        );
+
+        expect(balanceSimulation()).toBeUndefined();
+        expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+    });
+
+    it('keeps a quote failure ahead of a permission failure while the reads after the calls run', async () => {
+        stubNetwork({ quotes: { quotes: [] } });
+        relayRequest.mockRejectedValue(new Error('permission not found'));
+
+        const error = await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, tokens, {
+            permissionId: `0x${'ab'.repeat(32)}`,
+        }).then(
+            () => undefined,
+            (e: unknown) => e as Erc20EstimationError
+        );
+        relayRequest.mockReset();
+
+        expect(error).toBeInstanceOf(Erc20EstimationError);
+        expect(error?.phase).toBe('quote');
+    });
+
+    describe('the paymaster refusing the fee after the calls', () => {
+        const refusal = (message: string, data?: unknown) => ({
+            paymasterData: { code: -32602, message, ...(data ? { data } : {}) },
+        });
+
+        async function failure(net: Network) {
+            stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 0n }, ...net });
+            const error = await estimate().then(
+                () => undefined,
+                (e: unknown) => e
+            );
+            expect(error).toBeInstanceOf(Erc20EstimationError);
+            return error as Erc20EstimationError;
+        }
+
+        it.each(['FEE_BALANCE_AFTER_CALLS', 'FEE_ALLOWANCE_AFTER_CALLS'])(
+            'reads %s from the error data, naming the token it estimated with',
+            async (reason) => {
+                const error = await failure(refusal('the fee could not be collected', { reason, token: USDC }));
+
+                expect(error.phase).toBe('userOp');
+                expect(error.reason).toBe('fee-not-payable-after-calls');
+                expect(error.token).toBe(USDC);
+                expect(error.message).toContain('the fee could not be collected');
+            }
+        );
+
+        it.each(['balance', 'allowance'])('falls back to the message for an insufficient fee %s', async (what) => {
+            const error = await failure(
+                refusal(
+                    `insufficient fee ${what}: the paymaster may take 10 of ${USDC}, the sender holds 1 after the calls`
+                )
+            );
+
+            expect(error.reason).toBe('fee-not-payable-after-calls');
+            expect(error.token).toBe(USDC);
+        });
+
+        it('gives no reason for another -32602 refusal', async () => {
+            const error = await failure(refusal('sender is not deployed'));
+
+            expect(error.reason).toBe('unknown');
+            expect(error.token).toBeUndefined();
+        });
+
+        it('gives no reason for another code with the same message', async () => {
+            const error = await failure({
+                paymasterData: {
+                    code: -32000,
+                    message: `insufficient fee balance: the paymaster may take 10 of ${USDC}`,
+                },
+            });
+
+            expect(error.reason).toBe('unknown');
+        });
+    });
+});
+
+describe('calculateTokenEstimatesFromGas after the calls', () => {
+    // Every gas field zero but one, at a price of 1, so tokenCostMax is `max` exactly.
+    const ceilingOf = (max: bigint): UserOpGasFields => ({
+        preVerificationGas: max,
+        verificationGasLimit: 0n,
+        callGasLimit: 0n,
+        paymasterVerificationGasLimit: 0n,
+        paymasterPostOpGasLimit: 0n,
+        maxFeePerGas: 1n,
+    });
+    const flatQuote: TokenQuote = { ...quote, postOpGas: 0n };
+
+    function estimateFor(balance: bigint, max: bigint, sim: bigint | undefined) {
+        const tokens: TokenInfo[] = [{ address: TOKEN, symbol: 'USDC', decimals: 6, balance }];
+        const balancesAfter = sim === undefined ? undefined : new Map([[TOKEN.toLowerCase() as Address, sim]]);
+        const [estimate] = calculateTokenEstimatesFromGas(ceilingOf(max), [flatQuote], tokens, { balancesAfter });
+        return estimate;
+    }
+
+    it('is unchecked after the calls when no balance was read', () => {
+        expect(estimateFor(100n, 80n, undefined).feeAfterCalls).toEqual({ status: 'unchecked' });
+    });
+
+    it('covers at exactly the approved fee after the calls and falls short one under it', () => {
+        expect(estimateFor(100n, 80n, 100n).feeAfterCalls).toEqual({ status: 'covered', balanceAfter: 100n });
+        expect(estimateFor(100n, 80n, 99n).feeAfterCalls).toEqual({ status: 'short', balanceAfter: 99n });
+    });
+
+    it('is short after the calls on a balance that covers the ceiling but not the margin', () => {
+        const estimate = estimateFor(100n, 80n, 80n);
+        expect(estimate.tokenCostMax).toBe(80n);
+        expect(estimate.feeAfterCalls?.status).toBe('short');
+        expect(estimate.hasSufficientBalance).toBe(false);
+    });
+
+    // lean/Model/FeeAfterCalls.lean `tokenVectors`: balance, max, sim, approved, and the
+    // `hasSufficientBalance` its #guard pins.
+    const leanVectors: Array<[bigint, bigint, bigint | undefined, bigint, 'covered' | 'short' | 'unchecked', boolean]> =
+        [
+            [5n, 4n, 5n, 5n, 'covered', true],
+            [5n, 4n, 4n, 5n, 'short', false],
+            [5n, 4n, undefined, 5n, 'unchecked', true],
+            [4n, 4n, 5n, 5n, 'covered', false],
+            [5n, 4n, 6n, 5n, 'covered', true],
+            [0n, 0n, 0n, 0n, 'covered', true],
+            [4n, 3n, 3n, 4n, 'short', false],
+            [25n, 20n, 24n, 25n, 'short', false],
+            [100n, 80n, 99n, 100n, 'short', false],
+            [100n, 80n, 100n, 100n, 'covered', true],
+            [100n, 80n, undefined, 100n, 'unchecked', true],
+            [99n, 80n, undefined, 100n, 'unchecked', false],
+        ];
+
+    it.each(leanVectors)(
+        'agrees with the Lean model after the calls: balance %s, max %s, sim %s',
+        (balance, max, sim, approved, status, payable) => {
+            const estimate = estimateFor(balance, max, sim);
+            expect(estimate.tokenCostApproved).toBe(approved);
+            expect(estimate.feeAfterCalls?.status).toBe(status);
+            expect(estimate.hasSufficientBalance).toBe(payable);
+        }
+    );
+
+    it('pays exactly when the balances before and after the calls cover the approved fee (payable_iff)', () => {
+        const amount = fc.bigInt({ min: 0n, max: 200n });
+        fc.assert(
+            fc.property(amount, amount, fc.option(amount, { nil: undefined }), (balance, max, sim) => {
+                const estimate = estimateFor(balance, max, sim);
+                const approved = withApprovalMargin(max);
+                expect(estimate.hasSufficientBalance).toBe(
+                    balance >= approved && (sim === undefined || sim >= approved)
+                );
+                expect(estimate.feeAfterCalls).toEqual(
+                    sim === undefined
+                        ? { status: 'unchecked' }
+                        : { status: sim >= approved ? 'covered' : 'short', balanceAfter: sim }
+                );
+            })
+        );
     });
 });

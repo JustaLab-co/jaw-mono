@@ -17,7 +17,7 @@ import {
     relayPermissionToPermission,
     encodeExecuteBatchWithPermission,
 } from '../rpc/permissions.js';
-import { simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimulation.js';
+import { balancesAfterCalls, simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimulation.js';
 import { jawHttp } from '../utils/jawHttp.js';
 
 /**
@@ -36,6 +36,13 @@ export interface TokenQuote {
     exchangeRateNativeToUsd?: bigint;
     paymasterAddress: Address;
 }
+
+/**
+ * The token's balance once the calls have run, against `tokenCostApproved`. The
+ * paymaster takes its fee after the calls, so a batch that spends the token can
+ * leave too little to pay with it. `unchecked` when the simulation did not run.
+ */
+export type FeeAfterCalls = { status: 'covered' | 'short'; balanceAfter: bigint } | { status: 'unchecked' };
 
 /**
  * Estimated cost for a token
@@ -71,9 +78,14 @@ export interface TokenEstimate {
     /**
      * Whether the user has sufficient balance to pay with this token.
      * Checked against tokenCostApproved so the account can always cover the
-     * allowance it is about to grant.
+     * allowance it is about to grant, and false when `feeAfterCalls` is short.
      */
     hasSufficientBalance: boolean;
+    /**
+     * The balance left after the calls, against `tokenCostApproved`. Always set
+     * by this package; optional so an estimate built elsewhere still type-checks.
+     */
+    feeAfterCalls?: FeeAfterCalls;
 }
 
 /**
@@ -103,8 +115,17 @@ export interface UserOpGasFields {
 /** The step of `estimateErc20PaymasterCosts` that failed. */
 export type Erc20EstimationPhase = 'quote' | 'permission' | 'userOp';
 
-/** Why the bundler refused the userOp, read from its JSON-RPC code. */
-export type Erc20EstimationReason = 'call-reverted' | 'account-validation' | 'paymaster-validation' | 'unknown';
+/**
+ * Why the userOp was refused. The first three are read from the bundler's
+ * JSON-RPC code. `fee-not-payable-after-calls` is the paymaster refusing to sign
+ * because the fee token's balance or allowance would be short once the calls ran.
+ */
+export type Erc20EstimationReason =
+    | 'call-reverted'
+    | 'account-validation'
+    | 'paymaster-validation'
+    | 'fee-not-payable-after-calls'
+    | 'unknown';
 
 /** ERC-7769 codes, set by the bundler rather than by any contract. */
 const BUNDLER_REASONS: Record<number, Erc20EstimationReason> = {
@@ -119,18 +140,43 @@ const BUNDLER_REASONS: Record<number, Erc20EstimationReason> = {
  */
 export class Erc20EstimationError extends Error {
     readonly phase: Erc20EstimationPhase;
-    /** Read from the bundler only in the `userOp` phase; `'unknown'` in the others. */
+    /** Read from the bundler and the paymaster only in the `userOp` phase; `'unknown'` in the others. */
     readonly reason: Erc20EstimationReason;
+    /** The fee token the paymaster refused, when the reason is `fee-not-payable-after-calls`. */
+    readonly token?: Address;
 
     constructor(
         phase: Erc20EstimationPhase,
-        public override readonly cause: unknown
+        public override readonly cause: unknown,
+        feeToken?: Address
     ) {
         super(cause instanceof Error ? cause.message : String(cause));
         this.name = 'Erc20EstimationError';
         this.phase = phase;
-        this.reason = phase === 'userOp' ? bundlerReason(cause) : 'unknown';
+        if (phase !== 'userOp') {
+            this.reason = 'unknown';
+        } else if (isFeeRefusal(cause)) {
+            this.reason = 'fee-not-payable-after-calls';
+            this.token = feeToken;
+        } else {
+            this.reason = bundlerReason(cause);
+        }
     }
+}
+
+const FEE_REFUSAL_REASONS: unknown[] = ['FEE_BALANCE_AFTER_CALLS', 'FEE_ALLOWANCE_AFTER_CALLS'];
+
+/**
+ * The paymaster's pm_getPaymasterData refusing because the fee balance or
+ * allowance would be short after the calls. -32602 also covers unrelated
+ * refusals, so it takes `data.reason`, or the message from a paymaster that
+ * does not send `data` yet.
+ */
+export function isFeeRefusal(error: unknown): boolean {
+    const rpc = findInChain(error, RpcRequestError);
+    if (rpc?.code !== -32602) return false;
+    const reason = (rpc.data as { reason?: unknown } | undefined)?.reason;
+    return FEE_REFUSAL_REASONS.includes(reason) || /^insufficient fee (balance|allowance):/.test(rpc.details);
 }
 
 /**
@@ -161,11 +207,11 @@ function findInChain<T>(error: unknown, type: new (...args: never[]) => T): T | 
     return undefined;
 }
 
-async function inPhase<T>(phase: Erc20EstimationPhase, run: () => Promise<T>): Promise<T> {
+async function inPhase<T>(phase: Erc20EstimationPhase, run: () => Promise<T>, feeToken?: Address): Promise<T> {
     try {
         return await run();
     } catch (error) {
-        throw new Erc20EstimationError(phase, error);
+        throw new Erc20EstimationError(phase, error, feeToken);
     }
 }
 
@@ -351,15 +397,28 @@ export async function estimateErc20PaymasterCosts(
         return [];
     }
 
-    // 1. Get quotes for all tokens in one call
+    // No retries + short timeout so a node without eth_simulateV1 can't stall the
+    // fee estimate (viem would otherwise retry up to ~40s on every refetch).
+    const simClient = createPublicClient({ transport: jawHttp(chain.rpcUrl, { retryCount: 0, timeout: 2_500 }) });
+
+    // 1. Get quotes for all tokens in one call, and meanwhile read each token's
+    // balance after the calls. The read never rejects; a token it has no balance
+    // for is unchecked.
     const tokenAddresses = tokens.map((t) => t.address);
-    const quotes = await inPhase('quote', async () => {
+    const quotesPromise = inPhase('quote', async () => {
         const fetched = await fetchTokenQuotes(paymasterUrl, chain.id, tokenAddresses);
         if (fetched.length === 0) {
             throw new Error('No token quotes returned from paymaster');
         }
         return fetched;
     });
+    const userCallsPromise = callsAsSent(calls, options);
+    const balancesPromise = userCallsPromise.then(
+        (userCalls) => balancesAfterCalls(simClient, smartAccount, userCalls, tokenAddresses),
+        () => new Map<Address, bigint>()
+    );
+    const quotes = await quotesPromise;
+    const userCalls = await userCallsPromise;
 
     // 2. Build calls with dummy approval for estimation
     // Use MaxUint256 for approval - amount doesn't affect gas estimation
@@ -368,10 +427,12 @@ export async function estimateErc20PaymasterCosts(
     // Use the first quote's paymaster address (should be same for all)
     const paymasterAddress = quotes[0]?.paymasterAddress || ERC20_PAYMASTER_ADDRESS;
 
-    // Create a dummy approval call. Gas cost is similar regardless of which token
-    // we approve, but it has to be one the paymaster priced: the stub request
-    // below names it, and a token it cannot price fails the estimate for all.
-    const estimationToken = quotes[0].tokenAddress;
+    // The paymaster checks the fee after the calls for the token the estimate
+    // names, so a token the batch drains would fail the estimate for all. The
+    // approve's gas is the same whichever token it goes to, but it has to be one
+    // the paymaster priced.
+    const balancesAfter = await balancesPromise;
+    const estimationToken = richestAfterCalls(quotes, balancesAfter).tokenAddress;
     const approvalCall = {
         to: estimationToken,
         value: 0n,
@@ -381,38 +442,7 @@ export async function estimateErc20PaymasterCosts(
             args: [paymasterAddress, MaxUint256],
         }),
     };
-
-    // For permission-based execution, the user's calls cannot go to their targets
-    // directly — they must be routed through the permissions manager.
-    let preparedCalls: Array<{ to: Address; value: bigint; data: Hex }>;
-    if (options?.permissionId) {
-        const { permissionId, apiKey } = options;
-        const permission = await inPhase('permission', async () =>
-            relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey))
-        );
-
-        const formattedCalls = calls.map((call) => ({
-            target: getAddress(call.to),
-            value: call.value ?? 0n,
-            data: call.data ?? ('0x' as Hex),
-        }));
-
-        const encodedData = encodeExecuteBatchWithPermission(permission, formattedCalls);
-
-        preparedCalls = [
-            approvalCall,
-            {
-                to: getAddress(PERMISSIONS_MANAGER_ADDRESS),
-                value: 0n,
-                data: encodedData,
-            },
-        ];
-    } else {
-        preparedCalls = [
-            approvalCall,
-            ...calls.map((c) => ({ to: c.to, value: c.value ?? 0n, data: c.data ?? ('0x' as Hex) })),
-        ];
-    }
+    const preparedCalls = [approvalCall, ...userCalls];
 
     // 3. Prepare UserOp WITH the paymaster configured
     // This is key - the paymaster being included means estimation won't fail with AA21
@@ -425,11 +455,14 @@ export async function estimateErc20PaymasterCosts(
     const publicClient = getClient(chain.id) ?? createPublicClient({ transport: jawHttp(chain.rpcUrl) });
     const blockPromise = publicClient.getBlock({ blockTag: 'latest' }).catch(() => null);
 
-    const userOp = await inPhase('userOp', () =>
-        bundlerClient.prepareUserOperation({
-            account: smartAccount,
-            calls: preparedCalls,
-        })
+    const userOp = await inPhase(
+        'userOp',
+        () =>
+            bundlerClient.prepareUserOperation({
+                account: smartAccount,
+                calls: preparedCalls,
+            }),
+        estimationToken
     );
 
     // 4. Extract gas fields from userOp
@@ -451,9 +484,6 @@ export async function estimateErc20PaymasterCosts(
 
     // 5. Replay the userOp phases against current state to measure the gas they
     // really consume — the padded limits stay as the fallback (and the ceiling).
-    // No retries + short timeout so a node without eth_simulateV1 can't stall the
-    // fee estimate (viem would otherwise retry up to ~40s on every refetch).
-    const simClient = createPublicClient({ transport: jawHttp(chain.rpcUrl, { retryCount: 0, timeout: 2_500 }) });
     const measuredPromise = simulateUserOpGasUsage(simClient, userOp, smartAccount.entryPoint.address);
 
     // 6. Price the displayed estimate at the effective gas price instead of the
@@ -466,7 +496,67 @@ export async function estimateErc20PaymasterCosts(
     const measuredGas = measured ? computeMeasuredDisplayGas(gas, measured) : undefined;
 
     // 7. Calculate cost for each token using the utility function
-    return calculateTokenEstimatesFromGas(gas, quotes, tokens, { displayGasPrice, measuredGas });
+    return calculateTokenEstimatesFromGas(gas, quotes, tokens, {
+        displayGasPrice,
+        measuredGas,
+        balancesAfter,
+    });
+}
+
+/**
+ * The calls as the account executes them. For permission-based execution they
+ * cannot go to their targets directly: they are routed through the permissions
+ * manager.
+ */
+async function callsAsSent(
+    calls: Array<{ to: Address; value?: bigint; data?: Hex }>,
+    options?: { permissionId?: Hex; apiKey?: string }
+): Promise<Array<{ to: Address; value: bigint; data: Hex }>> {
+    if (!options?.permissionId) {
+        return calls.map((c) => ({ to: c.to, value: c.value ?? 0n, data: c.data ?? ('0x' as Hex) }));
+    }
+    const { permissionId, apiKey } = options;
+    const permission = await inPhase('permission', async () =>
+        relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey))
+    );
+    const formattedCalls = calls.map((call) => ({
+        target: getAddress(call.to),
+        value: call.value ?? 0n,
+        data: call.data ?? ('0x' as Hex),
+    }));
+    return [
+        {
+            to: getAddress(PERMISSIONS_MANAGER_ADDRESS),
+            value: 0n,
+            data: encodeExecuteBatchWithPermission(permission, formattedCalls),
+        },
+    ];
+}
+
+function balanceAfter(balances: ReadonlyMap<Address, bigint> | undefined, token: Address): bigint | undefined {
+    for (const [address, balance] of balances ?? []) {
+        if (address.toLowerCase() === token.toLowerCase()) return balance;
+    }
+    return undefined;
+}
+
+/**
+ * The quote whose token is worth the most in native terms once the calls have
+ * run, the earlier one on a tie. The first quote when nothing was read.
+ * Compares balance / exchangeRate by cross-multiplying.
+ */
+function richestAfterCalls(quotes: TokenQuote[], balances: ReadonlyMap<Address, bigint>): TokenQuote {
+    let best = quotes[0];
+    let bestBalance = balanceAfter(balances, best.tokenAddress);
+    for (const quote of quotes) {
+        const balance = balanceAfter(balances, quote.tokenAddress);
+        if (balance === undefined) continue;
+        if (bestBalance === undefined || balance * best.exchangeRate > bestBalance * quote.exchangeRate) {
+            best = quote;
+            bestBalance = balance;
+        }
+    }
+    return best;
 }
 
 /** Sum of the userOp gas limits shared by every cost formula (all phases except postOp). */
@@ -561,7 +651,7 @@ export function calculateTokenEstimatesFromGas(
     gas: UserOpGasFields,
     quotes: TokenQuote[],
     tokens: TokenInfo[],
-    opts?: { displayGasPrice?: bigint; measuredGas?: bigint }
+    opts?: { displayGasPrice?: bigint; measuredGas?: bigint; balancesAfter?: ReadonlyMap<Address, bigint> }
 ): TokenEstimate[] {
     return quotes.map((quote) => {
         const token = tokens.find((t) => t.address.toLowerCase() === quote.tokenAddress.toLowerCase());
@@ -578,7 +668,12 @@ export function calculateTokenEstimatesFromGas(
         if (tokenCost > tokenCostMax) tokenCost = tokenCostMax;
 
         const tokenCostApproved = withApprovalMargin(tokenCostMax);
-        const hasSufficientBalance = balance >= tokenCostApproved;
+        const after = balanceAfter(opts?.balancesAfter, quote.tokenAddress);
+        const feeAfterCalls: FeeAfterCalls =
+            after === undefined
+                ? { status: 'unchecked' }
+                : { status: after >= tokenCostApproved ? 'covered' : 'short', balanceAfter: after };
+        const hasSufficientBalance = balance >= tokenCostApproved && feeAfterCalls.status !== 'short';
         const tokenCostFormatted = formatTokenAmount(tokenCost, decimals);
         const tokenCostMaxFormatted = formatTokenAmount(tokenCostMax, decimals);
         const tokenCostApprovedFormatted = formatTokenAmount(tokenCostApproved, decimals);
@@ -599,6 +694,7 @@ export function calculateTokenEstimatesFromGas(
                 ? { exchangeRateNativeToUsd: quote.exchangeRateNativeToUsd }
                 : {}),
             hasSufficientBalance,
+            feeAfterCalls,
         };
     });
 }

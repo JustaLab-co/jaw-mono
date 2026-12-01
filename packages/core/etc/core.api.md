@@ -435,19 +435,20 @@ export function ensureIntNumber(num: unknown): IntNumber;
 
 // @public
 export class Erc20EstimationError extends Error {
-    constructor(phase: Erc20EstimationPhase, cause: unknown);
+    constructor(phase: Erc20EstimationPhase, cause: unknown, feeToken?: Address_2);
     // (undocumented)
     readonly cause: unknown;
     // (undocumented)
     readonly phase: Erc20EstimationPhase;
     readonly reason: Erc20EstimationReason;
+    readonly token?: Address_2;
 }
 
 // @public
 export type Erc20EstimationPhase = 'quote' | 'permission' | 'userOp';
 
 // @public
-export type Erc20EstimationReason = 'call-reverted' | 'account-validation' | 'paymaster-validation' | 'unknown';
+export type Erc20EstimationReason = 'call-reverted' | 'account-validation' | 'paymaster-validation' | 'fee-not-payable-after-calls' | 'unknown';
 
 // @public (undocumented)
 export const errorValues: {
@@ -578,6 +579,14 @@ export type EthErrorsArg<T> = EthereumErrorOptions<T> | string;
 
 // @public
 export function exportKeyToHexString(type: 'private' | 'public', key: CryptoKey): Promise<string>;
+
+// @public
+export type FeeAfterCalls = {
+    status: 'covered' | 'short';
+    balanceAfter: bigint;
+} | {
+    status: 'unchecked';
+};
 
 // @public
 export type FeeToken = {
@@ -1490,6 +1499,7 @@ export interface TokenEstimate {
     // (undocumented)
     exchangeRate: bigint;
     exchangeRateNativeToUsd?: bigint;
+    feeAfterCalls?: FeeAfterCalls;
     hasSufficientBalance: boolean;
     // (undocumented)
     paymasterAddress: Address_2;
