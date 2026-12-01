@@ -888,8 +888,11 @@ describe('the fee balance after the calls', () => {
             .filter((r) => r.method === method)
             .map((r) => String((r.params[3] as { token?: string })?.token).toLowerCase());
 
-    const byToken = (estimates: TokenEstimate[], token: string) =>
-        estimates.find((e) => e.tokenAddress.toLowerCase() === token.toLowerCase())!;
+    function byToken(estimates: TokenEstimate[], token: string): TokenEstimate {
+        const found = estimates.find((e) => e.tokenAddress.toLowerCase() === token.toLowerCase());
+        if (!found) throw new Error(`no estimate for ${token}`);
+        return found;
+    }
 
     it('marks a token the calls drain short after the calls, and another covered', async () => {
         stubNetwork({ after: { [USDC]: 0n, [DAI]: 10n ** 12n } });
@@ -962,7 +965,7 @@ describe('the fee balance after the calls', () => {
         const estimates = await estimate(account({ isDeployed: async () => false }));
 
         const calls = (
-            balanceSimulation()!.params[0] as {
+            balanceSimulation()?.params[0] as {
                 blockStateCalls: Array<{ calls: Array<{ from?: string; to: string }> }>;
             }
         ).blockStateCalls[0].calls;
