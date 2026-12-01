@@ -6,6 +6,8 @@
 // error names along the cause chain.
 // ============================================================================
 
+import { BaseError, ContractFunctionRevertedError } from 'viem';
+
 /**
  * `balance` — the account can't cover the asset it's spending, which a user reads as
  * "insufficient funds". `other` — any other revert (expired deadline, slippage, paused
@@ -43,6 +45,19 @@ export function messageOf(error: unknown): string {
 export function classifyRevert(error: unknown): RevertCause {
   const haystack = messageOf(error).toLowerCase();
   return BALANCE_REVERT_PATTERNS.some((p) => haystack.includes(p)) ? 'balance' : 'other';
+}
+
+/**
+ * The reason a revert gives, as viem decodes it: the `Error(string)` message or what a panic
+ * means, else the 4-byte selector of a custom error there is no ABI for here.
+ */
+export function revertReasonOf(error: unknown): string | undefined {
+  if (!(error instanceof BaseError)) return undefined;
+  const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
+  if (!(revert instanceof ContractFunctionRevertedError)) return undefined;
+  // The first four bytes, also when a known error's arguments fail to decode.
+  const selector = revert.raw && revert.raw.length >= 10 ? revert.raw.slice(0, 10) : undefined;
+  return revert.reason || revert.data?.errorName || selector;
 }
 
 /** viem's names for a call revert, from an RPC node or a bundler's estimation. */

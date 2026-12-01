@@ -600,7 +600,13 @@ const ETH_BALANCE = word(10n ** 18n);
  * Answers are keyed off the exact calldata, not just "request 3", so a probe asking the wrong
  * question — a different interface id, the two probe groups swapped — fails here.
  */
-function stubNode({ batchReverts = false, senderRejected = false, bytes32Symbol = false, metadataFails = false } = {}) {
+function stubNode({
+  batchReverts = false,
+  revert = revertWith('ERC20: transfer amount exceeds balance'),
+  senderRejected = false,
+  bytes32Symbol = false,
+  metadataFails = false,
+} = {}) {
   const symbolAnswer = bytes32Symbol ? stringToHex('PUNK', { size: 32 }) : str('PUNK');
   const blockParams: unknown[] = [];
   let blockNumberCalls = 0;
@@ -649,9 +655,7 @@ function stubNode({ batchReverts = false, senderRejected = false, bytes32Symbol 
           ];
 
         if (simulations === 2) {
-          const batch = batchReverts
-            ? [revertWith('ERC20: transfer amount exceeds balance'), ok('0x')]
-            : [ok('0x'), ok('0x')];
+          const batch = batchReverts ? [revert, ok('0x')] : [ok('0x'), ok('0x')];
           return [
             { number: block, calls: batch },
             { number: block, calls: [ok(ETH_BALANCE)] }, // ETH post, unchanged, so no ETH row
@@ -727,6 +731,82 @@ describe('simulateAssetChanges', () => {
 
     expect(result).toMatchObject({ willRevert: true, deltas: [], revertCause: 'balance' });
     expect(node.simulations()).toBe(2);
+  });
+
+  it('names the reason an Error(string) revert carries', async () => {
+    stubNode({ batchReverts: true });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result.revertReason).toBe('ERC20: transfer amount exceeds balance');
+  });
+
+  it('names the error, not an empty reason, when a require has no message', async () => {
+    stubNode({ batchReverts: true, revert: revertWith('') });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result.revertReason).toBe('Error');
+  });
+
+  it('names a panic by what it means', async () => {
+    stubNode({ batchReverts: true, revert: failed(concat(['0x4e487b71', word(0x11)])) });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result.revertReason).toBe('Arithmetic operation resulted in underflow or overflow.');
+  });
+
+  it('names a panic with a code it has no meaning for', async () => {
+    stubNode({ batchReverts: true, revert: failed(concat(['0x4e487b71', word(0x99)])) });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result.revertReason).toBe('Panic');
+  });
+
+  it('gives the raw selector of a custom error no ABI here can decode', async () => {
+    // `StalePrice()`, seen reverting a Relay route on Base.
+    stubNode({ batchReverts: true, revert: failed('0x19abf40e') });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result).toMatchObject({ willRevert: true, revertCause: 'other', revertReason: '0x19abf40e' });
+  });
+
+  it('gives only the selector of a custom error with arguments', async () => {
+    const data = concat(['0xe450d38c', pad(ACCOUNT), word(1), word(2)]);
+    stubNode({ batchReverts: true, revert: failed(data) });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result).toMatchObject({ revertCause: 'balance', revertReason: '0xe450d38c' });
+  });
+
+  it('gives the selector of an Error(string) whose message does not decode', async () => {
+    stubNode({ batchReverts: true, revert: failed(concat(['0x08c379a0', word(32)])) });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result.revertReason).toBe('0x08c379a0');
+  });
+
+  it('gives no reason for revert data shorter than a selector', async () => {
+    stubNode({ batchReverts: true, revert: failed('0x1234') });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result).toMatchObject({ willRevert: true, revertCause: 'other' });
+    expect(result.revertReason).toBeUndefined();
+  });
+
+  it('gives no reason for a revert that returned no data', async () => {
+    stubNode({ batchReverts: true, revert: { ...failed(), gasUsed: '0x5208' } });
+
+    const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
+
+    expect(result).toMatchObject({ willRevert: true, revertCause: 'other' });
+    expect(result.revertReason).toBeUndefined();
   });
 
   it('keeps the clean verdict when the token amounts cannot be read', async () => {

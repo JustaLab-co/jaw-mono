@@ -11,7 +11,7 @@ import { getBlockNumber, simulateBlocks, simulateCalls } from 'viem/actions';
 import { type TransactionCall } from '@jaw.id/core';
 import { getJawPublicClient } from './publicClient';
 import { subscriptDecimal } from './displayFormat';
-import { classifyRevert, type RevertCause } from './transactionFailure';
+import { classifyRevert, revertReasonOf, type RevertCause } from './transactionFailure';
 import { SYMBOL_CALLDATA, cleanSymbol, decodeSymbol } from './tokenSymbol';
 import { resolveNativeSymbol } from './nativeSymbol';
 
@@ -120,6 +120,8 @@ export interface AssetSimulationResult {
   willRevert: boolean;
   /** Set only when `willRevert` — why it reverted, as far as the revert reason reveals. */
   revertCause?: RevertCause;
+  /** Set only when `willRevert` and the revert says why: its decoded reason, or a custom error's selector. */
+  revertReason?: string;
   /** The calls ran clean but their token amounts couldn't be read, so `deltas` is empty. */
   unreadable?: boolean;
 }
@@ -362,7 +364,10 @@ export async function simulateAssetChanges({
   if (failed && failed.gasUsed === 0n && failed.data === '0x') {
     throw new SimulationRefusedError();
   }
-  if (failed) return { deltas: [], willRevert: true, revertCause: classifyRevert(failed.error) };
+  if (failed) {
+    const { error } = failed;
+    return { deltas: [], willRevert: true, revertCause: classifyRevert(error), revertReason: revertReasonOf(error) };
+  }
 
   // The clean run is a verdict on the calls even when the amounts it moved can't be read.
   const units = await resolveTokenUnits(client, assetChanges, blockNumber, {

@@ -7,6 +7,7 @@ import {
   isRevert,
   resolveBlockReason,
   resolveFeeBlock,
+  revertReasonOf,
   type BlockReasonInput,
 } from './transactionFailure';
 
@@ -93,6 +94,13 @@ const base: BlockReasonInput = {
   isPayingWithErc20: false,
 };
 const input = (over: Partial<BlockReasonInput> = {}): BlockReasonInput => ({ ...base, ...over });
+
+describe('revertReasonOf', () => {
+  it('gives no reason for an error that is not a viem revert', () => {
+    expect(revertReasonOf(new Error('execution reverted: nope'))).toBeUndefined();
+    expect(revertReasonOf(undefined)).toBeUndefined();
+  });
+});
 
 describe('resolveBlockReason', () => {
   it('does not block a healthy transaction', () => {
