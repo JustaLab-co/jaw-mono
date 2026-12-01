@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { isAddress, type Address } from 'viem';
 import { readAcrossAttestation, type AcrossAttestedOrder } from '../utils/bridgeCalls/acrossAttestation';
 import { readBridgeBatch, readBridgeBatchWithUnread } from '../utils/bridgeCalls/batch';
+import { lifiBlocks } from '../utils/bridgeCalls/lifi';
 import { readKey, type BridgeContracts, type TokenReads } from '../utils/bridgeCalls/table';
 import { readTokens } from '../utils/bridgeCalls/readTokens';
 import { getJawPublicClient } from '../utils/publicClient';
@@ -46,8 +47,10 @@ export function useBridgeBatch(
     [first, reads, contracts, transactions, owner, relayCapability, across.order]
   );
   const tokensRead = !wantedKey || reads !== undefined;
+  // Read from the calls alone, so it holds while `bridge` waits for the account.
+  const lifiBlocked = useMemo(() => lifiBlocks(contracts, transactions), [contracts, transactions]);
   // Confirm waits until the tokens outside the table are read and the Across quote's signature is checked.
-  return { bridge, tokensAndQuoteChecked: across.checked && tokensRead };
+  return { bridge, tokensAndQuoteChecked: across.checked && tokensRead, lifiBlocked };
 }
 
 // setTimeout fires at once past this, and no dialog stays open that long.
