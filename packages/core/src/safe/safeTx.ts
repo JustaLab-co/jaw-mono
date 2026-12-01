@@ -325,15 +325,26 @@ export type SafeSettingsChange =
     | { kind: 'setGuard'; guard: Address }
     | { kind: 'setModuleGuard'; moduleGuard: Address }
     | { kind: 'setFallbackHandler'; handler: Address }
+    /** The whole transaction is an empty call to the Safe: it uses up its nonce, cancelling the other transaction at it. */
     | { kind: 'rejection' }
+    /** An empty, zero-value call to the Safe inside a batch: it does nothing. */
+    | { kind: 'empty' }
+    /** A call this module does not know; `selector` null for a value-only call, which only sends the Safe its own coin. */
     | { kind: 'unknown'; selector: Hex | null };
 
 /**
- * What a call from the Safe to itself does. Empty calldata with no value is a rejection:
- * it uses up its nonce, so the other transaction at that nonce can never run.
+ * What a call from the Safe to itself does. As the whole transaction, empty calldata with no
+ * value is a rejection: it uses up its nonce, so the other transaction at that nonce can never
+ * run. As one call of a batch (`inBatch`), the same call does nothing.
  */
-export function describeSafeSelfCall(call: Pick<SafeCall, 'data' | 'value'>): SafeSettingsChange {
-    if (call.data === '0x') return call.value === 0n ? { kind: 'rejection' } : { kind: 'unknown', selector: null };
+export function describeSafeSelfCall(
+    call: Pick<SafeCall, 'data' | 'value'>,
+    { inBatch = false }: { inBatch?: boolean } = {}
+): SafeSettingsChange {
+    if (call.data === '0x') {
+        if (call.value !== 0n) return { kind: 'unknown', selector: null };
+        return inBatch ? { kind: 'empty' } : { kind: 'rejection' };
+    }
     try {
         const { functionName, args } = decodeFunctionData({ abi: SAFE_ABI, data: call.data });
         switch (functionName) {
@@ -410,6 +421,12 @@ export function getSafeRefund(
     };
 }
 
+/** Whether a call from the Safe to itself can change its settings. */
+function changesSettings(change: SafeSettingsChange): boolean {
+    if (change.kind === 'rejection' || change.kind === 'empty') return false;
+    return !(change.kind === 'unknown' && change.selector === null);
+}
+
 /** Something about a Safe transaction an owner must be told before approving it. */
 export type SafeTxWarning =
     /** A delegatecall to a contract other than Safe's MultiSendCallOnly: it runs as the Safe and can rewrite it. */
@@ -418,7 +435,10 @@ export type SafeTxWarning =
     | { kind: 'unreadableBatch' }
     /** A call inside a batch asks for a delegatecall, which MultiSendCallOnly refuses: the batch would revert. */
     | { kind: 'delegatecallInBatch'; index: number; to: Address }
-    /** A call from the Safe to itself, which changes its own settings. */
+    /**
+     * A call from the Safe to itself that can change its settings: anything but a rejection, an
+     * empty call in a batch, or a value-only call, which change nothing.
+     */
     | { kind: 'settingsChange'; index: number; change: SafeSettingsChange }
     /** The Safe pays for running the transaction. */
     | { kind: 'refund'; refund: SafeRefund };
@@ -457,9 +477,9 @@ export function analyzeSafeTx(
 
     if (!(tx.operation === 1 && !batch)) {
         calls.forEach((call, index) => {
-            if (sameAddress(call.to, safe)) {
-                warnings.push({ kind: 'settingsChange', index, change: describeSafeSelfCall(call) });
-            }
+            if (!sameAddress(call.to, safe)) return;
+            const change = describeSafeSelfCall(call, { inBatch: batch });
+            if (changesSettings(change)) warnings.push({ kind: 'settingsChange', index, change });
         });
     }
 

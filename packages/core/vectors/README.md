@@ -352,6 +352,24 @@ cast calldata "multiSend(bytes)" \
   $(cast abi-encode --packed "(uint8,address,uint256,uint256,bytes)" 1 0x9999999999999999999999999999999999999999 0 4 0x12345678)
 ```
 
+### Safe proxy code
+
+`SAFE_PROXY_CODE_HASHES` in `src/safe/safeCreation.ts` holds the keccak256 of a Safe
+1.5.0 proxy's runtime code. It is the same for every proxy the 1.5.0 factory creates,
+on every chain, since the implementation a proxy runs is in its storage slot 0, not in
+its code. Read from the same Safe on Base and Base Sepolia, and from a second Safe:
+
+```bash
+for RPC in https://mainnet.base.org https://sepolia.base.org; do
+  cast keccak $(cast code 0x89E249cAF087c9C69B37917fb944e18Fd8e3d1C4 --rpc-url $RPC)
+done
+cast keccak $(cast code 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 --rpc-url https://sepolia.base.org)
+# 0x4e381985ca68b3e5d27b4425fa581c19cf33146d3f887a3cfca96f55528ea46f, three times
+
+cast storage 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 0 --rpc-url https://sepolia.base.org
+# 0x000000000000000000000000edd160febbd92e350d4d398fb636302fccd67c7e, Safe 1.5.0 L2
+```
+
 ## Two things worth knowing
 
 **The offsets point at the keys.** Solady's `WebAuthn.verify` compares the 21

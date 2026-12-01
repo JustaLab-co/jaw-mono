@@ -457,9 +457,20 @@ describe('analyzeSafeTx', () => {
         ]);
     });
 
-    it('names a rejection as a settings change', () => {
-        expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: '0x' })).warnings).toEqual([
-            { kind: 'settingsChange', index: 0, change: { kind: 'rejection' } },
+    it('does not flag a rejection, or a value-only call to the Safe, as a settings change', () => {
+        expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: '0x' })).warnings).toEqual([]);
+        expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: '0x', value: 1n })).warnings).toEqual([]);
+    });
+
+    it('does not take an empty call to the Safe inside a batch for a rejection, nor flag it', () => {
+        const result = analyzeSafeTx(SAFE, batch(multiSend([{ op: 0, to: SAFE, value: 0n, data: '0x' }])));
+        expect(result.warnings).toEqual([]);
+        expect(describeSafeSelfCall(result.calls[0], { inBatch: true })).toEqual({ kind: 'empty' });
+    });
+
+    it('still flags a call to the Safe with a function it does not know', () => {
+        expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: TRANSFER })).warnings).toEqual([
+            { kind: 'settingsChange', index: 0, change: { kind: 'unknown', selector: '0xa9059cbb' } },
         ]);
     });
 

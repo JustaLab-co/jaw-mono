@@ -21,8 +21,11 @@ export {
 export {
     SAFE_FALLBACK_HANDLERS,
     SAFE_PROXY_FACTORIES,
+    SAFE_PROXY_CODE_HASHES,
     SAFE_SINGLETONS,
     decodeSafeCreation,
+    readSafeProxy,
     type SafeCreation,
     type SafeCreationWarning,
+    type SafeProxyIdentity,
 } from './safeCreation.js';

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { encodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 
-import { decodeSafeCreation } from './safeCreation.js';
+import { decodeSafeCreation, readSafeProxy } from './safeCreation.js';
 
 const A: Address = '0xaf75c93ec87616FcF06C13baE41DFF436C49740A';
 const B: Address = '0xE1d7702e1Da78D3B9970539F84a541b6eD8d96bE';
@@ -153,5 +153,46 @@ describe('decodeSafeCreation', () => {
         expect(decodeSafeCreation(FACTORY_1_5_0, create({ threshold }))?.warnings).toEqual([
             { kind: 'invalidThreshold' },
         ]);
+    });
+});
+
+// Runtime code read with `cast code` from Safes on Base Sepolia: a Safe 1.5.0 proxy (the same
+// code on Base, see vectors/README.md) and a Safe 1.4.1 proxy.
+const PROXY_1_5_0: Hex =
+    '0x608060405260005463a619486e60003560e01c14156024578060601b606c5260206060f35b3660008037600080366000845af43d6000803e806040573d6000fd5b3d6000f3fea2646970667358221220e61834ebd2d8cd909d362bf67c47ef58fd665df38e6dd036ce65611101d072e964736f6c63430007060033';
+const PROXY_1_4_1: Hex =
+    '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea264697066735822122003d1488ee65e08fa41e58e888a9865554c535f2c77126a82cb4c0f917f31441364736f6c63430007060033';
+const slot = (address: Address): Hex => `0x${address.slice(2).toLowerCase().padStart(64, '0')}`;
+const SAFE_1_4_1: Address = '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762';
+
+describe('readSafeProxy', () => {
+    it('knows a Safe 1.5.0 proxy running a Safe 1.5.0 implementation', () => {
+        expect(readSafeProxy(PROXY_1_5_0, slot(SAFE_L2_1_5_0))).toEqual({
+            proxy: true,
+            implementation: SAFE_L2_1_5_0,
+            known: true,
+        });
+    });
+
+    it('does not know a Safe 1.5.0 proxy pointed at another implementation', () => {
+        expect(readSafeProxy(PROXY_1_5_0, slot(SAFE_1_4_1))).toEqual({
+            proxy: true,
+            implementation: SAFE_1_4_1,
+            known: false,
+        });
+    });
+
+    it('does not take any other code for a Safe proxy, whatever its slot 0 holds', () => {
+        // A contract can store Safe's implementation address in its own slot 0, and answer
+        // masterCopy() with it, but it can't have the proxy's code.
+        const notProxy = { proxy: false, implementation: null, known: false };
+        expect(readSafeProxy(PROXY_1_4_1, slot(SAFE_L2_1_5_0))).toEqual(notProxy);
+        expect(readSafeProxy('0x6080604052', slot(SAFE_L2_1_5_0))).toEqual(notProxy);
+        expect(readSafeProxy('0x', slot(SAFE_L2_1_5_0))).toEqual(notProxy);
+        expect(readSafeProxy(undefined, undefined)).toEqual(notProxy);
+    });
+
+    it('does not know a proxy whose slot 0 could not be read', () => {
+        expect(readSafeProxy(PROXY_1_5_0, undefined)).toEqual({ proxy: true, implementation: null, known: false });
     });
 });

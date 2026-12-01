@@ -1,4 +1,4 @@
-import { decodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
+import { decodeFunctionData, getAddress, isHex, keccak256, parseAbi, size, slice, type Address, type Hex } from 'viem';
 
 /**
  * Creating a Safe, read from the call that creates it: which Safe implementation,
@@ -18,6 +18,46 @@ export const SAFE_SINGLETONS: Readonly<Record<string, { version: string; l2: boo
     '0xff51a5898e281db6dfc7855790607438df2ca44b': { version: '1.5.0', l2: false },
     '0xedd160febbd92e350d4d398fb636302fccd67c7e': { version: '1.5.0', l2: true },
 };
+
+/**
+ * The keccak256 of a Safe v1.5.0 proxy's runtime code. Every proxy Safe's v1.5.0 factory creates
+ * has this code, on every chain: the implementation it runs is in its storage, not its code.
+ * Read from proxies on Base and Base Sepolia (see vectors/README.md, "Safe proxy code").
+ */
+export const SAFE_PROXY_CODE_HASHES: readonly Hex[] = [
+    '0x4e381985ca68b3e5d27b4425fa581c19cf33146d3f887a3cfca96f55528ea46f',
+];
+
+/** What an address's code and storage say it is, as `readSafeProxy` reads them. */
+export interface SafeProxyIdentity {
+    /** Its code is a Safe v1.5.0 proxy's. */
+    proxy: boolean;
+    /** The implementation it runs, from storage slot 0; null when it is not a Safe proxy. */
+    implementation: Address | null;
+    /** A Safe v1.5.0 proxy running a Safe v1.5.0 implementation: a Safe this screen supports. */
+    known: boolean;
+}
+
+/**
+ * Whether an address is a Safe v1.5.0, from its runtime code (`eth_getCode`) and its storage
+ * slot 0 (`eth_getStorageAt`). Neither can be answered by the contract's own code, unlike a
+ * call such as `masterCopy()`, which any contract can implement to return Safe's
+ * implementation address. A Safe proxy keeps its implementation in slot 0.
+ */
+export function readSafeProxy(code: Hex | undefined, slot0: Hex | undefined): SafeProxyIdentity {
+    const proxy =
+        !!code &&
+        isHex(code) &&
+        size(code) > 0 &&
+        SAFE_PROXY_CODE_HASHES.includes(keccak256(code).toLowerCase() as Hex);
+    if (!proxy || !slot0 || !isHex(slot0) || size(slot0) !== 32) return { proxy, implementation: null, known: false };
+    const implementation = getAddress(slice(slot0, 12));
+    return {
+        proxy,
+        implementation,
+        known: Object.prototype.hasOwnProperty.call(SAFE_SINGLETONS, implementation.toLowerCase()),
+    };
+}
 
 /** Safe's v1.5.0 CompatibilityFallbackHandler. */
 export const SAFE_FALLBACK_HANDLERS: readonly Address[] = ['0x3EfCBb83A4A7AfcB4F68D501E2c2203a38be77f4'];
