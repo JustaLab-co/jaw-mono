@@ -41,10 +41,15 @@ describe('isPasskeyCancel', () => {
     expect(isPasskeyCancel('NotAllowedError')).toBe(false);
   });
 
-  it('reads an error from another realm by its name', () => {
+  it('reads a DOMException from another realm by its tag', () => {
     // jsdom's DOMException is not an instance of the test's Error.
-    const foreign = { name: 'NotAllowedError', message: 'not allowed' };
+    const foreign = { name: 'NotAllowedError', message: 'not allowed', [Symbol.toStringTag]: 'DOMException' };
     expect(isPasskeyCancel(new Error('Failed to request credential.', { cause: foreign }))).toBe(true);
+  });
+
+  it('does not take an error body a server sent with that name for a cancel', () => {
+    const body = { code: -32500, message: "AA21 didn't pay prefund", name: 'NotAllowedError' };
+    expect(isPasskeyCancel(new Error('RPC Request failed.', { cause: body }))).toBe(false);
   });
 
   it('stops on a cause chain that loops', () => {
