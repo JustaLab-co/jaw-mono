@@ -344,7 +344,11 @@ function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undef
   return { recipient, received: outputToken };
 }
 
-/** A deadline relayers can still meet when the deposit lands, as a date rather than an offset. */
+/**
+ * A deadline given as a date rather than an offset, and not yet past at the latest time the SpokePool takes
+ * the deposit. It sets no fill window: a deposit mined at the end of the quote buffer can leave relayers no
+ * time to fill it.
+ */
 export function isFillableDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
   return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
 }
