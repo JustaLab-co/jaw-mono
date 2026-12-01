@@ -1,3 +1,13 @@
+## 1.20.0 (2026-12-01)
+
+### 🚀 Features
+
+- **ui:** show lifi swaps and block unread diamond calls ([#696](https://github.com/JustaLab-co/jaw-mono/pull/696))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.19.0 (2026-12-01)
 
 ### 🚀 Features
