@@ -203,6 +203,26 @@ describe('useAssetPreview when the inputs change', () => {
   });
 });
 
+describe('useAssetPreview revertReason', () => {
+  it('reports why the calls revert, and clears it for the next batch', async () => {
+    simulate.mockResolvedValueOnce({ deltas: [], willRevert: true, revertCause: 'other', revertReason: '0x19abf40e' });
+    const rerender = await render(props());
+    expect(latest).toMatchObject({ willRevert: true, revertReason: '0x19abf40e' });
+
+    simulate.mockReturnValueOnce(new Promise(() => undefined));
+    await rerender(props(OTHER_CALLS));
+    expect(latest?.revertReason).toBeUndefined();
+  });
+
+  it('clears it when the preview is turned off', async () => {
+    simulate.mockResolvedValueOnce({ deltas: [], willRevert: true, revertCause: 'other', revertReason: '0x19abf40e' });
+    const rerender = await render(props());
+
+    await rerender({ ...props(), account: undefined });
+    expect(latest?.revertReason).toBeUndefined();
+  });
+});
+
 describe('useAssetPreview simulated', () => {
   it('is set once the simulation answers, whether the calls succeed or revert', async () => {
     simulate.mockResolvedValueOnce({ deltas: [], willRevert: false });

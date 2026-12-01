@@ -1861,6 +1861,7 @@ function TransactionDialogWrapper({
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
+    revertReason: assetPreviewRevertReason,
   } = useAssetPreview({
     // Under a permission the calls execute as the granter, so the balance changes are theirs.
     // Left undefined until the granter resolves: simulating from the spender would preview the
@@ -2092,6 +2093,7 @@ function TransactionDialogWrapper({
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
+      assetPreviewRevertReason={assetPreviewRevertReason}
       onBehalfOf={onBehalfOf}
       onBehalfOfLoading={onBehalfOfLoading}
       permissionProblem={permissionProblem}
@@ -2211,6 +2213,7 @@ function SendTransactionDialogWrapper({
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
     revertCause: assetPreviewRevertCause,
+    revertReason: assetPreviewRevertReason,
   } = useAssetPreview({
     account: request.data.from as Address | undefined,
     calls: transactionCalls,
@@ -2430,6 +2433,7 @@ function SendTransactionDialogWrapper({
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
       assetPreviewRevertCause={assetPreviewRevertCause}
+      assetPreviewRevertReason={assetPreviewRevertReason}
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}

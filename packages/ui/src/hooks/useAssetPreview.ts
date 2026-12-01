@@ -27,6 +27,8 @@ export interface UseAssetPreviewResult {
   willRevert: boolean;
   /** Set only when `willRevert` — why it reverted, so a balance shortfall can read as "insufficient funds". */
   revertCause?: RevertCause;
+  /** Set only when `willRevert` and the revert says why: its decoded reason, or a custom error's selector. */
+  revertReason?: string;
 }
 
 /**
@@ -48,6 +50,7 @@ export function useAssetPreview({
   const [simulated, setSimulated] = useState(false);
   const [willRevert, setWillRevert] = useState<boolean>(false);
   const [revertCause, setRevertCause] = useState<RevertCause | undefined>(undefined);
+  const [revertReason, setRevertReason] = useState<string | undefined>(undefined);
 
   // Collision-safe content key so the effect re-runs only when the batch actually changes.
   const callsKey = JSON.stringify(calls.map((c) => [c.to, c.value?.toString(), c.data]));
@@ -61,6 +64,7 @@ export function useAssetPreview({
       setSimulated(false);
       setWillRevert(false);
       setRevertCause(undefined);
+      setRevertReason(undefined);
       return;
     }
 
@@ -73,17 +77,19 @@ export function useAssetPreview({
     setSimulated(false);
     setWillRevert(false);
     setRevertCause(undefined);
+    setRevertReason(undefined);
 
     // `loading` stays true through the retry waits: the preview has not given its verdict yet.
     const run = (attempt: number) => {
       simulateAssetChanges({ chainId, apiKey, account, calls })
-        .then(({ deltas, willRevert, revertCause, unreadable }) => {
+        .then(({ deltas, willRevert, revertCause, revertReason, unreadable }) => {
           if (cancelled) return;
           setLoading(false);
           setError(!!unreadable);
           setSimulated(true);
           setWillRevert(willRevert);
           setRevertCause(revertCause);
+          setRevertReason(revertReason);
           setAssetsOut(deltas.filter((d) => d.direction === 'out'));
           setAssetsIn(deltas.filter((d) => d.direction === 'in'));
         })
@@ -111,5 +117,5 @@ export function useAssetPreview({
     };
   }, [enabled, account, chainId, apiKey, callsKey]);
 
-  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause };
+  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause, revertReason };
 }

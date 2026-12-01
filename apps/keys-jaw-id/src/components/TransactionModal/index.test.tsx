@@ -21,6 +21,7 @@ type DialogProps = {
   sponsored: boolean;
   showFeeTokenSelector: boolean;
   feeTokens: unknown[];
+  assetPreviewRevertReason?: string;
   networkName: string;
   mainnetRpcUrl: string;
   isProcessing: boolean;
@@ -60,6 +61,7 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       simulated: previewSimulated,
       willRevert: false,
       revertCause: undefined,
+      revertReason: '0x19abf40e',
     }),
     useGasEstimation: ({ assetsOut }: { assetsOut?: unknown }) => {
       estimatedAssetsOut = assetsOut;
@@ -204,6 +206,13 @@ describe('TransactionModal holds an ERC-20 fee pending until the batch outflow i
     previewSimulated = false;
     await open(request(`0x${'1'.repeat(64)}`));
     expect(dialog.estimatingTokenCosts).toBe(false);
+  });
+});
+
+describe('TransactionModal hands the revert reason to the dialog', () => {
+  it('as the preview reports it', async () => {
+    await open(request());
+    expect(dialog.assetPreviewRevertReason).toBe('0x19abf40e');
   });
 });
 

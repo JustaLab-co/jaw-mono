@@ -31,6 +31,16 @@ import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, Si
 import { InlineWarning, PartyRow, Row, ValueAmount } from '../primitives';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 
+// The contract writes this text. Only printable ASCII is kept, so no invisible, bidi or
+// look-alike character reaches the screen, and it is cut at 120 characters.
+function shownRevertReason(reason: string): string {
+  const shown = reason
+    .replace(/[^\x20-\x7E\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return shown.length > 120 ? `${shown.slice(0, 120)}…` : shown;
+}
+
 export const TransactionDialog = ({
   open,
   onOpenChange,
@@ -50,6 +60,7 @@ export const TransactionDialog = ({
   assetPreviewSimulated,
   assetPreviewWillRevert,
   assetPreviewRevertCause,
+  assetPreviewRevertReason,
   onBehalfOf,
   onBehalfOfLoading,
   permissionProblem,
@@ -158,6 +169,7 @@ export const TransactionDialog = ({
 
   // Reverts, but gas estimated fine, so it stays submittable: warn rather than block.
   const softRevertWarning = !blockReason && !permissionBlocks && !!assetPreviewWillRevert;
+  const revertReason = assetPreviewRevertReason && shownRevertReason(assetPreviewRevertReason);
 
   const singleValue = isSingleTransaction ? formatNativeValue(currentTransaction?.value) : null;
   // Dust renders in subscript notation like the fee rows; math keeps using the raw string.
@@ -352,6 +364,11 @@ export const TransactionDialog = ({
                   text="Transaction is likely to fail"
                   detail="Simulation shows this transaction reverting on-chain. You can still submit it, but it will probably fail and consume gas."
                 />
+                {revertReason && (
+                  <p className="text-muted-foreground text-body-sm break-all font-mono">
+                    Revert reason: {revertReason}
+                  </p>
+                )}
               </div>
             )}
 
