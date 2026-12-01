@@ -97,27 +97,38 @@ describe('safeTxWarningTexts', () => {
     );
   });
 
-  it('says a refund to the executor goes to the bundler, not the owner', () => {
-    const [text] = texts([{ kind: 'refund', refund: { token: 'native', maxAmount: 30n, receiver: 'executor' } }], 1, {
-      symbol: 'ETH',
-      decimals: 18,
-    });
-    expect(text).toContain('whoever submits it on chain (for a JAW wallet, the bundler, not you)');
-    expect(text).toContain('0.00000000000000003 ETH');
+  it('says a refund to the executor goes to the bundler, not the owner, at most the native price per gas', () => {
+    const [text] = texts(
+      [
+        {
+          kind: 'refund',
+          refund: { token: 'native', gasPrice: 1_000_000_000n, baseGas: 21_000n, receiver: 'executor' },
+        },
+      ],
+      1,
+      { symbol: 'ETH', decimals: 18 }
+    );
+    expect(text).toBe(
+      'Running this transaction also pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 21,000 units more. The total has no fixed limit.'
+    );
   });
 
-  it('shows a refund in token units with its receiver', () => {
+  it('shows a token refund as its exact price per gas, with no maximum, even with no base gas', () => {
+    // Safe pays a token price as is, for all the gas the execution uses: no total can be promised.
     const [text] = texts(
-      [{ kind: 'refund', refund: { token: USDC, maxAmount: 71_000_000_000_000n, receiver: B } }],
+      [{ kind: 'refund', refund: { token: USDC, gasPrice: 10n ** 30n, baseGas: 0n, receiver: B } }],
       1,
       { symbol: 'USDC', decimals: 6 }
     );
-    expect(text).toBe(`Running this transaction also pays up to 71,000,000 USDC from the Safe to ${B}.`);
+    expect(text).toBe(
+      `Running this transaction also pays ${B} a gas refund from the Safe: 1,000,000,000,000,000,000,000,000 USDC for each unit of gas it uses. The total has no fixed limit.`
+    );
+    expect(text).not.toContain('up to');
   });
 
   it("falls back to the token's smallest unit when its decimals are unknown", () => {
-    const [text] = texts([{ kind: 'refund', refund: { token: USDC, maxAmount: 1_500n, receiver: B } }]);
-    expect(text).toContain("1,500 (in the token's smallest unit)");
+    const [text] = texts([{ kind: 'refund', refund: { token: USDC, gasPrice: 1_500n, baseGas: 0n, receiver: B } }]);
+    expect(text).toContain("1,500 (in the token's smallest unit) for each unit of gas");
   });
 });
 

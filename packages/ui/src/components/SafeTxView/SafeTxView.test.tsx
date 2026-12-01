@@ -231,7 +231,7 @@ describe('SafeTxView', () => {
     await render(view({ tx: tx({ safeTxGas: 50000n, baseGas: 21000n, gasPrice: 1_000_000_000n, gasToken: USDC }) }));
     await vi.waitFor(() =>
       expect(alerts().join(' ')).toContain(
-        'pays up to 71,000,000 USDC from the Safe to whoever submits it on chain (for a JAW wallet, the bundler, not you)'
+        'pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: 1,000 USDC for each unit of gas it uses, plus 21,000 units more. The total has no fixed limit.'
       )
     );
   });

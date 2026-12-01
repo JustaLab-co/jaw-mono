@@ -67,9 +67,9 @@ export interface RefundTokenUnit {
   decimals?: number;
 }
 
-function refundAmount(maxAmount: bigint, unit: RefundTokenUnit): string {
-  if (unit.decimals === undefined) return `${groupNumber(maxAmount.toString())} (in the token's smallest unit)`;
-  return `${groupNumber(formatUnits(maxAmount, unit.decimals))}${unit.symbol ? ` ${unit.symbol}` : ''}`;
+function refundAmount(amount: bigint, unit: RefundTokenUnit): string {
+  if (unit.decimals === undefined) return `${groupNumber(amount.toString())} (in the token's smallest unit)`;
+  return `${groupNumber(formatUnits(amount, unit.decimals))}${unit.symbol ? ` ${unit.symbol}` : ''}`;
 }
 
 /**
@@ -97,7 +97,12 @@ export function safeTxWarningTexts(
           refund.receiver === 'executor'
             ? 'whoever submits it on chain (for a JAW wallet, the bundler, not you)'
             : refund.receiver;
-        return `Running this transaction also pays up to ${refundAmount(refund.maxAmount, refundUnit)} from the Safe to ${receiver}.`;
+        // Safe pays the price for all the gas the execution uses, plus baseGas, so no total can be
+        // promised. A native-coin price is capped at the network's gas price; a token price is not.
+        const price = refundAmount(refund.gasPrice, refundUnit);
+        const perGas = refund.token === 'native' ? `up to ${price}` : price;
+        const base = refund.baseGas > 0n ? `, plus ${groupNumber(refund.baseGas.toString())} units more` : '';
+        return `Running this transaction also pays ${receiver} a gas refund from the Safe: ${perGas} for each unit of gas it uses${base}. The total has no fixed limit.`;
       }
     }
   });
