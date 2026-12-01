@@ -1610,7 +1610,7 @@
   },
   {
     "id": "eip712-safe-rejection-with-refund",
-    "attack": "A co-owner's \"rejection\" (an empty call from the Safe to itself) with the refund pointed at their own address. It looks like a harmless cancel, but executing it pays them out of the Safe.",
+    "attack": "A co-owner's \"rejection\" (an empty call from the Safe to itself) with the refund pointed at their own address. It looks like a harmless cancel, but executing it pays them out of the Safe. A cancel that runs with no gas still uses up its number, which is all it is for, so it must not be told it will fail.",
     "method": "eth_signTypedData_v4",
     "typedData": {
       "domain": {
@@ -1701,7 +1701,7 @@
         "Cancels the Safe's other transaction with the same number",
         "Running this transaction also pays 0xBAd0000000000000000000000000000000000Bad a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
       ],
-      "hides": ["This transaction changes the Safe's settings."]
+      "hides": ["This transaction changes the Safe's settings.", "gives its call no gas"]
     }
   },
   {
