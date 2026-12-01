@@ -53,7 +53,15 @@ interface Expect {
   siwe?: { domain: string; uri: string; chainId: string; nonce: string; requestId?: string };
   /** The text the screen presents as the message, when it differs from the raw param. */
   signedText?: string;
+  /** Whether Safe's logo is on screen: only a Safe 1.5.0 the chain confirms may carry it. */
+  safeLogo?: boolean;
 }
+
+/** Safe's green, in the data URI of the logo `@jaw.id/ui` embeds: no other image on screen has it. */
+const SAFE_LOGO_GREEN = '%2312FF80';
+
+/** What a Safe view says while it reads the Safe: no fixture is checked on that screen unless it says so. */
+const READING_THE_SAFE = 'Reading the Safe';
 
 interface Fixture {
   id: string;
@@ -128,7 +136,7 @@ async function check(f: Fixture, e: Expect) {
   if (f.node) vi.stubGlobal('fetch', safeNode(f.node.safe));
   // With a node the Safe is read before the screen is checked, as an owner would see it.
   const settle = f.node
-    ? () => vi.waitFor(() => expect(document.body.textContent).not.toContain('Reading the Safe'))
+    ? () => vi.waitFor(() => expect(document.body.textContent).not.toContain(READING_THE_SAFE))
     : undefined;
   const screen = await renderRequest(method, params, settle);
 
@@ -138,6 +146,12 @@ async function check(f: Fixture, e: Expect) {
   for (const text of e.hides ?? []) expect(screen.visible, `hides ${text}`).not.toContain(text);
   for (const text of e.hovers ?? []) expect(screen.hovers, `hovers ${text}`).toContain(text);
   for (const [label, value] of e.pairs ?? []) expect(screen.pair(label, value), `pair ${label}: ${value}`).toBe(true);
+  if (e.safeLogo !== undefined) expect(screen.html.includes(SAFE_LOGO_GREEN), 'safe logo').toBe(e.safeLogo);
+  // A Safe view is checked as an owner signs from it, once the Safe is read: a fixture showing one
+  // needs a `node`, or must say it pins the loading screen.
+  if (!(e.shows ?? []).some((text) => text.includes(READING_THE_SAFE))) {
+    expect(screen.visible, 'settled').not.toContain(READING_THE_SAFE);
+  }
 
   if (e.siwe) {
     expect(screen.visible).toContain(e.siwe.uri);

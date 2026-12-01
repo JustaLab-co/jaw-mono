@@ -76,6 +76,8 @@ export interface Rendered {
   pair: (label: string, value: string) => boolean;
   /** Everything in the dialog, collapsed sections included. */
   all: string;
+  /** The dialog's markup, for what text can't show, such as which image an avatar is. */
+  html: string;
   decision: Decision;
   /** Checks the risk box when there is one, then presses the sign button. */
   sign: () => Promise<void>;
@@ -154,6 +156,7 @@ export async function renderRequest(method: string, params: unknown[], settle?: 
         (el) => el.children.length === 0 && el.textContent === label && el.parentElement?.textContent?.includes(value)
       ),
     all: document.body.textContent ?? '',
+    html: document.body.innerHTML,
     decision,
     sign: async () => {
       if (riskBox) await act(async () => riskBox.click());

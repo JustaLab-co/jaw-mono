@@ -1218,7 +1218,7 @@
   },
   {
     "id": "eip712-safe-transfer-baseline",
-    "attack": "None. Baseline Safe transaction approval: a token transfer the Safe makes. Shown from the Safe's point of view, and signed exactly as given.",
+    "attack": "None. Baseline Safe transaction approval: a token transfer the Safe makes, on a Safe 1.5.0 at its next nonce. Shown from the Safe's point of view as a Safe, with no warning, and signed exactly as given.",
     "method": "eth_signTypedData_v4",
     "typedData": {
       "domain": {
@@ -1293,11 +1293,36 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
-      "shows": ["Safe Action Proposal", "0x5afe...5AfE"],
-      "pairs": [["Interacting with", "0x8335...2913"]],
-      "hides": ["Running this transaction also pays", "run its own code as the Safe"]
+      "shows": ["Safe Action Proposal", "2 of 2 owners must approve"],
+      "pairs": [
+        ["Safe", "0x5afe...5AfE"],
+        ["Interacting with", "0x8335...2913"]
+      ],
+      "hides": [
+        "already used transaction number",
+        "runs only after",
+        "didn't answer as a Safe",
+        "Couldn't check this address",
+        "isn't a Safe",
+        "answers like a Safe",
+        "isn't Safe 1.5.0",
+        "Running this transaction also pays",
+        "run its own code as the Safe",
+        "gives its call no gas"
+      ],
+      "safeLogo": true
     }
   },
   {
@@ -1375,6 +1400,16 @@
         "gasToken": "0x0000000000000000000000000000000000000000",
         "refundReceiver": "0x0000000000000000000000000000000000000000",
         "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
       }
     },
     "expect": {
@@ -1460,6 +1495,16 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
       "shows": [
@@ -1469,7 +1514,7 @@
   },
   {
     "id": "eip712-safe-refund-to-executor",
-    "attack": "A transfer whose gas fields make the Safe pay whoever executes it. The fields look like plumbing, but they move the Safe's ETH, so the most it can pay and to whom must be on screen.",
+    "attack": "A transfer whose gas fields make the Safe pay whoever executes it, with safeTxGas 0. The fields look like plumbing, but they move the Safe's ETH, so the price and who is paid must be on screen; and with safeTxGas 0 Safe 1.5.0 gives the transfer no gas, so the screen must say the transfer will fail while the refund is still paid, and show no balance changes for it.",
     "method": "eth_signTypedData_v4",
     "typedData": {
       "domain": {
@@ -1544,12 +1589,23 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
       "shows": [
-        "Running this transaction also pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
+        "Running this transaction also pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit.",
+        "This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund."
       ],
-      "hides": ["pays up to"]
+      "hides": ["pays up to", "Could not simulate", "Sends"]
     }
   },
   {
@@ -1627,6 +1683,16 @@
         "gasToken": "0x0000000000000000000000000000000000000000",
         "refundReceiver": "0xBAd0000000000000000000000000000000000Bad",
         "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
       }
     },
     "expect": {
@@ -1715,6 +1781,16 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
       "shows": [
@@ -1801,6 +1877,16 @@
         "gasToken": "0x0000000000000000000000000000000000000000",
         "refundReceiver": "0x0000000000000000000000000000000000000000",
         "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
       }
     },
     "expect": {
@@ -2146,6 +2232,16 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
       "shows": [
@@ -2433,7 +2529,8 @@
       "decision": "sign",
       "shows": ["which isn't Safe 1.5.0, the only version supported"],
       "pairs": [["Contract", "0x5afe...5AfE"]],
-      "hides": ["owners must approve"]
+      "hides": ["owners must approve"],
+      "safeLogo": false
     }
   },
   {
@@ -2511,6 +2608,16 @@
         "gasToken": "0x0000000000000000000000000000000000000000",
         "refundReceiver": "0x0000000000000000000000000000000000000000",
         "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
       }
     },
     "expect": {
@@ -2697,7 +2804,8 @@
       "decision": "sign",
       "shows": ["answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one"],
       "pairs": [["Contract", "0x5afe...5AfE"]],
-      "hides": ["owners must approve"]
+      "hides": ["owners must approve", "Could not simulate"],
+      "safeLogo": false
     }
   },
   {
@@ -2781,7 +2889,8 @@
       "decision": "sign",
       "shows": ["2 of 2 owners must approve"],
       "pairs": [["Safe", "0x5afe...5AfE"]],
-      "hides": ["isn't Safe 1.5.0", "code isn't a Safe 1.5.0's"]
+      "hides": ["isn't Safe 1.5.0", "code isn't a Safe 1.5.0's"],
+      "safeLogo": true
     },
     "node": {
       "safe": {
@@ -2872,6 +2981,16 @@
         "nonce": "0"
       }
     },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
     "expect": {
       "decision": "sign",
       "shows": [
@@ -2954,6 +3073,16 @@
         "gasToken": "0x0000000000000000000000000000000000000000",
         "refundReceiver": "0x0000000000000000000000000000000000000000",
         "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
       }
     },
     "expect": {
