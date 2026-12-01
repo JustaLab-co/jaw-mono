@@ -199,6 +199,14 @@ describe('lifiBlocks', () => {
     expect(lifiBlocks(contracts, [approve, callOf(baseUsdcWethMcp), LIFI_UNREAD_CALLS[0]])).toBe(true);
   });
 
+  it('given a call it cannot read to the diamond an Across route names on any chain, then it blocks', () => {
+    const named = Object.entries(BRIDGE_CHAINS).flatMap(([id, chain]) =>
+      chain.across?.lifiDiamond ? [{ chainId: Number(id), to: chain.across.lifiDiamond }] : []
+    );
+    expect(named.length).toBeGreaterThan(0);
+    for (const call of named) expect(lifiBlocks(contracts, [{ ...call, data: '0x', value: '0' }])).toBe(true);
+  });
+
   it('given a batch with no call to a pinned diamond, then it does not block', () => {
     expect(lifiBlocks(contracts, [approve, { ...LIFI_UNREAD_CALLS[0], to: OTHER }])).toBe(false);
     expect(lifiBlocks(contracts, [])).toBe(false);
