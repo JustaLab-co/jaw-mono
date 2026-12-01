@@ -127,14 +127,24 @@ describe('readSafeTxTypedData', () => {
     );
 
     it.each(['84532', '0x14a34'])(
-        'reads a chainId given as the string %s when EIP712Domain is declared, since the signer then hashes it as a uint256',
+        'is null for a chainId given as the string %s even when EIP712Domain is declared, since the signature wrapper leaves it out',
         (chainId) => {
+            // hashTypedData honours the declared type and hashes the string as a uint256, but the
+            // account's ERC-7739 wrapper derives the domain from the values and drops it, so the
+            // signature could not work.
             const request = typedData({ domain: { chainId, verifyingContract: SAFE } });
-            const read = readSafeTxTypedData(request);
-            expect(read?.chainId).toBe(84532);
-            expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(read as never));
+            const asNumber = readSafeTxTypedData(typedData());
+            if (!asNumber) throw new Error('the number-chainId request must read');
+            expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(asNumber));
+            expect(readSafeTxTypedData(request)).toBeNull();
         }
     );
+
+    it('reads a chainId given as a bigint, which the signature wrapper keeps', () => {
+        expect(readSafeTxTypedData(typedData({ domain: { chainId: 84532n, verifyingContract: SAFE } }))?.chainId).toBe(
+            84532
+        );
+    });
 
     it('reads empty data given as 0x', () => {
         expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, data: '0x' } }))?.tx.data).toBe('0x');
@@ -309,6 +319,10 @@ describe('describeSafeSelfCall', () => {
         expect(describeSafeSelfCall({ value: 1n, data: '0x' })).toEqual({ kind: 'unknown', selector: null });
     });
 
+    it('names calldata shorter than a selector by all of it, never as a value-only call', () => {
+        expect(describeSafeSelfCall({ value: 0n, data: '0x01' })).toEqual({ kind: 'unknown', selector: '0x01' });
+    });
+
     it('keeps the selector of a call it does not know', () => {
         expect(describeSafeSelfCall({ value: 0n, data: TRANSFER })).toEqual({
             kind: 'unknown',
@@ -475,8 +489,30 @@ describe('analyzeSafeTx', () => {
     });
 
     it('flags a refund', () => {
+        expect(analyzeSafeTx(SAFE, tx({ safeTxGas: 50000n, baseGas: 10n, gasPrice: 3n })).warnings).toEqual([
+            { kind: 'refund', refund: { token: 'native', gasPrice: 3n, baseGas: 10n, receiver: 'executor' } },
+        ]);
+    });
+
+    it('flags a call with data that gets no gas, when safeTxGas is 0 and a refund is paid', () => {
+        // Safe 1.5.0 forwards safeTxGas to the call whenever gasPrice is above 0.
         expect(analyzeSafeTx(SAFE, tx({ baseGas: 10n, gasPrice: 3n })).warnings).toEqual([
             { kind: 'refund', refund: { token: 'native', gasPrice: 3n, baseGas: 10n, receiver: 'executor' } },
+            { kind: 'callGetsNoGas' },
+        ]);
+    });
+
+    it('does not flag a call that gets gas, or one with no data', () => {
+        const noGas = (overrides: Partial<SafeTx>) =>
+            analyzeSafeTx(SAFE, tx(overrides)).warnings.some((w) => w.kind === 'callGetsNoGas');
+        expect(noGas({ gasPrice: 0n })).toBe(false);
+        expect(noGas({ gasPrice: 3n, safeTxGas: 50000n })).toBe(false);
+        expect(noGas({ gasPrice: 3n, to: RECIPIENT, value: 1n, data: '0x' })).toBe(false);
+    });
+
+    it('flags calldata shorter than a selector sent to the Safe, which reaches its fallback', () => {
+        expect(analyzeSafeTx(SAFE, tx({ to: SAFE, data: '0x01' })).warnings).toEqual([
+            { kind: 'settingsChange', index: 0, change: { kind: 'unknown', selector: '0x01' } },
         ]);
     });
 });

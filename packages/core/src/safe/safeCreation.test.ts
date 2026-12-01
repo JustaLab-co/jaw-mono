@@ -164,6 +164,11 @@ const PROXY_1_4_1: Hex =
     '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea264697066735822122003d1488ee65e08fa41e58e888a9865554c535f2c77126a82cb4c0f917f31441364736f6c63430007060033';
 const slot = (address: Address): Hex => `0x${address.slice(2).toLowerCase().padStart(64, '0')}`;
 const SAFE_1_4_1: Address = '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762';
+const SAFE_L2_1_3_0: Address = '0x3E5c63644E683549055b9Be8653de26E0B4CD36E';
+// A Safe 1.3.0 proxy's runtime code: what both 1.3.0 factories' proxyRuntimeCode() return, and
+// the code of a proxy created through them on a Base Sepolia fork.
+const PROXY_1_3_0: Hex =
+    '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea2646970667358221220d1429297349653a4918076d650332de1a1068c5f3e07c5c82360c277770b955264736f6c63430007060033';
 
 describe('readSafeProxy', () => {
     it('knows a Safe 1.5.0 proxy running a Safe 1.5.0 implementation', () => {
@@ -182,11 +187,26 @@ describe('readSafeProxy', () => {
         });
     });
 
+    it('knows a 1.3.0 or 1.4.1 Safe moved to 1.5.0, which keeps its old proxy code', () => {
+        // SafeMigration rewrites slot 0 only: the proxy is the old one, the Safe runs 1.5.0.
+        const migrated = { proxy: true, implementation: SAFE_L2_1_5_0, known: true };
+        expect(readSafeProxy(PROXY_1_4_1, slot(SAFE_L2_1_5_0))).toEqual(migrated);
+        expect(readSafeProxy(PROXY_1_3_0, slot(SAFE_L2_1_5_0))).toEqual(migrated);
+    });
+
+    it('does not know a 1.3.0 or 1.4.1 Safe that still runs its old version', () => {
+        expect(readSafeProxy(PROXY_1_4_1, slot(SAFE_1_4_1))).toEqual({
+            proxy: true,
+            implementation: SAFE_1_4_1,
+            known: false,
+        });
+        expect(readSafeProxy(PROXY_1_3_0, slot(SAFE_L2_1_3_0))).toMatchObject({ proxy: true, known: false });
+    });
+
     it('does not take any other code for a Safe proxy, whatever its slot 0 holds', () => {
         // A contract can store Safe's implementation address in its own slot 0, and answer
         // masterCopy() with it, but it can't have the proxy's code.
         const notProxy = { proxy: false, implementation: null, known: false };
-        expect(readSafeProxy(PROXY_1_4_1, slot(SAFE_L2_1_5_0))).toEqual(notProxy);
         expect(readSafeProxy('0x6080604052', slot(SAFE_L2_1_5_0))).toEqual(notProxy);
         expect(readSafeProxy('0x', slot(SAFE_L2_1_5_0))).toEqual(notProxy);
         expect(readSafeProxy(undefined, undefined)).toEqual(notProxy);

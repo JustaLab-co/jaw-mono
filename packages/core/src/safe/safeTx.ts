@@ -1,6 +1,8 @@
 import {
     decodeFunctionData,
     getAddress,
+    getTypesForEIP712Domain,
+    hashDomain,
     hashTypedData,
     hexToBigInt,
     isAddress,
@@ -10,6 +12,7 @@ import {
     slice,
     type Address,
     type Hex,
+    type TypedDataDomain,
 } from 'viem';
 
 /**
@@ -203,18 +206,31 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
 }
 
 /**
- * Whether signing the typed data exactly as received approves this Safe transaction. The
- * signer derives the domain's types from the values when `EIP712Domain` is not declared, and
- * leaves out a `chainId` given as a string, so a request can read as a SafeTx on one chain
- * while its signature covers another domain. Comparing the two hashes catches that, and any
- * other way the reading and the signing could part.
+ * Whether signing the typed data exactly as received approves this Safe transaction. Two
+ * hashes must match what the Safe checks:
+ * - the typed data's own hash, as `hashTypedData` gives it;
+ * - the domain separator the account's ERC-7739 wrapper uses, which it derives from the domain's
+ *   values (`getTypesForEIP712Domain`) whatever `EIP712Domain` is declared, and which leaves out a
+ *   `chainId` given as a string.
+ * Either differing means the signature would not approve the Safe transaction read from it.
  */
 function signsAs(typedData: unknown, request: SafeTxRequest): boolean {
     try {
-        return hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request);
+        const { domain } = typedData as { domain: TypedDataDomain };
+        return (
+            hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request) &&
+            wrapperDomainSeparator(domain) ===
+                wrapperDomainSeparator({ chainId: request.chainId, verifyingContract: request.safe })
+        );
     } catch {
         return false;
     }
+}
+
+/** The domain separator the ERC-7739 wrapper uses: the domain's types derived from its values. */
+function wrapperDomainSeparator(domain: TypedDataDomain): Hex {
+    const types = { EIP712Domain: getTypesForEIP712Domain({ domain }) };
+    return hashDomain({ domain, types } as Parameters<typeof hashDomain>[0]);
 }
 
 /** The hash the Safe's owners approve: Safe's `getTransactionHash` for these fields. */
@@ -329,7 +345,10 @@ export type SafeSettingsChange =
     | { kind: 'rejection' }
     /** An empty, zero-value call to the Safe inside a batch: it does nothing. */
     | { kind: 'empty' }
-    /** A call this module does not know; `selector` null for a value-only call, which only sends the Safe its own coin. */
+    /**
+     * A call this module does not know: `selector` is its first four bytes, or all of it when
+     * shorter. Null only for a value-only call, which sends the Safe its own coin and nothing else.
+     */
     | { kind: 'unknown'; selector: Hex | null };
 
 /**
@@ -380,7 +399,8 @@ export function describeSafeSelfCall(
                 return { kind: 'unknown', selector: slice(call.data, 0, 4) };
         }
     } catch {
-        return { kind: 'unknown', selector: size(call.data) >= 4 ? slice(call.data, 0, 4) : null };
+        // Calldata shorter than a selector still reaches the Safe's fallback: it is named by all of it.
+        return { kind: 'unknown', selector: size(call.data) >= 4 ? slice(call.data, 0, 4) : call.data };
     }
 }
 
@@ -441,7 +461,12 @@ export type SafeTxWarning =
      */
     | { kind: 'settingsChange'; index: number; change: SafeSettingsChange }
     /** The Safe pays for running the transaction. */
-    | { kind: 'refund'; refund: SafeRefund };
+    | { kind: 'refund'; refund: SafeRefund }
+    /**
+     * `safeTxGas` is 0 while `gasPrice` is above 0, so Safe gives the call no gas: a call with
+     * data fails, while the nonce is still used up and the refund still paid.
+     */
+    | { kind: 'callGetsNoGas' };
 
 /**
  * What a Safe transaction does: the calls the Safe makes (each call of a MultiSendCallOnly
@@ -485,6 +510,9 @@ export function analyzeSafeTx(
 
     const refund = getSafeRefund(tx);
     if (refund) warnings.push({ kind: 'refund', refund });
+    // Safe 1.5.0 forwards `safeTxGas` to the call whenever `gasPrice` is above 0 (and all the gas
+    // left when it is 0), so with both at their extremes the call gets none.
+    if (tx.gasPrice > 0n && tx.safeTxGas === 0n && tx.data !== '0x') warnings.push({ kind: 'callGetsNoGas' });
 
     return { calls, batch, warnings };
 }

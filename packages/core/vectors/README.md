@@ -354,10 +354,13 @@ cast calldata "multiSend(bytes)" \
 
 ### Safe proxy code
 
-`SAFE_PROXY_CODE_HASHES` in `src/safe/safeCreation.ts` holds the keccak256 of a Safe
-1.5.0 proxy's runtime code. It is the same for every proxy the 1.5.0 factory creates,
-on every chain, since the implementation a proxy runs is in its storage slot 0, not in
-its code. Read from the same Safe on Base and Base Sepolia, and from a second Safe:
+`SAFE_PROXY_CODE_HASHES` in `src/safe/safeCreation.ts` holds the keccak256 of the
+runtime code of the proxies Safe's 1.3.0, 1.4.1 and 1.5.0 factories create. Each is the
+same for every proxy that factory creates, on every chain, since the implementation a
+proxy runs is in its storage slot 0, not in its code. A 1.3.0 or 1.4.1 Safe moved to
+1.5.0 with Safe's SafeMigration keeps its old proxy code, so all three are listed, and
+slot 0 decides the version. The 1.5.0 proxy, read from the same Safe on Base and Base
+Sepolia, and from a second Safe:
 
 ```bash
 for RPC in https://mainnet.base.org https://sepolia.base.org; do
@@ -368,6 +371,20 @@ cast keccak $(cast code 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 --rpc-url htt
 
 cast storage 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 0 --rpc-url https://sepolia.base.org
 # 0x000000000000000000000000edd160febbd92e350d4d398fb636302fccd67c7e, Safe 1.5.0 L2
+```
+
+The 1.4.1 proxy, from a 1.4.1 Safe on Base Sepolia, and the 1.3.0 proxy, as both 1.3.0
+factories (canonical and eip155) report it. Creating a proxy through either on a fork
+of Base Sepolia gives the same code:
+
+```bash
+cast keccak $(cast code 0x6f2D6963921a9294f61EC4C967dF19B44070E69d --rpc-url https://sepolia.base.org)
+# 0xd7d408ebcd99b2b70be43e20253d6d92a8ea8fab29bd3be7f55b10032331fb4c
+
+for F in 0xa6B71E26C5e0845f74c812102Ca7114b6a896AB2 0xC22834581EbC8527d974F8a1c97E1bEA4EF910BC; do
+  cast keccak $(cast call $F "proxyRuntimeCode()(bytes)" --rpc-url https://sepolia.base.org)
+done
+# 0xb89c1b3bdf2cf8827818646bce9a8f6e372885f8c55e5c07acbd307cb133b000, twice
 ```
 
 ## Two things worth knowing

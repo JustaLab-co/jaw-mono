@@ -20,21 +20,29 @@ export const SAFE_SINGLETONS: Readonly<Record<string, { version: string; l2: boo
 };
 
 /**
- * The keccak256 of a Safe v1.5.0 proxy's runtime code. Every proxy Safe's v1.5.0 factory creates
- * has this code, on every chain: the implementation it runs is in its storage, not its code.
+ * The keccak256 of the runtime code of the proxies Safe's v1.3.0, v1.4.1 and v1.5.0 factories
+ * create, the same on every chain. Each only runs the implementation in its storage slot 0, so
+ * the code says the address is a Safe proxy, and slot 0 says which version it runs. A v1.3.0 or
+ * v1.4.1 Safe moved to v1.5.0 with Safe's SafeMigration contract keeps its old proxy code and
+ * runs v1.5.0, so it is a Safe v1.5.0 too. Proxies older than v1.3.0 are not recognized.
  * Read from proxies on Base and Base Sepolia (see vectors/README.md, "Safe proxy code").
  */
 export const SAFE_PROXY_CODE_HASHES: readonly Hex[] = [
+    // v1.3.0 (its canonical and eip155 factories)
+    '0xb89c1b3bdf2cf8827818646bce9a8f6e372885f8c55e5c07acbd307cb133b000',
+    // v1.4.1
+    '0xd7d408ebcd99b2b70be43e20253d6d92a8ea8fab29bd3be7f55b10032331fb4c',
+    // v1.5.0
     '0x4e381985ca68b3e5d27b4425fa581c19cf33146d3f887a3cfca96f55528ea46f',
 ];
 
 /** What an address's code and storage say it is, as `readSafeProxy` reads them. */
 export interface SafeProxyIdentity {
-    /** Its code is a Safe v1.5.0 proxy's. */
+    /** Its code is a Safe proxy's (v1.3.0, v1.4.1 or v1.5.0). */
     proxy: boolean;
     /** The implementation it runs, from storage slot 0; null when it is not a Safe proxy. */
     implementation: Address | null;
-    /** A Safe v1.5.0 proxy running a Safe v1.5.0 implementation: a Safe this screen supports. */
+    /** A Safe proxy running a Safe v1.5.0 implementation: a Safe this screen supports. */
     known: boolean;
 }
 
