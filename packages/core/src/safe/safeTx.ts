@@ -1,0 +1,433 @@
+import {
+    decodeFunctionData,
+    getAddress,
+    hashTypedData,
+    hexToBigInt,
+    isAddress,
+    isHex,
+    parseAbi,
+    size,
+    slice,
+    type Address,
+    type Hex,
+} from 'viem';
+
+/**
+ * Safe (multisig) transactions, read from the Safe's point of view.
+ *
+ * Everything here is pure: no network, no store. A screen that asks an owner to sign a
+ * SafeTx, or to send `execTransaction` to a Safe, uses these to say which Safe it is and
+ * what the Safe will do, from the typed data or calldata being signed and nothing else.
+ *
+ * Covers Safe 1.5.0, whose EIP-712 domain is `{ chainId, verifyingContract }`.
+ */
+
+const UINT256_MAX = 2n ** 256n - 1n;
+
+/** `CALL` or `DELEGATECALL`, Safe's `Enum.Operation`. */
+export type SafeOperation = 0 | 1;
+
+/** The ten fields of a Safe transaction, the struct the owners sign. */
+export interface SafeTx {
+    to: Address;
+    value: bigint;
+    data: Hex;
+    operation: SafeOperation;
+    safeTxGas: bigint;
+    baseGas: bigint;
+    gasPrice: bigint;
+    gasToken: Address;
+    refundReceiver: Address;
+    nonce: bigint;
+}
+
+/** A SafeTx with the Safe it belongs to and its chain: what a signature over it covers. */
+export interface SafeTxRequest {
+    chainId: number;
+    safe: Address;
+    tx: SafeTx;
+}
+
+/** EIP-712 types of a SafeTx, field for field as `SafeStorage`/`Safe.sol` declares `SAFE_TX_TYPEHASH`. */
+export const SAFE_TX_TYPES = {
+    EIP712Domain: [
+        { name: 'chainId', type: 'uint256' },
+        { name: 'verifyingContract', type: 'address' },
+    ],
+    SafeTx: [
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'data', type: 'bytes' },
+        { name: 'operation', type: 'uint8' },
+        { name: 'safeTxGas', type: 'uint256' },
+        { name: 'baseGas', type: 'uint256' },
+        { name: 'gasPrice', type: 'uint256' },
+        { name: 'gasToken', type: 'address' },
+        { name: 'refundReceiver', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+    ],
+} as const;
+
+/** Safe's v1.5.0 MultiSendCallOnly, from safe-global/safe-deployments: the only Safe version supported. */
+export const SAFE_MULTI_SEND_CALL_ONLY: readonly Address[] = ['0xA83c336B20401Af773B6219BA5027174338D1836'];
+
+const SAFE_ABI = parseAbi([
+    'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool)',
+    'function approveHash(bytes32 hashToApprove)',
+    'function addOwnerWithThreshold(address owner, uint256 _threshold)',
+    'function removeOwner(address prevOwner, address owner, uint256 _threshold)',
+    'function swapOwner(address prevOwner, address oldOwner, address newOwner)',
+    'function changeThreshold(uint256 _threshold)',
+    'function enableModule(address module)',
+    'function disableModule(address prevModule, address module)',
+    'function setGuard(address guard)',
+    'function setModuleGuard(address moduleGuard)',
+    'function setFallbackHandler(address handler)',
+]);
+
+const MULTI_SEND_ABI = parseAbi(['function multiSend(bytes transactions) payable']);
+
+function sameAddress(a: string, b: string): boolean {
+    return a.toLowerCase() === b.toLowerCase();
+}
+
+/** A whole number in range, from the forms typed data carries it in, or null. */
+function readUint(value: unknown, max = UINT256_MAX): bigint | null {
+    let n: bigint;
+    try {
+        if (typeof value === 'bigint') n = value;
+        else if (typeof value === 'number') {
+            if (!Number.isSafeInteger(value)) return null;
+            n = BigInt(value);
+        } else if (typeof value === 'string' && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(value)) n = BigInt(value);
+        else return null;
+    } catch {
+        return null;
+    }
+    return n >= 0n && n <= max ? n : null;
+}
+
+function readAddress(value: unknown): Address | null {
+    return typeof value === 'string' && isAddress(value, { strict: false }) ? getAddress(value) : null;
+}
+
+function readBytes(value: unknown): Hex | null {
+    if (value === null || value === undefined || value === '') return '0x';
+    return typeof value === 'string' && isHex(value, { strict: true }) && value.length % 2 === 0
+        ? (value.toLowerCase() as Hex)
+        : null;
+}
+
+function readOperation(value: unknown): SafeOperation | null {
+    const n = readUint(value, 255n);
+    return n === 0n ? 0 : n === 1n ? 1 : null;
+}
+
+function fieldsMatch(actual: unknown, expected: readonly { name: string; type: string }[]): boolean {
+    return (
+        Array.isArray(actual) &&
+        actual.length === expected.length &&
+        expected.every((field, i) => {
+            const a = actual[i] as { name?: unknown; type?: unknown } | null;
+            return a?.name === field.name && a?.type === field.type;
+        })
+    );
+}
+
+/**
+ * The SafeTx a typed-data request asks to sign, or null when it is not one.
+ *
+ * It must be exactly what a Safe 1.5.0 verifies: `primaryType` "SafeTx", the SafeTx type
+ * field for field, a domain of `chainId` and `verifyingContract` only, and no other types.
+ * Anything else hashes differently from what the Safe checks, so it is not read as a Safe
+ * transaction: a screen then shows the request as plain typed data rather than a Safe
+ * transaction the signature could not approve.
+ */
+export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
+    if (!typedData || typeof typedData !== 'object') return null;
+    const { domain, types, primaryType, message } = typedData as Record<string, unknown>;
+    if (primaryType !== 'SafeTx' || !types || typeof types !== 'object' || !message || typeof message !== 'object') {
+        return null;
+    }
+
+    const typeNames = Object.keys(types);
+    if (typeNames.some((name) => name !== 'SafeTx' && name !== 'EIP712Domain')) return null;
+    const declared = types as Record<string, unknown>;
+    if (!fieldsMatch(declared.SafeTx, SAFE_TX_TYPES.SafeTx)) return null;
+    if ('EIP712Domain' in declared && !fieldsMatch(declared.EIP712Domain, SAFE_TX_TYPES.EIP712Domain)) return null;
+
+    if (!domain || typeof domain !== 'object') return null;
+    const domainKeys = Object.keys(domain).filter((k) => (domain as Record<string, unknown>)[k] !== undefined);
+    if (domainKeys.some((k) => k !== 'chainId' && k !== 'verifyingContract')) return null;
+    const chainId = readUint((domain as Record<string, unknown>).chainId, BigInt(Number.MAX_SAFE_INTEGER));
+    const safe = readAddress((domain as Record<string, unknown>).verifyingContract);
+    if (chainId === null || chainId === 0n || safe === null) return null;
+
+    const m = message as Record<string, unknown>;
+    const to = readAddress(m.to);
+    const value = readUint(m.value);
+    const data = readBytes(m.data);
+    const operation = readOperation(m.operation);
+    const safeTxGas = readUint(m.safeTxGas);
+    const baseGas = readUint(m.baseGas);
+    const gasPrice = readUint(m.gasPrice);
+    const gasToken = readAddress(m.gasToken);
+    const refundReceiver = readAddress(m.refundReceiver);
+    const nonce = readUint(m.nonce);
+    if (
+        to === null ||
+        value === null ||
+        data === null ||
+        operation === null ||
+        safeTxGas === null ||
+        baseGas === null ||
+        gasPrice === null ||
+        gasToken === null ||
+        refundReceiver === null ||
+        nonce === null
+    ) {
+        return null;
+    }
+
+    return {
+        chainId: Number(chainId),
+        safe,
+        tx: { to, value, data, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce },
+    };
+}
+
+/** The hash the Safe's owners approve: Safe's `getTransactionHash` for these fields. */
+export function hashSafeTx({ chainId, safe, tx }: SafeTxRequest): Hex {
+    return hashTypedData({
+        domain: { chainId, verifyingContract: safe },
+        types: { SafeTx: SAFE_TX_TYPES.SafeTx },
+        primaryType: 'SafeTx',
+        message: tx,
+    });
+}
+
+/**
+ * The SafeTx carried by `execTransaction` calldata, without its nonce: the Safe takes the
+ * nonce from its own storage, so a screen reads `nonce()` from the Safe to complete it.
+ * Null when the calldata is not an `execTransaction` call.
+ */
+export function decodeExecTransaction(data: Hex): { tx: Omit<SafeTx, 'nonce'>; signatures: Hex } | null {
+    try {
+        const decoded = decodeFunctionData({ abi: SAFE_ABI, data });
+        if (decoded.functionName !== 'execTransaction') return null;
+        const [to, value, txData, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, signatures] =
+            decoded.args;
+        if (operation !== 0 && operation !== 1) return null;
+        return {
+            tx: {
+                to: getAddress(to),
+                value,
+                data: txData.toLowerCase() as Hex,
+                operation,
+                safeTxGas,
+                baseGas,
+                gasPrice,
+                gasToken: getAddress(gasToken),
+                refundReceiver: getAddress(refundReceiver),
+            },
+            signatures,
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** The hash an `approveHash` call approves, or null when the calldata is not one. */
+export function decodeApproveHash(data: Hex): Hex | null {
+    try {
+        const decoded = decodeFunctionData({ abi: SAFE_ABI, data });
+        return decoded.functionName === 'approveHash' ? decoded.args[0] : null;
+    } catch {
+        return null;
+    }
+}
+
+export function isSafeMultiSendCallOnly(address: string): boolean {
+    return SAFE_MULTI_SEND_CALL_ONLY.some((known) => sameAddress(known, address));
+}
+
+/** One call a Safe makes: the transaction itself, or one call of a MultiSend batch. */
+export interface SafeCall {
+    to: Address;
+    value: bigint;
+    data: Hex;
+    operation: SafeOperation;
+}
+
+/**
+ * The calls packed in `multiSend(bytes)` calldata, in order, or null when it is not a
+ * `multiSend` call or the packing is malformed. Each call is
+ * `uint8 operation ‖ address to ‖ uint256 value ‖ uint256 dataLength ‖ bytes data`, packed.
+ */
+export function unpackMultiSend(data: Hex): SafeCall[] | null {
+    let packed: Hex;
+    try {
+        const decoded = decodeFunctionData({ abi: MULTI_SEND_ABI, data });
+        packed = decoded.args[0];
+    } catch {
+        return null;
+    }
+
+    const calls: SafeCall[] = [];
+    const total = size(packed);
+    let at = 0;
+    while (at < total) {
+        if (total - at < 85) return null;
+        const op = Number(hexToBigInt(slice(packed, at, at + 1)));
+        if (op !== 0 && op !== 1) return null;
+        const to = getAddress(slice(packed, at + 1, at + 21));
+        const value = hexToBigInt(slice(packed, at + 21, at + 53));
+        const length = hexToBigInt(slice(packed, at + 53, at + 85));
+        if (length > BigInt(total - at - 85)) return null;
+        const end = at + 85 + Number(length);
+        const callData = length === 0n ? '0x' : (slice(packed, at + 85, end).toLowerCase() as Hex);
+        calls.push({ to, value, data: callData, operation: op });
+        at = end;
+    }
+    return calls;
+}
+
+/** A call from the Safe to itself, which changes the Safe's own settings. */
+export type SafeSettingsChange =
+    | { kind: 'addOwner'; owner: Address; threshold: bigint }
+    | { kind: 'removeOwner'; prevOwner: Address; owner: Address; threshold: bigint }
+    | { kind: 'swapOwner'; prevOwner: Address; oldOwner: Address; newOwner: Address }
+    | { kind: 'changeThreshold'; threshold: bigint }
+    | { kind: 'enableModule'; module: Address }
+    | { kind: 'disableModule'; prevModule: Address; module: Address }
+    | { kind: 'setGuard'; guard: Address }
+    | { kind: 'setModuleGuard'; moduleGuard: Address }
+    | { kind: 'setFallbackHandler'; handler: Address }
+    | { kind: 'rejection' }
+    | { kind: 'unknown'; selector: Hex | null };
+
+/**
+ * What a call from the Safe to itself does. Empty calldata with no value is a rejection:
+ * it uses up its nonce, so the other transaction at that nonce can never run.
+ */
+export function describeSafeSelfCall(call: Pick<SafeCall, 'data' | 'value'>): SafeSettingsChange {
+    if (call.data === '0x') return call.value === 0n ? { kind: 'rejection' } : { kind: 'unknown', selector: null };
+    try {
+        const { functionName, args } = decodeFunctionData({ abi: SAFE_ABI, data: call.data });
+        switch (functionName) {
+            case 'addOwnerWithThreshold':
+                return { kind: 'addOwner', owner: getAddress(args[0]), threshold: args[1] };
+            case 'removeOwner':
+                return {
+                    kind: 'removeOwner',
+                    prevOwner: getAddress(args[0]),
+                    owner: getAddress(args[1]),
+                    threshold: args[2],
+                };
+            case 'swapOwner':
+                return {
+                    kind: 'swapOwner',
+                    prevOwner: getAddress(args[0]),
+                    oldOwner: getAddress(args[1]),
+                    newOwner: getAddress(args[2]),
+                };
+            case 'changeThreshold':
+                return { kind: 'changeThreshold', threshold: args[0] };
+            case 'enableModule':
+                return { kind: 'enableModule', module: getAddress(args[0]) };
+            case 'disableModule':
+                return { kind: 'disableModule', prevModule: getAddress(args[0]), module: getAddress(args[1]) };
+            case 'setGuard':
+                return { kind: 'setGuard', guard: getAddress(args[0]) };
+            case 'setModuleGuard':
+                return { kind: 'setModuleGuard', moduleGuard: getAddress(args[0]) };
+            case 'setFallbackHandler':
+                return { kind: 'setFallbackHandler', handler: getAddress(args[0]) };
+            default:
+                return { kind: 'unknown', selector: slice(call.data, 0, 4) };
+        }
+    } catch {
+        return { kind: 'unknown', selector: size(call.data) >= 4 ? slice(call.data, 0, 4) : null };
+    }
+}
+
+/**
+ * The most the Safe pays for running the transaction, or null when it pays nothing.
+ * When `gasPrice` is above 0, the Safe pays up to `(safeTxGas + baseGas) × gasPrice` in
+ * `gasToken` (the native coin when it is the zero address) to `refundReceiver`. With the
+ * native coin, Safe caps the price at the transaction's own gas price, so this is an upper
+ * bound.
+ *
+ * `receiver: 'executor'` means `refundReceiver` is the zero address, and Safe then pays
+ * `tx.origin`: the account that submitted the transaction on chain, not the `msg.sender`
+ * that called the Safe. For an owner executing from a JAW wallet (an ERC-4337 account),
+ * that is the bundler, not the owner. Show it as whoever submits the transaction, never as
+ * the owner who executes it.
+ */
+export function getSafeRefund(
+    tx: Pick<SafeTx, 'safeTxGas' | 'baseGas' | 'gasPrice' | 'gasToken' | 'refundReceiver'>
+): { token: Address | 'native'; maxAmount: bigint; receiver: Address | 'executor' } | null {
+    if (tx.gasPrice === 0n) return null;
+    const zero = (a: Address) => /^0x0{40}$/i.test(a);
+    return {
+        token: zero(tx.gasToken) ? 'native' : tx.gasToken,
+        maxAmount: (tx.safeTxGas + tx.baseGas) * tx.gasPrice,
+        receiver: zero(tx.refundReceiver) ? 'executor' : tx.refundReceiver,
+    };
+}
+
+/** Something about a Safe transaction an owner must be told before approving it. */
+export type SafeTxWarning =
+    /** A delegatecall to a contract other than Safe's MultiSendCallOnly: it runs as the Safe and can rewrite it. */
+    | { kind: 'delegatecall'; to: Address }
+    /** A MultiSendCallOnly batch whose packing could not be read. */
+    | { kind: 'unreadableBatch' }
+    /** A call inside a batch asks for a delegatecall, which MultiSendCallOnly refuses: the batch would revert. */
+    | { kind: 'delegatecallInBatch'; index: number; to: Address }
+    /** A call from the Safe to itself, which changes its own settings. */
+    | { kind: 'settingsChange'; index: number; change: SafeSettingsChange }
+    /** The Safe pays for running the transaction. */
+    | { kind: 'refund'; refund: NonNullable<ReturnType<typeof getSafeRefund>> };
+
+/**
+ * What a Safe transaction does: the calls the Safe makes (each call of a MultiSendCallOnly
+ * batch, or the transaction itself) and the warnings that go with them. `batch` says whether
+ * `calls` came from unpacking a batch.
+ */
+export function analyzeSafeTx(
+    safe: Address,
+    tx: Omit<SafeTx, 'nonce'>
+): { calls: SafeCall[]; batch: boolean; warnings: SafeTxWarning[] } {
+    const warnings: SafeTxWarning[] = [];
+    let calls: SafeCall[] = [{ to: tx.to, value: tx.value, data: tx.data, operation: tx.operation }];
+    let batch = false;
+
+    if (tx.operation === 1) {
+        if (isSafeMultiSendCallOnly(tx.to)) {
+            const unpacked = unpackMultiSend(tx.data);
+            if (unpacked === null) warnings.push({ kind: 'unreadableBatch' });
+            else {
+                calls = unpacked;
+                batch = true;
+                unpacked.forEach((call, index) => {
+                    if (call.operation === 1) warnings.push({ kind: 'delegatecallInBatch', index, to: call.to });
+                });
+            }
+        } else {
+            warnings.push({ kind: 'delegatecall', to: tx.to });
+        }
+    }
+
+    if (!(tx.operation === 1 && !batch)) {
+        calls.forEach((call, index) => {
+            if (sameAddress(call.to, safe)) {
+                warnings.push({ kind: 'settingsChange', index, change: describeSafeSelfCall(call) });
+            }
+        });
+    }
+
+    const refund = getSafeRefund(tx);
+    if (refund) warnings.push({ kind: 'refund', refund });
+
+    return { calls, batch, warnings };
+}
