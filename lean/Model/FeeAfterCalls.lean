@@ -24,7 +24,8 @@ Assumptions:
   derived from the max. Addresses are distinct within a list.
 - The verdict exists only for ERC-20 tokens; the coin's `sim` is ignored.
 - A simulation that did not run fails open: the token is judged by its balance before the
-  calls, and the paymaster's own check when it signs is the safety net.
+  calls. The safety net is the paymaster's `pm_getPaymasterData`, which simulates the calls
+  itself and refuses when the fee balance after them is short.
 - `need` is the coin fee plus the value the calls send, as in FeePreselect.
 - The asset preview is a value the dialog receives. The model gives it the fields production
   reads today, so a step that reads one is expressible, and every theorem holds for all values.
@@ -35,6 +36,8 @@ Assumptions:
   verdict that turns short flips `hasSufficientBalance`, and with it `isSelectable`, so the
   record that matters is always swapped in.
 - An empty token list is not special-cased here; FeePreselect covers that path.
+- A selected coin is the listed coin. Production blocks a coin that falls short through the
+  funds error `handleEthSuccess` sets, which FeePreselect models.
 - The owner's pick follows a policy. `keep` is what production does today; `handBack` gives a
   held pick that cannot pay back to the preselection. Both are proved.
 -/
@@ -360,6 +363,30 @@ theorem preselect_pays (ts : List Tok) (need : Nat) (t : Tok) (h : preselect ts 
   · have hp := find_holds h
     simp [pays, ((provenErc20_iff t).1 hp).1, hp]
 
+/-- Nothing is preselected exactly when the coin does not cover its need and no listed ERC-20 is
+proven, so a payable ERC-20 is always offered. -/
+theorem preselect_none_iff (ts : List Tok) (need : Nat) :
+    preselect ts need = none ↔
+      (∀ c, ts.find? (·.isNative) = some c → c.balance < need) ∧
+        ∀ t ∈ ts, provenErc20 t = false := by
+  unfold preselect
+  cases hc : ts.find? (·.isNative) with
+  | none => simp [List.find?_eq_none]
+  | some c =>
+    by_cases hn : need ≤ c.balance
+    · simp [hn]; omega
+    · simp [hn, List.find?_eq_none]; omega
+
+/-- Without a coin that covers its need, the preselection is the first proven ERC-20. -/
+theorem preselect_first_proven (ts : List Tok) (need : Nat)
+    (h : ∀ c, ts.find? (·.isNative) = some c → c.balance < need) :
+    preselect ts need = ts.find? provenErc20 := by
+  unfold preselect
+  cases hc : ts.find? (·.isNative) with
+  | none => rfl
+  | some c =>
+    simp [show ¬need ≤ c.balance by have := h c hc; omega]
+
 theorem pays_coin (need : Nat) (t : Tok) (h : t.isNative = true) :
     pays need (some t) = true ↔ need ≤ t.balance := by
   simp [pays, h]
@@ -527,11 +554,12 @@ def selectionVectors : List (List Tok × Nat) :=
     ([⟨0, true, 1, 0, none, false⟩, ⟨1, false, 5, 4, some 4, true⟩], 5),
     ([⟨0, true, 1, 0, none, false⟩, ⟨1, false, 5, 4, none, true⟩], 5),
     ([⟨0, true, 5, 0, none, false⟩, ⟨1, false, 5, 4, some 4, true⟩], 5),
-    ([⟨1, false, 4, 4, some 5, true⟩, ⟨2, false, 5, 4, some 5, false⟩], 5) ]
+    ([⟨1, false, 4, 4, some 5, true⟩, ⟨2, false, 5, 4, some 5, false⟩], 5),
+    ([⟨1, false, 5, 4, some 5, true⟩, ⟨2, false, 5, 4, some 5, true⟩], 5) ]
 
 #eval selectionVectors.map fun (ts, n) => (preselect ts n).map Tok.addr
 
 #guard selectionVectors.map (fun (ts, n) => (preselect ts n).map Tok.addr) ==
-  [some 2, none, some 1, some 0, none]
+  [some 2, none, some 1, some 0, none, some 1]
 
 end FeeAfterCalls

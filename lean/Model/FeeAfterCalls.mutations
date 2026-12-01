@@ -85,3 +85,11 @@ mutation treat any selection as the owner's pick
 mutation let the ui drop its gates once it reads the verdict, before keys
 -   | .uiGates => if r.keysGatesGone then some { r with uiGatesGone := true } else none
 +   | .uiGates => if r.uiReads then some { r with uiGatesGone := true } else none
+
+mutation offer no ERC-20 when the list has no coin
+-   | none => ts.find? provenErc20
++   | none => none
+
+mutation open on the last proven ERC-20 instead of the first
+-   | some c => if need ≤ c.balance then some c else ts.find? provenErc20
++   | some c => if need ≤ c.balance then some c else ts.reverse.find? provenErc20

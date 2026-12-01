@@ -1824,10 +1824,24 @@
       "valueHash": "5f20c4c536acffeed772a463f722972d5f46b463c03410f72e308c3307f7cab1"
     },
     {
+      "name": "FeeAfterCalls.preselect_first_proven",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok) (need : Nat), (∀ (c : FeeAfterCalls.Tok), List.find? (fun x => x.isNative) ts = some c → c.balance < need) → FeeAfterCalls.preselect ts need = List.find? FeeAfterCalls.provenErc20 ts",
+      "typeHash": "c0af26e8d295b12e424fa317eba4962b3f9e9951246d8fe42fc958b38a3f7b6b",
+      "valueHash": null
+    },
+    {
       "name": "FeeAfterCalls.preselect_mem",
       "kind": "theorem",
       "type": "∀ {ts : List FeeAfterCalls.Tok} {need : Nat} {t : FeeAfterCalls.Tok}, FeeAfterCalls.preselect ts need = some t → t ∈ ts",
       "typeHash": "3134498d5e45f2f47b1dd96a828d1a9677ea52d2b67bdd52e4ced8282bf1e599",
+      "valueHash": null
+    },
+    {
+      "name": "FeeAfterCalls.preselect_none_iff",
+      "kind": "theorem",
+      "type": "∀ (ts : List FeeAfterCalls.Tok) (need : Nat), FeeAfterCalls.preselect ts need = none ↔ (∀ (c : FeeAfterCalls.Tok), List.find? (fun x => x.isNative) ts = some c → c.balance < need) ∧ ∀ (t : FeeAfterCalls.Tok), t ∈ ts → FeeAfterCalls.provenErc20 t = false",
+      "typeHash": "dc2e8f0b328d66be2fbe7ac374b8b880414977acc22a1d81e5972e1256b4a857",
       "valueHash": null
     },
     {
@@ -1968,7 +1982,7 @@
       "kind": "definition",
       "type": "List (List FeeAfterCalls.Tok × Nat)",
       "typeHash": "ad02d208bca25f1e2b96bc22dab1f85148fa0b8a0712dc1ae10f40f0a2737a25",
-      "valueHash": "84204824308f32e31eecdb0889d59da95dd91d4864141e4140c6fe2530ac8892"
+      "valueHash": "0145289af67efb1bb1fe586964b830e13fc1e68d5cdfdf32757ab528e367cbf0"
     },
     {
       "name": "FeeAfterCalls.ship",
@@ -2104,11 +2118,11 @@
       "valueHash": "1316281bd42dd24cb198ef8e04501d64131e02e90d4a506c5b75f0daccd7ae68"
     },
     {
-      "name": "match_271",
+      "name": "match_273",
       "kind": "definition",
       "type": "(motive : List FeeAfterCalls.Tok × Nat → Sort u_1) → (x : List FeeAfterCalls.Tok × Nat) → ((ts : List FeeAfterCalls.Tok) → (n : Nat) → motive (ts, n)) → motive x",
-      "typeHash": "8219ea348a40d410a37708645206d64dc5a208cd98c6f8a6426155c2fc597ec0",
-      "valueHash": "88b11552b2906ecf0a501caaaf913b2c81bd2524a6c6637b1fd83e2ca6da87ed"
+      "typeHash": "7ab337907b2e52f5ec53c4deb59f74eac2fc8d02177d5edef7bc30be6c1d3941",
+      "valueHash": "faecfe3384520b0a2359286aa31432375346770877d88487f6737dbbb56f856f"
     }
   ]
 }
