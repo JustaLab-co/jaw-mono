@@ -1,6 +1,6 @@
 'use client';
 
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import {
   minimumRecoveryDelay,
   type Ceremony,
@@ -70,6 +70,21 @@ const OUTCOME_TEXT: Record<RecoveryCancelOutcome, string> = {
   'not-sent': 'Not sent',
 };
 
+/**
+ * The networks a new cancel could still reach: where the last one didn't go through or wasn't sent
+ * for want of a read, and where recovery is paused. "Cancel again" is offered while there is one.
+ */
+function recoveryCancelAgainChainIds(outcomes: readonly RecoveryCancelNetworkOutcome[]): number[] {
+  return outcomes
+    .filter(
+      (network) =>
+        network.outcome === 'not-cancelled' ||
+        network.outcome === 'paused' ||
+        (network.outcome === 'not-sent' && (network.reason === 'unreachable' || network.reason === 'switched-off'))
+    )
+    .map((network) => network.chainId);
+}
+
 const HEADLINE_TEXT = {
   cancelled: 'Recovery cancelled',
   'on-its-way': 'Cancel on its way',
@@ -107,6 +122,7 @@ export const RecoveryCancelDialog = ({
   error,
   onCancel,
   onDone,
+  onAwaitingUserChange,
 }: RecoveryCancelDialogProps) => {
   const { name: owner, avatar } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
   const icons = useChainIcons(apiKey);
@@ -124,6 +140,12 @@ export const RecoveryCancelDialog = ({
 
   const outcomes = result ? recoveryCancelOutcomes(result.networks, relay.chains, ceremony) : [];
   const headline = recoveryCancelHeadline(outcomes);
+  // The outcome offers "Cancel again", or says the last one failed: it waits on the user.
+  const offersCancelAgain = !!result && recoveryCancelAgainChainIds(outcomes).length > 0;
+  const awaitingUser = offersCancelAgain || (!!result && !!error);
+  useEffect(() => {
+    onAwaitingUserChange?.(awaitingUser);
+  }, [awaitingUser, onAwaitingUserChange]);
   const finish = () => {
     if (result) onDone({ ...result, chains: relay.chains }, { cancelledEverywhere: headline === 'cancelled' });
   };
@@ -194,9 +216,11 @@ export const RecoveryCancelDialog = ({
       <RecoveryNotice tone="info" title="Nothing to cancel">
         {stage === 'recovered'
           ? 'The recovery already went through.'
-          : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
-            ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
-            : null}
+          : stage === 'closed'
+            ? `${RECOVERY_REQUEST_ENDING_TEXT.closed.title} ${RECOVERY_REQUEST_ENDING_TEXT.closed.detail}`
+            : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
+              ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
+              : null}
       </RecoveryNotice>
     );
   };
@@ -444,6 +468,7 @@ export const RecoveryCancelDialog = ({
           outcomes={outcomes}
           headline={headline}
           timedOut={relay.timedOut}
+          missing={relay.missing}
           header={header}
           apiKey={apiKey}
           error={errorLine}
@@ -466,6 +491,7 @@ function RecoveryCancelled({
   outcomes,
   headline,
   timedOut,
+  missing,
   header,
   apiKey,
   error,
@@ -475,6 +501,8 @@ function RecoveryCancelled({
   outcomes: RecoveryCancelNetworkOutcome[];
   headline: keyof typeof HEADLINE_TEXT;
   timedOut: boolean;
+  /** The relayed cancel can no longer be looked up: its last statuses stay on screen. */
+  missing: boolean;
   header: (title: string) => ReactNode;
   apiKey?: string;
   error?: ReactNode;
@@ -492,7 +520,7 @@ function RecoveryCancelled({
   const paused = [...where('paused'), ...notSent('switched-off')];
   const notOwner = notSent('not-owner');
   const retryable = [...where('not-cancelled'), ...notSent('unreachable')];
-  const canCancelAgain = retryable.length > 0 || paused.length > 0;
+  const canCancelAgain = recoveryCancelAgainChainIds(outcomes).length > 0;
 
   const lines: string[] = [];
   if (headline === 'cancelled') {
@@ -594,6 +622,11 @@ function RecoveryCancelled({
             {line}
           </p>
         ))}
+        {missing && (
+          <p className="text-muted-foreground text-body-sm">
+            This cancel can no longer be looked up. The statuses above are the last ones read.
+          </p>
+        )}
         {error}
       </RecoveryScreen>
     </div>

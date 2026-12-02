@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+// The offer to remove the old passkey after a recovery: it lists the account's other passkeys,
+// never the one in use, and removes one only after a confirm step that says what the removal is.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { AccountOwner } from '@jaw.id/core';
+import type { Hex } from 'viem';
+
+const { RemoveOldPasskey } = await import('./index');
+
+const SIGNER = `0x7d01${'11'.repeat(60)}aa01` as Hex;
+const OLD = `0x4f1a${'44'.repeat(60)}9c2e` as Hex;
+const OLDER = `0x5b2c${'55'.repeat(60)}3d4f` as Hex;
+const TX = `0x${'ef'.repeat(32)}` as Hex;
+const MANAGER = `0x${'00'.repeat(12)}${'12'.repeat(20)}` as Hex;
+const ADDRESS_OWNER = `0x${'00'.repeat(12)}${'34'.repeat(20)}` as Hex;
+
+const owners = (...others: Hex[]): AccountOwner[] => [
+  { index: 0, ownerBytes: SIGNER, kind: 'signer' },
+  { index: 1, ownerBytes: MANAGER, kind: 'recovery-manager' },
+  { index: 2, ownerBytes: ADDRESS_OWNER, kind: 'other' },
+  ...others.map((ownerBytes, i): AccountOwner => ({ index: 3 + i, ownerBytes, kind: 'other' })),
+];
+
+const listOwners = vi.fn();
+const removeOwner = vi.fn();
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function show(props: { sponsored?: boolean; onBusyChange?: (busy: boolean) => void } = {}) {
+  await act(async () =>
+    root.render(<RemoveOldPasskey account={{ listOwners, removeOwner }} chainId={8453} networkName="Base" {...props} />)
+  );
+  return container.textContent ?? '';
+}
+
+const button = (label: string) =>
+  [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as
+    | HTMLButtonElement
+    | undefined;
+const click = async (label: string) => {
+  const target = button(label);
+  expect(target, `a button reading "${label}"`).toBeDefined();
+  await act(async () => target?.click());
+};
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  listOwners.mockReset();
+  removeOwner.mockReset();
+  listOwners.mockResolvedValue(owners(OLD));
+  removeOwner.mockResolvedValue(TX);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+describe('the offer to remove the old passkey', () => {
+  it('says the old passkey still works and offers to remove it, removing nothing on its own', async () => {
+    const text = await show();
+
+    expect(text).toContain('Your old passkey still works. If someone else may have it, remove it.');
+    expect(button('Remove old passkey')).toBeDefined();
+    expect(removeOwner).not.toHaveBeenCalled();
+  });
+
+  it('shows nothing when the passkey in use is the only passkey', async () => {
+    listOwners.mockResolvedValue(owners());
+
+    expect(await show()).toBe('');
+  });
+
+  it('shows nothing when the owners can’t be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    listOwners.mockRejectedValue(new Error('rpc down'));
+
+    expect(await show()).toBe('');
+  });
+
+  it('asks first: which passkey, that it is a transaction on the network with a fee, only there, and final', async () => {
+    await show();
+    await click('Remove old passkey');
+    const text = container.textContent ?? '';
+
+    expect(removeOwner).not.toHaveBeenCalled();
+    expect(text).toContain('0x4f1a…9c2e');
+    expect(text).toContain('This is a transaction on Base with a network fee.');
+    expect(text).toContain('It only applies on Base. Repeat it on each network the account uses.');
+    expect(text).toContain('It can’t be undone.');
+  });
+
+  it('says the app pays the fee when its paymaster does', async () => {
+    await show({ sponsored: true });
+    await click('Remove old passkey');
+
+    expect(container.textContent).toContain('This is a transaction on Base. Its network fee is paid by this app.');
+  });
+
+  it('never offers the passkey in use, nor an owner that is no passkey', async () => {
+    listOwners.mockResolvedValue(owners(OLD, OLDER));
+    await show();
+    await click('Remove old passkey');
+    const offered = [...container.querySelectorAll('[role="radio"]')].map((radio) => radio.textContent);
+
+    expect(offered).toEqual(['Passkey0x4f1a…9c2e', 'Passkey0x5b2c…3d4f']);
+    expect(container.textContent).not.toContain('0x7d01…aa01');
+  });
+
+  it('removes the passkey picked on confirm, and shows the transaction', async () => {
+    listOwners.mockResolvedValue(owners(OLD, OLDER));
+    await show();
+    await click('Remove old passkey');
+    await act(async () => (container.querySelectorAll('[role="radio"]')[1] as HTMLButtonElement).click());
+    await click('Remove passkey');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(removeOwner).toHaveBeenCalledWith(OLDER);
+    expect(container.textContent).toContain('Old passkey removed on Base');
+    expect(container.querySelector('a[href$="/tx/' + TX + '"]')?.textContent).toContain('View transaction');
+  });
+
+  it('says nothing was removed when the passkey prompt is dismissed, and stays on the confirm step', async () => {
+    removeOwner.mockRejectedValue(Object.assign(new Error('dismissed'), { name: 'NotAllowedError' }));
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+
+    expect(container.textContent).toContain('Nothing was removed.');
+    expect(button('Remove passkey')).toBeDefined();
+  });
+
+  it('says why when the removal failed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValue(new Error('Cannot remove the last owner of this account'));
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+
+    expect(container.textContent).toContain('The passkey wasn’t removed');
+    expect(container.textContent).toContain('Cannot remove the last owner of this account');
+  });
+
+  it('tells the host it waits on the user while the confirm step is open', async () => {
+    const onBusyChange = vi.fn();
+    await show({ onBusyChange });
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+
+    await click('Remove old passkey');
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+
+    await click('Back');
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  });
+});

@@ -286,7 +286,7 @@ describe('creating the new passkey', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('New key, same account.');
     expect(text).toContain('3 · any 2 approve');
-    expect(text).toContain('48h after they approve');
+    expect(text).toContain('2 days after they approve');
     expect(text).toContain('Ethereum');
     expect(text).toContain('Base');
     expect(text).not.toContain('OP Mainnet');

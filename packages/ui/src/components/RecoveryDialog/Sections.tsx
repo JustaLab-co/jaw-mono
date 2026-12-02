@@ -13,6 +13,7 @@ import type { Hex } from 'viem';
 import { Spinner } from '../ui/spinner';
 import { AccountAvatar } from '../AccountAvatar';
 import { SuccessCheck } from '../SuccessCheck';
+import { CopyButton } from '../CopyButton';
 import { Eyebrow } from '../primitives';
 import { ChainIcon } from '../AddFundsDialog/ChainIcon';
 import { cn } from '../../lib/utils';
@@ -24,6 +25,7 @@ import { identityKey } from '../../utils/reverseResolve';
 import {
   RECOVERY_DELAY_WARNING_TEXT,
   RECOVERY_RELAY_STATE_TEXT,
+  formatRecoveryApprovals,
   formatRecoveryDelay,
   recoveryDelayWarning,
   recoveryMethodAddress,
@@ -44,7 +46,8 @@ export function chainNames(chainIds: number[]): string {
   return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-function explorerTxUrl(chainId: number, txHash: Hex): string | null {
+/** The block explorer page of a transaction on a network, when the network has an explorer. */
+export function explorerTxUrl(chainId: number, txHash: Hex): string | null {
   const explorer = SUPPORTED_CHAINS.find((chain) => chain.id === chainId)?.blockExplorers?.default?.url;
   return explorer ? `${explorer}/tx/${txHash}` : null;
 }
@@ -116,24 +119,36 @@ export function RecoveryFact({ label, children }: { label: string; children: Rea
   );
 }
 
+/** A passkey's short fingerprint: the first and last bytes of its public key, "0x4f1a…9c2e". */
+export function passkeyFingerprint(publicKey: Hex): string {
+  return `${publicKey.slice(0, 6)}…${publicKey.slice(-4)}`;
+}
+
 /**
  * Who a guardian is: the address's reverse-resolved name, else the short address, the short
  * address always underneath. A passkey has no address of its own, but the JAW account its key
  * created does, and that account's name is the one people know it by: the v2 account's name,
  * then the v1 account's, with that account's address underneath. A passkey whose accounts have no
  * name shows its truncated public key.
+ *
+ * `full` is the confirm step's form, where a typo must be visible: a name with the whole address
+ * beside it, or the whole address alone; a passkey with no named account reads "Passkey" with its
+ * fingerprint. Either way a copy button holds the whole value the change registers.
  */
 export function GuardianIdentity({
   commitment,
   chainId,
   mainnetRpcUrl,
   struck,
+  full,
 }: {
   commitment: Hex;
   chainId?: number;
   mainnetRpcUrl: string;
   /** A guardian the change removes: dimmed and struck through. */
   struck?: boolean;
+  /** Show the whole address, or "Passkey" and its fingerprint, with a copy button. */
+  full?: boolean;
 }) {
   const address = recoveryMethodAddress(commitment);
   // The addresses that may carry this guardian's name, in the order they are trusted.
@@ -153,16 +168,55 @@ export function GuardianIdentity({
   const identity = { name: found?.ensName ?? null, avatar: found?.ensAvatar ?? null };
   const truncated = getDisplayAddress(undefined, named ?? address ?? commitment);
 
+  const avatar = (
+    <span className={cn('flex-none', struck && 'opacity-40 grayscale')}>
+      <AccountAvatar
+        seed={address ?? commitment}
+        avatarUrl={identity.avatar}
+        size={24}
+        className="rounded-chip size-token flex-none"
+      />
+    </span>
+  );
+
+  if (full) {
+    // The account the guardian is known by: its own address, or the named account of a passkey.
+    const account = address ?? named ?? null;
+    const title = identity.name ?? (account ? null : 'Passkey');
+    const detail = account ?? passkeyFingerprint(commitment);
+    return (
+      <>
+        {avatar}
+        <span
+          className={cn('flex min-w-0 flex-1 flex-col items-start', struck && 'text-muted-foreground line-through')}
+        >
+          {title && (
+            <span className={cn('text-body-sm max-w-full truncate font-medium', !struck && 'text-foreground')}>
+              {title}
+            </span>
+          )}
+          <span
+            className={cn(
+              'text-code max-w-full break-all font-mono',
+              title ? 'text-muted-foreground mt-1' : !struck && 'text-foreground font-medium'
+            )}
+          >
+            {detail}
+          </span>
+        </span>
+        <CopyButton
+          value={address ?? commitment}
+          size={13}
+          label={address ? 'Copy address' : 'Copy passkey key'}
+          className="text-muted-foreground hover:text-foreground size-6"
+        />
+      </>
+    );
+  }
+
   return (
     <>
-      <span className={cn('flex-none', struck && 'opacity-40 grayscale')}>
-        <AccountAvatar
-          seed={address ?? commitment}
-          avatarUrl={identity.avatar}
-          size={24}
-          className="rounded-chip size-token flex-none"
-        />
-      </span>
+      {avatar}
       <span className={cn('flex min-w-0 flex-1 flex-col items-start', struck && 'text-muted-foreground line-through')}>
         {identity.name ? (
           <>
@@ -178,6 +232,42 @@ export function GuardianIdentity({
         )}
       </span>
     </>
+  );
+}
+
+/** What an entry using another verification contract is called, wherever it shows. */
+export const UNRECOGNIZED_METHOD_TITLE = 'Unrecognized recovery method';
+
+/** Why such an entry is flagged. */
+export const UNRECOGNIZED_METHOD_TEXT =
+  'This entry can approve a recovery in a way this wallet can’t check. Remove it unless you added it on purpose.';
+
+/**
+ * An entry that uses a verification contract other than the official one, so this wallet can't
+ * tell who or what approves with it. It is never shown under a guardian's name: it reads
+ * "Unrecognized recovery method" with the contract's address, flagged in red.
+ */
+export function UnrecognizedMethodIdentity({ provider, struck }: { provider: string; struck?: boolean }) {
+  return (
+    <span className="flex min-w-0 flex-1 items-start gap-2">
+      <TriangleAlert
+        aria-hidden
+        className="text-destructive dark:text-negative mt-0.5 size-4 flex-none"
+        strokeWidth={2}
+      />
+      <span className="flex min-w-0 flex-1 flex-col items-start gap-1">
+        <span
+          className={cn(
+            'text-destructive dark:text-negative text-body-sm font-semibold',
+            struck && 'line-through opacity-80'
+          )}
+        >
+          {UNRECOGNIZED_METHOD_TITLE}
+        </span>
+        <span className="text-muted-foreground text-code max-w-full break-all font-mono">{provider}</span>
+        <span className="text-destructive dark:text-negative text-body-xs">{UNRECOGNIZED_METHOD_TEXT}</span>
+      </span>
+    </span>
   );
 }
 
@@ -214,8 +304,11 @@ type Approvals = { threshold: number; count: number };
 
 /**
  * The guardians as one read-only list, as the permission screen shows a grant: the end state the
- * app asked for with what is new marked, then what the change removes, struck through. The
- * approvals sit at the bottom as before and after, the new value highlighted.
+ * app asked for with what is new marked, then what the change removes, struck through. Each
+ * guardian shows its whole address, or its passkey's fingerprint, with a copy button, so a typo
+ * can be caught before confirming. An entry using another verification contract is flagged in red
+ * and never shown under a name. How many must approve sits at the bottom, with what it was when it
+ * changes.
  */
 export function GuardianList({
   rows,
@@ -229,24 +322,32 @@ export function GuardianList({
   chainId?: number;
   mainnetRpcUrl: string;
 }) {
-  const ratio = ({ threshold, count }: Approvals) => `${threshold}/${count}`;
-  const changed = !!approvals.from && ratio(approvals.from) !== ratio(approvals.to);
+  const same = (a: Approvals, b: Approvals) => a.threshold === b.threshold && a.count === b.count;
+  const changed = !!approvals.from && !same(approvals.from, approvals.to);
 
   return (
     <div className="flex flex-col gap-2">
       <SectionHeading label="Guardians" />
       <div className="border-border rounded-box overflow-hidden border">
-        {rows.map(({ method, change, fromDelay }) => (
+        {rows.map(({ method, change, fromDelay, recognized }) => (
           <div
             key={`${method.provider}:${method.commitment}`}
-            className="border-border/40 flex items-center gap-2 border-t px-3 py-2 first:border-t-0"
+            className={cn(
+              'border-border/40 flex items-center gap-2 border-t px-3 py-2 first:border-t-0',
+              !recognized && 'bg-destructive/10 items-start'
+            )}
           >
-            <GuardianIdentity
-              commitment={method.commitment}
-              chainId={chainId}
-              mainnetRpcUrl={mainnetRpcUrl}
-              struck={change === 'removed'}
-            />
+            {recognized ? (
+              <GuardianIdentity
+                commitment={method.commitment}
+                chainId={chainId}
+                mainnetRpcUrl={mainnetRpcUrl}
+                struck={change === 'removed'}
+                full
+              />
+            ) : (
+              <UnrecognizedMethodIdentity provider={method.provider} struck={change === 'removed'} />
+            )}
             {change === 'added' && <Badge tone="success">Added</Badge>}
             {change === 'removed' && <Badge tone="destructive">Removed</Badge>}
             {change === 'delay' && fromDelay !== undefined && (
@@ -255,18 +356,12 @@ export function GuardianList({
           </div>
         ))}
         <div className="border-border/40 flex min-h-11 items-center justify-between gap-3 border-t px-3 py-2">
-          <span className="text-muted-foreground text-body-sm">Approvals needed</span>
-          <span className="text-body-sm flex items-center gap-1.5 font-mono font-semibold">
-            {changed && approvals.from ? (
-              <>
-                <span className="text-muted-foreground font-normal">{ratio(approvals.from)}</span>
-                <span className="text-muted-foreground">→</span>
-                <Badge tone="warning">{ratio(approvals.to)}</Badge>
-              </>
-            ) : (
-              <span className="text-foreground">{ratio(approvals.to)}</span>
-            )}
+          <span className="text-foreground text-body-sm font-medium">
+            {formatRecoveryApprovals(approvals.to.threshold, approvals.to.count)}
           </span>
+          {changed && approvals.from && (
+            <Badge tone="warning">{`was ${approvals.from.threshold} of ${approvals.from.count}`}</Badge>
+          )}
         </div>
       </div>
     </div>
@@ -443,9 +538,10 @@ export function NetworkGroup({
 /**
  * Every network the account is on and what the change does there, shown before the user
  * confirms: the ones it reaches (the connected one first), then the ones it leaves out, each with
- * the reason. Networks the account was never used on are not rows; a line under the card says
- * they aren't covered yet. Each outcome takes one row however many networks share it, so the card
- * keeps its size at two networks or forty, and a network left out is never folded out of view.
+ * a sentence saying why. Networks the account was never used on are not rows; a line under the
+ * card says the change leaves them out. Each outcome takes one row however many networks share
+ * it, so the card keeps its size at two networks or forty, and a network left out is never folded
+ * out of view.
  */
 export function RecoveryNetworks({
   networks,
@@ -464,7 +560,7 @@ export function RecoveryNetworks({
     .sort((a, b) => Number(b.chainId === connectedChainId) - Number(a.chainId === connectedChainId))
     .map((network) => ({ network }));
   const excluded = networks.flatMap((network) => {
-    const note = recoveryNetworkNote(network);
+    const note = recoveryNetworkNote(network, chainName(network.chainId));
     return note ? [{ network, note }] : [];
   });
   const unused = networks.some((network) => network.status === 'not-deployed');
@@ -488,7 +584,7 @@ export function RecoveryNetworks({
       </div>
       {unused && (
         <p className="text-muted-foreground text-body-sm">
-          Networks you haven’t used this account on aren’t covered yet.
+          Networks you haven’t used this account on aren’t part of this change.
         </p>
       )}
     </div>

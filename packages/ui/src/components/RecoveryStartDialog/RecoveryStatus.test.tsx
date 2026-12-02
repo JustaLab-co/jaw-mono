@@ -4,7 +4,7 @@
 // answer there. Names come from the identity cache, stubbed here: what is under test is which name
 // a guardian is shown by, not how names are fetched.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
@@ -94,6 +94,9 @@ async function show(
     chainId?: number;
     onChain?: RecoveryRequestOnChain[];
     problem?: 'not-found' | 'unverified';
+    approveUrl?: string | null;
+    oldPasskey?: ReactNode;
+    onContinue?: () => void;
   } = {}
 ) {
   await act(async () =>
@@ -103,11 +106,13 @@ async function show(
         onChain={props.onChain}
         failed={props.failed}
         problem={props.problem}
-        approveUrl={APPROVE_URL}
+        approveUrl={props.approveUrl === null ? undefined : (props.approveUrl ?? APPROVE_URL)}
         mainnetRpcUrl="https://rpc"
         onDone={callbacks.onDone}
         onStartAgain={props.withStartAgain === false ? undefined : callbacks.onStartAgain}
         onOpenAccount={callbacks.onOpenAccount}
+        oldPasskey={props.oldPasskey}
+        onContinue={props.onContinue}
         chainId={props.chainId}
       />
     )
@@ -394,6 +399,48 @@ describe('once the recovery executed', () => {
 
     expect(callbacks.onOpenAccount).toHaveBeenCalledTimes(1);
   });
+
+  it('shows the offer to remove the old passkey in place of the sentence once the new passkey signed in, then Continue', async () => {
+    const onContinue = vi.fn();
+    const text = await show(ceremony({ chains: [chain(8453, 'EXECUTED')] }), {
+      oldPasskey: <p>the offer to remove the old passkey</p>,
+      onContinue,
+    });
+
+    expect(text).toContain('the offer to remove the old passkey');
+    expect(text).not.toContain('Your old passkey still works too.');
+    expect(button('Open my account')).toBeUndefined();
+    await act(async () => button('Continue')?.click());
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('without a guardian page from the app', () => {
+  it('asks the user to get the link from the app, and shows no link to any page', async () => {
+    const text = await show(ceremony(), { approveUrl: null });
+
+    expect(text).toContain('Ask the app for the link to send your guardians.');
+    expect(text).not.toContain('keys.jaw.id');
+    expect(text).not.toContain('Link for your guardians');
+    expect(text).not.toContain('send them the link below');
+    expect(button('Copy link')).toBeUndefined();
+    // The request code still lets them check they're looking at the same request.
+    expect(text).toContain(recoveryRequestCode(REQUEST_ID));
+  });
+});
+
+describe('a guardian using another verification contract', () => {
+  it('is flagged, and never shown under a name', async () => {
+    const OTHER = '0x9999999999999999999999999999999999999999';
+    names[`0x${'7a'.repeat(20)}`] = 'mallory.eth';
+    const text = await show(
+      ceremony({ guardians: [{ ...guardian(WALLET, null, 1), provider: OTHER, recognized: false }] })
+    );
+
+    expect(text).toContain('Unrecognized recovery method');
+    expect(text).toContain(OTHER);
+    expect(text).not.toContain('mallory.eth');
+  });
 });
 
 describe('the endings', () => {
@@ -410,10 +457,15 @@ describe('the endings', () => {
     expect(callbacks.onStartAgain).toHaveBeenCalledTimes(1);
   });
 
-  it('says a request found with nothing left to do on every network was cancelled, not that something went wrong', async () => {
+  // The backend says SKIPPED of any request no longer pending there, a request someone else
+  // completed included, so the screen claims neither a cancel nor a failure.
+  it('says a request found with nothing left to do on every network is no longer open, and to check who controls the account', async () => {
     const text = await show(ceremony({ chains: [chain(8453, 'SKIPPED'), chain(10, 'NOT_INCLUDED')] }));
 
-    expect(text).toContain('Recovery cancelled.');
+    expect(text).toContain(
+      'This request is no longer open.It was cancelled, or it was completed outside this wallet. Check who controls your account.'
+    );
+    expect(text).not.toContain('Recovery cancelled.');
     expect(text).not.toContain('Something went wrong');
   });
 

@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   RecoveryListIncompleteError,
+  recoveryCancelNetworks,
   recoveryRequestCode,
   standardErrors,
   type CeremonyChain,
@@ -15,13 +16,14 @@ import type { Hex } from 'viem';
 import {
   RECOVERY_REQUEST_NETWORK_TEXT,
   formatRecoveryCouldFinish,
+  formatRecoveryLocale,
+  formatRecoveryOpenUntil,
   formatRecoveryOpened,
   formatRecoveryOpenedAt,
   guardianApprovalBlock,
   guardianApprovalRefusal,
   isRecoveryRequestSettled,
   recoveryCancelHeadline,
-  recoveryCancelNetworks,
   recoveryCancelOutcomes,
   recoveryCodeOf,
   recoveryNetworkText,
@@ -55,13 +57,32 @@ const unread = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending:
 const names = (chainIds: number[]) => chainIds.map((chainId) => `#${chainId}`).join(' and ');
 
 describe('when a request was opened', () => {
+  // The reader's own locale: these runs read in American English, the runtime's default here.
   it('reads today, yesterday, then the date, in a row and inside a sentence', () => {
     expect(formatRecoveryOpened(at(4, 14, 36), {}, NOW)).toBe('Today, 2:36 PM');
     expect(formatRecoveryOpened(at(4, 14, 35), { midSentence: true }, NOW)).toBe('today, 2:35 PM');
     expect(formatRecoveryOpened(at(3, 9, 2), {}, NOW)).toBe('Yesterday, 9:02 AM');
-    expect(formatRecoveryOpened(at(1, 9, 2), { midSentence: true }, NOW)).toBe('1 Nov, 9:02 AM');
+    expect(formatRecoveryOpened(at(1, 9, 2), { midSentence: true }, NOW)).toBe('Nov 1, 9:02 AM');
     expect(formatRecoveryOpenedAt(at(4, 14, 36), NOW)).toBe('today at 2:36 PM');
-    expect(formatRecoveryOpenedAt(at(1, 9, 2), NOW)).toBe('on 1 Nov at 9:02 AM');
+    expect(formatRecoveryOpenedAt(at(1, 9, 2), NOW)).toBe('on Nov 1 at 9:02 AM');
+  });
+});
+
+describe('dates and times on the recovery screens', () => {
+  const when = new Date(2026, 11, 4, 14, 52);
+
+  it('follow the reader’s locale through one formatter, never a pinned one', () => {
+    const parts = { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' } as const;
+
+    expect(formatRecoveryLocale(when, parts, 'en-US')).toBe('Fri, Dec 4, 2:52 PM');
+    expect(formatRecoveryLocale(when, parts, 'en-GB')).toBe('Fri 4 Dec, 14:52');
+    expect(formatRecoveryLocale(when, parts)).toBe(when.toLocaleString(undefined, parts));
+  });
+
+  it('say when a request closes in the reader’s locale', () => {
+    expect(formatRecoveryOpenUntil(when.toISOString(), new Date(2026, 10, 4, 15, 0))).toBe(
+      `${when.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · 30 days`
+    );
   });
 });
 
@@ -70,8 +91,19 @@ describe('the soonest a request could finish', () => {
 
   it('counts the wait from the approvals still missing', () => {
     const collecting = { chains: [chain(8453, 'COLLECTING')], threshold: 3 };
-    expect(formatRecoveryCouldFinish({ ...collecting, collected: 2 }, DAY2, NOW)).toBe('48h after the next approval');
-    expect(formatRecoveryCouldFinish({ ...collecting, collected: 0 }, DAY2, NOW)).toBe('48h after 3 more approvals');
+    expect(formatRecoveryCouldFinish({ ...collecting, collected: 2 }, DAY2, NOW)).toBe(
+      '2 days after the next approval'
+    );
+    expect(formatRecoveryCouldFinish({ ...collecting, collected: 0 }, DAY2, NOW)).toBe('2 days after 3 more approvals');
+  });
+
+  it('says a request with no wait can finish right after the approvals still missing, never "0h"', () => {
+    const collecting = { chains: [chain(8453, 'COLLECTING')], threshold: 3 };
+    expect(formatRecoveryCouldFinish({ ...collecting, collected: 2 }, 0, NOW)).toBe('Right after the next approval');
+    expect(formatRecoveryCouldFinish({ ...collecting, collected: 1 }, 0, NOW)).toBe('Right after 2 more approvals');
+    expect(formatRecoveryCouldFinish({ chains: [chain(8453, 'PENDING')], threshold: 1, collected: 1 }, 0, NOW)).toBe(
+      'Any moment now'
+    );
   });
 
   it('says the wait could not be loaded when the network the guardians are read from did not answer', () => {
@@ -92,7 +124,9 @@ describe('the soonest a request could finish', () => {
       threshold: 2,
     };
     expect(formatRecoveryCouldFinish(waiting, DAY2, NOW)).toBe('Fri 1:10 PM');
-    expect(formatRecoveryCouldFinish({ ...waiting, chains: [chain(10, 'PENDING')] }, DAY2, NOW)).toBe('48h from now');
+    expect(formatRecoveryCouldFinish({ ...waiting, chains: [chain(10, 'PENDING')] }, DAY2, NOW)).toBe(
+      '2 days from now'
+    );
   });
 });
 
@@ -189,14 +223,17 @@ describe('where a request stands', () => {
       'recovered',
     ],
     ['recovered on one network and failed on another', [chain(8453, 'FAILED'), chain(1, 'EXECUTED')], 'recovered'],
-    [
-      'found with nothing left to do on every network, as after a cancel',
-      [chain(8453, 'SKIPPED'), chain(1, 'SKIPPED')],
-      'cancelled',
-    ],
+    // SKIPPED says only that the request is no longer pending there: cancelled, or completed by
+    // someone else. Neither is claimed.
+    ['found with nothing left to do on every network', [chain(8453, 'SKIPPED'), chain(1, 'SKIPPED')], 'closed'],
     [
       'with nothing left to do on its one network beside one it never reached',
       [chain(8453, 'SKIPPED'), chain(1, 'NOT_INCLUDED')],
+      'closed',
+    ],
+    [
+      'cancelled by an owner on one network and found closed on another',
+      [chain(8453, 'CANCELLED'), chain(1, 'SKIPPED')],
       'cancelled',
     ],
     [

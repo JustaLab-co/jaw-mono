@@ -43,7 +43,7 @@ describe('a folded row of networks', () => {
     const folded = container.querySelector<HTMLButtonElement>('button[aria-expanded]');
 
     expect(folded?.textContent).toContain('3 networks');
-    expect(container.textContent).not.toContain('Different guardians');
+    expect(container.textContent).not.toContain('has different guardians');
 
     await act(async () => folded?.click());
 
@@ -51,12 +51,13 @@ describe('a folded row of networks', () => {
     expect(container.textContent).toContain('Base');
     expect(container.textContent).toContain('OP Mainnet');
     expect(container.textContent).toContain('Sepolia');
-    expect(container.textContent?.split('Different guardians').length).toBe(3);
-    expect(container.textContent).toContain('Can’t be changed with this passkey');
+    expect(container.textContent).toContain('Base has different guardians.');
+    expect(container.textContent).toContain('Sepolia has different guardians.');
+    expect(container.textContent).toContain('This passkey doesn’t control the account on OP Mainnet.');
 
     await act(async () => folded?.click());
 
     expect(folded?.getAttribute('aria-expanded')).toBe('false');
-    expect(container.textContent).not.toContain('Different guardians');
+    expect(container.textContent).not.toContain('has different guardians');
   });
 });

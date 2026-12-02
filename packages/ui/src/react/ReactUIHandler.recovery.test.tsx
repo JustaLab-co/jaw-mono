@@ -8,7 +8,7 @@
 // The dialog is stubbed rather than driven through its buttons, as in the prefund test: what is
 // under test is what the wrapper estimates, signs, sends and settles.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactElement } from 'react';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   type ReachableRecoveryChainConfig,
@@ -17,19 +17,48 @@ import {
   type RecoverySetupResult,
   type TransactionCall,
 } from '@jaw.id/core';
+import type { RecoverySyncOutcome } from '../components/RecoveryDialog/types';
 
 const setupRecovery = vi.fn();
+const syncRecovery = vi.fn();
 const getRecoveryNetworks = vi.fn();
 const sendTransaction = vi.fn();
+const listOwners = vi.fn();
+const removeOwner = vi.fn();
+/** The account of the passkey signed in on this device. */
+let signedIn = '0x1111111111111111111111111111111111111111';
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
   return {
     ...actual,
-    Account: { get: async () => ({ setupRecovery, getRecoveryNetworks, sendTransaction }) },
+    Account: {
+      get: async () => ({
+        address: signedIn,
+        setupRecovery,
+        syncRecovery,
+        getRecoveryNetworks,
+        sendTransaction,
+        listOwners,
+        removeOwner,
+      }),
+      getStoredAccounts: () => [],
+      getAuthenticatedAddress: () => signedIn,
+      getCurrentAccount: () => null,
+      backfillStoredAccountAddresses: async () => [],
+    },
     handleGetCapabilitiesRequest: async () => ({}),
   };
 });
+
+type OnboardingProps = { switchPasskey?: boolean; expectedAccount?: string; onClose?: () => void };
+let onboarding: OnboardingProps | null = null;
+vi.mock('../components/OnboardingDialog', () => ({
+  OnboardingDialog: (props: OnboardingProps) => {
+    onboarding = props;
+    return null;
+  },
+}));
 
 /** What the wrapper asked to be estimated, and whether as sponsored, on the last render. */
 let estimated: { calls: TransactionCall[]; skipped: boolean } = { calls: [], skipped: true };
@@ -59,13 +88,21 @@ vi.mock('../hooks/useGasEstimation', () => ({
 type DialogProps = {
   config?: RecoveryConfig;
   plan?: RecoveryNetworksPlan | null;
+  problem?: string | null;
   status?: string;
   onConfirm?: () => void;
-  onActivate?: () => void;
+  onRetry?: () => void;
+  onActivate?: () => Promise<void>;
+  onSync?: (chainIds?: number[]) => Promise<void>;
+  onSyncDone?: () => void;
   onCancel?: () => void;
   onDone?: (result: RecoverySetupResult) => void;
   onOpenChange?: (open: boolean) => void;
   result?: RecoverySetupResult | null;
+  syncOutcome?: RecoverySyncOutcome | null;
+  isCheckingActivation?: boolean;
+  isActivating?: boolean;
+  ownersSection?: ReactElement<{ account?: unknown }> | null;
 };
 /** Props the wrapper hands the dialog on the last render; `rendered` is false until it renders. */
 let dialogProps: DialogProps = {};
@@ -102,6 +139,7 @@ const ENROLLED: ReachableRecoveryChainConfig = {
       provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment: ALICE,
       delay: 172_800,
+      recognized: true,
     },
   ],
 };
@@ -170,8 +208,13 @@ beforeEach(() => {
   getRecoveryNetworks.mockResolvedValue(FIRST_SETUP);
   sendTransaction.mockReset();
   sendTransaction.mockResolvedValue(`0x${'ef'.repeat(32)}`);
+  syncRecovery.mockReset();
+  listOwners.mockReset();
+  listOwners.mockResolvedValue([]);
+  signedIn = ACCOUNT;
   dialogProps = {};
   rendered = false;
+  onboarding = null;
   estimated = { calls: [], skipped: true };
 });
 afterEach(() => {
@@ -296,7 +339,8 @@ describe('ReactUIHandler activates the connected network when no network can tak
   });
 
   it('sends the transaction it priced, reads the networks again, and keeps the request open', async () => {
-    getRecoveryNetworks.mockResolvedValueOnce(NOT_YET).mockResolvedValue(FIRST_SETUP);
+    // Read on open, then again when Activate is pressed: still needed; then after it lands.
+    getRecoveryNetworks.mockResolvedValueOnce(NOT_YET).mockResolvedValueOnce(NOT_YET).mockResolvedValue(FIRST_SETUP);
     const { isSettled } = await openSetup();
     const priced = estimated.calls;
     await act(async () => dialogProps.onActivate?.());
@@ -308,13 +352,15 @@ describe('ReactUIHandler activates the connected network when no network can tak
     expect(isSettled()).toBe(false);
   });
 
-  it('keeps the request open when the transaction fails, with the error on screen', async () => {
+  it('keeps the request open when the fee can’t be paid, saying what is missing and on which network', async () => {
     getRecoveryNetworks.mockResolvedValue(NOT_YET);
     sendTransaction.mockRejectedValue(new Error('insufficient funds'));
     const { isSettled } = await openSetup();
     await act(async () => dialogProps.onActivate?.());
 
-    expect(dialogProps.status).toMatch(/insufficient funds/);
+    expect(dialogProps.status).toBe(
+      'Error: This account doesn’t hold enough ETH on Base Sepolia to pay the network fee. Add ETH there, or pick another token to pay with, and try again.'
+    );
     expect(dialogProps.plan).toEqual(NOT_YET);
     expect(isSettled()).toBe(false);
   });
@@ -346,7 +392,7 @@ describe('ReactUIHandler activates the connected network when no network can tak
   });
 
   it('sends one transaction however fast the button is pressed', async () => {
-    getRecoveryNetworks.mockResolvedValueOnce(NOT_YET).mockResolvedValue(FIRST_SETUP);
+    getRecoveryNetworks.mockResolvedValueOnce(NOT_YET).mockResolvedValueOnce(NOT_YET).mockResolvedValue(FIRST_SETUP);
     await openSetup();
     await act(async () => {
       dialogProps.onActivate?.();
@@ -354,5 +400,180 @@ describe('ReactUIHandler activates the connected network when no network can tak
     });
 
     expect(sendTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ReactUIHandler acts for the account the setup request is for', () => {
+  it('asks for that account’s own passkey when another is signed in, and reads or signs nothing as it', async () => {
+    signedIn = '0x2222222222222222222222222222222222222222';
+    const { answer } = await openSetup();
+
+    expect(onboarding?.switchPasskey).toBe(true);
+    expect(onboarding?.expectedAccount).toBe(ACCOUNT);
+    expect(getRecoveryNetworks).not.toHaveBeenCalled();
+    expect(setupRecovery).not.toHaveBeenCalled();
+
+    await act(async () => onboarding?.onClose?.());
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
+  });
+
+  it('offers to remove another passkey of the account it acts for', async () => {
+    await openSetup();
+
+    expect((dialogProps.ownersSection?.props.account as { address?: string } | undefined)?.address).toBe(ACCOUNT);
+  });
+});
+
+describe('ReactUIHandler checks an activation is still needed', () => {
+  it('reads the networks again when Activate is pressed, and only refreshes when none is needed any more', async () => {
+    getRecoveryNetworks.mockResolvedValueOnce(NOT_YET).mockResolvedValue(FIRST_SETUP);
+    await openSetup();
+    await act(async () => dialogProps.onActivate?.());
+
+    expect(sendTransaction).not.toHaveBeenCalled();
+    expect(dialogProps.plan).toEqual(FIRST_SETUP);
+  });
+
+  it('holds the screen on "Checking" while the networks are read again after the activation landed', async () => {
+    let answerRead!: (plan: RecoveryNetworksPlan) => void;
+    getRecoveryNetworks
+      .mockResolvedValueOnce(NOT_YET)
+      .mockResolvedValueOnce(NOT_YET)
+      .mockReturnValueOnce(new Promise((resolve) => (answerRead = resolve)));
+    await openSetup();
+    let pressed!: Promise<void> | undefined;
+    await act(async () => {
+      pressed = dialogProps.onActivate?.();
+    });
+
+    expect(sendTransaction).toHaveBeenCalledTimes(1);
+    expect(dialogProps.isActivating).toBe(false);
+    expect(dialogProps.isCheckingActivation).toBe(true);
+
+    await act(async () => {
+      answerRead(FIRST_SETUP);
+      await pressed;
+    });
+    expect(dialogProps.isCheckingActivation).toBe(false);
+  });
+});
+
+describe('ReactUIHandler retries a setup no network took', () => {
+  it('signs again on Try again, answering the app only once', async () => {
+    const failed: RecoverySetupResult = { door: 'relay', chains: [{ chainId: 84_532, status: 'DEAD', txHash: null }] };
+    setupRecovery.mockResolvedValueOnce(failed).mockResolvedValueOnce(LANDED);
+    const { answer } = await openSetup();
+    await act(async () => dialogProps.onConfirm?.());
+    await act(async () => dialogProps.onRetry?.());
+
+    expect(setupRecovery).toHaveBeenCalledTimes(2);
+    expect(setupRecovery.mock.calls[1]).toEqual([CONFIG]);
+    await expect(answer).resolves.toMatchObject({ approved: true, data: failed });
+    expect(dialogProps.result).toEqual(LANDED);
+  });
+});
+
+describe('ReactUIHandler brings networks into line only when the user confirms', () => {
+  const BEHIND: ReachableRecoveryChainConfig = { ...EMPTY, chainId: 8453 };
+  const DIFFERENT: ReachableRecoveryChainConfig = {
+    ...ENROLLED,
+    chainId: 10,
+    recoveries: [{ ...ENROLLED.recoveries[0], commitment: `0x${'00'.repeat(12)}${'bb'.repeat(20)}` }],
+  };
+  const DRIFTED: RecoveryNetworksPlan = {
+    base: ENROLLED,
+    networks: [
+      { chainId: 84_532, status: 'ready', config: ENROLLED },
+      { chainId: 8453, status: 'behind', config: BEHIND },
+      { chainId: 10, status: 'out-of-sync', config: DIFFERENT },
+    ],
+  };
+  const batch = (chainIds: number[]) => ({
+    batches: [
+      {
+        batchId: `0x${String(chainIds[0]).padStart(64, '0')}`,
+        chainIds,
+        chains: chainIds.map((chainId) => ({ chainId, status: 'PENDING', txHash: null })),
+      },
+    ],
+    skipped: [],
+  });
+
+  beforeEach(() => {
+    getRecoveryNetworks.mockResolvedValue(DRIFTED);
+    syncRecovery.mockImplementation(async ({ chainIds }: { chainIds: number[] }) => batch(chainIds));
+  });
+
+  it('signs nothing on its own, then one confirmation per group of networks, and shows where each went', async () => {
+    const { isSettled } = await openSetup({ recoveries: [{ commitment: ALICE, delay: 172_800 }], threshold: 1 });
+    expect(syncRecovery).not.toHaveBeenCalled();
+
+    await act(async () => dialogProps.onSync?.());
+
+    expect(syncRecovery.mock.calls).toEqual([[{ chainIds: [10] }], [{ chainIds: [8453] }]]);
+    expect(dialogProps.syncOutcome).toEqual({
+      batches: [...batch([10]).batches, ...batch([8453]).batches],
+      notSent: [],
+      skipped: [],
+    });
+    // The repair is not the app's request: it is not answered.
+    expect(isSettled()).toBe(false);
+    expect(setupRecovery).not.toHaveBeenCalled();
+  });
+
+  it('signs the repair for the networks the screen showed, and nothing else', async () => {
+    await openSetup();
+    await act(async () => dialogProps.onSync?.([8453]));
+
+    expect(syncRecovery.mock.calls).toEqual([[{ chainIds: [8453] }]]);
+  });
+
+  it('closes on Done after a repair opened from the outcome of a change the app already has', async () => {
+    const { answer } = await openSetup();
+    await act(async () => dialogProps.onConfirm?.());
+    await act(async () => dialogProps.onSync?.([8453]));
+    await act(async () => dialogProps.onSyncDone?.());
+
+    await expect(answer).resolves.toMatchObject({ approved: true, data: LANDED });
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  it('says which networks were not sent when a later confirmation is refused', async () => {
+    syncRecovery
+      .mockImplementationOnce(async ({ chainIds }: { chainIds: number[] }) => batch(chainIds))
+      .mockRejectedValueOnce(Object.assign(new Error('dismissed'), { name: 'NotAllowedError' }));
+    await openSetup();
+    await act(async () => dialogProps.onSync?.());
+
+    expect(dialogProps.syncOutcome).toEqual({
+      batches: batch([10]).batches,
+      notSent: [8453],
+      stopped: 'refused',
+      skipped: [],
+    });
+  });
+
+  it('changes nothing and says so when the first confirmation is refused', async () => {
+    syncRecovery.mockRejectedValue(Object.assign(new Error('dismissed'), { name: 'NotAllowedError' }));
+    await openSetup();
+    await act(async () => dialogProps.onSync?.());
+
+    expect(dialogProps.syncOutcome ?? null).toBeNull();
+    expect(dialogProps.status).toBe('Error: The confirmation was refused. Nothing was changed.');
+  });
+
+  it('refuses to sign a repair planned from guardians that changed since the screen showed them', async () => {
+    await openSetup();
+    getRecoveryNetworks.mockResolvedValue({
+      ...DRIFTED,
+      networks: [
+        DRIFTED.networks[0],
+        { chainId: 8453, status: 'out-of-sync', config: { ...DIFFERENT, chainId: 8453 } },
+      ],
+    } satisfies RecoveryNetworksPlan);
+    await act(async () => dialogProps.onSync?.());
+
+    expect(syncRecovery).not.toHaveBeenCalled();
+    expect(dialogProps.status).toMatch(/changed since this screen opened/);
   });
 });

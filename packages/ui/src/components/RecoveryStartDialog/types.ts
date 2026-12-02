@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { Address, Hex } from 'viem';
 
 export interface RecoveryStartDialogProps {
@@ -6,8 +7,11 @@ export interface RecoveryStartDialogProps {
 
   /** The account the app named. Absent, the first screen asks for a name or an address. */
   account?: Address;
-  /** The page guardians open; the request id is appended as a path segment. */
-  approveUrl: string;
+  /**
+   * The page guardians open; the request id is appended as a path segment. Absent, the app set no
+   * page of its own, and the status asks the user to get the link from the app.
+   */
+  approveUrl?: string;
   appName?: string;
   appLogoUrl?: string | null;
   apiKey?: string;
@@ -47,6 +51,13 @@ export interface RecoveryStartDialogProps {
    */
   onSignIn?: () => void;
   isOpeningAccount?: boolean;
+  /**
+   * Shown on the completion screen once the new passkey signed in here: the offer to remove the
+   * old passkey. Absent, the screen says the old passkey still works in a sentence.
+   */
+  oldPasskey?: ReactNode;
+  /** "Continue" on the completion screen once the new passkey signed in here. */
+  onContinue?: () => void;
   /**
    * The network "Open my account" signs in on. A request that executed only on other networks
    * shows those networks instead of a way in.

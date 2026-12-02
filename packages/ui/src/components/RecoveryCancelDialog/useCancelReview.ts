@@ -4,13 +4,14 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   getRecoveryConfig,
   readRecoveryRequestNetworks,
+  recoveryCancelNetworks,
+  recoveryCancelOwnershipChainIds,
   type Ceremony,
   type RecoveryCancelNetwork,
   type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import { parseAbi, type Address, type Hex } from 'viem';
 import { getJawPublicClient } from '../../utils/publicClient';
-import { recoveryCancelNetworks, recoveryCancelOwnershipChainIds } from '../../utils/recoveryRequest';
 
 const IS_OWNER_BYTES_ABI = parseAbi(['function isOwnerBytes(bytes account) view returns (bool)']);
 
@@ -43,8 +44,9 @@ async function ownsOn(account: Address, ownerKey: Hex, chainId: number, apiKey?:
 /**
  * The cancel review: the reads `Account.cancelRecovery` makes before it signs (the request on each
  * network's chain, the account's recovery config, and the signing key's ownership where the rest
- * allows a cancel), folded the way it folds them (`recoveryCancelNetworks`). Read again whenever a
- * network's status changes, and on `retry`.
+ * allows a cancel), folded by core's own `recoveryCancelNetworks`, the function the cancel itself
+ * uses, so the review and the cancel cannot disagree. Read again whenever a network's status
+ * changes, and on `retry`.
  *
  * @param ownerKey - The key that signs the cancel, as the account's owners hold it; undefined when this device doesn't know it, and then no network counts as owned
  */

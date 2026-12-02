@@ -251,9 +251,11 @@ export function GuardianBlockNotice({
       ? 'Enough guardians already approved it. Nothing left for you to do.'
       : stage === 'recovered'
         ? 'The recovery already went through. Nothing left for you to do.'
-        : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
-          ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
-          : null;
+        : stage === 'closed'
+          ? RECOVERY_REQUEST_ENDING_TEXT.closed.title
+          : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
+            ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
+            : null;
   return (
     <RecoveryNotice tone="info" title="This request can’t be approved any more">
       {detail}

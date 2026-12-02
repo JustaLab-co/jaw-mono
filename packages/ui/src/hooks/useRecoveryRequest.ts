@@ -43,8 +43,8 @@ export interface UseRecoveryRequestResult {
   settled: boolean;
 }
 
-/** Whether a read failed because the backend has no request by that id. */
-function isNotFound(error: unknown): boolean {
+/** Whether a read failed because the backend has nothing by that id (404). */
+export function isNotFound(error: unknown): boolean {
   const failure = error as { status?: unknown; response?: { status?: unknown } } | null;
   return failure?.status === 404 || failure?.response?.status === 404;
 }

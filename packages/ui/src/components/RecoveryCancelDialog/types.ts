@@ -43,4 +43,9 @@ export interface RecoveryCancelDialogProps {
    * every network that had the request reads cancelled.
    */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
+  /**
+   * Called with true while the outcome asks the user to act (it offers "Cancel again"), and false
+   * once it doesn't, so a host that closes a held screen on a timer waits for them.
+   */
+  onAwaitingUserChange?: (waiting: boolean) => void;
 }

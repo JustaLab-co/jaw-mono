@@ -2,12 +2,16 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   isFirstRecoverySetup,
   planRecoveryChanges,
+  planRecoverySync,
+  type AdminBatchChain,
   type AdminBatchStatus,
   type ReachableRecoveryChainConfig,
   type RecoveryConfig,
+  type RecoveryMethod,
   type RecoveryMethodInput,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
+  type RecoverySyncPlan,
   type TransactionCall,
 } from '@jaw.id/core';
 import { size, type Address, type Hex } from 'viem';
@@ -22,10 +26,11 @@ import { formatAddress } from './formatAddress';
 // reads before and after a relayed change.
 // ============================================================================
 
-const HOUR = 3600;
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Under this the veto window counts as short, and the screen says so. */
+/** Under this the time to cancel counts as short, and the screen says so. */
 export const SHORT_RECOVERY_DELAY_SECONDS = 24 * HOUR;
 
 /** Something worth saying before a recovery setup. Every member blocks Continue. */
@@ -62,22 +67,40 @@ export const RECOVERY_DELAY_WARNING_TEXT: Record<RecoveryDelayWarning, { text: s
     detail: 'Recovery can complete instantly, with no chance to cancel. You’ll be asked to confirm this choice.',
   },
   short: {
-    text: 'Short veto window',
-    detail: 'A shorter wait means less time to notice and cancel a malicious request.',
+    text: 'You’d have less than a day to cancel a recovery.',
+    detail: 'A shorter wait leaves less time to cancel a recovery you didn’t ask for.',
   },
 };
 
+/** "1 day", "2 days": a whole count of a unit, singular for one. */
+function count(value: number, unit: string): string {
+  return `${value} ${unit}${value === 1 ? '' : 's'}`;
+}
+
 /**
- * A wait as the screens say it: "1 min", "48h", "7 days". The chain stores seconds, so a proposal
- * can carry any value; this never rounds a short wait up to a longer one it isn't.
+ * A wait as the screens say it: "no wait", "30 seconds", "36 hours", "2 days", "1 hour 30 minutes".
+ * Whole days read as days; anything else as hours, then minutes, then seconds, leaving out a unit
+ * that is zero. The chain stores seconds, so a proposal can carry any value; this says it exactly,
+ * never rounded to a longer or a shorter wait.
  */
 export function formatRecoveryDelay(seconds: number): string {
-  if (seconds === 0) return '0h';
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < HOUR) return `${Math.floor(seconds / 60)} min`;
-  // Whole weeks and beyond read as days; under that, hours ("72h", as the walkthrough writes it).
-  if (seconds % DAY === 0 && seconds >= 7 * DAY) return `${seconds / DAY} days`;
-  return `${Number((seconds / HOUR).toFixed(1))}h`;
+  if (seconds <= 0) return 'no wait';
+  if (seconds % DAY === 0) return count(seconds / DAY, 'day');
+  const hours = Math.floor(seconds / HOUR);
+  const minutes = Math.floor((seconds % HOUR) / MINUTE);
+  const rest = seconds % MINUTE;
+  return [hours > 0 && count(hours, 'hour'), minutes > 0 && count(minutes, 'minute'), rest > 0 && count(rest, 'second')]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * How many guardians must approve a recovery, as a sentence: "2 of 3 guardians must approve".
+ */
+export function formatRecoveryApprovals(threshold: number, guardians: number): string {
+  return guardians === 1
+    ? `${threshold} of 1 guardian must approve`
+    : `${threshold} of ${guardians} guardians must approve`;
 }
 
 /**
@@ -131,6 +154,34 @@ export const RECOVERY_RELAY_STATE_TEXT: Record<RecoveryRelayState, string> = {
 };
 
 /**
+ * A relayed setup or edit as a whole, from its networks' latest statuses:
+ * - `applied`: at least one network holds the change (it landed, or held it already).
+ * - `in-flight`: none holds it yet, and one is still on its way.
+ * - `not-applied`: none holds it and none is on its way: every network failed, was not delivered
+ *   or is paused, or the change went to none.
+ */
+export type RecoverySetupOutcome = 'applied' | 'in-flight' | 'not-applied';
+
+export function recoverySetupOutcome(chains: readonly AdminBatchChain[]): RecoverySetupOutcome {
+  const states = chains.map((chain) => recoveryRelayState(chain.status));
+  if (states.some((state) => state === 'active' || state === 'up-to-date')) return 'applied';
+  if (states.some((state) => state === 'updating')) return 'in-flight';
+  return 'not-applied';
+}
+
+/** The outcome screen's title: "on" only once a network holds the change. */
+export function recoverySetupOutcomeTitle(outcome: RecoverySetupOutcome, isFirstSetup: boolean): string {
+  switch (outcome) {
+    case 'applied':
+      return isFirstSetup ? 'Recovery is on' : 'Recovery updated';
+    case 'in-flight':
+      return isFirstSetup ? 'Turning recovery on' : 'Updating recovery';
+    case 'not-applied':
+      return 'Recovery wasn’t changed';
+  }
+}
+
+/**
  * One guardian on the review screen: `added`, `removed`, a new wait (`delay`, with the old one),
  * or `null` for one that stays as it is.
  */
@@ -138,6 +189,11 @@ export type RecoveryGuardianRow = {
   method: Required<RecoveryMethodInput>;
   change: 'added' | 'removed' | 'delay' | null;
   fromDelay?: number;
+  /**
+   * Whether the method uses the verification contract this wallet checks approvals with. Every
+   * method an app asks for does; a registered one may not, and is flagged wherever it shows.
+   */
+  recognized: boolean;
 };
 
 function sameMethod(a: { provider: string; commitment: string }, b: { provider: string; commitment: string }) {
@@ -159,23 +215,43 @@ export function recoveryGuardianRows(
     ...method,
     provider: method.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   }));
-  if (!current) return wanted.map((method) => ({ method, change: null }));
+  if (!current) return wanted.map((method) => ({ method, change: null, recognized: true }));
 
   const rows: RecoveryGuardianRow[] = wanted.map((method) => {
     const existing = current.recoveries.find((registered) => sameMethod(registered, method));
-    if (!existing) return { method, change: 'added' };
-    if (existing.delay !== method.delay) return { method, change: 'delay', fromDelay: existing.delay };
-    return { method, change: null };
+    if (!existing) return { method, change: 'added', recognized: true };
+    if (existing.delay !== method.delay) {
+      return { method, change: 'delay', fromDelay: existing.delay, recognized: true };
+    }
+    return { method, change: null, recognized: true };
   });
 
   for (const registered of current.recoveries) {
     if (!wanted.some((method) => sameMethod(registered, method))) {
       const { commitment, provider, delay } = registered;
-      rows.push({ method: { commitment, provider, delay }, change: 'removed' });
+      rows.push({ method: { commitment, provider, delay }, change: 'removed', recognized: isRecognized(registered) });
     }
   }
 
   return rows;
+}
+
+/**
+ * Whether a registered method uses the official verification contract: core's own mark, and the
+ * provider read again, so a method that carries no mark is never taken as recognized.
+ */
+function isRecognized(method: { provider: string; recognized?: boolean }): boolean {
+  return (
+    method.recognized === true && method.provider.toLowerCase() === SIGNATURE_RECOVERY_PROVIDER_ADDRESS.toLowerCase()
+  );
+}
+
+/**
+ * The registered methods that use another verification contract: what the setup screen flags,
+ * whether or not the change removes them.
+ */
+export function unrecognizedRecoveryMethods(current: ReachableRecoveryChainConfig | null): RecoveryMethod[] {
+  return current ? current.recoveries.filter((method) => !isRecognized(method)) : [];
 }
 
 /**
@@ -249,23 +325,81 @@ export function recoveryUnreachableNetworkIds(plan: RecoveryNetworksPlan): numbe
     .sort((a, b) => a - b);
 }
 
-/** Why a network is left out of a change, or null for one it reaches or the account isn't on. */
-export function recoveryNetworkNote(network: RecoveryNetwork): string | null {
-  switch (network.status) {
-    case 'ready':
-    case 'not-deployed':
-      return null;
-    case 'unreachable':
-      return 'Couldn’t be reached';
-    case 'behind':
-      return 'Not set up here yet';
-    case 'out-of-sync':
-      return 'Different guardians';
-    case 'not-owner':
-      return network.enabledByTransaction ? 'After your next transaction there' : 'Can’t be changed with this passkey';
-    case 'not-available':
-      return network.enabledByTransaction ? 'After your next transaction there' : 'Not available for this account';
+/**
+ * Why a network does not take a change, as a sentence naming it; for a network the change was not
+ * relayed to (`RecoverySetupResult.skipped`), the same words.
+ */
+export const RECOVERY_NETWORK_NOTE_TEXT: Record<
+  Exclude<RecoveryNetwork['status'], 'ready' | 'not-deployed'>,
+  (network: string) => string
+> = {
+  behind: (network) => `Not set up on ${network} yet. Your guardians can’t recover the account there.`,
+  'out-of-sync': (network) => `${network} has different guardians.`,
+  unreachable: (network) => `${network} couldn’t be reached.`,
+  'not-owner': (network) => `This passkey doesn’t control the account on ${network}.`,
+  'not-available': (network) => `Recovery isn’t turned on for this account on ${network}.`,
+};
+
+/**
+ * Why a network is left out of a change, as a sentence naming it (`name`), or null for one it
+ * reaches or the account isn't on.
+ */
+export function recoveryNetworkNote(network: Pick<RecoveryNetwork, 'status'>, name: string): string | null {
+  if (network.status === 'ready' || network.status === 'not-deployed') return null;
+  return RECOVERY_NETWORK_NOTE_TEXT[network.status](name);
+}
+
+/** The networks of a plan that a repair can bring into line: `behind` or `out-of-sync`. */
+export function recoveryDriftedNetworks(plan: RecoveryNetworksPlan): RecoveryNetwork[] {
+  return plan.networks.filter((network) => network.status === 'behind' || network.status === 'out-of-sync');
+}
+
+/**
+ * The repair as a plan the screen can offer, or null when there is none to offer: the groups core
+ * would sign (`planRecoverySync`), one confirmation each. Null as well when core can't copy the
+ * base's guardians (one uses another verification contract, say), since nothing could be signed.
+ */
+export function recoverySyncOffer(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan | null {
+  try {
+    const sync = planRecoverySync(plan, chainIds);
+    return sync.groups.length > 0 ? sync : null;
+  } catch {
+    return null;
   }
+}
+
+/**
+ * What the repair action says: "Set up on Base and OP Mainnet" when every network it reaches holds
+ * no guardians yet, else "Bring Base in line". `names` turns network ids into a sentence's names.
+ */
+export function recoverySyncActionText(
+  plan: RecoveryNetworksPlan,
+  sync: RecoverySyncPlan,
+  names: (chainIds: number[]) => string
+): string {
+  const chainIds = sync.groups.flatMap((group) => group.chainIds).sort((a, b) => a - b);
+  const behind = chainIds.every(
+    (chainId) => plan.networks.find((network) => network.chainId === chainId)?.status === 'behind'
+  );
+  return behind ? `Set up on ${names(chainIds)}` : `Bring ${names(chainIds)} in line`;
+}
+
+/**
+ * Whether the repair a screen showed still holds against a fresh networks read: the same base
+ * network, the same groups of networks and the same changes for each. `Account.syncRecovery` plans
+ * again from its own read, so guardians changed elsewhere in between would otherwise be copied
+ * without anyone seeing them.
+ */
+export function recoverySyncStillHolds(shown: RecoverySyncPlan, fresh: RecoverySyncPlan | null): boolean {
+  if (!fresh || shown.base?.chainId !== fresh.base?.chainId) return false;
+  const groups = (sync: RecoverySyncPlan) =>
+    JSON.stringify(sync.groups.map(({ chainIds, ops }) => ({ chainIds, ops })));
+  return groups(shown) === groups(fresh);
+}
+
+/** How many confirmations a repair takes: "1 confirmation", "2 confirmations, one per group of networks". */
+export function recoverySyncConfirmationsText(groups: number): string {
+  return groups === 1 ? '1 confirmation' : `${groups} confirmations, one per group of networks`;
 }
 
 /**

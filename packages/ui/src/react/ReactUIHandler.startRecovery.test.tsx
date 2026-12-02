@@ -8,7 +8,7 @@
 // The dialogs are stubbed rather than driven through their buttons, as in the setup test: what is
 // under test is what the wrappers start, look up and settle.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ReactElement } from 'react';
 import { RecoveryNotFinishedError, type CeremonyListEntry, type StartedRecovery } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 
@@ -44,6 +44,8 @@ type StartDialogProps = {
   onBack?: () => void;
   onOpenAccount?: () => Promise<void>;
   onSignIn?: () => Promise<void>;
+  oldPasskey?: ReactElement<{ account?: unknown; networkName?: string }>;
+  onContinue?: () => void;
 };
 /** Props the wrapper hands the start dialog on the last render; null while it is not shown. */
 let startDialog: StartDialogProps | null = null;
@@ -305,15 +307,68 @@ describe('ReactUIHandler signs in with a recovered passkey', () => {
     expect(startDialog).toBeNull();
   });
 
-  it('answers the connect with the account once "Open my account" signs in with the new passkey', async () => {
+  it('offers to remove the old passkey once "Open my account" signs in, and answers the connect on Continue', async () => {
+    const recovered = { address: ACCOUNT, getMetadata: () => ({ username: 'alice.justan.id' }) };
     importAccount
       .mockRejectedValueOnce(new RecoveryNotFinishedError(ACCOUNT, 84_532, NEW_KEY))
-      .mockResolvedValue({ address: ACCOUNT, getMetadata: () => ({ username: 'alice.justan.id' }) });
+      .mockResolvedValue(recovered);
     listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, NEW_KEY)]);
-    const { answer } = await openConnect();
+    const { answer, isSettled } = await openConnect();
     await act(async () => onboarding?.onImportAccount?.());
     await act(async () => startDialog?.onOpenAccount?.());
 
+    // Signed in with the new passkey: the completion screen offers the removal, for that account.
+    expect(isSettled()).toBe(false);
+    expect(startDialog?.oldPasskey?.props.account).toBe(recovered);
+    expect(startDialog?.oldPasskey?.props.networkName).toBe('Base Sepolia');
+
+    await act(async () => startDialog?.onContinue?.());
     await expect(answer).resolves.toMatchObject({ approved: true, data: { accounts: [{ address: ACCOUNT }] } });
+  });
+
+  it('shows the completion with the sentence alone until the new passkey signs in here', async () => {
+    importAccount.mockRejectedValueOnce(new RecoveryNotFinishedError(ACCOUNT, 84_532, NEW_KEY));
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, NEW_KEY)]);
+    await openConnect();
+    await act(async () => onboarding?.onImportAccount?.());
+
+    expect(startDialog?.oldPasskey).toBeUndefined();
+    expect(startDialog?.onContinue).toBeUndefined();
+  });
+
+  it('links no page of keys’ when the app set no guardian page', async () => {
+    importAccount.mockRejectedValueOnce(new RecoveryNotFinishedError(ACCOUNT, 84_532, NEW_KEY));
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, NEW_KEY)]);
+    await send('wallet_connect', { chainId: 84_532 }, handler({}));
+    await act(async () => onboarding?.onImportAccount?.());
+
+    expect(startDialog?.requestId).toBe(REQUEST_ID);
+    expect(startDialog?.approveUrl).toBeUndefined();
+  });
+});
+
+describe('ReactUIHandler after a recovery went through, for wallet_startRecovery', () => {
+  it('offers to remove the old passkey once "Open my account" signs in to the recovered account, and Continue closes', async () => {
+    const recovered = { address: ACCOUNT, getMetadata: () => ({ username: 'alice.justan.id' }) };
+    importAccount.mockResolvedValue(recovered);
+    const { answer } = await openStart();
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    await act(async () => startDialog?.onOpenAccount?.());
+
+    expect(startDialog?.oldPasskey?.props.account).toBe(recovered);
+    expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
+
+    await act(async () => startDialog?.onContinue?.());
+    await expect(answer).resolves.toMatchObject({ approved: true, data: { requestId: REQUEST_ID } });
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  it('closes without an offer when the new passkey opens another account', async () => {
+    importAccount.mockResolvedValue({ address: `0x${'22'.repeat(20)}`, getMetadata: () => null });
+    await openStart();
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    await act(async () => startDialog?.onOpenAccount?.());
+
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
   });
 });

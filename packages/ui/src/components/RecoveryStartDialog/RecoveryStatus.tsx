@@ -13,6 +13,7 @@ import {
   NetworkIcon,
   RecoveryNotice,
   SectionHeading,
+  UnrecognizedMethodIdentity,
   chainName,
   chainNames,
 } from '../RecoveryDialog/Sections';
@@ -51,8 +52,11 @@ export interface RecoveryStatusProps {
   failed?: boolean;
   /** The request can't be shown: the backend has none by this id, or what came back is not it. */
   problem?: RecoveryRequestProblem | null;
-  /** The page guardians open; the request id is appended as a path segment. */
-  approveUrl: string;
+  /**
+   * The page guardians open; the request id is appended as a path segment. Absent, the app set no
+   * page of its own, and the screen asks the user to get the link from the app instead.
+   */
+  approveUrl?: string;
   apiKey?: string;
   mainnetRpcUrl: string;
   /** Done (or "Done for now") while the request is open. */
@@ -62,6 +66,13 @@ export interface RecoveryStatusProps {
   /** "Open my account" once the recovery executed: sign in with the new passkey. */
   onOpenAccount: () => void;
   isOpeningAccount?: boolean;
+  /**
+   * Shown on the completion screen once the new passkey signed in here: the offer to remove the
+   * old passkey. Absent, the screen says the old passkey still works in a sentence.
+   */
+  oldPasskey?: ReactNode;
+  /** "Continue" once the new passkey signed in here, in place of "Open my account". */
+  onContinue?: () => void;
   /**
    * The network the new passkey signs in on. When the request executed on other networks but not
    * on this one, the screen names the networks the passkey works on and offers no way in: signing
@@ -90,6 +101,8 @@ export function RecoveryStatus({
   onStartAgain,
   onOpenAccount,
   isOpeningAccount = false,
+  oldPasskey,
+  onContinue,
   chainId,
 }: RecoveryStatusProps) {
   const identity = useReverseIdentity(ceremony?.account, NAME_CHAIN_ID, mainnetRpcUrl);
@@ -139,7 +152,7 @@ export function RecoveryStatus({
   );
 
   if (stage === 'collecting' || stage === 'held') {
-    const link = recoveryApproveLink(approveUrl, ceremony.requestId);
+    const link = approveUrl ? recoveryApproveLink(approveUrl, ceremony.requestId) : null;
     const code = recoveryCodeOf(ceremony.requestId);
     return (
       <RecoveryScreen
@@ -165,7 +178,9 @@ export function RecoveryStatus({
             <>
               <AccountPill>{`${name} · recovery started`}</AccountPill>
               <RecoveryScreenTitle title="Ask your guardians.">
-                Call or message each one yourself and send them the link below.
+                {link
+                  ? 'Call or message each one yourself and send them the link below.'
+                  : 'Call or message each one yourself.'}
                 {known && ` Any ${ceremony.threshold} of ${ceremony.guardians.length} can approve.`}
               </RecoveryScreenTitle>
             </>
@@ -183,22 +198,26 @@ export function RecoveryStatus({
           unread
         )}
 
-        <div className="flex flex-col gap-2">
-          <SectionHeading label="Link for your guardians" />
-          <div className="border-border rounded-box flex min-w-0 items-center gap-2 border p-1 pl-3">
-            <span className="text-secondary-foreground text-body-xs min-w-0 flex-1 truncate font-mono">
-              {link.replace(/^https?:\/\//, '')}
-            </span>
-            <CopyButton
-              value={link}
-              size={13}
-              label="Copy link"
-              className="bg-secondary text-foreground hover:bg-secondary/80 rounded-chip text-button h-11 gap-1.5 px-3"
-            >
-              Copy
-            </CopyButton>
+        {link ? (
+          <div className="flex flex-col gap-2">
+            <SectionHeading label="Link for your guardians" />
+            <div className="border-border rounded-box flex min-w-0 items-center gap-2 border p-1 pl-3">
+              <span className="text-secondary-foreground text-body-xs min-w-0 flex-1 truncate font-mono">
+                {link.replace(/^https?:\/\//, '')}
+              </span>
+              <CopyButton
+                value={link}
+                size={13}
+                label="Copy link"
+                className="bg-secondary text-foreground hover:bg-secondary/80 rounded-chip text-button h-11 gap-1.5 px-3"
+              >
+                Copy
+              </CopyButton>
+            </div>
           </div>
-        </div>
+        ) : (
+          <RecoveryNotice tone="info">Ask the app for the link to send your guardians.</RecoveryNotice>
+        )}
 
         {code && (
           <p className="text-foreground text-body-sm border-border rounded-box border p-3">
@@ -313,23 +332,33 @@ export function RecoveryStatus({
       <RecoveryScreen
         className="pt-10"
         footer={
-          <Button
-            onClick={onOpenAccount}
-            disabled={isOpeningAccount}
-            className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1"
-          >
-            {isOpeningAccount && <Spinner className="size-4" />}
-            Open my account
-          </Button>
+          oldPasskey && onContinue ? (
+            <Button
+              onClick={onContinue}
+              className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1"
+            >
+              Continue
+            </Button>
+          ) : (
+            <Button
+              onClick={onOpenAccount}
+              disabled={isOpeningAccount}
+              className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1"
+            >
+              {isOpeningAccount && <Spinner className="size-4" />}
+              Open my account
+            </Button>
+          )
         }
       >
         <SuccessCheck size={48} />
         <RecoveryScreenTitle title="You’re back in.">
-          Your new passkey now controls {name}. Nothing in the account moved. Your old passkey still works too. If
-          someone else may have it, remove it.
+          Your new passkey now controls {name}. Nothing in the account moved.
+          {!oldPasskey && ' Your old passkey still works too. If someone else may have it, remove it.'}
         </RecoveryScreenTitle>
         <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
         {worksOn}
+        {oldPasskey}
       </RecoveryScreen>
     );
   }
@@ -394,7 +423,15 @@ function GuardianRows({
               dimPending && !guardian.approvedAt && 'opacity-60'
             )}
           >
-            <GuardianIdentity commitment={guardian.commitment} chainId={NAME_CHAIN_ID} mainnetRpcUrl={mainnetRpcUrl} />
+            {guardian.recognized ? (
+              <GuardianIdentity
+                commitment={guardian.commitment}
+                chainId={NAME_CHAIN_ID}
+                mainnetRpcUrl={mainnetRpcUrl}
+              />
+            ) : (
+              <UnrecognizedMethodIdentity provider={guardian.provider} />
+            )}
             {guardian.approvedAt ? (
               <span className="text-success text-body-sm flex flex-none items-center gap-1 font-semibold">
                 <Check className="size-3.5" strokeWidth={2.5} aria-hidden />

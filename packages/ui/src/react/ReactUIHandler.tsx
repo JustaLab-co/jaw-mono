@@ -47,8 +47,9 @@ import {
   type CeremonyApproval,
   ensureIntNumber,
   standardErrorCodes,
+  standardErrors,
 } from '@jaw.id/core';
-import { formatUnits, erc20Abi } from 'viem';
+import { erc20Abi } from 'viem';
 import { formatSpendAmount } from '../utils/displayFormat';
 import type { Address, Hex } from 'viem';
 import { createSiweMessage } from 'viem/siwe';
@@ -63,7 +64,8 @@ import { TransactionDialog } from '../components/TransactionDialog';
 import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
-import { RecoveryDialog } from '../components/RecoveryDialog';
+import { RecoveryDialog, type RecoverySyncOutcome } from '../components/RecoveryDialog';
+import { RemoveOldPasskey } from '../components/RemoveOldPasskey';
 import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
 import { RecoveryCancelDialog } from '../components/RecoveryCancelDialog';
@@ -94,9 +96,15 @@ import { useRecoveryNetworks } from '../hooks/useRecoveryNetworks';
 import { useRecoveryRequest } from '../hooks/useRecoveryRequest';
 import { usePendingRecoveries } from '../hooks/usePendingRecoveries';
 import { guardianApprovalBlock, guardianApprovalRefusal, type GuardianApprovalBlock } from '../utils/recoveryRequest';
-import { recoveryActivationCalls, recoveryPlanStillHolds, recoveryUnavailable } from '../utils/recoverySetup';
+import {
+  recoveryActivationCalls,
+  recoveryPlanStillHolds,
+  recoverySyncOffer,
+  recoverySyncStillHolds,
+  recoveryUnavailable,
+} from '../utils/recoverySetup';
 import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
-import { fetchTokenBalance, isNativeToken } from '../utils/tokenBalance';
+import { isNativeToken } from '../utils/tokenBalance';
 import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
 import { getPublicClient } from '../utils/publicClient';
@@ -119,11 +127,6 @@ const RECOVERY_OUTCOME_HOLD_MS = 5 * 60_000;
 // first: long enough to send the link and watch the first approvals land, while a forgotten tab
 // stops polling.
 const RECOVERY_STATUS_HOLD_MS = 30 * 60_000;
-
-// The guardians' page on the status a passkey a recovery added sees when it signs in before the
-// recovery finished, when the SDK handed none over in `init` (`UIHandlerConfig.recoveryApproveUrl`):
-// keys' own page, core's default for the preference. "Lost your passkey?" is not offered then.
-const DEFAULT_RECOVERY_APPROVE_URL = 'https://keys.jaw.id/recover/approve';
 
 // After the activation transaction lands, the networks are read again until one can take the
 // change: the read is live, and a node a block behind can still answer with the old state.
@@ -389,6 +392,9 @@ export class ReactUIHandler implements UIHandler {
         // report "rejected" for a submission that may still land on chain.
         let settled = false;
         let submissionInFlight = false;
+        // A held screen that asks the user to act (a recovery outcome offering "Cancel again", a
+        // confirm step that is open): its hold does not close it under them.
+        let awaitingUser = false;
 
         const settle = (response: UIResponse<T>) => {
           if (settled) return;
@@ -424,6 +430,15 @@ export class ReactUIHandler implements UIHandler {
           }
         };
 
+        // The hold ends in a teardown, unless the screen is then waiting on a signature or on the
+        // user: then the hold starts over, and the screen closes once neither is true.
+        const holdThenClose = (holdMs: number) => {
+          holdTimer = setTimeout(() => {
+            if (submissionInFlight || awaitingUser) return holdThenClose(holdMs);
+            cleanup();
+          }, holdMs);
+        };
+
         const handleApprove = (data: T, holdMs = 0) => {
           if (holdMs > 0) {
             // Signing dialogs: resolve the dApp first, then defer teardown so the tick
@@ -431,7 +446,8 @@ export class ReactUIHandler implements UIHandler {
             // of letting it fire underneath a newer dialog.
             settle({ id: request.id, approved: true, data });
             this.pendingTeardown = cleanup;
-            holdTimer = setTimeout(cleanup, holdMs);
+            if (holdTimer) clearTimeout(holdTimer);
+            holdThenClose(holdMs);
           } else {
             cleanup();
             settle({ id: request.id, approved: true, data });
@@ -453,9 +469,17 @@ export class ReactUIHandler implements UIHandler {
         this.dismissers.add(dismiss);
 
         // Render appropriate dialog based on request type
-        const dialog = this.renderDialog(request, handleApprove, handleReject, (inFlight: boolean) => {
-          submissionInFlight = inFlight;
-        });
+        const dialog = this.renderDialog(
+          request,
+          handleApprove,
+          handleReject,
+          (inFlight: boolean) => {
+            submissionInFlight = inFlight;
+          },
+          (waiting: boolean) => {
+            awaitingUser = waiting;
+          }
+        );
         const effectiveTheme = this.effectiveTheme;
         root.render(
           React.createElement(
@@ -546,7 +570,8 @@ export class ReactUIHandler implements UIHandler {
     request: UIRequest,
     onApprove: (data: any) => void,
     onReject: (error?: Error) => void,
-    onSubmissionInFlight?: (inFlight: boolean) => void
+    onSubmissionInFlight?: (inFlight: boolean) => void,
+    onAwaitingUser?: (waiting: boolean) => void
   ): React.ReactElement {
     switch (request.type) {
       case 'wallet_connect':
@@ -798,11 +823,13 @@ export class ReactUIHandler implements UIHandler {
             onApprove={onApprove}
             onReject={onReject}
             onSubmissionInFlight={onSubmissionInFlight}
+            onAwaitingUser={onAwaitingUser}
             apiKey={this.config.apiKey}
             defaultChainId={this.config.defaultChainId}
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -814,11 +841,13 @@ export class ReactUIHandler implements UIHandler {
             onApprove={onApprove}
             onReject={onReject}
             onSubmissionInFlight={onSubmissionInFlight}
+            onAwaitingUser={onAwaitingUser}
             apiKey={this.config.apiKey}
             defaultChainId={this.config.defaultChainId}
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -835,6 +864,7 @@ export class ReactUIHandler implements UIHandler {
             paymasters={this.config.paymasters}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
+            serverUrl={this.config.serverUrl}
           />
         );
 
@@ -846,6 +876,7 @@ export class ReactUIHandler implements UIHandler {
             onApprove={onApprove}
             onReject={onReject}
             onSubmissionInFlight={onSubmissionInFlight}
+            onAwaitingUser={onAwaitingUser}
             apiKey={this.config.apiKey}
             serverUrl={this.config.serverUrl}
             appName={this.config.appName}
@@ -988,27 +1019,46 @@ function recoveryRejection(error: unknown): UIError {
 }
 
 /**
+ * Whether `account` can act for `address`. A signature or a transaction can go out for any account
+ * the passkey owns (`signsFor`). A recovery screen reads and signs as the Account's own address, so
+ * with `exact` only that address will do: a passkey that merely owns `address` would plan and sign
+ * the recovery of another account.
+ */
+async function actsFor(account: Account, address: string | undefined, exact: boolean): Promise<boolean> {
+  if (!exact) return await signsFor(account, address);
+  return !address || account.address.toLowerCase() === address.toLowerCase();
+}
+
+/** Core's own words when a passkey can't act for the account a recovery request is for. */
+function notOwnerError(address: string): Error {
+  return standardErrors.rpc.invalidParams({ message: `Signer is not an owner on account ${address}` });
+}
+
+/**
  * The account a dialog signs with: the signed-in passkey's, restored from storage. That passkey
  * is whichever signed in last, which need not own `address`, the account the request is for, and
  * there may be none at all (after clearing site data, say). In either case `needsPasskey` is set
  * and `account` stays null, so nothing is estimated or signed for an account it can't sign for.
  * The dialog shows `PasskeySwitchDialog` instead, and `switchedTo` hands over the account it
- * signed in.
+ * signed in. With `exact` (the recovery screens), the signed-in passkey must be `address`'s own.
  *
  * A signed-in passkey that fails to restore (the network, say) sets `restoreFailed` instead: the
  * dialog shows as before, and `signingAccount` tries again when Sign is pressed, so the failure
- * is reported there rather than leaving Sign disabled.
+ * is reported there rather than leaving Sign disabled. Even then it never hands over an account
+ * that can't act for `address`: it refuses with core's not-an-owner error.
  */
 function useSigningAccount({
   apiKey,
   chainId,
   paymasterUrl,
   address,
+  exact = false,
 }: {
   apiKey?: string;
   chainId: number;
   paymasterUrl?: string;
   address?: string;
+  exact?: boolean;
 }): {
   account: Account | null;
   needsPasskey: boolean;
@@ -1038,7 +1088,7 @@ function useSigningAccount({
       }
       let canSign = true;
       try {
-        canSign = await signsFor(restored, address);
+        canSign = await actsFor(restored, address, exact);
       } catch (error) {
         // Not an ownership refusal (the network, say): the dialog reports it as it always has.
         console.error('Could not check the signed-in passkey against the request:', error);
@@ -1054,10 +1104,15 @@ function useSigningAccount({
     return () => {
       isMounted = false;
     };
-  }, [apiKey, chainId, paymasterUrl, address]);
+  }, [apiKey, chainId, paymasterUrl, address, exact]);
 
   const switchedTo = (account: Account) => setState({ account, needsPasskey: false, restoreFailed: false });
-  const signingAccount = async () => state.account ?? getAccountForSigning(apiKey, chainId, paymasterUrl);
+  const signingAccount = async () => {
+    if (state.account) return state.account;
+    const restored = await getAccountForSigning(apiKey, chainId, paymasterUrl);
+    if (exact && address && !(await actsFor(restored, address, true))) throw notOwnerError(address);
+    return restored;
+  };
   return { ...state, switchedTo, signingAccount };
 }
 
@@ -1069,6 +1124,7 @@ function useSigningAccount({
  */
 function PasskeySwitchDialog({
   expectedAccount,
+  exact = false,
   apiKey,
   chainId,
   paymasterUrl,
@@ -1077,6 +1133,8 @@ function PasskeySwitchDialog({
   onCancel,
 }: {
   expectedAccount?: string;
+  /** Only `expectedAccount`'s own passkey will do (`useSigningAccount`'s `exact`). */
+  exact?: boolean;
   apiKey?: string;
   chainId: number;
   paymasterUrl?: string;
@@ -1109,7 +1167,7 @@ function PasskeySwitchDialog({
   const finishSignIn = async (signedIn: Account, name?: string) => {
     let canSign: boolean;
     try {
-      canSign = await signsFor(signedIn, expectedAccount);
+      canSign = await actsFor(signedIn, expectedAccount, exact);
     } catch (error) {
       // Not a refusal (the network, say).
       console.error('Could not check the passkey against the request:', error);
@@ -1266,6 +1324,9 @@ function OnboardingDialogWrapper({
   // before it finished (then with its account and request). The connect stays open throughout:
   // only signing in with the recovered passkey answers it.
   const [recovery, setRecovery] = useState<{ account?: Address; requestId?: Hex } | null>(null);
+  // The recovered account, signed in with the new passkey from the completion screen: it can
+  // remove the old passkey before the connect goes on.
+  const [recovered, setRecovered] = useState<Account | null>(null);
   const [isStartingRecovery, setIsStartingRecovery] = useState(false);
   const [recoveryError, setRecoveryError] = useState('');
   const startingRecoveryRef = useRef(false);
@@ -1275,9 +1336,11 @@ function OnboardingDialogWrapper({
   // only once every network that had it reads cancelled; a check that failed says so, with a retry.
   const [cancelling, setCancelling] = useState<{ requestId: Hex; account: LocalStorageAccount } | null>(null);
   const [vetoed, setVetoed] = useState<Hex[]>([]);
+  // The account the welcome view offers: `expectedAccount`'s when the request is for one, as the
+  // connect screen picks it.
   const welcomeAccount = useMemo(
-    () => selectDefaultAccount(accounts, lastAuthenticatedCredentialId),
-    [accounts, lastAuthenticatedCredentialId]
+    () => selectDefaultAccount(accounts, lastAuthenticatedCredentialId, expectedAccount),
+    [accounts, lastAuthenticatedCredentialId, expectedAccount]
   );
   // A silent connect with a session answers without any screen: nothing to warn on, nothing read.
   const answersSilently = !!request.data.silent && !!Account.getAuthenticatedAddress(apiKey);
@@ -1422,41 +1485,79 @@ function OnboardingDialogWrapper({
 
       // Import wrote the account + auth state to storage
       refreshAccounts();
-      // Signed in: a recovery screen this opened from is done with.
-      setRecovery(null);
-
-      const metadata = accountInstance.getMetadata();
-
-      if (isWrongAccount(accountInstance.address, metadata?.username)) return;
-
-      // If silent mode, skip ConnectDialog and approve immediately
-      if (request.data.silent) {
-        setIsImporting(false);
-        onApprove({
-          accounts: [{ address: accountInstance.address }],
-        });
-        return;
-      }
-
-      // If SIWE is requested, show ConnectDialog for confirmation
-      if (signInWithEthereumCapability) {
-        setAuthenticatedAccountName(metadata?.username || 'Imported Account');
-        setAuthenticatedWalletAddress(accountInstance.address);
-        setShowConnectDialog(true);
-        setIsImporting(false);
-        return;
-      }
-
-      // No SIWE: skip ConnectDialog and approve immediately in app-specific mode
-      setIsImporting(false);
-      onApprove({
-        accounts: [{ address: accountInstance.address }],
-      });
+      continueWith(accountInstance);
     } catch (error) {
       console.error('Import failed:', error);
       setIsImporting(false);
       await showRecoveryOf(error);
     }
+  };
+
+  // "Open my account" on a recovery that went through: sign in with the new passkey. Signed in to
+  // the recovered account, the completion screen offers to remove the old passkey before the
+  // connect goes on (`continueWith` on Continue); signed in to any other, it goes on at once.
+  const handleOpenRecoveredAccount = async () => {
+    try {
+      if (!apiKey) {
+        throw new Error('API key is required');
+      }
+      setIsImporting(true);
+      const accountInstance = await Account.import({
+        chainId: targetChainId,
+        apiKey,
+        paymasterUrl: paymasters?.[targetChainId]?.url,
+        serverUrl,
+      });
+      refreshAccounts();
+      const address = accountInstance.address.toLowerCase();
+      const theRecovered = recovery?.account?.toLowerCase() === address;
+      const theExpected = !expectedAccount || expectedAccount.toLowerCase() === address;
+      if (theRecovered && theExpected) {
+        setIsImporting(false);
+        setRecovered(accountInstance);
+        return;
+      }
+      continueWith(accountInstance);
+    } catch (error) {
+      console.error('Import failed:', error);
+      setIsImporting(false);
+      await showRecoveryOf(error);
+    }
+  };
+
+  // Signed in with an imported passkey: the connect goes on with its account.
+  const continueWith = (accountInstance: Account) => {
+    // Signed in: a recovery screen this opened from is done with.
+    setRecovery(null);
+    setRecovered(null);
+
+    const metadata = accountInstance.getMetadata();
+
+    if (isWrongAccount(accountInstance.address, metadata?.username)) return;
+
+    // If silent mode, skip ConnectDialog and approve immediately
+    if (request.data.silent) {
+      setIsImporting(false);
+      onApprove({
+        accounts: [{ address: accountInstance.address }],
+      });
+      return;
+    }
+
+    // If SIWE is requested, show ConnectDialog for confirmation
+    if (signInWithEthereumCapability) {
+      setAuthenticatedAccountName(metadata?.username || 'Imported Account');
+      setAuthenticatedWalletAddress(accountInstance.address);
+      setShowConnectDialog(true);
+      setIsImporting(false);
+      return;
+    }
+
+    // No SIWE: skip ConnectDialog and approve immediately in app-specific mode
+    setIsImporting(false);
+    onApprove({
+      accounts: [{ address: accountInstance.address }],
+    });
   };
 
   // A passkey a recovery added, signing in before the recovery finished: show where its request
@@ -1478,7 +1579,7 @@ function OnboardingDialogWrapper({
     setRecoveryError('');
     try {
       const started = await startRecoveryHere({ chainId: targetChainId, apiKey, serverUrl }, account, username);
-      setRecovery((current) => ({ ...current, requestId: started.requestId }));
+      setRecovery((current) => ({ ...current, account: started.account, requestId: started.requestId }));
     } catch (error) {
       console.error('Recovery start failed:', error);
       // The connect is still open: the error stays on screen for another try, Back or Cancel.
@@ -1775,7 +1876,8 @@ function OnboardingDialogWrapper({
           if (!newOpen) handleCancel();
         }}
         account={recovery.account}
-        approveUrl={recoveryApproveUrl ?? DEFAULT_RECOVERY_APPROVE_URL}
+        // Without a page of the app's own, the status asks the user for the app's link instead.
+        approveUrl={recoveryApproveUrl}
         appName={request.data.appName}
         appLogoUrl={request.data.appLogoUrl}
         apiKey={apiKey}
@@ -1792,10 +1894,21 @@ function OnboardingDialogWrapper({
         // From the connect screen, Done ends the connect as cancelled: nothing signed in.
         onDone={handleCancel}
         onStartAgain={() => setRecovery((current) => ({ account: current?.account }))}
-        onOpenAccount={handleImportAccount}
+        onOpenAccount={handleOpenRecoveredAccount}
         // Signing in with a passkey a recovery made shows where its request stands.
         onSignIn={handleImportAccount}
         isOpeningAccount={isImporting}
+        oldPasskey={
+          recovered ? (
+            <RemoveOldPasskey
+              account={recovered}
+              chainId={targetChainId}
+              networkName={chainName}
+              sponsored={!!paymasters?.[targetChainId]?.url}
+            />
+          ) : undefined
+        }
+        onContinue={recovered ? () => continueWith(recovered) : undefined}
         chainId={targetChainId}
       />
     );
@@ -3971,45 +4084,73 @@ function RevokePermissionDialogWrapper({
 // approves, then an outcome per network. A first setup and an edit are both one signature, relayed
 // by JAW to every network that can take it; `Account.getRecoveryNetworks` says which, the read
 // `Account.setupRecovery` makes too. When none can yet, the screen offers one transaction on the
-// connected network (the fee row below), then reads the networks again.
+// connected network (the fee row below), then reads the networks again. A network that is behind
+// or holds different guardians is brought into line only when the user confirms the repair.
+//
+// The screen acts for the account the request is for: with the signed-in passkey when it is that
+// account's own, else the account screen asks for one that is.
 function RecoveryDialogWrapper({
   request,
   onApprove,
   onReject,
   onSubmissionInFlight,
+  onAwaitingUser,
   apiKey,
   defaultChainId,
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: SetupRecoveryUIRequest;
   onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
+  onAwaitingUser?: (waiting: boolean) => void;
   apiKey?: string;
   defaultChainId?: number;
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isActivating, setIsActivating] = useState(false);
+  const [isCheckingActivation, setIsCheckingActivation] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [status, setStatus] = useState<string>('');
-  const [account, setAccount] = useState<Account | null>(null);
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(true);
   const [result, setResult] = useState<RecoverySetupResult | null>(null);
+  const [syncOutcome, setSyncOutcome] = useState<RecoverySyncOutcome | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
   const submittingRef = useRef(false);
+  // Set once the dApp has its answer: a retry from the outcome answers nothing again.
+  const answeredRef = useRef(false);
 
   // Recovery is account-level: the request carries the connected chain, where an activation
   // transaction would go.
   const chainId = request.data.chainId || defaultChainId || 1;
   const viemChain = SUPPORTED_CHAINS.find((c) => c.id === chainId);
   const networkName = viemChain?.name || 'Unknown Network';
+
+  const { url: effectivePaymasterUrl, context: effectivePaymasterContext } = useMemo(
+    () => resolvePaymaster(request.data.capabilities?.paymasterService, paymasters?.[chainId]),
+    [request.data.capabilities?.paymasterService, paymasters, chainId]
+  );
+  const isSponsored = !!effectivePaymasterUrl;
+
+  // Restored on the stable paymaster url, as PermissionDialogWrapper does. Only the request's own
+  // account will do: recovery reads and signs as the Account's own address.
+  const { account, needsPasskey, restoreFailed, switchedTo } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl: effectivePaymasterUrl,
+    address: request.data.address,
+    exact: true,
+  });
 
   const { plan, loading: isLoadingConfig, problem, reload } = useRecoveryNetworks({ account });
   const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
@@ -4021,12 +4162,6 @@ function RecoveryDialogWrapper({
     () => ({ recoveries: request.data.recoveries, threshold: request.data.threshold }),
     [request.data.recoveries, request.data.threshold]
   );
-
-  const { url: effectivePaymasterUrl, context: effectivePaymasterContext } = useMemo(
-    () => resolvePaymaster(request.data.capabilities?.paymasterService, paymasters?.[chainId]),
-    [request.data.capabilities?.paymasterService, paymasters, chainId]
-  );
-  const isSponsored = !!effectivePaymasterUrl;
 
   // The activation transaction, priced and sent as one object. A recovery change is relayed and
   // costs the user nothing, so there is nothing else to price.
@@ -4078,7 +4213,7 @@ function RecoveryDialogWrapper({
     return effectivePaymasterContext;
   }, [selectedFeeToken, effectivePaymasterContext, tokenEstimates]);
 
-  // Fetch fee tokens from capabilities (same pattern as PermissionDialogWrapper)
+  // The fee tokens the activation can pay with: the loader the transaction screen uses.
   useEffect(() => {
     let isMounted = true;
 
@@ -4099,7 +4234,7 @@ function RecoveryDialogWrapper({
         const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilities?.[chainIdHex]?.feeToken;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
+        if (!feeTokenCap?.supported) {
           if (isMounted) setFeeTokensLoading(false);
           return;
         }
@@ -4109,42 +4244,14 @@ function RecoveryDialogWrapper({
           viemChain?.rpcUrls?.default?.http?.[0] ||
           `https://eth.llamarpc.com`;
 
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            const tokenIsNative = isNativeToken(token.address);
-            try {
-              const balance = await fetchTokenBalance(token.address, request.data.address, rpcUrl, chainId);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = tokenIsNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative: tokenIsNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: tokenIsNative,
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: request.data.address,
+          chainId,
+          rpcUrl,
+          apiKey,
+          showTestnets: true,
+        });
 
         if (isMounted) setFeeTokens(tokensWithBalances);
       } catch (error) {
@@ -4161,29 +4268,9 @@ function RecoveryDialogWrapper({
     };
   }, [chainId, apiKey, request.data.address, effectivePaymasterUrl, viemChain]);
 
-  // Initialize account (on the stable paymaster url, as PermissionDialogWrapper does)
-  useEffect(() => {
-    let isMounted = true;
-
-    const initializeAccount = async () => {
-      try {
-        const restoredAccount = await getAccountForSigning(apiKey, chainId, effectivePaymasterUrl);
-        if (isMounted) {
-          setAccount(restoredAccount);
-        }
-      } catch (error) {
-        console.error('[RecoveryDialogWrapper] Error initializing account:', error);
-      }
-    };
-
-    initializeAccount();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [apiKey, chainId, effectivePaymasterUrl]);
-
-  const handleConfirm = async () => {
+  // Sign and relay the config the screen shows. `retry` is the outcome's "Try again": the dApp
+  // already has its answer, so it is not answered again.
+  const submit = async (retry: boolean) => {
     if (submittingRef.current) return;
     if (!account) {
       console.error('[RecoveryDialogWrapper] Account not initialized');
@@ -4208,13 +4295,15 @@ function RecoveryDialogWrapper({
       // nothing after it (closing the window, a crash on the outcome screen) may report a
       // rejection. The outcome screen stays up as information until Done; a relayed batch is the
       // dApp's to poll with `getAdminBatch`.
-      onApprove(setup, RECOVERY_OUTCOME_HOLD_MS);
+      if (!answeredRef.current) onApprove(setup, RECOVERY_OUTCOME_HOLD_MS);
+      answeredRef.current = true;
       setStatus('');
       setResult(setup);
     } catch (error) {
       console.error('Recovery setup failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
+      if (retry || answeredRef.current) return;
       // Check if user cancelled passkey prompt (NotAllowedError)
       if (errorObj.name === 'NotAllowedError') {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
@@ -4230,26 +4319,101 @@ function RecoveryDialogWrapper({
     }
   };
 
+  // The repair the screen showed, signed only when the user confirms it: one confirmation per
+  // group of networks, in turn, so a refusal or a failure part-way leaves the groups before it
+  // sent and says which networks were not.
+  const handleSync = async (chainIds?: number[]) => {
+    if (submittingRef.current || !account || !plan) return;
+    const shown = recoverySyncOffer(plan, chainIds);
+    if (!shown) return;
+
+    submittingRef.current = true;
+    setIsSyncing(true);
+    onSubmissionInFlight?.(true);
+    setStatus('');
+    try {
+      const fresh = await account.getRecoveryNetworks();
+      if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
+        throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
+      }
+      const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
+      for (const [index, group] of shown.groups.entries()) {
+        try {
+          const synced = await account.syncRecovery({ chainIds: group.chainIds });
+          outcome.batches.push(...synced.batches);
+        } catch (error) {
+          // Nothing was sent yet: the review says why, and nothing changed.
+          if (index === 0) throw error;
+          console.error('Recovery repair stopped:', error);
+          outcome.notSent = shown.groups.slice(index).flatMap((rest) => rest.chainIds);
+          outcome.stopped = isPasskeyCancel(error) ? 'refused' : 'failed';
+          break;
+        }
+      }
+      setSyncOutcome(outcome);
+    } catch (error) {
+      console.error('Recovery repair failed:', error);
+      setStatus(
+        isPasskeyCancel(error)
+          ? 'Error: The confirmation was refused. Nothing was changed.'
+          : `Error: ${error instanceof Error ? error.message : String(error)}`
+      );
+    } finally {
+      onSubmissionInFlight?.(false);
+      submittingRef.current = false;
+      setIsSyncing(false);
+    }
+  };
+
+  // After the repair: from the outcome of a change the app already has, Done closes the screen;
+  // from the review, it goes back there with the networks read again.
+  const handleSyncDone = () => {
+    setSyncOutcome(null);
+    setStatus('');
+    if (result) return handleDone(result);
+    void reload();
+  };
+
+  // Read the networks until one can take a change, or the reads run out. Each read is live.
+  const readUntilReady = async () => {
+    for (let read = 1; read <= RECOVERY_ACTIVATION_READS; read++) {
+      const fresh = await reload();
+      if (fresh?.base || read === RECOVERY_ACTIVATION_READS) return;
+      await new Promise((resolve) => setTimeout(resolve, RECOVERY_ACTIVATION_READ_INTERVAL_MS));
+    }
+  };
+
   // The one transaction that lets the connected network take a change. It answers nothing: the
-  // request stays open, and a failure stays on screen for another try or Cancel.
+  // request stays open, and a failure stays on screen for another try or Cancel. Pressed, it first
+  // reads the networks again: when an activation is no longer needed, it only refreshes the
+  // screen. After it lands, the button stays disabled while the networks are read again, so a
+  // second fee can't be paid by accident.
   const handleActivate = async () => {
     if (submittingRef.current || !account) return;
     submittingRef.current = true;
-    setIsActivating(true);
+    setIsCheckingActivation(true);
     setStatus('');
     try {
-      await account.sendTransaction(transactionCalls, computedPaymasterUrl, computedPaymasterContext);
-      for (let read = 1; read <= RECOVERY_ACTIVATION_READS; read++) {
-        const fresh = await reload();
-        if (fresh?.base || read === RECOVERY_ACTIVATION_READS) break;
-        await new Promise((resolve) => setTimeout(resolve, RECOVERY_ACTIVATION_READ_INTERVAL_MS));
+      const current = await reload();
+      const still = current ? recoveryUnavailable(current, chainId) : null;
+      if (still !== 'deploy' && still !== 'enable') return;
+
+      setIsCheckingActivation(false);
+      setIsActivating(true);
+      try {
+        await account.sendTransaction(transactionCalls, computedPaymasterUrl, computedPaymasterContext);
+      } finally {
+        setIsActivating(false);
       }
+      setIsCheckingActivation(true);
+      await readUntilReady();
     } catch (error) {
       console.error('Recovery activation failed:', error);
-      setStatus(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      setStatus(`Error: ${activationFailure(error, networkName, selectedFeeToken, viemChain?.nativeCurrency?.symbol)}`);
     } finally {
       submittingRef.current = false;
       setIsActivating(false);
+      setIsCheckingActivation(false);
     }
   };
 
@@ -4270,6 +4434,21 @@ function RecoveryDialogWrapper({
     onReject(UIError.userRejected());
   };
 
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        exact
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={effectivePaymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleCancel}
+      />
+    );
+  }
+
   return (
     <RecoveryDialog
       open={open}
@@ -4283,17 +4462,35 @@ function RecoveryDialogWrapper({
       appLogoUrl={appLogoUrl}
       config={desired}
       plan={plan}
-      isLoadingConfig={isLoadingConfig}
-      problem={problem}
+      isLoadingConfig={isLoadingConfig && !restoreFailed}
+      problem={restoreFailed ? 'lookup-failed' : problem}
       networkName={networkName}
       chainId={chainId}
       apiKey={apiKey}
-      onConfirm={handleConfirm}
+      onConfirm={() => void submit(false)}
+      onRetry={() => void submit(true)}
       onActivate={handleActivate}
+      onSync={handleSync}
+      onRefreshNetworks={reload}
+      isSyncing={isSyncing}
+      syncOutcome={syncOutcome}
+      onSyncDone={handleSyncDone}
+      ownersSection={
+        account && !isLoadingConfig ? (
+          <RemoveOldPasskey
+            account={account}
+            chainId={chainId}
+            networkName={networkName}
+            sponsored={isSponsored}
+            onBusyChange={onAwaitingUser}
+          />
+        ) : null
+      }
       onCancel={handleCancel}
       onDone={handleDone}
       isProcessing={isProcessing}
       isActivating={isActivating}
+      isCheckingActivation={isCheckingActivation}
       status={status}
       result={result}
       gasFee={gasFee}
@@ -4312,6 +4509,27 @@ function RecoveryDialogWrapper({
   );
 }
 
+/**
+ * Why the activation failed, for its error line. A fee that could not be paid says what is
+ * missing and where; anything else keeps its own message.
+ */
+function activationFailure(
+  error: unknown,
+  networkName: string,
+  feeToken: FeeTokenOption | null | undefined,
+  nativeSymbol = 'ETH'
+): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const unpaid =
+    message.includes('AA21') ||
+    message.includes("didn't pay prefund") ||
+    message.toLowerCase().includes('insufficient') ||
+    message.includes('exceeds balance');
+  if (!unpaid) return message;
+  const symbol = feeToken && !feeToken.isNative ? feeToken.symbol : nativeSymbol;
+  return `This account doesn’t hold enough ${symbol} on ${networkName} to pay the network fee. Add ${symbol} there, or pick another token to pay with, and try again.`;
+}
+
 // RecoveryStartDialogWrapper - handles wallet_startRecovery (R22)
 //
 // The user recovering has no session and no account on this device. The screen takes the account
@@ -4322,6 +4540,7 @@ function RecoveryStartDialogWrapper({
   onApprove,
   onReject,
   onSubmissionInFlight,
+  onAwaitingUser,
   apiKey,
   serverUrl,
   appName,
@@ -4331,6 +4550,7 @@ function RecoveryStartDialogWrapper({
   onApprove: (data: CreatedCeremony, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
+  onAwaitingUser?: (waiting: boolean) => void;
   apiKey?: string;
   serverUrl?: string;
   appName?: string;
@@ -4340,6 +4560,8 @@ function RecoveryStartDialogWrapper({
   const [isStarting, setIsStarting] = useState(false);
   const [isOpeningAccount, setIsOpeningAccount] = useState(false);
   const [created, setCreated] = useState<CreatedCeremony | null>(null);
+  // The recovered account, signed in here with the new passkey: it can remove the old one.
+  const [opened, setOpened] = useState<Account | null>(null);
   // Synchronous re-entry guard: one tap, one passkey and one request.
   const submittingRef = useRef(false);
 
@@ -4392,12 +4614,18 @@ function RecoveryStartDialogWrapper({
   };
 
   // The recovery executed while the screen was open: sign in with the new passkey here, so the
-  // app's next connect finds the account, then close.
+  // app's next connect finds the account. Signed in to the recovered account, the screen then
+  // offers to remove the old passkey, and Continue closes it; signed in to any other, it closes.
   const handleOpenAccount = async () => {
     setIsOpeningAccount(true);
     try {
       if (!apiKey) throw new Error('API key is required');
-      await Account.import({ chainId: request.data.chainId, apiKey, serverUrl });
+      const account = await Account.import({ chainId: request.data.chainId, apiKey, serverUrl });
+      if (created && account.address.toLowerCase() === created.account.toLowerCase()) {
+        setOpened(account);
+        setIsOpeningAccount(false);
+        return;
+      }
       handleDone();
     } catch (error) {
       console.error('Sign-in with the recovered passkey failed:', error);
@@ -4424,6 +4652,17 @@ function RecoveryStartDialogWrapper({
       onDone={handleDone}
       onOpenAccount={handleOpenAccount}
       isOpeningAccount={isOpeningAccount}
+      oldPasskey={
+        opened ? (
+          <RemoveOldPasskey
+            account={opened}
+            chainId={request.data.chainId}
+            networkName={getChainNameFromId(request.data.chainId)}
+            onBusyChange={onAwaitingUser}
+          />
+        ) : undefined
+      }
+      onContinue={opened ? handleDone : undefined}
       chainId={request.data.chainId}
     />
   );
@@ -4448,6 +4687,7 @@ function RecoveryCancelFlow({
   onClose,
   onDone,
   onSubmissionInFlight,
+  onAwaitingUser,
 }: {
   requestId: Hex;
   /** The owner's account, ready to sign; nothing prompts before the cancel is signed. */
@@ -4466,6 +4706,8 @@ function RecoveryCancelFlow({
   /** Done on the outcome screen, with the latest status per network and whether it cancelled everywhere. */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
+  /** The outcome asks the user to act ("Cancel again"): a hold must not close it under them. */
+  onAwaitingUser?: (waiting: boolean) => void;
 }) {
   const [isCancelling, setIsCancelling] = useState(false);
   const [result, setResult] = useState<RecoveryCancelResult | null>(null);
@@ -4534,44 +4776,78 @@ function RecoveryCancelFlow({
       error={error}
       onCancel={handleClose}
       onDone={onDone}
+      onAwaitingUserChange={onAwaitingUser}
     />
   );
 }
 
 // RecoveryCancelDialogWrapper - handles wallet_cancelRecovery (R22)
 //
-// The signed-in owner vetoes the request the app names: one signature, relayed by JAW to every
-// network where the request waits. The app gets the outcome the moment it is relayed; the
-// statuses stay on screen until Done.
+// The owner cancels the request the app names: one signature, relayed by JAW to every network
+// where the request waits. The app gets the outcome the moment it is relayed; the statuses stay
+// on screen until Done. The screen acts for the account the request is for: with the signed-in
+// passkey when it is that account's own, else the account screen asks for one that is.
 function RecoveryCancelDialogWrapper({
   request,
   onApprove,
   onReject,
   onSubmissionInFlight,
+  onAwaitingUser,
   apiKey,
   defaultChainId,
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: CancelRecoveryUIRequest;
   onApprove: (data: RecoveryCancelResult, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
+  onAwaitingUser?: (waiting: boolean) => void;
   apiKey?: string;
   defaultChainId?: number;
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const chainId = request.data.chainId || defaultChainId || 1;
-  // The signed-in passkey: the one `getAccountForSigning` signs the cancel with.
-  const ownerKey = useMemo(() => Account.getCurrentAccount(apiKey)?.publicKey, [apiKey]);
+  const paymasterUrl = paymasters?.[chainId]?.url;
+  // Only the request's own account will do: the cancel is signed as the Account's own address.
+  const { account, needsPasskey, switchedTo, signingAccount } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl,
+    address: request.data.address,
+    exact: true,
+  });
+  // The key that signs the cancel: the signed-in passkey's, when it is the account's own.
+  const ownerKey = useMemo(
+    () => signedInKeyOf(request.data.address, apiKey),
+    // Read again once the account screen signs another passkey in.
+    [request.data.address, apiKey, account]
+  );
+
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        exact
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={paymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={() => onReject(UIError.userRejected())}
+      />
+    );
+  }
 
   return (
     <RecoveryCancelFlow
       requestId={request.data.requestId}
-      openAccount={() => getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url)}
+      openAccount={signingAccount}
       ownerKey={ownerKey}
       apiKey={apiKey}
       appName={appName}
@@ -4582,6 +4858,7 @@ function RecoveryCancelDialogWrapper({
       // The app already has its answer: this only closes the screen.
       onDone={(latest) => onApprove(latest)}
       onSubmissionInFlight={onSubmissionInFlight}
+      onAwaitingUser={onAwaitingUser}
     />
   );
 }
@@ -4602,6 +4879,7 @@ function GuardianApproveDialogWrapper({
   paymasters,
   appName,
   appLogoUrl,
+  serverUrl,
 }: {
   request: ApproveRecoveryUIRequest;
   onApprove: (data: CeremonyApproval, holdMs?: number) => void;
@@ -4612,6 +4890,7 @@ function GuardianApproveDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   appName?: string;
   appLogoUrl?: string | null;
+  serverUrl?: string;
 }) {
   const [open, setOpen] = useState(true);
   const [isApproving, setIsApproving] = useState(false);
@@ -4626,9 +4905,22 @@ function GuardianApproveDialogWrapper({
   const submittingRef = useRef(false);
 
   const chainId = request.data.chainId || defaultChainId || 1;
+  const paymasterUrl = paymasters?.[chainId]?.url;
+  // Only the guardian's own account will do: the approval is signed with the Account's own key.
+  const { account, needsPasskey, switchedTo, signingAccount } = useSigningAccount({
+    apiKey,
+    chainId,
+    paymasterUrl,
+    address: request.data.address,
+    exact: true,
+  });
   const { ceremony, failed, problem } = useRecoveryRequest(request.data.requestId, apiKey);
   const pending = usePendingRecoveries(ceremony?.account, apiKey);
-  const guardianKey = useMemo(() => signedInKeyOf(request.data.address, apiKey), [request.data.address, apiKey]);
+  const guardianKey = useMemo(
+    () => signedInKeyOf(request.data.address, apiKey),
+    // Read again once the account screen signs another passkey in.
+    [request.data.address, apiKey, account]
+  );
   const block = refusal ? refusal.block : ceremony ? guardianApprovalBlock(ceremony, guardianKey) : null;
   // Guardians that could not be read may load on the next read of the request: that read decides
   // again, as the screen says it will.
@@ -4644,10 +4936,10 @@ function GuardianApproveDialogWrapper({
     setFailure(null);
     onSubmissionInFlight?.(true);
     try {
-      const account = await getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url);
+      const guardian = await signingAccount();
       // Core signs this object as it is, after checking it against the request id and its expiry,
       // and that this key is one of its guardians, before the prompt.
-      const result = await account.approveRecovery(request.data.requestId, shown);
+      const result = await guardian.approveRecovery(request.data.requestId, shown);
       // Answered now: the approval is posted, so nothing after it may report a rejection.
       onApprove(result, RECOVERY_OUTCOME_HOLD_MS);
       setApproval(result);
@@ -4700,6 +4992,21 @@ function GuardianApproveDialogWrapper({
     if (failure) return onReject(failure);
     onReject(UIError.userRejected());
   };
+
+  if (needsPasskey) {
+    return (
+      <PasskeySwitchDialog
+        expectedAccount={request.data.address}
+        exact
+        apiKey={apiKey}
+        chainId={chainId}
+        paymasterUrl={paymasterUrl}
+        serverUrl={serverUrl}
+        onSwitched={switchedTo}
+        onCancel={handleClose}
+      />
+    );
+  }
 
   return (
     <GuardianApproveDialog

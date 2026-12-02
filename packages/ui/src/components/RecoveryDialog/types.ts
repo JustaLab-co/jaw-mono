@@ -1,7 +1,30 @@
-import { ReactElement } from 'react';
-import type { RecoveryConfig, RecoveryNetworksPlan, RecoverySetupResult } from '@jaw.id/core';
+import { ReactElement, ReactNode } from 'react';
+import type {
+  AdminBatchChain,
+  RecoveryConfig,
+  RecoveryNetworksPlan,
+  RecoverySetupResult,
+  RecoverySkippedNetwork,
+} from '@jaw.id/core';
+import type { Hex } from 'viem';
 import { FeeTokenOption } from '../FeeTokenSelector';
 import type { RecoverySetupProblem } from '../../utils/recoverySetup';
+
+/**
+ * What a repair did: the batches relayed, one per confirmation given, and the networks it did not
+ * reach. A repair of several groups is confirmed group by group, so when a later confirmation is
+ * refused or fails, the groups before it are already sent.
+ */
+export interface RecoverySyncOutcome {
+  /** One per group sent, in the order they were confirmed */
+  batches: Array<{ batchId: Hex; chainIds: number[]; chains: AdminBatchChain[] }>;
+  /** The networks of the groups after the one that stopped: nothing was sent there */
+  notSent: number[];
+  /** Why the repair stopped before every group: the confirmation was refused, or it failed */
+  stopped?: 'refused' | 'failed';
+  /** The networks a relayed repair can't reach: this passkey isn't an owner there, or it didn't answer */
+  skipped: RecoverySkippedNetwork[];
+}
 
 export interface RecoveryDialogProps {
   open: boolean;
@@ -44,11 +67,33 @@ export interface RecoveryDialogProps {
   onCancel: () => void;
   /** Done on the last screen, with the latest status per network; also the answer to a no-op. */
   onDone: (result: RecoverySetupResult) => void;
+  /** Sign and send `config` again, from an outcome where no network took the change. */
+  onRetry?: () => void;
+
+  // The repair: bringing networks that are behind or out of sync into line with the base
+  /**
+   * Sign the repair the screen shows, one confirmation per group of networks: for `chainIds`, or
+   * for every network that differs when omitted. Only the user starts it.
+   */
+  onSync?: (chainIds?: number[]) => void;
+  /** Read the networks again before the repair is shown from the outcome, so it is planned from the change just made. */
+  onRefreshNetworks?: () => Promise<unknown>;
+  /** The repair is being signed or relayed. */
+  isSyncing?: boolean;
+  /** What the repair did; shows its outcome. */
+  syncOutcome?: RecoverySyncOutcome | null;
+  /** Done on the repair's outcome. */
+  onSyncDone?: () => void;
+
+  /** The section that lists the account's other passkeys and offers to remove one, when the account has one. */
+  ownersSection?: ReactNode;
 
   // Status
   isProcessing: boolean;
   /** The activation transaction is being signed or landing. */
   isActivating?: boolean;
+  /** The networks are being read again around an activation: whether one is still needed, or whether it took. */
+  isCheckingActivation?: boolean;
   status?: string;
   /** What the setup returned; shows the done screen. */
   result?: RecoverySetupResult | null;

@@ -3,13 +3,16 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
   toOwnerBytes,
+  type AdminBatchStatus,
   type ReachableRecoveryChainConfig,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
 } from '@jaw.id/core';
 import {
+  RECOVERY_DELAY_WARNING_TEXT,
   RECOVERY_RELAY_STATE_TEXT,
   RECOVERY_UNAVAILABLE_TEXT,
+  formatRecoveryApprovals,
   formatRecoveryDelay,
   recoveryDelayWarning,
   recoveryMethodAddress,
@@ -17,8 +20,16 @@ import {
   recoveryNetworkNote,
   recoveryRelayState,
   recoveryGuardianRows,
+  recoveryDriftedNetworks,
+  recoverySetupOutcome,
+  recoverySetupOutcomeTitle,
+  recoverySyncActionText,
+  recoverySyncConfirmationsText,
+  recoverySyncOffer,
+  recoverySyncStillHolds,
   recoveryUnavailable,
   recoveryUnreachableNetworkIds,
+  unrecognizedRecoveryMethods,
 } from './recoverySetup';
 
 const HOUR = 3600;
@@ -30,23 +41,40 @@ const CAROL = toOwnerBytes('0xcccccccccccccccccccccccccccccccccccccccc');
 const PASSKEY = `0x${'44'.repeat(64)}` as const;
 
 function registered(commitment: `0x${string}`, delay = 48 * HOUR) {
-  return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
+  return {
+    recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment),
+    provider: PROVIDER,
+    commitment,
+    delay,
+    recognized: true,
+  };
 }
 
 describe('formatRecoveryDelay', () => {
   it.each([
-    [0, '0h'],
-    [30, '30 s'],
-    [60, '1 min'],
-    [90 * 60, '1.5h'],
-    [24 * HOUR, '24h'],
-    [48 * HOUR, '48h'],
-    // The walkthrough's own example of a changed wait: "48h → 72h", not "3 days".
-    [72 * HOUR, '72h'],
+    [0, 'no wait'],
+    [1, '1 second'],
+    [30, '30 seconds'],
+    [60, '1 minute'],
+    [90, '1 minute 30 seconds'],
+    [90 * 60, '1 hour 30 minutes'],
+    [HOUR, '1 hour'],
+    [36 * HOUR, '36 hours'],
+    [24 * HOUR, '1 day'],
+    [48 * HOUR, '2 days'],
+    [72 * HOUR, '3 days'],
     [7 * 24 * HOUR, '7 days'],
     [14 * 24 * HOUR, '14 days'],
+    [25 * HOUR + 61, '25 hours 1 minute 1 second'],
   ])('says %i seconds as %s', (seconds, text) => {
     expect(formatRecoveryDelay(seconds)).toBe(text);
+  });
+});
+
+describe('how many guardians must approve', () => {
+  it('says it as a sentence, never as a ratio', () => {
+    expect(formatRecoveryApprovals(2, 3)).toBe('2 of 3 guardians must approve');
+    expect(formatRecoveryApprovals(1, 1)).toBe('1 of 1 guardian must approve');
   });
 });
 
@@ -61,9 +89,11 @@ describe('recoveryDelayWarning', () => {
     expect(recoveryDelayWarning(0)).toBe('zero');
   });
 
-  it('warns under 24h', () => {
+  it('warns under 24h, saying plainly how long there is to cancel', () => {
     expect(recoveryDelayWarning(60)).toBe('short');
     expect(recoveryDelayWarning(4 * HOUR)).toBe('short');
+    expect(RECOVERY_DELAY_WARNING_TEXT.short.text).toBe('You’d have less than a day to cancel a recovery.');
+    expect(JSON.stringify(RECOVERY_DELAY_WARNING_TEXT)).not.toMatch(/veto/i);
   });
 
   it('says nothing while the threshold is not met', () => {
@@ -123,7 +153,7 @@ describe('a network that did not answer the read', () => {
   };
 
   it('is noted as not reached, never as a network the account isn’t on', () => {
-    expect(recoveryNetworkNote(unreachable)).toBe('Couldn’t be reached');
+    expect(recoveryNetworkNote(unreachable, 'Base')).toBe('Base couldn’t be reached.');
   });
 
   it('is named, and offers no transaction, when the connected network did not answer', () => {
@@ -199,5 +229,177 @@ describe('recoveryGuardianRows', () => {
     expect(recoveryGuardianRows(null, [{ commitment: CAROL, delay: 48 * HOUR }]).map((row) => row.change)).toEqual([
       null,
     ]);
+  });
+});
+
+describe('a registered method using another verification contract', () => {
+  const OTHER = '0x9999999999999999999999999999999999999999' as const;
+  const foreign = {
+    recoveryId: computeRecoveryId(ACCOUNT, OTHER, ALICE),
+    provider: OTHER,
+    commitment: ALICE,
+    delay: 48 * HOUR,
+    recognized: false,
+  };
+  const current: ReachableRecoveryChainConfig = {
+    chainId: 84_532,
+    status: 'OK',
+    deployed: true,
+    enrolled: true,
+    threshold: 1,
+    recoveries: [registered(BOB), foreign],
+  };
+
+  it('is listed as removed and unrecognized, while every method the app asks for is recognized', () => {
+    const rows = recoveryGuardianRows(current, [{ commitment: BOB, delay: 48 * HOUR }]);
+
+    expect(rows.map(({ method, change, recognized }) => ({ provider: method.provider, change, recognized }))).toEqual([
+      { provider: PROVIDER, change: null, recognized: true },
+      { provider: OTHER, change: 'removed', recognized: false },
+    ]);
+    expect(unrecognizedRecoveryMethods(current)).toEqual([foreign]);
+  });
+
+  it('is never taken as recognized when the read carries no mark', () => {
+    const unmarked = { ...current, recoveries: [{ ...registered(BOB), recognized: undefined as unknown as boolean }] };
+
+    expect(recoveryGuardianRows(unmarked, []).map((row) => row.recognized)).toEqual([false]);
+  });
+});
+
+describe('why a network does not take a change', () => {
+  const network = (status: RecoveryNetwork['status'], enabledByTransaction?: boolean): RecoveryNetwork => ({
+    chainId: 8453,
+    status,
+    enabledByTransaction,
+    config: { chainId: 8453, status: 'OK', deployed: true, enrolled: true, threshold: 1, recoveries: [] },
+  });
+
+  it.each([
+    ['behind', 'Not set up on Base yet. Your guardians can’t recover the account there.'],
+    ['out-of-sync', 'Base has different guardians.'],
+    ['unreachable', 'Base couldn’t be reached.'],
+    ['not-owner', 'This passkey doesn’t control the account on Base.'],
+    ['not-available', 'Recovery isn’t turned on for this account on Base.'],
+  ] as const)('says a network that is %s in a sentence naming it', (status, text) => {
+    expect(recoveryNetworkNote(network(status), 'Base')).toBe(text);
+    // A transaction would fix it, but nothing covers it until then.
+    expect(recoveryNetworkNote(network(status, true), 'Base')).toBe(text);
+  });
+
+  it('says nothing about a network the change reaches or the account is not on', () => {
+    expect(recoveryNetworkNote(network('ready'), 'Base')).toBeNull();
+    expect(recoveryNetworkNote(network('not-deployed'), 'Base')).toBeNull();
+  });
+});
+
+describe('a relayed setup as a whole', () => {
+  const chain = (status: AdminBatchStatus) => ({ chainId: 8453, status, txHash: null });
+
+  it('is on once one network holds the change, whatever the others say', () => {
+    expect(recoverySetupOutcome([chain('DEAD'), chain('COMPLETED')])).toBe('applied');
+    expect(recoverySetupOutcome([chain('DISABLED'), chain('SKIPPED')])).toBe('applied');
+    expect(recoverySetupOutcomeTitle('applied', true)).toBe('Recovery is on');
+    expect(recoverySetupOutcomeTitle('applied', false)).toBe('Recovery updated');
+  });
+
+  it('is on its way while none holds it and one is still moving', () => {
+    expect(recoverySetupOutcome([chain('DEAD'), chain('SUBMITTED')])).toBe('in-flight');
+    expect(recoverySetupOutcomeTitle('in-flight', true)).toBe('Turning recovery on');
+  });
+
+  it('was not changed when every network failed, was not delivered or is paused, or there was none', () => {
+    expect(recoverySetupOutcome([chain('DEAD'), chain('EXPIRED'), chain('NOT_DELIVERED'), chain('DISABLED')])).toBe(
+      'not-applied'
+    );
+    expect(recoverySetupOutcome([])).toBe('not-applied');
+    expect(recoverySetupOutcomeTitle('not-applied', true)).toBe('Recovery wasn’t changed');
+    expect(recoverySetupOutcomeTitle('not-applied', false)).toBe('Recovery wasn’t changed');
+  });
+});
+
+describe('the repair the setup screen offers', () => {
+  const base: ReachableRecoveryChainConfig = {
+    chainId: 84_532,
+    status: 'OK',
+    deployed: true,
+    enrolled: true,
+    threshold: 1,
+    recoveries: [registered(ALICE)],
+  };
+  const empty = (chainId: number): ReachableRecoveryChainConfig => ({ ...base, chainId, recoveries: [] });
+  const other = (chainId: number): ReachableRecoveryChainConfig => ({
+    ...base,
+    chainId,
+    recoveries: [registered(BOB)],
+  });
+  const plan = (networks: RecoveryNetwork[]): RecoveryNetworksPlan => ({
+    base,
+    networks: [{ chainId: base.chainId, status: 'ready', config: base }, ...networks],
+  });
+  const names = (chainIds: number[]) => chainIds.map((chainId) => `#${chainId}`).join(' and ');
+  /** The repair offered for a plan, which these plans always have. */
+  const offered = (from: RecoveryNetworksPlan) => {
+    const offer = recoverySyncOffer(from);
+    if (!offer) throw new Error('no repair offered');
+    return offer;
+  };
+
+  it('is the groups core would sign, one confirmation each, named for networks that hold no guardians yet', () => {
+    const behind = plan([
+      { chainId: 8453, status: 'behind', config: empty(8453) },
+      { chainId: 10, status: 'behind', config: empty(10) },
+    ]);
+    const offer = offered(behind);
+
+    expect(offer.groups.map((group) => group.chainIds)).toEqual([[10, 8453]]);
+    expect(recoverySyncActionText(behind, offer, names)).toBe('Set up on #10 and #8453');
+    expect(recoverySyncConfirmationsText(offer.groups.length)).toBe('1 confirmation');
+  });
+
+  it('brings a network with different guardians in line, and counts one confirmation per group', () => {
+    const mixed = plan([
+      { chainId: 8453, status: 'behind', config: empty(8453) },
+      { chainId: 10, status: 'out-of-sync', config: other(10) },
+    ]);
+    const offer = offered(mixed);
+
+    expect(offer.groups).toHaveLength(2);
+    expect(recoverySyncActionText(mixed, offer, names)).toBe('Bring #10 and #8453 in line');
+    expect(recoverySyncConfirmationsText(2)).toBe('2 confirmations, one per group of networks');
+    expect(recoveryDriftedNetworks(mixed).map((network) => network.chainId)).toEqual([8453, 10]);
+  });
+
+  it('is offered for the networks asked about only', () => {
+    const mixed = plan([
+      { chainId: 8453, status: 'behind', config: empty(8453) },
+      { chainId: 10, status: 'out-of-sync', config: other(10) },
+    ]);
+
+    expect(recoverySyncOffer(mixed, [8453])?.groups.map((group) => group.chainIds)).toEqual([[8453]]);
+  });
+
+  it('is not offered when nothing differs, or when the base’s guardians can’t be copied', () => {
+    expect(recoverySyncOffer(plan([]))).toBeNull();
+    const foreign = {
+      ...registered(CAROL),
+      provider: '0x9999999999999999999999999999999999999999' as const,
+      recognized: false,
+    };
+    const uncopyable: RecoveryNetworksPlan = {
+      base: { ...base, recoveries: [foreign] },
+      networks: [{ chainId: 8453, status: 'behind', config: empty(8453) }],
+    };
+    expect(recoverySyncOffer(uncopyable)).toBeNull();
+  });
+
+  it('still holds only while a fresh read plans the same groups from the same base', () => {
+    const behind = plan([{ chainId: 8453, status: 'behind', config: empty(8453) }]);
+    const shown = offered(behind);
+
+    expect(recoverySyncStillHolds(shown, recoverySyncOffer(behind))).toBe(true);
+    const changed = plan([{ chainId: 8453, status: 'out-of-sync', config: other(8453) }]);
+    expect(recoverySyncStillHolds(shown, recoverySyncOffer(changed))).toBe(false);
+    expect(recoverySyncStillHolds(shown, null)).toBe(false);
   });
 });

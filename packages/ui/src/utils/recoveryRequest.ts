@@ -84,8 +84,10 @@ export function recoveryCodeOf(requestId: Hex): string | null {
  * approving again sends it. A network waiting out the delay, or where an owner's cancel did not
  * land, means the request is live there. `paused`: recovery is switched off on a network where the
  * request would otherwise move, and it picks up there when it is switched back on. The rest are
- * endings: `cancelled` once an owner's cancel landed, or when every network found nothing left to
- * do (`SKIPPED`), as after a cancel sent straight to the network; then `expired`, then `failed`.
+ * endings: `cancelled` once an owner's cancel landed; `closed` when every network found nothing
+ * left to do (`SKIPPED`), which the backend says of any request no longer pending there, whether
+ * it was cancelled straight on the network or completed by someone else; then `expired`, then
+ * `failed`.
  */
 export type RecoveryRequestStage =
   | 'unknown'
@@ -95,6 +97,7 @@ export type RecoveryRequestStage =
   | 'paused'
   | 'recovered'
   | 'cancelled'
+  | 'closed'
   | 'expired'
   | 'failed';
 
@@ -107,7 +110,8 @@ export function recoveryRequestStage(ceremony: Pick<Ceremony, 'chains'>): Recove
   if (has('QUEUE_BLOCKED')) return 'held';
   if (has('PENDING', 'REQUESTED', 'CANCEL_NOT_DELIVERED')) return 'waiting';
   if (has('DISABLED')) return 'paused';
-  if (has('CANCELLED') || deciding.every((chain) => chain.status === 'SKIPPED')) return 'cancelled';
+  if (has('CANCELLED')) return 'cancelled';
+  if (deciding.every((chain) => chain.status === 'SKIPPED')) return 'closed';
   if (has('EXPIRED')) return 'expired';
   return 'failed';
 }
@@ -131,13 +135,17 @@ export function isRecoveryRequestSettled(ceremony: Pick<Ceremony, 'chains'>): bo
 }
 
 /** The endings: a title and one line, each followed by "Start again". */
-export const RECOVERY_REQUEST_ENDING_TEXT: Record<
-  Extract<RecoveryRequestStage, 'cancelled' | 'expired' | 'failed'>,
-  { title: string; detail: string }
-> = {
+export type RecoveryRequestEnding = Extract<RecoveryRequestStage, 'cancelled' | 'closed' | 'expired' | 'failed'>;
+
+export const RECOVERY_REQUEST_ENDING_TEXT: Record<RecoveryRequestEnding, { title: string; detail: string }> = {
   cancelled: {
     title: 'Recovery cancelled.',
     detail: 'An owner of this account cancelled the request. Nothing in the account changed.',
+  },
+  // The backend's SKIPPED on every network says only that the request is not pending any more.
+  closed: {
+    title: 'This request is no longer open.',
+    detail: 'It was cancelled, or it was completed outside this wallet. Check who controls your account.',
   },
   expired: {
     title: 'Request expired.',
@@ -163,7 +171,7 @@ export function recoveryLiveOnChain(onChain: readonly RecoveryRequestOnChain[] |
  * nothing changed. `names` turns network ids into a sentence's names.
  */
 export function recoveryRequestEndingText(
-  stage: Extract<RecoveryRequestStage, 'cancelled' | 'expired' | 'failed'>,
+  stage: RecoveryRequestEnding,
   onChain: readonly RecoveryRequestOnChain[] | null | undefined,
   names: (chainIds: number[]) => string,
   now: Date = new Date()
@@ -177,6 +185,7 @@ export function recoveryRequestEndingText(
   }.`;
   const lead = {
     cancelled: 'An owner of this account cancelled the request on some networks.',
+    closed: 'It is no longer open on some networks.',
     expired: 'It closed on some networks before it could finish.',
     failed: 'Something went wrong on the network.',
   }[stage];
@@ -221,13 +230,21 @@ function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
-const time = (date: Date) => date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-const weekday = (date: Date) => date.toLocaleDateString('en-US', { weekday: 'short' });
-const dayMonth = (date: Date) => `${date.getDate()} ${date.toLocaleDateString('en-US', { month: 'short' })}`;
+/**
+ * A moment in the reader's own locale: the one formatter every recovery screen's date and time go
+ * through. `locale` is for a caller that must pin one; the screens leave it to the reader's.
+ */
+export function formatRecoveryLocale(date: Date, options: Intl.DateTimeFormatOptions, locale?: string): string {
+  return date.toLocaleString(locale, options);
+}
+
+const time = (date: Date) => formatRecoveryLocale(date, { hour: 'numeric', minute: '2-digit' });
+const weekday = (date: Date) => formatRecoveryLocale(date, { weekday: 'short' });
+const dayMonth = (date: Date) => formatRecoveryLocale(date, { day: 'numeric', month: 'short' });
 
 /**
- * A moment as the rows say it: "2:48 PM" today, "Thu 2:52 PM" within the week ahead or behind,
- * "4 Dec, 2:52 PM" further out.
+ * A moment as the rows say it, in the reader's locale: "2:48 PM" today, "Thu 2:52 PM" within the
+ * week ahead or behind, "Dec 4, 2:52 PM" further out (in American English).
  */
 export function formatRecoveryMoment(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
@@ -245,16 +262,17 @@ export function formatRecoveryTimeLeft(iso: string, now: Date = new Date()): str
   return hours > 0 ? `${hours}h ${minutes}m left` : `${Math.max(minutes, 1)}m left`;
 }
 
-/** When the request closes, and in how many days: "Thu, 4 Dec · 30 days". */
+/** When the request closes, and in how many days: "Thu, Dec 4 · 30 days" in American English. */
 export function formatRecoveryOpenUntil(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
   const days = Math.max(0, Math.ceil((date.getTime() - now.getTime()) / DAY));
-  return `${weekday(date)}, ${dayMonth(date)} · ${days === 1 ? '1 day' : `${days} days`}`;
+  const day = formatRecoveryLocale(date, { weekday: 'short', day: 'numeric', month: 'short' });
+  return `${day} · ${days === 1 ? '1 day' : `${days} days`}`;
 }
 
 /** A date and a time in the reader's own locale: "Thu, Dec 4, 2:52 PM" in American English. */
 export function formatRecoveryDateTime(iso: string): string {
-  return new Date(iso).toLocaleString(undefined, {
+  return formatRecoveryLocale(new Date(iso), {
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -287,8 +305,8 @@ function recentDay(date: Date, now: Date): 'Today' | 'Yesterday' | null {
 
 /**
  * When a request was opened, as a row says it: "Today, 2:36 PM", "Yesterday, 9:02 AM",
- * "4 Dec, 2:36 PM". `midSentence` lowers the day word for a row that leads with a verb ("Made
- * today, 2:35 PM").
+ * "Dec 4, 2:36 PM" (in American English). `midSentence` lowers the day word for a row that leads
+ * with a verb ("Made today, 2:35 PM").
  */
 export function formatRecoveryOpened(
   iso: string,
@@ -301,7 +319,7 @@ export function formatRecoveryOpened(
   return `${day}, ${time(date)}`;
 }
 
-/** The same inside a sentence: "today at 2:36 PM", "yesterday at 9:02 AM", "on 4 Dec at 2:36 PM". */
+/** The same inside a sentence: "today at 2:36 PM", "yesterday at 9:02 AM", "on Dec 4 at 2:36 PM". */
 export function formatRecoveryOpenedAt(iso: string, now: Date = new Date()): string {
   const date = new Date(iso);
   const recent = recentDay(date, now);
@@ -376,78 +394,6 @@ const CANCEL_PENDING_STATUSES: readonly CeremonyChainStatus[] = [
   'CANCEL_NOT_DELIVERED',
   'DISABLED',
 ];
-
-/**
- * Why a network of the request cannot take a cancel, before the signing key's ownership is read;
- * undefined when it can. The same decision `Account.cancelRecovery` makes per network: a cancel
- * is needed where the manager holds the request, or where it may still land; a failed read is
- * never taken as nothing to cancel; a network where recovery is switched off, that did not answer
- * the config read, or where the account has no code cannot take one.
- */
-function cancelSkip(
-  chain: CeremonyChain,
-  onChain: RecoveryRequestOnChain | undefined,
-  config: RecoveryChainConfig | undefined
-): RecoveryCancelSkipReason | undefined {
-  const live = onChain?.pending ?? null;
-  const mayLand =
-    chain.status === 'PENDING' ||
-    ((chain.status === 'CANCEL_NOT_DELIVERED' || chain.status === 'DISABLED') && chain.executeAt === null);
-  if (live === false && !mayLand) return 'nothing-to-cancel';
-  if (live === null && !CANCEL_PENDING_STATUSES.includes(chain.status)) return 'unreachable';
-  if (chain.status === 'DISABLED' || !config) return 'switched-off';
-  if (config.status !== 'OK') return 'unreachable';
-  if (!config.deployed) return 'not-owner';
-  return undefined;
-}
-
-/**
- * Where a cancel signed now would go, network by network, as `Account.cancelRecovery` decides it:
- * `cancel-requested`, or `skipped` with why. Shown before the owner signs, so no network is listed
- * as in the cancel unless the cancel is sent there.
- *
- * @param onChain - The request on each network as the manager holds it (`readRecoveryRequestNetworks`)
- * @param configs - The account's recovery config per network (`getRecoveryConfig`), which lists only the networks where recovery is on
- * @param owned - Whether the signing key owns the account, per network read; null where the read failed
- */
-export function recoveryCancelNetworks(
-  ceremony: Pick<Ceremony, 'chains'>,
-  onChain: readonly RecoveryRequestOnChain[],
-  configs: readonly RecoveryChainConfig[],
-  owned: ReadonlyMap<number, boolean | null>
-): RecoveryCancelNetwork[] {
-  return ceremony.chains.map((chain): RecoveryCancelNetwork => {
-    const read = onChain.find((entry) => entry.chainId === chain.chainId);
-    const config = configs.find((entry) => entry.chainId === chain.chainId);
-    const owner = owned.get(chain.chainId);
-    const skip =
-      cancelSkip(chain, read, config) ?? (owner === true ? undefined : owner === false ? 'not-owner' : 'unreachable');
-    return skip
-      ? { chainId: chain.chainId, status: 'skipped', reason: skip }
-      : { chainId: chain.chainId, status: 'cancel-requested' };
-  });
-}
-
-/**
- * The networks whose ownership a cancel reads: those that pass every other check. The rest are
- * decided without it.
- */
-export function recoveryCancelOwnershipChainIds(
-  ceremony: Pick<Ceremony, 'chains'>,
-  onChain: readonly RecoveryRequestOnChain[],
-  configs: readonly RecoveryChainConfig[]
-): number[] {
-  return ceremony.chains
-    .filter(
-      (chain) =>
-        !cancelSkip(
-          chain,
-          onChain.find((entry) => entry.chainId === chain.chainId),
-          configs.find((entry) => entry.chainId === chain.chainId)
-        )
-    )
-    .map((chain) => chain.chainId);
-}
 
 /**
  * Whether the request can still complete on a network, and from when when that is known: the
@@ -568,8 +514,8 @@ export function recoveryCancelHeadline(outcomes: readonly RecoveryCancelNetworkO
 
 /**
  * The soonest a request could take effect, as the cancel screen says it: the first network's due
- * time once one is waiting, else the wait counted from what is still missing ("48h after the next
- * approval"). Without the request's threshold and approvals, the wait can't be counted.
+ * time once one is waiting, else the wait counted from what is still missing ("2 days after the
+ * next approval"). Without the request's threshold and approvals, the wait can't be counted.
  */
 export function formatRecoveryCouldFinish(
   ceremony: Pick<Ceremony, 'chains' | 'collected' | 'threshold'>,
@@ -584,10 +530,12 @@ export function formatRecoveryCouldFinish(
   if (ceremony.threshold === null || ceremony.collected === null) return RECOVERY_DETAILS_UNREAD_TEXT;
   if (delay === null) return 'Not set';
 
-  const wait = formatRecoveryDelay(delay);
-  if (ceremony.chains.some((chain) => chain.status === 'PENDING')) return `${wait} from now`;
+  const pending = ceremony.chains.some((chain) => chain.status === 'PENDING');
   const missing = Math.max(ceremony.threshold - ceremony.collected, 1);
-  return missing === 1 ? `${wait} after the next approval` : `${wait} after ${missing} more approvals`;
+  const after = missing === 1 ? 'the next approval' : `${missing} more approvals`;
+  if (delay === 0) return pending ? 'Any moment now' : `Right after ${after}`;
+  const wait = formatRecoveryDelay(delay);
+  return pending ? `${wait} from now` : `${wait} after ${after}`;
 }
 
 // ============================================================================

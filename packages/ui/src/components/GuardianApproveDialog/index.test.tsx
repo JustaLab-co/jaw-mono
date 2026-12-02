@@ -136,7 +136,7 @@ describe('reviewing the request', () => {
     expect(text).toContain('Someone asked to add a new passkey to angelo.justan.id.');
     expect(text).not.toContain('lost their passkey');
     expect(text).toContain('Made today,');
-    expect(text).toContain('48h before it works');
+    expect(text).toContain('2 days before it works');
     expect(text).toMatch(/Approval valid until.+\(\d+ days left\)/);
     expect(text).toContain('Approving as');
     expect(text).toContain('ghadi.justan.id');
@@ -321,7 +321,7 @@ describe('once approved', () => {
     expect(text).toContain('Approved as');
     expect(text).toContain('ghadi.justan.id');
     expect(text).toContain('1 of 2');
-    expect(text).toContain('Once 2 guardians approve, the request waits 48h on the networks listed.');
+    expect(text).toContain('Once 2 guardians approve, the request waits 2 days on the networks listed.');
     expect(text).toContain('angelo.justan.id can cancel it during that wait if they see it.');
     expect(text).not.toContain('every network');
 
@@ -338,13 +338,13 @@ describe('once approved', () => {
     expect(text).toContain(
       'Enough guardians approved, so the request waits on the networks listed before it can complete.'
     );
-    expect(text).not.toMatch(/waits 0h|NaN|null/);
+    expect(text).not.toMatch(/waits 0h|waits no wait|NaN|null/);
   });
 
   it('says the wait starts when this approval was the last one needed', async () => {
     const text = await show({ approval: { collected: 2, threshold: 2, queued: true } });
 
     expect(text).toContain('2 of 2');
-    expect(text).toContain('Enough guardians approved, so the request waits 48h on the networks listed.');
+    expect(text).toContain('Enough guardians approved, so the request waits 2 days on the networks listed.');
   });
 });

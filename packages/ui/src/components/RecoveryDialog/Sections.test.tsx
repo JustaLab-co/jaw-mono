@@ -20,13 +20,14 @@ describe('the guardian list shows the end state and what changes', () => {
     renderToStaticMarkup(
       <GuardianList
         rows={[
-          { method: { commitment: CAROL, delay: 48 * HOUR, provider: PROVIDER }, change: 'added' },
+          { method: { commitment: CAROL, delay: 48 * HOUR, provider: PROVIDER }, change: 'added', recognized: true },
           {
             method: { commitment: ALICE, delay: 72 * HOUR, provider: PROVIDER },
             change: 'delay',
             fromDelay: 48 * HOUR,
+            recognized: true,
           },
-          { method: { commitment: BOB, delay: 48 * HOUR, provider: PROVIDER }, change: 'removed' },
+          { method: { commitment: BOB, delay: 48 * HOUR, provider: PROVIDER }, change: 'removed', recognized: true },
         ]}
         approvals={{ from: { threshold: 2, count: 2 }, to: { threshold: 1, count: 2 } }}
         mainnetRpcUrl="https://rpc"
@@ -46,33 +47,43 @@ describe('the guardian list shows the end state and what changes', () => {
   });
 
   it('shows a new wait against the old one', () => {
-    expect(markup()).toContain('48h → 72h');
+    expect(markup()).toContain('2 days → 3 days');
   });
 
-  it('shows the approvals as before and after, the new value highlighted', () => {
+  it('says how many guardians must approve, with what it was when it changes, highlighted', () => {
     const html = markup();
 
-    expect(html).toContain('2/2');
-    expect(html).toContain('1/2');
+    expect(html).toContain('1 of 2 guardians must approve');
+    expect(html).toContain('was 2 of 2');
     expect(html).toContain('bg-warning');
+    expect(html).not.toMatch(/\d\/\d/);
   });
 
-  it('shows the approvals alone when they do not change', () => {
+  it('says how many must approve alone when it does not change', () => {
     const html = markup({
-      rows: [{ method: { commitment: CAROL, delay: 48 * HOUR, provider: PROVIDER }, change: null }],
+      rows: [{ method: { commitment: CAROL, delay: 48 * HOUR, provider: PROVIDER }, change: null, recognized: true }],
       approvals: { from: { threshold: 1, count: 1 }, to: { threshold: 1, count: 1 } },
     });
 
-    expect(html).toContain('1/1');
-    expect(html).not.toContain('→');
+    expect(html).toContain('1 of 1 guardian must approve');
+    expect(html).not.toContain('was ');
     expect(html).not.toContain('bg-warning');
   });
 
-  it('offers nothing to edit: no input, no button', () => {
+  // A copy button only reads a guardian's whole value out; nothing on the list changes it.
+  it('offers nothing to edit: no input, and no button but the copy buttons', () => {
     const html = markup();
 
     expect(html).not.toContain('<input');
-    expect(html).not.toContain('<button');
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) expect(button).toMatch(/aria-label="Copy (address|passkey key)"/);
+  });
+
+  it('shows each guardian’s whole address, so a typo can be caught', () => {
+    const html = markup();
+
+    for (const guardian of [ALICE, BOB, CAROL]) expect(html).toContain(`0x${guardian.slice(-40)}`);
   });
 });
 
@@ -83,12 +94,15 @@ describe('the terms say how long a recovery waits', () => {
   it('says the wait and that the owner can cancel before it ends', () => {
     const html = markup(48 * HOUR);
 
-    expect(html).toContain('48h');
+    expect(html).toContain('2 days');
     expect(html).toContain('you can cancel it before then');
   });
 
-  it('advises on a short veto window', () => {
-    expect(markup(60)).toContain('Short veto window');
+  it('says plainly when there is less than a day to cancel', () => {
+    const html = markup(60);
+
+    expect(html).toContain('You’d have less than a day to cancel a recovery.');
+    expect(html).not.toMatch(/veto/i);
   });
 
   it('says when recovery can complete instantly', () => {
@@ -123,17 +137,22 @@ describe('the networks section says where the change goes, before confirming', (
 
     expect(count(html, '>Included<')).toBe(2);
     expect(count(html, 'Not included')).toBe(2);
-    expect(html).toContain('Different guardians');
-    expect(html).toContain('Can’t be changed with this passkey');
+    expect(html).toContain('Sepolia has different guardians.');
+    expect(html).toContain('This passkey doesn’t control the account on OP Mainnet.');
     expect(html).not.toContain('aria-expanded');
   });
 
-  it('says why each kind of network is left out', () => {
+  it('says why each kind of network is left out, naming it, and never that a transaction covers it', () => {
     const reason = (status: RecoveryNetwork['status'], enabledByTransaction?: boolean) =>
       markup([network(84_532, 'ready'), network(10, status, enabledByTransaction)]);
 
-    expect(reason('not-available')).toContain('Not available for this account');
-    expect(reason('not-available', true)).toContain('After your next transaction there');
+    expect(reason('behind')).toContain('Not set up on OP Mainnet yet. Your guardians can’t recover the account there.');
+    expect(reason('not-available')).toContain('Recovery isn’t turned on for this account on OP Mainnet.');
+    expect(reason('not-available', true)).toContain('Recovery isn’t turned on for this account on OP Mainnet.');
+    expect(reason('not-owner', true)).toContain('This passkey doesn’t control the account on OP Mainnet.');
+    for (const status of ['not-available', 'not-owner'] as const) {
+      expect(reason(status, true)).not.toContain('After your next transaction there');
+    }
   });
 
   it('shows a network that did not answer as not reached, never as one the account isn’t on', () => {
@@ -153,10 +172,10 @@ describe('the networks section says where the change goes, before confirming', (
       },
     ]);
 
-    expect(html).toContain('Couldn’t be reached');
+    expect(html).toContain('Base couldn’t be reached.');
     expect(html).toContain('>Base<');
     expect(count(html, 'Not included')).toBe(1);
-    expect(html).not.toContain('aren’t covered yet');
+    expect(html).not.toContain('aren’t part of this change');
   });
 
   it('lists the connected network first', () => {
@@ -192,15 +211,16 @@ describe('the networks section says where the change goes, before confirming', (
     expect(count(html, 'aria-expanded')).toBe(2);
   });
 
-  it('leaves out the networks the account was never used on, and says they are not covered yet', () => {
+  it('leaves out the networks the account was never used on, and says the change leaves them out', () => {
     const html = markup([network(84_532, 'ready'), network(1, 'not-deployed', true)]);
 
     expect(html).not.toContain('Ethereum');
-    expect(html).toContain('Networks you haven’t used this account on aren’t covered yet.');
+    expect(html).toContain('Networks you haven’t used this account on aren’t part of this change.');
+    expect(html).not.toContain('covered');
   });
 
   it('says nothing about unused networks when the account is on every one', () => {
-    expect(markup([network(84_532, 'ready')])).not.toContain('aren’t covered yet');
+    expect(markup([network(84_532, 'ready')])).not.toContain('aren’t part of this change');
   });
 
   it('says JAW pays the network fees', () => {

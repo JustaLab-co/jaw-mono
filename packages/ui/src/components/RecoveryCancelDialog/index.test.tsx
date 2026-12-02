@@ -9,6 +9,7 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  recoveryCancelNetworks,
   type Ceremony,
   type CeremonyChain,
   type RecoveryCancelResult,
@@ -111,7 +112,7 @@ const read = (chainId: number): RecoveryRequestOnChain => {
 
 let container: HTMLDivElement;
 let root: Root;
-const callbacks = { onConfirm: vi.fn(), onCancel: vi.fn(), onDone: vi.fn() };
+const callbacks = { onConfirm: vi.fn(), onCancel: vi.fn(), onDone: vi.fn(), onAwaitingUserChange: vi.fn() };
 
 async function show(
   props: {
@@ -139,6 +140,7 @@ async function show(
         error={props.error}
         onCancel={callbacks.onCancel}
         onDone={callbacks.onDone}
+        onAwaitingUserChange={callbacks.onAwaitingUserChange}
       />
     )
   );
@@ -211,6 +213,38 @@ describe('reviewing the request', () => {
     expect(text).toContain(
       'This request can still complete on Ethereum after its waiting period. A cancel can’t be sent there right now. Sign in with a passkey that controls the account on Ethereum, then cancel it there.'
     );
+  });
+
+  // The review folds the reads with core's own recoveryCancelNetworks, the function the cancel
+  // itself runs, so no network reads one way here and goes another way when signed.
+  it('lists each network exactly as core’s cancel decides it from the same reads, a not-owner network left out', async () => {
+    const request = ceremony({
+      chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'REQUESTED', DUE), chain(10, 'REQUESTED', DUE)],
+    });
+    manager = { 8453: 'held', 1: 'held', 10: 'held' };
+    owners.set(1, false);
+    owners.set(10, new Error('rpc down'));
+    const text = await show({ ceremony: request });
+
+    const decided = recoveryCancelNetworks(
+      request,
+      request.chains.map((entry) => read(entry.chainId)),
+      [on(8453), on(1), on(10)],
+      new Map<number, boolean | null>([
+        [8453, true],
+        [1, false],
+        [10, null],
+      ])
+    );
+    expect(decided).toEqual([
+      { chainId: 8453, status: 'cancel-requested' },
+      { chainId: 1, status: 'skipped', reason: 'not-owner' },
+      { chainId: 10, status: 'skipped', reason: 'unreachable' },
+    ]);
+    expect(text).toContain('BaseIncluded');
+    expect(text).toContain('EthereumThis passkey isn’t an owner hereNot included');
+    expect(text).toContain('OP MainnetCouldn’t be reachedNot included');
+    expect(text).not.toContain('EthereumIncluded');
   });
 
   it('says in red where recovery is paused but the request can still complete, and to try again later', async () => {
@@ -286,9 +320,9 @@ describe('reviewing the request', () => {
     });
 
     expect(text).toContain('Approvals1 of 2');
-    expect(text).toContain('48h after the next approval');
+    expect(text).toContain('2 days after the next approval');
     expect(text).toContain('Nothing to cancel yet');
-    expect(text).toContain('Then it waits 48h before it can complete, and you can cancel it during that wait.');
+    expect(text).toContain('Then it waits 2 days before it can complete, and you can cancel it during that wait.');
     expect(text).toContain('tell your guardians not to approve it');
     expect(text).not.toContain('Paid by JAW');
     expect(button('Cancel recovery')?.disabled).toBe(true);
@@ -363,6 +397,17 @@ describe('reviewing the request', () => {
     expect(text).not.toMatch(/NaN|null|0 of 0|Not set/);
     // The cancel needs only the request's networks.
     expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
+  it('says a request found closed on every network is no longer open, claiming neither a cancel nor a failure', async () => {
+    manager = {};
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'SKIPPED'), chain(1, 'SKIPPED')] }) });
+
+    expect(text).toContain('Nothing to cancel');
+    expect(text).toContain(
+      'This request is no longer open. It was cancelled, or it was completed outside this wallet. Check who controls your account.'
+    );
+    expect(text).not.toContain('An owner of this account cancelled the request.');
   });
 
   it('has nothing to cancel once the request ended', async () => {
@@ -455,6 +500,16 @@ describe('after cancelling', () => {
 
     await act(async () => button('Cancel again')?.click());
     expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
+    // It waits on the user: a host holding the screen open doesn't close it under them.
+    expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('waits on nobody once every network that had the request reads cancelled', async () => {
+    await show({
+      result: { ...result, chains: result.chains.map((entry) => ({ ...entry, status: 'COMPLETED' as const })) },
+    });
+
+    expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(false);
   });
 
   it('says a paused network has not taken the cancel yet, names it, and offers to cancel again', async () => {

@@ -169,6 +169,8 @@ export const RecoveryStartDialog = ({
   onOpenAccount,
   onSignIn,
   isOpeningAccount = false,
+  oldPasskey,
+  onContinue,
   chainId,
 }: RecoveryStartDialogProps) => {
   const inputId = useId();
@@ -406,6 +408,8 @@ export const RecoveryStartDialog = ({
           onStartAgain={onStartAgain}
           onOpenAccount={onOpenAccount}
           isOpeningAccount={isOpeningAccount}
+          oldPasskey={oldPasskey}
+          onContinue={onContinue}
           chainId={chainId}
         />
       ) : isStarting ? (

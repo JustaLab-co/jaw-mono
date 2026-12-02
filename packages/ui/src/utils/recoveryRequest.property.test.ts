@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  recoveryCancelNetworks,
   type AdminBatchStatus,
   type CeremonyChain,
   type CeremonyChainStatus,
@@ -19,7 +20,6 @@ import {
   guardianApprovalBlock,
   isRecoveryRequestSettled,
   recoveryCancelHeadline,
-  recoveryCancelNetworks,
   recoveryCancelOutcomes,
   recoveryNothingToCancel,
   recoveryRequestStage,
