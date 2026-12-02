@@ -83,10 +83,7 @@ jobs:
             git push origin --tags
             bunx nx release publish
           else
-            # Publish in a second process: within one, Nx hashes files once
-            # and restores the build from before the version bump.
-            bunx nx release --skip-publish
-            bunx nx release publish
+            tools/ci/release.sh
           fi
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
