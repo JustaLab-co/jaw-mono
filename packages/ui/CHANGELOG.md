@@ -1,3 +1,17 @@
+## 1.21.0 (2026-12-02)
+
+### 🚀 Features
+
+- **core:** read Safe 1.5.0 transactions and creations (ENGR-1541) ([#704](https://github.com/JustaLab-co/jaw-mono/pull/704))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.16.0
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.20.2 (2026-12-02)
 
 ### 🩹 Fixes

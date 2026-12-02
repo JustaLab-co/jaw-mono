@@ -1,3 +1,13 @@
+## 1.16.0 (2026-12-02)
+
+### 🚀 Features
+
+- **core:** read Safe 1.5.0 transactions and creations (ENGR-1541) ([#704](https://github.com/JustaLab-co/jaw-mono/pull/704))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.15.0 (2026-12-01)
 
 ### 🚀 Features
