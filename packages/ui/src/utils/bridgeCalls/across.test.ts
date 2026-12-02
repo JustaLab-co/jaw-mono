@@ -624,14 +624,57 @@ describe('given a periphery call sent to the periphery Across lists instead of t
     expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
     expect(readAcrossCall(contracts, toPeriphery(at(21_600)))).toEqual(unreadable);
     expect(readAcrossCall(contracts, toPeriphery(at(31_536_000)))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, toPeriphery(at(31_536_001)))).toMatchObject({
+    const quotedAt = (quote: number, fillDeadline: number) =>
+      toPeriphery(
+        withArgs(ACROSS_CALLS.nativeEth, (a) => {
+          a[9] = quote;
+          a[10] = fillDeadline;
+        })
+      );
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_600))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_601))).toMatchObject({
       kind: 'deposit',
-      fillDeadline: 31_536_001,
+      fillDeadline: 31_539_601,
     });
   });
 
   it('then the same call on a chain whose periphery is elsewhere is not recognized', () => {
     expect(readAcrossCall(contracts, { ...toPeriphery(ACROSS_CALLS.nativeEth), chainId: 84532 })).toBeUndefined();
+  });
+});
+
+// A SpokePool takes a deposit up to an hour after its quote time, and puts no floor on the deadline.
+describe('given a fill deadline close to the quote time', () => {
+  const after = (call: BridgeCall, quote: number, seconds: number) =>
+    withArgs(call, (a) => void (a[quote + 1] = (a[quote] as number) + seconds));
+
+  it.each([
+    ['SpokePool.deposit', ACROSS_CALLS.prod, 8],
+    ['periphery depositNative', ACROSS_CALLS.nativeEth, 9],
+  ])('then on %s one less than an hour after the quote is unreadable, and one an hour after it reads', (_, call, q) => {
+    expect(readAcrossCall(contracts, after(call, q, 0))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 1))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 3599))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(call, q, 3600))).toMatchObject({ kind: 'deposit' });
+  });
+});
+
+// The periphery reads a quoteTimestamp of up to a year as an age it subtracts from the block time.
+describe('given a quoteTimestamp of up to a year, which the periphery reads as an age', () => {
+  const quotedAt = (call: BridgeCall, q: number, quote: number) => withArgs(call, (a) => void (a[q] = quote));
+
+  it('then periphery depositNative is unreadable at the edge of the range, and reads one second past it', () => {
+    expect(readAcrossCall(contracts, quotedAt(ACROSS_CALLS.nativeEth, 9, 31_536_000))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(ACROSS_CALLS.nativeEth, 9, 31_536_001))).toMatchObject({
+      kind: 'deposit',
+    });
+  });
+
+  it('then SpokePool.deposit, which takes it as a timestamp, still reads', () => {
+    expect(readAcrossCall(contracts, quotedAt(ACROSS_CALLS.prod, 8, 31_536_000))).toMatchObject({
+      kind: 'deposit',
+    });
   });
 });
 
@@ -678,7 +721,7 @@ describe('given one field of a recognized deposit changed', () => {
     ['outputAmount', arg(6, 1n)],
     ['destinationChainId', arg(7, 10n)],
     ['exclusiveRelayer', arg(8, word(OTHER))],
-    ['quoteTimestamp', arg(9, 1)],
+    ['quoteTimestamp', (a) => void (a[9] = (a[9] as number) - 60)],
     ['fillDeadline', arg(10, 1)],
     ['exclusivityParameter', arg(11, 99)],
     ['message', arg(12, '0x')],
@@ -807,7 +850,11 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     ['enableProportionalAdjustment', set('enableProportionalAdjustment', false), false],
     ['nonce', set('nonce', 7n), false],
     ['exclusiveRelayer', setDeposit('exclusiveRelayer', word(OTHER)), false],
-    ['quoteTimestamp', setDeposit('quoteTimestamp', 1), false],
+    [
+      'quoteTimestamp',
+      (d) => void (d.depositData.quoteTimestamp = (d.depositData.quoteTimestamp as number) - 60),
+      false,
+    ],
     ['exclusivityParameter', setDeposit('exclusivityParameter', 99), false],
   ];
   it.each(fields)('then %s is shown or unreadable only if it can move funds', (_, edit, shown) => {
@@ -821,7 +868,37 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     });
     expect(readAcrossCall(contracts, at(21_600))).toEqual(unreadable);
     expect(readAcrossCall(contracts, at(31_536_000))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, at(31_536_001))).toMatchObject({ kind: 'deposit', fillDeadline: 31_536_001 });
+    const quotedAt = (quote: number, fillDeadline: number) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.depositData.quoteTimestamp = quote;
+        d.depositData.fillDeadline = fillDeadline;
+      }),
+      to: PERIPHERY,
+    });
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_600))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_601))).toMatchObject({
+      kind: 'deposit',
+      fillDeadline: 31_539_601,
+    });
+  });
+
+  it('then a quoteTimestamp of up to a year, which the periphery reads as an age, is unreadable', () => {
+    const quotedAt = (quote: number) =>
+      withSwap(ACROSS_CALLS.usdcToWeth, (d) => void (d.depositData.quoteTimestamp = quote));
+    expect(readAcrossCall(contracts, quotedAt(31_536_000))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001))).toMatchObject({ kind: 'deposit' });
+  });
+
+  it('then a fillDeadline less than an hour after the quote is unreadable, and one an hour after it reads', () => {
+    const after = (seconds: number) =>
+      withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.depositData.fillDeadline = (d.depositData.quoteTimestamp as number) + seconds;
+      });
+    expect(readAcrossCall(contracts, after(0))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(1))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(3599))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, after(3600))).toMatchObject({ kind: 'deposit' });
   });
 
   // The exchange can keep the swap and return dust; the periphery then deposits that dust.

@@ -308,6 +308,14 @@ describe('TransactionModal sends what the owner confirms', () => {
 describe('TransactionModal reports a failed send with the code a dApp expects', () => {
   it.each([
     ['a dismissed passkey prompt', Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }), 4001],
+    [
+      'a dismissed passkey prompt, wrapped the way ox throws it',
+      Object.assign(new Error('Failed to request credential.'), {
+        name: 'Authentication.SignFailedError',
+        cause: new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'),
+      }),
+      4001,
+    ],
     ['a prefund the account cannot pay', new Error("AA21 didn't pay prefund"), -32003],
     ['a balance the batch exceeds', new Error('ERC20: transfer amount exceeds balance'), -32003],
     ['anything else', new Error('bundler unreachable'), -32603],

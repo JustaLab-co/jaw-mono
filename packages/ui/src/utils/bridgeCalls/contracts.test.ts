@@ -210,7 +210,7 @@ describe('given the pinned bridge table of the signing screen', () => {
     ]);
   });
 
-  it('then a LI.FI diamond is pinned on every chain the MCP server takes LI.FI quotes on, and Base Sepolia', () => {
+  it('then a LI.FI diamond is pinned on every chain the MCP server takes LI.FI quotes on, Base Sepolia and Robinhood Chain', () => {
     const pinned = Object.fromEntries(chains.filter((c) => c.lifi).map((c) => [c.id, c.lifi?.diamond]));
     const main = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
     const v2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
@@ -223,6 +223,7 @@ describe('given the pinned bridge table of the signing screen', () => {
       137: main,
       143: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
       1868: v2,
+      4663: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
       8453: main,
       42161: main,
       42220: main,
@@ -235,6 +236,6 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('09460a0d6f4d2aa677053c523d1f38d6bf9ce7124ea35b8e78765f606501a046');
+    expect(digest).toBe('9838886065ba61f55ea0001f00e6bdb76d9c6498d99f98f0ae2b244fdc51357d');
   });
 });

@@ -8,6 +8,7 @@ import {
   useGasEstimation,
   useAssetPreview,
   usePermissionExecution,
+  isPasskeyCancel,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -413,7 +414,7 @@ export const TransactionModal = ({
       const errorObj = error instanceof Error ? error : new Error(errorMessage);
       // Determine error code based on error type
       let errorCode: number;
-      if (error instanceof Error && error.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         // User cancelled passkey prompt
         errorCode = standardErrorCodes.provider.userRejectedRequest;
       } else if (
