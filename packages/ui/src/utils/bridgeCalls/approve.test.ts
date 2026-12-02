@@ -63,6 +63,14 @@ describe('given the approve the MCP builds for a Relay USDC deposit on Base', ()
     expect(readBridgeApprove(contracts, approve(proxy, '989680'))).toMatchObject({ provider: 'relay', spender: proxy });
   });
 
+  it("when the spender is LI.FI's diamond on Base, then it reads as LI.FI", () => {
+    const diamond = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
+    expect(readBridgeApprove(contracts, approve(diamond, '989680'))).toMatchObject({
+      provider: 'lifi',
+      spender: diamond,
+    });
+  });
+
   it('when the token address comes lowercase, then it still resolves to the pinned USDC', () => {
     expect(readBridgeApprove(contracts, { ...RELAY_USDC_APPROVE, to: BASE_USDC.toLowerCase() })).toMatchObject({
       token: usdc,

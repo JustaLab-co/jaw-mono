@@ -1,0 +1,95 @@
+# Mutations for mutate.py. Each one swaps a piece of FeeAfterCalls.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation compare the balance after the calls strictly
+-   | some b => if approved t ≤ b then .covered b else .short b
++   | some b => if approved t < b then .covered b else .short b
+
+mutation compare the balance before the calls strictly
+-   decide (approved t ≤ t.balance) && !(afterCalls t).isShort
++   decide (approved t < t.balance) && !(afterCalls t).isShort
+
+mutation compare the balance after the calls with tokenCostMax instead of the approved fee
+-   | some b => if approved t ≤ b then .covered b else .short b
++   | some b => if t.max ≤ b then .covered b else .short b
+
+mutation treat a simulation that did not run as short
+-   | none => .unchecked
++   | none => .short 0
+
+mutation ignore the verdict, the check on main today
+-   decide (approved t ≤ t.balance) && !(afterCalls t).isShort
++   decide (approved t ≤ t.balance)
+
+mutation hold Confirm while the preview loads
+-   !g.feePending && !g.otherBlock && pays need s.sel
++   !g.feePending && !g.otherBlock && !_p.loading && pays need s.sel
+
+mutation preselect only what the preview says the batch leaves enough of
+-   let pick := preselect ts need
++   let pick := preselect (ts.filter fun t => t.isNative || _p.outflow + approved t ≤ t.balance) need
+
+mutation keep the owner's pick when it is short, under the hand-back policy
+-   | .handBack => ownerHolds s && pays need s.sel
++   | .handBack => ownerHolds s
+
+mutation let keys drop its preview hold once core ships, before the ui reads the verdict
+-   | .keysGates => if r.uiReads then some { r with keysGatesGone := true } else none
++   | .keysGates => if r.check then some { r with keysGatesGone := true } else none
+
+mutation let the ui drop its gates without waiting for the check
+-   | .uiGates => if r.keysGatesGone then some { r with uiGatesGone := true } else none
++   | .uiGates => some { r with uiGatesGone := true }
+
+mutation round the approval margin down
+- def withApprovalMargin (max : Nat) : Nat := (max * 12500 + 9999) / 10000
++ def withApprovalMargin (max : Nat) : Nat := (max * 12500) / 10000
+
+mutation approve with a 1.2x margin
+- def withApprovalMargin (max : Nat) : Nat := (max * 12500 + 9999) / 10000
++ def withApprovalMargin (max : Nat) : Nat := (max * 12000 + 9999) / 10000
+
+mutation offer an ERC-20 the paymaster did not quote
+- def provenErc20 (t : Tok) : Bool := !t.isNative && hasSufficientBalance t && t.priced
++ def provenErc20 (t : Tok) : Bool := !t.isNative && hasSufficientBalance t
+
+mutation open on the coin whatever its need
+-   | some c => if need ≤ c.balance then some c else ts.find? provenErc20
++   | some c => some c
+
+mutation let the coin pay whatever its balance
+-   | some t => if t.isNative then decide (need ≤ t.balance) else provenErc20 t
++   | some t => if t.isNative then true else provenErc20 t
+
+mutation compare the coin balance strictly at Confirm
+-   | some t => if t.isNative then decide (need ≤ t.balance) else provenErc20 t
++   | some t => if t.isNative then decide (need < t.balance) else provenErc20 t
+
+mutation open Confirm while the fee is still estimating
+-   !g.feePending && !g.otherBlock && pays need s.sel
++   !g.otherBlock && pays need s.sel
+
+mutation block Confirm on the preview's revert cause
+-   !g.feePending && !g.otherBlock && pays need s.sel
++   !g.feePending && !g.otherBlock && !_p.revertCause && pays need s.sel
+
+mutation read a stale record of the selected token
+-   let s := { s with sel := refresh ts s.sel }
++   let s := s
+
+mutation treat any selection as the owner's pick
+-   | some t, some a => t.addr == a
++   | some _, some _ => true
+
+mutation let the ui drop its gates once it reads the verdict, before keys
+-   | .uiGates => if r.keysGatesGone then some { r with uiGatesGone := true } else none
++   | .uiGates => if r.uiReads then some { r with uiGatesGone := true } else none
+
+mutation offer no ERC-20 when the list has no coin
+-   | none => ts.find? provenErc20
++   | none => none
+
+mutation open on the last proven ERC-20 instead of the first
+-   | some c => if need ≤ c.balance then some c else ts.find? provenErc20
++   | some c => if need ≤ c.balance then some c else ts.reverse.find? provenErc20

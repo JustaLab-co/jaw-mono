@@ -1,3 +1,19 @@
+## 1.2.5 (2026-12-02)
+
+### 🩹 Fixes
+
+- **wagmi:** rethrow a refused connect as UserRejectedRequestError ([#712](https://github.com/JustaLab-co/jaw-mono/pull/712))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.2.4 (2026-12-01)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.15.0
+
 ## 1.2.3 (2026-11-26)
 
 ### 🧱 Updated Dependencies

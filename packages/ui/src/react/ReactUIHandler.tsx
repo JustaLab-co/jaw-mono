@@ -81,6 +81,7 @@ import {
 } from '../components/OnboardingDialog/accountHelpers';
 import { selectDefaultAccount } from '../components/OnboardingDialog/selectDefaultAccount';
 import { signsFor } from '../utils/signsFor';
+import { isPasskeyCancel } from '../utils/passkeyCancel';
 import { useChainIconURI } from '../hooks/useChainIconURI';
 import { useGasEstimation } from '../hooks/useGasEstimation';
 import { useSpenderPrefund, describeSpenderPrefund } from '../hooks/useSpenderPrefund';
@@ -1081,7 +1082,7 @@ function PasskeySwitchDialog({
   // so a sign-in that failed doesn't look like one the person called off.
   const signInFailed = (error: unknown) => {
     console.error('Sign-in failed:', error);
-    if (!(error instanceof Error && error.name === 'NotAllowedError')) {
+    if (!isPasskeyCancel(error)) {
       setSignInError("Couldn't sign in with this passkey. Check your connection and try again.");
     }
     stopBusy();
@@ -1888,8 +1889,7 @@ function SignatureDialogWrapper({
       console.error('Signature failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setSignatureStatus(`Error: ${errorObj.message}`);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
@@ -2014,8 +2014,7 @@ function Eip712DialogWrapper({
       console.error('EIP-712 signature failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setSignatureStatus(`Error: ${errorObj.message}`);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
@@ -2334,8 +2333,7 @@ function TransactionDialogWrapper({
       console.error('Transaction failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       const errorMessage = errorObj.message;
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else if (
         errorMessage.includes('AA21') ||
@@ -2673,8 +2671,7 @@ function SendTransactionDialogWrapper({
       console.error('Transaction failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       const errorMessage = errorObj.message;
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else if (
         errorMessage.includes('AA21') ||
@@ -3188,8 +3185,7 @@ function PermissionDialogWrapper({
       console.error('Permission grant failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
@@ -3366,8 +3362,7 @@ function SiweDialogWrapper({
       console.error('SIWE signature failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setSiweStatus(`Error: ${errorObj.message}`);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
@@ -3854,8 +3849,7 @@ function RevokePermissionDialogWrapper({
       console.error('Permission revoke failed:', error);
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
+      if (isPasskeyCancel(error)) {
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error

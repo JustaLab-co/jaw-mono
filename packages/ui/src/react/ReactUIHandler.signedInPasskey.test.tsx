@@ -49,7 +49,18 @@ const world = {
   restoreFails: false,
   /** Signing a chosen passkey in fails after its prompt, as with no network. */
   signInFails: false,
+  /** The person dismisses the passkey prompt when signing in a chosen passkey. */
+  signInCancelled: false,
+  /** What signing or sending throws after the passkey prompt, when set. */
+  refusal: undefined as unknown,
 };
+
+// What a dismissed passkey prompt rejects with: ox wraps the browser's NotAllowedError.
+const dismissedPrompt = () =>
+  Object.assign(new Error('Failed to request credential.'), {
+    name: 'Authentication.SignFailedError',
+    cause: new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'),
+  });
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
@@ -74,21 +85,25 @@ vi.mock('@jaw.id/core', async (importActual) => {
       throw new Error("AA21 didn't pay prefund");
     },
     sendCalls: async (_calls: unknown, options?: { from?: Address }) => {
+      if (world.refusal) throw world.refusal;
       if (!owns(passkey, options?.from)) throw notOwner(options?.from);
       world.sent.push({ passkey, from: options?.from });
       return { id: '0xbatch', chainId: 8453 };
     },
     signMessage: async (_message: string, options?: { address?: Address }) => {
+      if (world.refusal) throw world.refusal;
       if (!owns(passkey, options?.address)) throw notOwner(options?.address);
       world.signed.push({ passkey, address: options?.address });
       return '0xsig';
     },
     signTypedData: async (_typedData: unknown, options?: { address?: Address }) => {
+      if (world.refusal) throw world.refusal;
       if (!owns(passkey, options?.address)) throw notOwner(options?.address);
       world.signed.push({ passkey, address: options?.address });
       return '0xsig';
     },
     sendTransaction: async (_calls: unknown, _paymasterUrl: unknown, _context: unknown, from?: Address) => {
+      if (world.refusal) throw world.refusal;
       if (!owns(passkey, from)) throw notOwner(from);
       world.sent.push({ passkey, from });
       return '0xhash';
@@ -108,6 +123,7 @@ vi.mock('@jaw.id/core', async (importActual) => {
       // With a credential id this is a passkey prompt that signs that passkey in.
       get: async (_config: unknown, credentialId?: CredentialId) => {
         if (credentialId && world.signInFails) throw new Error('fetch failed');
+        if (credentialId && world.signInCancelled) throw dismissedPrompt();
         if (!credentialId && world.restoreFails) throw new Error('fetch failed');
         if (credentialId) world.signedIn = credentialId;
         // What core throws when no passkey is signed in and none is asked for.
@@ -311,6 +327,8 @@ beforeEach(() => {
   world.ownerCheckFails = false;
   world.restoreFails = false;
   world.signInFails = false;
+  world.signInCancelled = false;
+  world.refusal = undefined;
 });
 afterEach(async () => {
   // Rejects and unmounts what is still open. `open` already catches the answer.
@@ -634,5 +652,36 @@ describe('the account screen when signing a passkey in fails after its prompt', 
 
     await shows("Couldn't sign in with this passkey");
     await shows('Welcome back.');
+  });
+});
+
+describe('the account screen when the person dismisses the passkey prompt', () => {
+  it('stays as it was, without saying sign-in failed', async () => {
+    await open(SIGNS[0].request);
+    world.signInCancelled = true;
+    await click('productmee');
+
+    await shows('Welcome back.');
+    expect(screenText()).not.toContain("Couldn't sign in with this passkey");
+  });
+});
+
+const DISMISSALS = [
+  ...SIGNS.map(({ method, request }) => ({ method, request, confirm: 'Sign' })),
+  ...SENDS.map(({ method, request }) => ({ method, request, confirm: 'Confirm' })),
+];
+
+describe.each(DISMISSALS)('$method when the passkey prompt ends without a signature', ({ request, confirm }) => {
+  it.each([
+    ['the person dismisses it', dismissedPrompt, 4001],
+    ['anything else goes wrong', () => new Error('bundler unreachable'), -32603],
+  ])('reaches the dApp with the right code when %s', async (_, refusal, code) => {
+    world.signedIn = 'cred-productmee';
+    world.refusal = refusal();
+    const { answer } = await open(request);
+    await settle();
+    await click(confirm);
+
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code } });
   });
 });

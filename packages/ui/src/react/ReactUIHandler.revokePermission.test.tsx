@@ -117,4 +117,25 @@ describe('ReactUIHandler revoke', () => {
     expect(response).toMatchObject({ approved: true, data: { success: true } });
     expect((response as { data: object }).data).not.toHaveProperty('pending');
   });
+
+  it('reports a dismissed passkey prompt to the dapp as a rejection (4001)', async () => {
+    revokePermission.mockRejectedValue(
+      Object.assign(new Error('Failed to request credential.'), {
+        name: 'Authentication.SignFailedError',
+        cause: new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'),
+      })
+    );
+
+    const response = await confirmRevoke();
+
+    expect(response).toMatchObject({ approved: false, error: { code: 4001 } });
+  });
+
+  it('reports any other failure to the dapp as an internal error (-32603)', async () => {
+    revokePermission.mockRejectedValue(new Error('relay unreachable'));
+
+    const response = await confirmRevoke();
+
+    expect(response).toMatchObject({ approved: false, error: { code: -32603 } });
+  });
 });
