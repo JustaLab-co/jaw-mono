@@ -40,11 +40,6 @@ export interface UseGasEstimationConfig {
   assetsOut?: AssetDelta[];
   /** The asset preview failed or couldn't read its amounts, so it can't say what the batch moves out. */
   previewFailed?: boolean;
-  /**
-   * Hand the owner's pick back to the preselection once the estimate finds it can't pay. Off by
-   * default: the pick stays selected, Confirm stays disabled and the fee row says why.
-   */
-  handBackUnpayableOwnerPick?: boolean;
 }
 
 /**
@@ -228,7 +223,6 @@ export function useGasEstimation({
   onFeeTokensUpdate,
   assetsOut,
   previewFailed = false,
-  handBackUnpayableOwnerPick = false,
 }: UseGasEstimationConfig): UseGasEstimationResult {
   // -------------------------------------------------------------------------
   // State
@@ -287,8 +281,6 @@ export function useGasEstimation({
   // before the calls, so the batch is what leaves it short. Kept until the calls change.
   const refusedRef = useRef<{ key: string; tokens: Map<string, boolean> }>({ key: ethInputsKey, tokens: new Map() });
   if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
-  const handBackRef = useRef(handBackUnpayableOwnerPick);
-  handBackRef.current = handBackUnpayableOwnerPick;
 
   // The preview lands after the first estimate, so what it moves out of an ERC-20 fee token
   // re-runs the estimate; the coin estimate is reused, as it is when the token list arrives.
@@ -396,6 +388,8 @@ export function useGasEstimation({
 
     // Increment version to track this estimation
     const currentVersion = ++estimationVersionRef.current;
+    // Read before any await, so a round for older calls never writes into the newer calls' set.
+    const refused = refusedRef.current.tokens;
 
     // Re-estimating with unchanged inputs (the ERC-20 token list arrived) must not blank a fee
     // that's already on screen — the row would fall back to "Estimating..." after having shown a
@@ -428,7 +422,6 @@ export function useGasEstimation({
       // A token the paymaster refuses while estimating leaves the offer, and the rest are estimated
       // again without it, so one drained token can't fail the others. Each round drops a token on
       // offer, so this ends.
-      const refused = refusedRef.current.tokens;
       const estimateErc20 = async (): Promise<TokenEstimate[]> => {
         for (;;) {
           const tokens = erc20TokensWithBalance.filter((t) => !refused.has(t.address.toLowerCase()));
@@ -644,8 +637,10 @@ export function useGasEstimation({
     setSelectedFeeToken((prev) => {
       const owner = ownerPickRef.current;
       if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
+      // The owner's pick stays while it can pay; otherwise the dialog moves to the preselection,
+      // so the owner sees the new token and fee before Confirm.
       const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
-      return !handBackRef.current || ownerToken?.isSelectable ? prev : pick;
+      return ownerToken?.isSelectable ? prev : pick;
     });
   }, []);
 

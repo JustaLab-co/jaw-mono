@@ -109,7 +109,7 @@ let setCallsExternally: (calls: TransactionCall[]) => void;
 let setApiKeyExternally: (apiKey: string) => void;
 let setAssetsOutExternally: (assetsOut: AssetDelta[] | undefined) => void;
 /** Hook options a test sets before mounting; reset before each test. */
-let probeOptions: { previewFailed?: boolean; handBackUnpayableOwnerPick?: boolean; permissionId?: `0x${string}` } = {};
+let probeOptions: { previewFailed?: boolean; permissionId?: `0x${string}` } = {};
 
 function Probe({
   account,
@@ -354,7 +354,7 @@ describe('useGasEstimation fee-token selection', () => {
 
   // PR 653 review: a token picked on its balance alone, which then gets no quote,
   // must not stay marked payable with no cost.
-  it('a token picked before the estimate that then gets no quote stops being selectable', async () => {
+  it('a token picked before the estimate that then gets no quote hands the choice back', async () => {
     let resolveErc20!: (v: never[]) => void;
     erc20Mock.mockReturnValue(new Promise((r) => (resolveErc20 = r)));
     root = createRoot(document.createElement('div'));
@@ -377,8 +377,7 @@ describe('useGasEstimation fee-token selection', () => {
     await flush();
 
     expect(tokensNow.find((t) => !t.isNative)?.isSelectable).toBe(false);
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-    expect(hook.selectedFeeToken?.isSelectable).toBe(false);
+    expect(hook.selectedFeeToken?.isNative).toBe(true);
   });
 
   it('keeps the last error while a retry runs, and resolves refetch when the run ends', async () => {
@@ -1501,7 +1500,7 @@ describe('useGasEstimation offers a fee token only if what the batch leaves of i
     expect(hook.selectedFeeToken).toBeNull();
   });
 
-  it('a USDC the owner picked stays selected but no longer payable once the preview spends it all', async () => {
+  it('a USDC the owner picked hands the choice back once the preview spends it all', async () => {
     erc20Mock.mockResolvedValue([usdcEstimate]);
     await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
     act(() => hook.setSelectedFeeToken(usdc()));
@@ -1509,10 +1508,9 @@ describe('useGasEstimation offers a fee token only if what the batch leaves of i
     await act(async () => setAssetsOutExternally([spends(USDC, 10_000_000n)]));
     await flush();
 
-    // The dialogs block Confirm on a selected ERC-20 that is not selectable.
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-    expect(hook.selectedFeeToken?.isSelectable).toBe(false);
-    expect(hook.isPayingWithErc20).toBe(true);
+    expect(usdc().isSelectable).toBe(false);
+    expect(hook.selectedFeeToken?.isNative).toBe(true);
+    expect(hook.isPayingWithErc20).toBe(false);
   });
 
   it('a preview of a batch that moves no fee token out does not ask the paymaster again', async () => {
@@ -1815,6 +1813,20 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(usdc().isSelectable).toBe(true);
     });
 
+    it('moves an owner-picked token refused at send to one that can pay, before another Confirm', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      expect(usdc().isSelectable).toBe(false);
+      expect(hook.selectedFeeToken?.isNative).toBe(true);
+      expect(blockNow()).toBeNull();
+    });
+
     it('offers the token again once the calls change', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(1n), token({})]);
@@ -1833,9 +1845,9 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
   });
 
   describe('a USDC the owner picked that the estimate then finds short (#693)', () => {
-    const pickThenShort = async () => {
+    const pickThenShort = async (ethBalance: bigint) => {
       erc20Mock.mockResolvedValue([covered]);
-      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      await mount(passingEth(), [nativeEth(ethBalance), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));
       erc20Mock.mockResolvedValue([short]);
       await act(async () => {
@@ -1844,24 +1856,25 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       await flush();
     };
 
-    it('stays selected and unpayable, so Confirm stays disabled and the row says why', async () => {
-      await pickThenShort();
-
-      expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-      expect(hook.selectedFeeToken?.isSelectable).toBe(false);
-      expect(hook.selectedFeeToken?.usedByTransaction).toBe(true);
-      expect(hook.isPayingWithErc20).toBe(true);
-    });
-
-    it('goes back to the preselection with the hand-back switch on', async () => {
-      probeOptions = { handBackUnpayableOwnerPick: true };
-      await pickThenShort();
+    it('switches to a token that can pay, with its fee, before Confirm', async () => {
+      await pickThenShort(10n ** 18n);
 
       expect(hook.selectedFeeToken?.isNative).toBe(true);
+      expect(hook.gasFee).not.toBe('');
+      expect(hook.isPayingWithErc20).toBe(false);
+      expect(blockNow()).toBeNull();
     });
 
-    it('stays selected with the hand-back switch on while it can still pay', async () => {
-      probeOptions = { handBackUnpayableOwnerPick: true };
+    it('reads Insufficient funds when no other token can pay', async () => {
+      await pickThenShort(1n);
+
+      expect(hook.selectedFeeToken).toBeNull();
+      expect(hook.gasEstimationError).toBe('Insufficient funds');
+      expect(blockNow()).toBe('funds');
+      expect(usdc().usedByTransaction).toBe(true);
+    });
+
+    it('stays selected while it can still pay', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));
@@ -1873,8 +1886,7 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(hook.selectedFeeToken?.symbol).toBe('USDC');
     });
 
-    it('goes back to the preselection with the hand-back switch on once it leaves the list', async () => {
-      probeOptions = { handBackUnpayableOwnerPick: true };
+    it('goes back to the preselection once it leaves the list', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));

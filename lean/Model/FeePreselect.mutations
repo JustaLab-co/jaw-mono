@@ -15,8 +15,12 @@ mutation fall back to any ERC-20 the balance heuristic marks selectable
 + def provenErc20 (t : Tok) : Bool := !t.isNative && t.selectable
 
 mutation let the preselection replace the owner's pick
--     { sel := if ownerHolds s then s.sel else pick
+-     { sel := if ownerKeeps s ownerNow then s.sel else pick
 +     { sel := pick
+
+mutation keep the owner's pick after the new list says it cannot pay
+-   ownerHolds s && ownerNow.any (·.selectable)
++   ownerHolds s
 
 mutation report no error while the coin falls short
 -         | some p => !p.isNative
