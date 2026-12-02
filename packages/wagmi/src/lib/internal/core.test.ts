@@ -27,7 +27,7 @@ import {
   sign,
   startRecovery,
 } from './core.js';
-import { getRecoveryStatusQueryKey } from './query.js';
+import { getRecoveryQueryKey, getRecoveryStatusQueryKey } from './query.js';
 
 const ACCOUNT = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' as const;
 
@@ -668,6 +668,75 @@ describe('approveRecovery with another wallet, when the backend refuses', () => 
 test('getRecoveryStatusQueryKey carries only the request id', () => {
   expect(getRecoveryStatusQueryKey({ requestId: REQUEST_ID })).toEqual(['recoveryStatus', { requestId: REQUEST_ID }]);
   expect(getRecoveryStatusQueryKey({})).toEqual(['recoveryStatus', { requestId: undefined }]);
+});
+
+test('getRecoveryQueryKey carries the address and the connector, never a chain', () => {
+  const { jaw } = ceremonyConfig();
+
+  expect(getRecoveryQueryKey({ address: ACCOUNT, connector: jaw.connector })).toEqual([
+    'recovery',
+    { address: ACCOUNT, connectorUid: jaw.connector.uid },
+  ]);
+  expect(getRecoveryQueryKey({})).toEqual(['recovery', { address: undefined, connectorUid: undefined }]);
+});
+
+test('getRecovery and cancelRecovery refuse with no connection before anything is asked', async () => {
+  const { config: ceremonies, jaw, wallet } = ceremonyConfig();
+
+  await expect(getRecovery(ceremonies, { address: ACCOUNT })).rejects.toThrow(ConnectorNotConnectedError);
+  await expect(cancelRecovery(ceremonies, { requestId: REQUEST_ID })).rejects.toThrow(ConnectorNotConnectedError);
+  expect(jaw.requests).toEqual([]);
+  expect(wallet.requests).toEqual([]);
+});
+
+test('the ceremony methods fail when the config holds no JAW connector and none is given', async () => {
+  const wallet = recordingConnector('injected', GUARDIAN.address, () => WALLET_ANSWER);
+  const withoutJaw = createConfig({
+    chains: [mainnet, arbitrum],
+    connectors: [wallet.connectorFn],
+    transports: { [mainnet.id]: http(), [arbitrum.id]: http() },
+  });
+
+  await expect(startRecovery(withoutJaw, { account: ACCOUNT })).rejects.toThrow('No JAW connector in the wagmi config');
+  await expect(getRecoveryStatus(withoutJaw, { requestId: REQUEST_ID })).rejects.toThrow(
+    'No JAW connector in the wagmi config'
+  );
+  await expect(approveRecovery(withoutJaw, { requestId: REQUEST_ID })).rejects.toThrow(
+    'No JAW connector in the wagmi config'
+  );
+  expect(wallet.requests).toEqual([]);
+});
+
+test('startRecovery and getRecoveryStatus go to the connector they are given', async () => {
+  const { config: ceremonies, jaw, wallet } = ceremonyConfig();
+  const { connectorFn, requests } = recordingConnector('jaw', ACCOUNT, () => WALLET_ANSWER);
+  const [another] = createConfig({
+    chains: [mainnet, arbitrum],
+    connectors: [connectorFn],
+    transports: { [mainnet.id]: http(), [arbitrum.id]: http() },
+  }).connectors;
+
+  await startRecovery(ceremonies, { account: ACCOUNT, connector: another });
+  await getRecoveryStatus(ceremonies, { requestId: REQUEST_ID, connector: another });
+
+  expect(requests).toEqual([
+    { method: 'wallet_startRecovery', params: [{ account: ACCOUNT }] },
+    { method: 'wallet_getRecoveryStatus', params: [{ requestId: REQUEST_ID }] },
+  ]);
+  expect(jaw.requests).toEqual([]);
+  expect(wallet.requests).toEqual([]);
+});
+
+test('approveRecovery goes to the JAW connector it is given, while another wallet is connected', async () => {
+  const { config: ceremonies, jaw, wallet, connect } = ceremonyConfig();
+  connect(wallet.connector);
+
+  await expect(approveRecovery(ceremonies, { requestId: REQUEST_ID, connector: jaw.connector })).resolves.toBe(
+    WALLET_ANSWER
+  );
+
+  expect(jaw.requests).toEqual([{ method: 'wallet_approveRecovery', params: [{ requestId: REQUEST_ID }] }]);
+  expect(wallet.requests).toEqual([]);
 });
 
 const GRANT = {
