@@ -1250,20 +1250,29 @@ export class Account {
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer
         // included, since the transfer was known before the screen rendered.
-        const approvalCall = await this.createErc20ApprovalCall(paymaster.url, paymaster.context, calls, smartAccount);
+        try {
+            const approvalCall = await this.createErc20ApprovalCall(
+                paymaster.url,
+                paymaster.context,
+                calls,
+                smartAccount
+            );
 
-        return await grantSmartAccountPermissions(
-            smartAccount,
-            expiry,
-            spender,
-            permissions,
-            this._chain,
-            this._apiKey,
-            paymaster.url,
-            paymaster.context,
-            [approvalCall, prefundCall].filter((call) => call !== null),
-            { note: options?.note }
-        );
+            return await grantSmartAccountPermissions(
+                smartAccount,
+                expiry,
+                spender,
+                permissions,
+                this._chain,
+                this._apiKey,
+                paymaster.url,
+                paymaster.context,
+                [approvalCall, prefundCall].filter((call) => call !== null),
+                { note: options?.note }
+            );
+        } catch (error) {
+            throw await Account.typedFeeRefusal(error, paymaster.context);
+        }
     }
 
     /**
@@ -1390,23 +1399,27 @@ export class Account {
             console.warn('Could not fetch permission for gas estimation:', withoutApiKey(error));
         }
 
-        // Check if we need an ERC-20 approval for the paymaster
-        const approvalCall = await this.createErc20ApprovalCall(
-            paymaster.url,
-            paymaster.context,
-            revokeCalls,
-            smartAccount
-        );
+        try {
+            // Check if we need an ERC-20 approval for the paymaster
+            const approvalCall = await this.createErc20ApprovalCall(
+                paymaster.url,
+                paymaster.context,
+                revokeCalls,
+                smartAccount
+            );
 
-        return await revokeSmartAccountPermission(
-            smartAccount,
-            permissionId,
-            this._chain,
-            this._apiKey,
-            paymaster.url,
-            paymaster.context,
-            approvalCall || undefined
-        );
+            return await revokeSmartAccountPermission(
+                smartAccount,
+                permissionId,
+                this._chain,
+                this._apiKey,
+                paymaster.url,
+                paymaster.context,
+                approvalCall || undefined
+            );
+        } catch (error) {
+            throw await Account.typedFeeRefusal(error, paymaster.context);
+        }
     }
 
     /**
