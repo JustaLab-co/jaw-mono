@@ -1,0 +1,490 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.SignableTypedData",
+  "declarations": [
+    {
+      "name": "SignableTypedData.Field",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.casesOn",
+      "kind": "definition",
+      "type": "{motive : SignableTypedData.Field → Sort u} → (t : SignableTypedData.Field) → ((name type : List Nat) → motive { name := name, type := type }) → motive t",
+      "typeHash": "35652f31272202397fb196d4eaaa8941dae0283e9637ca3f963457e7cf2deffa",
+      "valueHash": "35c9e70b4ecc32679f198e5cdceace78cc1bc20f33a870cb7c39f72cfe87ce25"
+    },
+    {
+      "name": "SignableTypedData.Field.ctorIdx",
+      "kind": "definition",
+      "type": "SignableTypedData.Field → Nat",
+      "typeHash": "0387a8e4f373ab8aedf3fe6318631bc69a4f67f8333bcd562fc9a7e4dd6f5aaa",
+      "valueHash": "b23bb3ed5fbd220fec9aa237f679cd6ab4553da91312b6661ea47659227e1ebf"
+    },
+    {
+      "name": "SignableTypedData.Field.mk",
+      "kind": "constructor",
+      "type": "List Nat → List Nat → SignableTypedData.Field",
+      "typeHash": "ad6801b116cc85d94282666b50aac930cdd71be84ca9bc8fcdb76db6bdd7774f",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {name type name_1 type_1 : List Nat}, { name := name, type := type } = { name := name_1, type := type_1 } → name = name_1 ∧ type = type_1",
+      "typeHash": "f235ff3b0f6a8742e1089ead7db0b22ad1eaa5a2603b21f760d0518a784121d7",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (name type name_1 type_1 : List Nat), ({ name := name, type := type } = { name := name_1, type := type_1 }) = (name = name_1 ∧ type = type_1)",
+      "typeHash": "06170abb5e8b6e986613c215a3375ac78f69dda632e478eb280e407328b3b101",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {name type name' type' : List Nat} → { name := name, type := type } = { name := name', type := type' } → (name = name' → type = type' → P) → P",
+      "typeHash": "ce7c7d8c0fd0598e5d995a1a6f3ba8b3642a15374913be7661be61d960a2842f",
+      "valueHash": "f2cd5259563df041c9d321bc858ce5a6d3164179f562ec09664ef5b62a8f7b7b"
+    },
+    {
+      "name": "SignableTypedData.Field.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (name type : List Nat), sizeOf { name := name, type := type } = 1 + sizeOf name + sizeOf type",
+      "typeHash": "ebcf420d249328a09a71fd8116702ad707968fc0a2acecd757ad6217da94ec12",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.name",
+      "kind": "definition",
+      "type": "SignableTypedData.Field → List Nat",
+      "typeHash": "9eedac0188163c026113f93c26fca7250e44585b810a0eb57888890b5eda52a1",
+      "valueHash": "faca02c203630fa2208190b7f382d7b1c0864e4d1f7c7d6405a420a1a8445c2f"
+    },
+    {
+      "name": "SignableTypedData.Field.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : SignableTypedData.Field} → t = t' → SignableTypedData.Field.noConfusionType P t t'",
+      "typeHash": "a550cc9c11eb9977a32f99e43e73cee1a722849f83545f0ac82314afd15fa5ae",
+      "valueHash": "96fbbf0d5c77371ecaf258f733f4297e8941e2784317e839ed45762e7116ca82"
+    },
+    {
+      "name": "SignableTypedData.Field.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → SignableTypedData.Field → SignableTypedData.Field → Sort u",
+      "typeHash": "bde44eb87476a2376bd0159fbffe4d25b31a9eb3356360bb52d3e521ef8c3eaf",
+      "valueHash": "9a7a458cf057c35eb9fd5bc6ad07cd25a94d41fd2300d7c44d7934f99bd4d621"
+    },
+    {
+      "name": "SignableTypedData.Field.rec",
+      "kind": "recursor",
+      "type": "{motive : SignableTypedData.Field → Sort u} → ((name type : List Nat) → motive { name := name, type := type }) → (t : SignableTypedData.Field) → motive t",
+      "typeHash": "1cc7603f19c19d25c7100e081933be5e4afc433fd8938445b85fc7983766f043",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.Field.recOn",
+      "kind": "definition",
+      "type": "{motive : SignableTypedData.Field → Sort u} → (t : SignableTypedData.Field) → ((name type : List Nat) → motive { name := name, type := type }) → motive t",
+      "typeHash": "35652f31272202397fb196d4eaaa8941dae0283e9637ca3f963457e7cf2deffa",
+      "valueHash": "2f8424a97160cc77570f1ac980d02473b83730c94c52e620cfede0b207edb0d0"
+    },
+    {
+      "name": "SignableTypedData.Field.type",
+      "kind": "definition",
+      "type": "SignableTypedData.Field → List Nat",
+      "typeHash": "9eedac0188163c026113f93c26fca7250e44585b810a0eb57888890b5eda52a1",
+      "valueHash": "d74f2f5de7cc466dc6b6cda17d66b0c8d4d04688bcd90c6098f6b63dd20afa9d"
+    },
+    {
+      "name": "SignableTypedData.Types",
+      "kind": "definition",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "1d32d0d3a597d2b068da6388b862f4741d033d57c71d487e8c974853bc6c096d"
+    },
+    {
+      "name": "SignableTypedData.accepted_passes_solady",
+      "kind": "theorem",
+      "type": "∀ (name : List Nat), SignableTypedData.isSignablePrimaryType name = true → SignableTypedData.soladyAccepts name = true",
+      "typeHash": "7711184794d6d85f0dfe41caab70948cf2b755a5e3f0cab2530f9ce4e18602a4",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.all_takeWhile",
+      "kind": "theorem",
+      "type": "∀ (p q : Nat → Bool) (l : List Nat), l.all q = true → (List.takeWhile p l).all q = true",
+      "typeHash": "dfc5539e15c996ed8efc87860dbd110ab0772ccfd065aab05c68a8f3b6ce5684",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.bodyMask",
+      "kind": "definition",
+      "type": "Nat",
+      "typeHash": "d38ea4c0b755428100ea00487f1413e32d3d5dd05a51e0e78c9de5d27dd99e38",
+      "valueHash": "166f50b30f70c1d0f7822bad3d97e6744426aa3ad511def90f74cae2adaeb955"
+    },
+    {
+      "name": "SignableTypedData.body_clear",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), n < 128 → SignableTypedData.isWord n = true → SignableTypedData.flagged SignableTypedData.bodyMask n = false ∧ n ≠ 40",
+      "typeHash": "8dcad98f14ac61b5fe0d103e3c2d2182e57aefbc4713ea5c2e3cbd4c796dcb24",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.codes",
+      "kind": "definition",
+      "type": "String → List Nat",
+      "typeHash": "bf5861f47fa1916e875486ccda052b2d710ec3446d73e87e6144a3685618bd5e",
+      "valueHash": "cb46c7309ddfd46f0ecb4077d86eeacd7954431442aedb5f838e3992005a0710"
+    },
+    {
+      "name": "SignableTypedData.deps",
+      "kind": "definition",
+      "type": "SignableTypedData.Types → Nat → List Nat → List (List Nat) → List (List Nat)",
+      "typeHash": "fa6db463fe766cb4664d522657ecebfb157cd512c1ff41d0b034085b58e394ef",
+      "valueHash": "f9a1c48bcfc39e61659e81be752456685459361a8a8f2dcbbd602aa5def1f88f"
+    },
+    {
+      "name": "SignableTypedData.deps.match_1",
+      "kind": "definition",
+      "type": "(motive : Option (List SignableTypedData.Field) → Sort u_1) → (x : Option (List SignableTypedData.Field)) → (Unit → motive none) → ((fs : List SignableTypedData.Field) → motive (some fs)) → motive x",
+      "typeHash": "c3166efd9a9a498ed51f495ab0a24f9b139cbd008e177c5f69e9aff23e135f9b",
+      "valueHash": "18e0f04f15d045c6275af1ad765d19803c6e19e2efeec170383b1520c416acdc"
+    },
+    {
+      "name": "SignableTypedData.deps.match_3",
+      "kind": "definition",
+      "type": "(motive : Nat → List Nat → List (List Nat) → Sort u_1) → (x : Nat) → (x_1 : List Nat) → (x_2 : List (List Nat)) → ((x : List Nat) → (acc : List (List Nat)) → motive 0 x acc) → ((fuel : Nat) → (t : List Nat) → (acc : List (List Nat)) → motive fuel.succ t acc) → motive x x_1 x_2",
+      "typeHash": "f11992ebfe5694e3fde56ac22303c13d865bdab7c8bf85d99b9f7be49e875df6",
+      "valueHash": "d21c0c0838c4c26684039537b49301f402e81bd80c75a8fe3bee56c31dbfdfcd"
+    },
+    {
+      "name": "SignableTypedData.eip712",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → List Nat",
+      "typeHash": "6f5e0c91ed333261a2b9d9193fe96830b099abb7e41ce17e6cec329b02d0b2ff",
+      "valueHash": "39279f5e318f25eef133bc2f822f75e25406fc898b9ee87694d060ee1a2f1d5b"
+    },
+    {
+      "name": "SignableTypedData.eip712domain_refused",
+      "kind": "theorem",
+      "type": "∀ (ts : SignableTypedData.Types), SignableTypedData.signable (SignableTypedData.codes \"EIP712Domain\") ts = false",
+      "typeHash": "4184889c88a475e59e06cc6c3077177acd6441826f91b877aa3496deb8713e80",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.encodeType",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → List Nat",
+      "typeHash": "6f5e0c91ed333261a2b9d9193fe96830b099abb7e41ce17e6cec329b02d0b2ff",
+      "valueHash": "55b3b5cc228ddbce6c5efebf6408b979f9afb159f7bb90fdbdc52cc4058e7cb1"
+    },
+    {
+      "name": "SignableTypedData.flagged",
+      "kind": "definition",
+      "type": "Nat → Nat → Bool",
+      "typeHash": "3d198218ce19b81872cbb567eea7d82b2e941a43d95af7d0ef7b842c51abbe57",
+      "valueHash": "1b14d57095e0915fd6ab995ccb9f697b3020cf60f02712e9d7c37b8540def25a"
+    },
+    {
+      "name": "SignableTypedData.insert",
+      "kind": "definition",
+      "type": "List Nat → List (List Nat) → List (List Nat)",
+      "typeHash": "b589b9051112b335da064708c478bde55f77cffe1b16d6995a5aa24dadae4b83",
+      "valueHash": "4728db37e19f58100aafb0d75e20c39f26a04cb7ae0ca0ff6ecf9b8d5d0e0cb1"
+    },
+    {
+      "name": "SignableTypedData.insert.match_1",
+      "kind": "definition",
+      "type": "(motive : List (List Nat) → Sort u_1) → (x : List (List Nat)) → (Unit → motive []) → ((y : List Nat) → (ys : List (List Nat)) → motive (y :: ys)) → motive x",
+      "typeHash": "7db438b6386b84e2c27a0d66fcb38ab6796d16d58b18062317c41b86e515b625",
+      "valueHash": "7e9ac7800e8db6745e6a83419cbc44274c4ac95dbc5a33d06952db99966539c4"
+    },
+    {
+      "name": "SignableTypedData.isLower",
+      "kind": "definition",
+      "type": "Nat → Bool",
+      "typeHash": "a7c1363cdcc927623e7980ed885bf3cc61b4ab307315d1c9cd739874ae376bb0",
+      "valueHash": "4458d6d88dd1ea4a76784c5f1151fe2adc9e212872c7d29c4606aea5edf3a395"
+    },
+    {
+      "name": "SignableTypedData.isLower.eq_1",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), SignableTypedData.isLower n = (decide (97 ≤ n) && decide (n ≤ 122))",
+      "typeHash": "c91cdb2e1fc0c5014daf80d62bca5c708d7e8954d6cd8d75dda41e28ff6d41e7",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType",
+      "kind": "definition",
+      "type": "List Nat → Bool",
+      "typeHash": "541b881aa807fde6def9a3618a87c061dd796d3388a8f32cb58a7f75717f39e1",
+      "valueHash": "3101ea32b5584a2eb543ecd07cc40568abbc68413bd47c7be075b52db905eec6"
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.eq_1",
+      "kind": "theorem",
+      "type": "SignableTypedData.isSignablePrimaryType [] = ([] != SignableTypedData.codes \"EIP712Domain\" && false && [].all SignableTypedData.isWord)",
+      "typeHash": "8ce2d6d3515596f2484672bb5b7cea9509774f2c287a22ddf9052058e67d8f12",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.eq_2",
+      "kind": "theorem",
+      "type": "∀ (c : Nat) (tail : List Nat), SignableTypedData.isSignablePrimaryType (c :: tail) = (c :: tail != SignableTypedData.codes \"EIP712Domain\" && !SignableTypedData.isLower c && (c :: tail).all SignableTypedData.isWord)",
+      "typeHash": "efe98b9f3f1b5199518fec5f1282f2b966b052283a1cad412077284a1a47a572",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.match_1",
+      "kind": "definition",
+      "type": "(motive : List Nat → Sort u_1) → (name : List Nat) → (Unit → motive []) → ((c : Nat) → (tail : List Nat) → motive (c :: tail)) → motive name",
+      "typeHash": "5cb9968eb009db018d57ad0b8fb85e4e4825b99f0b1d4d84a70d1edfff925740",
+      "valueHash": "89b7cb85b33006d26cbd469c15c765463e6c5d03fd5b0271047a871b8a8e9a61"
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.match_1.eq_1",
+      "kind": "theorem",
+      "type": "∀ (motive : List Nat → Sort u_1) (h_1 : Unit → motive []) (h_2 : (c : Nat) → (tail : List Nat) → motive (c :: tail)), (match [] with | [] => h_1 () | c :: tail => h_2 c tail) = h_1 ()",
+      "typeHash": "333f2730ed79c7c18e781634bf398db9f44ef1159c903b7b1c1d7404822ab397",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.match_1.eq_2",
+      "kind": "theorem",
+      "type": "∀ (motive : List Nat → Sort u_1) (c : Nat) (tail : List Nat) (h_1 : Unit → motive []) (h_2 : (c : Nat) → (tail : List Nat) → motive (c :: tail)), (match c :: tail with | [] => h_1 () | c :: tail => h_2 c tail) = h_2 c tail",
+      "typeHash": "38871b5759fdc70caeaaaaa53d336d2867bdf688ad8706af47a9dd5e912f6539",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.isSignablePrimaryType.match_1.splitter",
+      "kind": "definition",
+      "type": "(motive : List Nat → Sort u_1) → (name : List Nat) → (Unit → motive []) → ((c : Nat) → (tail : List Nat) → motive (c :: tail)) → motive name",
+      "typeHash": "5cb9968eb009db018d57ad0b8fb85e4e4825b99f0b1d4d84a70d1edfff925740",
+      "valueHash": "11f9f2058de52cb3af83ea8565c60f55280b91b4d1565d56ccecfc10f0f89c3c"
+    },
+    {
+      "name": "SignableTypedData.isWord",
+      "kind": "definition",
+      "type": "Nat → Bool",
+      "typeHash": "a7c1363cdcc927623e7980ed885bf3cc61b4ab307315d1c9cd739874ae376bb0",
+      "valueHash": "aca3fdc0cc20e8973c0b0c92782d6e9ac6ab0584be00f7a053ad3f52b1b230b4"
+    },
+    {
+      "name": "SignableTypedData.isWord.eq_1",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), SignableTypedData.isWord n = (decide (48 ≤ n) && decide (n ≤ 57) || decide (65 ≤ n) && decide (n ≤ 90) || SignableTypedData.isLower n || n == 95)",
+      "typeHash": "66ac808533a75958e828cec7523b6322de280dd5dd7239c02f0c6c4f54c44d33",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.lexLe",
+      "kind": "definition",
+      "type": "List Nat → List Nat → Bool",
+      "typeHash": "fbdf91dc2df232e8a61bbeee810ee410b0311d8a96131dd1777f14d31b730fca",
+      "valueHash": "f48210cc91de2202b9b0bf463e504e4eabdaad155917ead07ba070f3d09df9ef"
+    },
+    {
+      "name": "SignableTypedData.lexLe.match_1",
+      "kind": "definition",
+      "type": "(motive : List Nat → List Nat → Sort u_1) → (x x_1 : List Nat) → ((x : List Nat) → motive [] x) → ((head : Nat) → (tail : List Nat) → motive (head :: tail) []) → ((a : Nat) → (as : List Nat) → (b : Nat) → (bs : List Nat) → motive (a :: as) (b :: bs)) → motive x x_1",
+      "typeHash": "6301a52a13a5497835925e1ff0512b5823ab1877f43bd2a075b8c5edb21f3547",
+      "valueHash": "afe296c7d61030ab14a0b78adff3f26b3ef10ea291fe94b25601a6df058cbe35"
+    },
+    {
+      "name": "SignableTypedData.lookup",
+      "kind": "definition",
+      "type": "SignableTypedData.Types → List Nat → Option (List SignableTypedData.Field)",
+      "typeHash": "2bc107665eb74af352d2a75cdeeac295c2edd51ef50692e3fe930f5a409b481c",
+      "valueHash": "48bd544e507c39dd6981d76af7c0695169b58ee87c6ef09fa0ab89d9f98f169f"
+    },
+    {
+      "name": "SignableTypedData.mail",
+      "kind": "definition",
+      "type": "String → String → SignableTypedData.Types",
+      "typeHash": "e834036f6c7c4592ad80f189838a54507e1e1c8cae1b26389d73c787dc6aae8b",
+      "valueHash": "288463dc5eaab18690ba7c4650d8930ef0d347d3e65dce04090f0b246a59539d"
+    },
+    {
+      "name": "SignableTypedData.names",
+      "kind": "definition",
+      "type": "List Nat → List Nat → Bool",
+      "typeHash": "62fc0380c9815438c1a31ab0977b8beb6dc0e787f5b85b62b4ebc01fa29d54d1",
+      "valueHash": "f66f91ac6fe3a584f0d658667fb5de42b132deea288f3f297f8da2d76b8ed12a"
+    },
+    {
+      "name": "SignableTypedData.permit",
+      "kind": "definition",
+      "type": "SignableTypedData.Types",
+      "typeHash": "c47becbf9df1278c34205f56bce2309840d1193f856f033ef419f1d9ff9d5eec",
+      "valueHash": "3c42d9291b8dd7981c0c6135695f18982961224d862123e1de9136cde076207d"
+    },
+    {
+      "name": "SignableTypedData.reached",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → List (List Nat)",
+      "typeHash": "d48f42eb7a5606cbf69ba72c06ac48b10ee8830b0d47e7e4e60c30993d35c180",
+      "valueHash": "76f7f94c91b41ec84df92f96446459211b4f687334663eeee8c0b50aec15d6e7"
+    },
+    {
+      "name": "SignableTypedData.request",
+      "kind": "definition",
+      "type": "String → String → List Nat × SignableTypedData.Types",
+      "typeHash": "6f075cfa00faa4bb0eb2c316c307ed2a2f201a773e4f15ea32388f757dd54621",
+      "valueHash": "30d88b38beb52061cb878bd80513e2d55faba3222593b682496664f165d67be2"
+    },
+    {
+      "name": "SignableTypedData.signable",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → Bool",
+      "typeHash": "f5ddd1c9fde6c8ba2c7b0ffa54d5ab4eb94263434f44d3aee829edd289eeeb39",
+      "valueHash": "590ebfa7b237a7aa005c8d5c5a6da5aa25da3c37b21fbb023a9c0f6945956a80"
+    },
+    {
+      "name": "SignableTypedData.signable.eq_1",
+      "kind": "theorem",
+      "type": "∀ (primary : List Nat) (types : SignableTypedData.Types), SignableTypedData.signable primary types = (SignableTypedData.structNamesWord primary types && SignableTypedData.isSignablePrimaryType primary && SignableTypedData.sortContentsType (SignableTypedData.encodeType primary types) == SignableTypedData.eip712 primary types)",
+      "typeHash": "984853e000ca6759e15805eb20842574f99b73d0d2cc2706593b9a49a9af5988",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.signable_iff",
+      "kind": "theorem",
+      "type": "∀ (p : List Nat) (ts : SignableTypedData.Types), SignableTypedData.signable p ts = true ↔ SignableTypedData.structNamesWord p ts = true ∧ SignableTypedData.isSignablePrimaryType p = true ∧ SignableTypedData.sortContentsType (SignableTypedData.encodeType p ts) = SignableTypedData.eip712 p ts",
+      "typeHash": "fc7879a97c5584fe615081f49d23d89cabd31fdf17a84f85c3e5a55d598d04e5",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.signable_primary",
+      "kind": "theorem",
+      "type": "∀ (p : List Nat) (ts : SignableTypedData.Types), SignableTypedData.signable p ts = true → SignableTypedData.soladyAccepts p = true",
+      "typeHash": "f1806b87eddf15881607c7c676e47f55fb77bbdbfc8635684970ac35e4a646f6",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.soladyAccepts",
+      "kind": "definition",
+      "type": "List Nat → Bool",
+      "typeHash": "541b881aa807fde6def9a3618a87c061dd796d3388a8f32cb58a7f75717f39e1",
+      "valueHash": "fa48f41b935cc2284f4a3e04ab36f3ad74edaad1a6e12c32a22adfd626c1fd61"
+    },
+    {
+      "name": "SignableTypedData.soladyAccepts.eq_1",
+      "kind": "theorem",
+      "type": "∀ (name : List Nat), SignableTypedData.soladyAccepts name = (!SignableTypedData.flagged SignableTypedData.startMask (name.headD 40) && (List.takeWhile (fun x => x != 40) name).all fun x => !SignableTypedData.flagged SignableTypedData.bodyMask x)",
+      "typeHash": "94a19fd2fea0899f5dc235947a4405c647b9ac68a2d48d6c4750031a83ab2023",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.solady_rejected_refused",
+      "kind": "theorem",
+      "type": "∀ (name : List Nat), SignableTypedData.soladyAccepts name = false → SignableTypedData.isSignablePrimaryType name = false",
+      "typeHash": "d60397a669e04b3a180a45f18b49134feff6706a544c91a2dc966b2f9ec1812c",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.sort",
+      "kind": "definition",
+      "type": "List (List Nat) → List (List Nat)",
+      "typeHash": "449a3e05bd8ffecfbb1cd512df8b783cce3aedcc8ae564153bce47510edb7c90",
+      "valueHash": "fe438e381e17fdb493971787f06c7a527bace00591c8befce6b6bacfd2b311c3"
+    },
+    {
+      "name": "SignableTypedData.sortContentsType",
+      "kind": "definition",
+      "type": "List Nat → List Nat",
+      "typeHash": "4a44b06c93f3736247608125b32bfc3505e599079a7390f694a7868525fa7a88",
+      "valueHash": "2a9a3f86dbba0b5ff1b0d1f300e1133b5a82cd45b63df23c229ab91233e5b81d"
+    },
+    {
+      "name": "SignableTypedData.splitAfterParen",
+      "kind": "definition",
+      "type": "List Nat → List Nat → List (List Nat)",
+      "typeHash": "2a59fa5a97b7108dad4ae5ef2dd8ab9c9d1f96b3bd000eb0c74d287612ef161e",
+      "valueHash": "4f75832a8f69179ee7db5ac97485b8750d86042f827260cf66bda8af898e0ac7"
+    },
+    {
+      "name": "SignableTypedData.splitAfterParen.match_1",
+      "kind": "definition",
+      "type": "(motive : List Nat → List Nat → Sort u_1) → (x x_1 : List Nat) → ((cur : List Nat) → motive [] cur) → ((c : Nat) → (cs cur : List Nat) → motive (c :: cs) cur) → motive x x_1",
+      "typeHash": "26c3e21b3e9285655e01adb18939de5b5867ab67b1d71c9e05e9ef639a0b6c3a",
+      "valueHash": "051867a64e92504fdc65de4fd845cf4a6c4dea858f68ac59ba756f464a5231f5"
+    },
+    {
+      "name": "SignableTypedData.startMask",
+      "kind": "definition",
+      "type": "Nat",
+      "typeHash": "d38ea4c0b755428100ea00487f1413e32d3d5dd05a51e0e78c9de5d27dd99e38",
+      "valueHash": "7e279f45d266525c7a5e444e20f438b592557cae550ef6ec3f8a7685d07db149"
+    },
+    {
+      "name": "SignableTypedData.start_clear",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), n < 128 → SignableTypedData.isWord n = true → SignableTypedData.isLower n = false → SignableTypedData.flagged SignableTypedData.startMask n = false",
+      "typeHash": "4331542b94439ceaf593b748c3cc3d0130b3a073c83963f55551855ab58bc9d3",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.structNamesWord",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → Bool",
+      "typeHash": "9a6c50b86efe5558f87f2ebe9163dc23d8a611229d3f639f9db0249dc4d5db16",
+      "valueHash": "0bf67356655ef9e657032ada74988078e50955db20959865fe933bf4a1020897"
+    },
+    {
+      "name": "SignableTypedData.structNamesWord.match_1",
+      "kind": "definition",
+      "type": "(motive : List Nat × List SignableTypedData.Field → Sort u_1) → (x : List Nat × List SignableTypedData.Field) → ((k : List Nat) → (snd : List SignableTypedData.Field) → motive (k, snd)) → motive x",
+      "typeHash": "79f555e0b01b4cfb1a5f39629e67b8c0b0a702d48f316ac4294fa295d5e1e814",
+      "valueHash": "3bae3cb45e1e4229e3eb67f05fe5b0add03888b9c306bb930d56d5e174f07117"
+    },
+    {
+      "name": "SignableTypedData.text",
+      "kind": "definition",
+      "type": "SignableTypedData.Types → List Nat → List Nat",
+      "typeHash": "0fe93e70d1fccec38e3a6724f043741ad2ed21f3e3bdaf1e2028df00e5cce3ef",
+      "valueHash": "90e83630e70edc8de2ccc3366eb4222593941970e0740f89434d8ae2f52cda35"
+    },
+    {
+      "name": "SignableTypedData.unreached_ignored",
+      "kind": "theorem",
+      "type": "∀ (fs : List SignableTypedData.Field), SignableTypedData.signable (SignableTypedData.codes \"Permit\") (SignableTypedData.permit ++ [(SignableTypedData.codes \"Unused\", fs)]) = true",
+      "typeHash": "76694a179ef1e38bc37122a00ab47e77a17606a2853d860606fc50aed819fcd3",
+      "valueHash": null
+    },
+    {
+      "name": "SignableTypedData.vectors",
+      "kind": "definition",
+      "type": "List (String × String × Bool)",
+      "typeHash": "c1de59aa16cbb8964cea9d15fa1e0b082bed6f43514bb82ee8d73081aa580c32",
+      "valueHash": "9ea86913af260b44f9d4a3c86f2d319cfd4db8f42592f06a51bcc6ee9875c61f"
+    },
+    {
+      "name": "SignableTypedData.word_lt",
+      "kind": "theorem",
+      "type": "∀ (n : Nat), SignableTypedData.isWord n = true → n < 128",
+      "typeHash": "f9a95e2d4c05f267a24a6b1e5c6dfbbd6c085640861ce13287975f40cc45ffae",
+      "valueHash": null
+    },
+    {
+      "name": "match_117",
+      "kind": "definition",
+      "type": "(motive : List Nat × SignableTypedData.Types → Sort u_1) → (x : List Nat × SignableTypedData.Types) → ((pt : List Nat) → (ts : SignableTypedData.Types) → motive (pt, ts)) → motive x",
+      "typeHash": "4ac4bc341ad7a95c74baefd0a57e071046a8fa5dadf4d78ec0ced07ea1025eac",
+      "valueHash": "2b43cbfc10468e191d9b946133c12288260c73b18bef027d9e3bf3062c2d4dd9"
+    },
+    {
+      "name": "match_119",
+      "kind": "definition",
+      "type": "(motive : String × String × Bool → Sort u_1) → (x : String × String × Bool) → ((p f : String) → (ok : Bool) → motive (p, f, ok)) → motive x",
+      "typeHash": "ff55a96be92d36fda29f11b90f0d44f325493810c500decdb3ff19e6093ee535",
+      "valueHash": "c3db1eb292516364d9448a5c7f23aa420d1ea3999302420d4f236702719f6b00"
+    }
+  ]
+}

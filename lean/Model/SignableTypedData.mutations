@@ -1,0 +1,104 @@
+# Mutations for mutate.py. Each one swaps a piece of SignableTypedData.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation accept a lowercase first letter, the bug ENGR-1500 fixes
+-      | c :: _ => !isLower c) &&
++      | c :: _ => true) &&
+
+mutation accept an empty primary type
+-      | [] => false
++      | [] => true
+
+mutation accept EIP712Domain as the primary type
+-   name != codes "EIP712Domain" &&
++   true &&
+
+mutation accept any character, not only word characters
+-     name.all isWord
++     true
+
+mutation take '$' as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 36
+
+mutation take '(' as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 40
+
+mutation take a space as a word character
+- def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95
++ def isWord (n : Nat) : Bool := (48 ≤ n && n ≤ 57) || (65 ≤ n && n ≤ 90) || isLower n || n == 95 || n == 32
+
+mutation stop the lowercase range one letter short
+- def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 122
++ def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 121
+
+mutation read every type, not only the ones the primary type reaches
+- def reached (p : List Nat) (ts : Types) : List (List Nat) := deps ts (ts.length + 1) p []
++ def reached (p : List Nat) (ts : Types) : List (List Nat) := p :: (ts.map (·.1)).erase p
+
+mutation refuse any ')' in a reached type, the rule before this round
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types &&
++     (reached primary types).all fun t => ((lookup types t).getD []).all fun f => !f.name.contains 41
+
+mutation skip the reorder check
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary
+
+mutation compare the contents type before the envelope sorts it
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary && encodeType primary types == eip712 primary types
+
+mutation cut before each ')' instead of after
+-   | c :: cs, cur => if c == 41 then (cur ++ [c]) :: splitAfterParen cs [] else splitAfterParen cs (cur ++ [c])
++   | c :: cs, cur => if c == 41 then cur :: splitAfterParen cs [c] else splitAfterParen cs (cur ++ [c])
+
+mutation sort in reverse
+-   | y :: ys => if lexLe x y then x :: y :: ys else y :: insert x ys
++   | y :: ys => if lexLe y x then x :: y :: ys else y :: insert x ys
+
+mutation follow field names instead of field types
+-       | some fs => fs.foldl (fun acc f => deps ts fuel f.type acc) (acc ++ [n])
++       | some fs => fs.foldl (fun acc f => deps ts fuel f.name acc) (acc ++ [n])
+
+mutation read Solady's start mask without the '(' bit
+- def startMask : Nat := 0x7fffffe000000000000010000000000
++ def startMask : Nat := 0x7fffffe000000000000000000000000
+
+mutation read Solady's body mask without the space bit
+- def bodyMask : Nat := 0x120100000001
++ def bodyMask : Nat := 0x120000000001
+
+mutation let Solady scan past the first '('
+-   !flagged startMask (name.headD 40) && (name.takeWhile (· != 40)).all (!flagged bodyMask ·)
++   !flagged startMask (name.headD 40) && name.all (!flagged bodyMask ·)
+
+mutation skip the struct name check, the rule before this round
+-   structNamesWord primary types &&
++   true &&
+
+mutation accept an empty struct name
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
++   ts.all fun (k, _) => k.all isWord || !fieldTypes.any (names · k)
+
+mutation refuse a struct named outside \w+ even when no field names it
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
++   ts.all fun (k, _) => (!k.isEmpty && k.all isWord)
+
+mutation check only the primary type's own fields
+-   let fieldTypes := (reached p ts).flatMap fun t => ((lookup ts t).getD []).map (·.type)
++   let fieldTypes := [p].flatMap fun t => ((lookup ts t).getD []).map (·.type)
+
+mutation match a struct only by its exact name, not an array of it
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := ft == k
+
+mutation match a struct only as an array
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := (k ++ [91]).isPrefixOf ft
+
+mutation match any field type that starts with the name
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := k.isPrefixOf ft
