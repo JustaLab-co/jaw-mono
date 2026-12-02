@@ -1,3 +1,13 @@
+## 1.20.2 (2026-12-02)
+
+### 🩹 Fixes
+
+- **keys:** report a dismissed passkey prompt as 4001 ([#714](https://github.com/JustaLab-co/jaw-mono/pull/714))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.20.1 (2026-12-01)
 
 ### 🩹 Fixes
