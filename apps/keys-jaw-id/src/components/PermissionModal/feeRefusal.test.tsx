@@ -90,6 +90,7 @@ const account = vi.hoisted(() => ({
   getChain: () => ({ id: 84532 }),
   grantPermissions: vi.fn(),
   revokePermission: vi.fn(),
+  quoteSpenderPrefund: vi.fn(),
 }));
 vi.mock('../../hooks', () => ({
   useSessionAccount: () => ({ account, isLoading: false, walletAddress: OWNER }),
@@ -236,6 +237,31 @@ describe('PermissionModal on a fee token the paymaster refuses at send time', ()
       expect(onError).not.toHaveBeenCalled();
     }
   );
+
+  it('for a grant that prefunds the spender in the refused token, grants next with the same prefund the screen showed', async () => {
+    const prefund = { token: USDC, spender: SPENDER, amount: 6_000n };
+    account.quoteSpenderPrefund.mockResolvedValue({ kind: 'transfer', ...prefund });
+    const [, grant] = modes[0];
+    const request = { ...grant, params: [{ ...grant.params[0], capabilities: { prefundSpender: true } }] };
+    await open(request, [coin(10n ** 16n), token({})]);
+    const usdc = dialog.feeTokens.find((t) => t.symbol === 'USDC');
+    await act(async () => usdc && dialog.onFeeTokenSelect(usdc));
+    await flush();
+
+    account.grantPermissions.mockRejectedValueOnce(refusal(USDC));
+    await confirm();
+    expect(onError).not.toHaveBeenCalled();
+    expect(dialog.selectedFeeToken?.symbol).toBe('ETH');
+
+    account.grantPermissions.mockResolvedValueOnce({ permissionsContext: '0x' });
+    await confirm();
+
+    const [first, second] = account.grantPermissions.mock.calls;
+    expect(first[6]).toEqual({ prefund });
+    expect(second[6]).toEqual({ prefund });
+    expect(second[3]).toBeUndefined();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
 
   it.each(modes)(
     'for a %s, keeps the request open on the can-not-pay state when no other token can pay',
