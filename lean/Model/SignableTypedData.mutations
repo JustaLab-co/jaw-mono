@@ -34,21 +34,34 @@ mutation stop the lowercase range one letter short
 - def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 122
 + def isLower (n : Nat) : Bool := 97 ≤ n && n ≤ 121
 
-mutation leave struct names out of the paren check
--     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
-+     types.all fun (t, fs) => fs.all fun f => !hasParen f.name && !hasParen f.type
+mutation read every type, not only the ones the primary type reaches
+- def reached (p : List Nat) (ts : Types) : List (List Nat) := deps ts (ts.length + 1) p []
++ def reached (p : List Nat) (ts : Types) : List (List Nat) := p :: (ts.map (·.1)).erase p
 
-mutation leave field names out of the paren check
--     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
-+     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.type
+mutation refuse any ')' in a reached type, the rule before this round
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types &&
++     (reached primary types).all fun t => ((lookup types t).getD []).all fun f => !f.name.contains 41
 
-mutation leave field types out of the paren check
--     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
-+     types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name
+mutation skip the reorder check
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary
 
-mutation check the opening paren instead of the closing one
-- def hasParen (s : List Nat) : Bool := s.contains 41
-+ def hasParen (s : List Nat) : Bool := s.contains 40
+mutation compare the contents type before the envelope sorts it
+-   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
++   isSignablePrimaryType primary && encodeType primary types == eip712 primary types
+
+mutation cut before each ')' instead of after
+-   | c :: cs, cur => if c == 41 then (cur ++ [c]) :: splitAfterParen cs [] else splitAfterParen cs (cur ++ [c])
++   | c :: cs, cur => if c == 41 then cur :: splitAfterParen cs [c] else splitAfterParen cs (cur ++ [c])
+
+mutation sort in reverse
+-   | y :: ys => if lexLe x y then x :: y :: ys else y :: insert x ys
++   | y :: ys => if lexLe y x then x :: y :: ys else y :: insert x ys
+
+mutation follow field names instead of field types
+-       | some fs => fs.foldl (fun acc f => deps ts fuel f.type acc) (acc ++ [n])
++       | some fs => fs.foldl (fun acc f => deps ts fuel f.name acc) (acc ++ [n])
 
 mutation read Solady's start mask without the '(' bit
 - def startMask : Nat := 0x7fffffe000000000000010000000000

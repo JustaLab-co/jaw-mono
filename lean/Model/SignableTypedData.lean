@@ -14,9 +14,13 @@ Assumptions:
   names the rule over bytes flags.
 - `\w` without the `u` flag is ASCII: digits, letters and '_'.
 - Typed data is reduced to its primary type and its struct definitions, each a name and its
-  fields' names and types. Which of these the envelope's sort and viem's hash get wrong is
-  checked by the vitest suites (toJustanAccount.envelope.test.ts, which replays `vectors`
-  below from signableTypedData.vectors.json), not here.
+  fields' names and types, all well formed: viem's hash has checked the shape of every type
+  the primary type reaches, the only ones the rule reads. Whether the hash the passkey signs
+  matches the one the contract rebuilds is checked by the vitest suites
+  (toJustanAccount.envelope.test.ts, which replays `vectors` below from
+  signableTypedData.vectors.json with the rule on and off), not here.
+- JavaScript sorts strings by UTF-16 code unit, which is code point order for the characters
+  below U+10000 that names here are made of.
 -/
 namespace SignableTypedData
 
@@ -54,12 +58,57 @@ structure Field where
 
 abbrev Types := List (List Nat × List Field)
 
-def hasParen (s : List Nat) : Bool := s.contains 41
+def lookup (ts : Types) (n : List Nat) : Option (List Field) := (ts.find? (·.1 == n)).map (·.2)
+
+/-- ox `findTypeDependencies`: the types reached from `t`, following the word prefix of each
+field type. Every new name is a type of `ts`, so `ts.length + 1` rounds reach them all. -/
+def deps (ts : Types) : Nat → List Nat → List (List Nat) → List (List Nat)
+  | 0, _, acc => acc
+  | fuel + 1, t, acc =>
+    let n := t.takeWhile isWord
+    if acc.contains n then acc
+    else match lookup ts n with
+      | none => acc
+      | some fs => fs.foldl (fun acc f => deps ts fuel f.type acc) (acc ++ [n])
+
+def lexLe : List Nat → List Nat → Bool
+  | [], _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => a < b || (a == b && lexLe as bs)
+
+def insert (x : List Nat) : List (List Nat) → List (List Nat)
+  | [] => [x]
+  | y :: ys => if lexLe x y then x :: y :: ys else y :: insert x ys
+
+/-- `Array.prototype.sort` on strings, as an insertion sort the kernel can run. -/
+def sort : List (List Nat) → List (List Nat)
+  | [] => []
+  | x :: xs => insert x (sort xs)
+
+/-- A type's name, then its fields as `type name`, the way `encodeType` writes it. -/
+def text (ts : Types) (n : List Nat) : List Nat :=
+  n ++ [40] ++ [44].intercalate (((lookup ts n).getD []).map fun f => f.type ++ [32] ++ f.name) ++ [41]
+
+def reached (p : List Nat) (ts : Types) : List (List Nat) := deps ts (ts.length + 1) p []
+
+/-- ox `encodeType`: the primary type, then the others it reaches in sorted order. -/
+def encodeType (p : List Nat) (ts : Types) : List Nat :=
+  text ts p ++ ((sort ((reached p ts).erase p)).map (text ts)).flatten
+
+/-- Every type the primary type reaches in sorted order, as the signed hash encodes them. -/
+def eip712 (p : List Nat) (ts : Types) : List Nat := ((sort (reached p ts)).map (text ts)).flatten
+
+/-- `split(/(?<=\))/)`: cut after each ')'. -/
+def splitAfterParen : List Nat → List Nat → List (List Nat)
+  | [], cur => if cur.isEmpty then [] else [cur]
+  | c :: cs, cur => if c == 41 then (cur ++ [c]) :: splitAfterParen cs [] else splitAfterParen cs (cur ++ [c])
+
+/-- toJustanAccount.ts `sortContentsType`, how the envelope sorts the contents type. -/
+def sortContentsType (s : List Nat) : List Nat := (sort (splitAfterParen s [])).flatten
 
 /-- toJustanAccount.ts `unsignableReason` returns undefined. -/
 def signable (primary : List Nat) (types : Types) : Bool :=
-  isSignablePrimaryType primary &&
-    types.all fun (t, fs) => !hasParen t && fs.all fun f => !hasParen f.name && !hasParen f.type
+  isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
 
 /-! Vectors, the same as packages/core/src/account/signableTypedData.vectors.json. Each is a
 primary type with a `Holder` dependency and one more field. -/
@@ -77,10 +126,23 @@ def vectors : List (String × String × Bool) :=
    ("EIP712Domain", "value", false), ("Per mit", "value", false),
    ("Per,mit", "value", false), ("Per(mit", "value", false), ("Per)mit", "value", false),
    ("Permit\x00", "value", false), ("HyperliquidTransaction:UsdSend", "value", false),
-   ("Foo$", "value", false), ("Émail", "value", false), ("Mail", "a)b", false),
+   ("Foo$", "value", false), ("Émail", "value", false), ("Mail", "a)b", true),
    ("Mail", ")", false)]
 
 #guard vectors.all fun (p, f, ok) => let (pt, ts) := request p f; signable pt ts == ok
+
+def mail (field dep : String) : Types :=
+  [(codes "Mail", [⟨codes "p", codes dep⟩, ⟨codes field, codes "uint256"⟩]),
+   (codes dep, [⟨codes "n", codes "string"⟩])]
+
+-- The envelope's contents type and the signed order agree for implicit and explicit mode.
+#guard encodeType (codes "Mail") (mail "a" "Person") = codes "Mail(Person p,uint256 a)Person(string n)"
+#guard eip712 (codes "Mail") (mail "a" "Holder") = codes "Holder(string n)Mail(Holder p,uint256 a)"
+-- "Mail(Person p,uint256 a)b)Person(string n)" sorts "b)" last, so that ')' is refused.
+#guard !signable (codes "Mail") (mail "a)b" "Person")
+-- A ')' in a dependency the sort keeps in place signs.
+#guard signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes "Person"⟩]), (codes "Person", [⟨codes "a)b", codes "string"⟩])]
 
 -- Solady itself refuses the lowercase and malformed names among them.
 #guard ["permit", "", "Per mit", "Per,mit", "Per)mit", "Permit\x00", "(P"].all
@@ -141,20 +203,19 @@ theorem signable_primary (p : List Nat) (ts : Types) (h : signable p ts = true) 
   simp only [signable, Bool.and_eq_true] at h
   exact accepted_passes_solady p h.1
 
-/-- A ')' in any struct name, field name or field type is refused. -/
-theorem paren_refused (p : List Nat) (ts : Types) (t : List Nat) (fs : List Field)
-    (hmem : (t, fs) ∈ ts)
-    (hp : hasParen t = true ∨ ∃ f ∈ fs, hasParen f.name = true ∨ hasParen f.type = true) :
-    signable p ts = false := by
-  cases hs : signable p ts
-  · rfl
-  · simp only [signable, Bool.and_eq_true, List.all_eq_true] at hs
-    have := hs.2 _ hmem
-    simp only [Bool.not_eq_true'] at this
-    rcases hp with hp | ⟨f, hf, hp⟩
-    · simp [hp] at this
-    · have := this.2 f hf
-      rcases hp with hp | hp <;> simp [hp] at this
+/-- The account refuses typed data exactly when its primary type is unsignable or the
+envelope's sort reorders the contents type, so a ')' that leaves the order alone signs. -/
+theorem signable_iff (p : List Nat) (ts : Types) :
+    signable p ts = true ↔
+      isSignablePrimaryType p = true ∧ sortContentsType (encodeType p ts) = eip712 p ts := by
+  simp [signable]
+
+def permit : Types := [(codes "Permit", [⟨codes "value", codes "uint256"⟩])]
+
+/-- Whatever a type nothing reaches holds, a ')' or any other field, the request signs. -/
+theorem unreached_ignored (fs : List Field) :
+    signable (codes "Permit") (permit ++ [(codes "Unused", fs)]) = true := by
+  rfl
 
 theorem eip712domain_refused (ts : Types) : signable (codes "EIP712Domain") ts = false := by
   simp [signable, isSignablePrimaryType]
