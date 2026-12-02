@@ -45,8 +45,11 @@ function siwe(domain: string) {
  * still needs the chain, which is offline here, so the dialogs open as they do
  * when that fails.
  */
+const handlers: ReactUIHandler[] = [];
+
 function signedInHandler(): UIHandler {
   const dialogs = new ReactUIHandler();
+  handlers.push(dialogs);
   return {
     init: (config) => dialogs.init(config),
     request: async <T,>(request: UIRequest) => {
@@ -100,8 +103,10 @@ beforeEach(() => {
   }));
 });
 
+// Unmount inside act, or a dialog's pending timers run after jsdom is torn down
+// and the run fails on an uncaught "window is not defined".
 afterEach(async () => {
-  await act(async () => undefined);
+  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
   localStorage.clear();
