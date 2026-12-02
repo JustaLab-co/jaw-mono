@@ -107,7 +107,11 @@ export function safeTxWarningTexts(
         return `Running this transaction also pays ${receiver} a gas refund from the Safe: ${perGas} for each unit of gas it uses${base}. The total has no fixed limit.`;
       }
       case 'callGetsNoGas':
-        return 'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.';
+        // A value-only call still carries the 2300 gas every value transfer gets, which is enough
+        // for a plain account but not for a contract.
+        return warning.valueOnly
+          ? 'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it sends carries only the minimum gas and fails if the receiver is a contract, such as another Safe or a smart account. Running it still uses up its number and pays the refund.'
+          : 'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.';
     }
   });
 }
@@ -157,7 +161,7 @@ export function safeCreationWarningTexts(
  * The line under a Safe: how many owners must approve. Only Safe 1.5.0 is shown as a Safe, so the
  * version would add nothing. A contract that is not one gets no line: its own warning says why
  * it isn't shown as a Safe, and its reads say nothing an owner can rely on. When the address
- * couldn't be read, the line says so, as a fact rather than a warning: nothing is known either way.
+ * couldn't be read there is no line either: a failed add-on read shows nothing extra.
  */
 export function safeSummaryText(read: SafeRead): string | null {
   switch (read.status) {
@@ -168,7 +172,7 @@ export function safeSummaryText(read: SafeRead): string | null {
     case 'notSafe':
       return null;
     case 'unavailable':
-      return "Couldn't check this address on this network.";
+      return null;
   }
 }
 
@@ -193,8 +197,21 @@ export function safeIdentityWarning(safe: string, read: SafeRead): string | null
  * The call gets less gas than it needs: with `gasPrice` above 0, Safe 1.5.0 gives it `safeTxGas`
  * and no more, and doesn't revert when it fails.
  */
-export function safeCallOutOfGasText(safeTxGas: bigint, needed: bigint): string {
-  return `This transaction gives its call ${groupNumber(safeTxGas.toString())} gas (safeTxGas), but the call needs about ${groupNumber(needed.toString())}, so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.`;
+export function safeCallOutOfGasText(safeTxGas: bigint, atLeast?: bigint): string {
+  const need =
+    atLeast === undefined
+      ? 'which is not enough for it'
+      : `but its calls need at least ${groupNumber(atLeast.toString())}`;
+  return `This transaction gives its call ${groupNumber(safeTxGas.toString())} gas (safeTxGas), ${need}, so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.`;
+}
+
+/**
+ * A batch whose calls may or may not fit in `safeTxGas`: they need between `atLeast` and `atMost`,
+ * depending on storage refunds the simulation can't separate out.
+ */
+export function safeCallMayRunOutText(safeTxGas: bigint, atLeast: bigint, atMost: bigint): string {
+  const n = (v: bigint) => groupNumber(v.toString());
+  return `This transaction gives its calls ${n(safeTxGas)} gas (safeTxGas), which may not be enough: they need between about ${n(atLeast)} and ${n(atMost)}. If they run out, what it shows the Safe doing fails, while running it still uses up its number and pays the refund.`;
 }
 
 /**

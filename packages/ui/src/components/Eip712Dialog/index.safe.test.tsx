@@ -118,6 +118,17 @@ describe('Eip712Dialog, Safe transaction', () => {
     expect(document.body.textContent).toContain('Show raw details');
   });
 
+  it.each(['84532', '0x14a34'])(
+    'shows the Safe view for a declared EIP712Domain with the chainId given as the string %s',
+    async (chainId) => {
+      // What viem's walletClient.signTypedData sends for a bigint chainId (Safe's protocol kit). The
+      // account signs it with the declared domain, so it approves the same Safe transaction as a
+      // number does, and must get the Safe view and its warnings.
+      await render(safeTx({ chainId, verifyingContract: SAFE }));
+      expect(safeView()?.textContent).toBe(`Safe ${SAFE} nonce 4 chain 84532 ETH`);
+    }
+  );
+
   it('does not show the Safe view for typed data a Safe would not accept', async () => {
     await render(safeTx({ name: 'Safe', chainId: 84532, verifyingContract: SAFE }));
     expect(safeView()).toBeNull();
