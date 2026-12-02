@@ -6,7 +6,9 @@ When the dApp has no paymaster, the signing dialog lets the owner pay the networ
 - otherwise the first ERC-20 the paymaster proved can pay (priced, with a balance over its "Up to" ceiling);
 - otherwise nothing, with "Insufficient funds" in the fee row and Confirm disabled.
 
-An ERC-20 is offered only when its balance, less what the batch itself moves out of the account in it, covers its "Up to" ceiling. What the batch moves out comes from the dialog's asset preview, once it has simulated; under a permission, or while the preview has not run, the raw balance counts, as before. A token the owner picks stays picked while it is still the one selected. Code: `preselectFeeToken` in `packages/ui/src/utils/feePreselect.ts`, called from `handleEthSuccess` in `packages/ui/src/hooks/useGasEstimation.ts`. Model: `lean/Model/FeePreselect.lean`.
+An ERC-20 is offered only when its balance, less what the batch itself moves out of the account in it, covers its "Up to" ceiling. What the batch moves out comes from the dialog's asset preview, once it has simulated; under a permission, or while the preview has not run, the raw balance counts, as before. The fee estimate also replays the calls and reads each token's balance after them (`feeAfterCalls` in `@jaw.id/core`): a token it finds `short` is not offered either, and both checks must pass. A token the calls leave short while its balance covered the fee reads "Used by this transaction"; one that never covered it reads "Insufficient".
+
+When the paymaster refuses a token because the calls would leave it short (`Erc20EstimationError` with reason `fee-not-payable-after-calls`), that token leaves the offer until the calls change. While estimating, the other tokens are estimated again without it, and the fee row reads "Insufficient funds" when nothing else can pay, never "Fee estimation failed". At send time, the transaction dialogs in `packages/ui` keep the dialog open, mark the token "Used by this transaction" and estimate again (`markFeeRefused` in `useGasEstimation`). The keys `TransactionModal` does not do the send-time part yet: there the refusal still settles the request as rejected. A token the owner picks stays picked while it is still the one selected. Code: `preselectFeeToken` in `packages/ui/src/utils/feePreselect.ts`, called from `handleEthSuccess` in `packages/ui/src/hooks/useGasEstimation.ts`. Model: `lean/Model/FeePreselect.lean`.
 
 ## Sub-features
 
@@ -17,6 +19,10 @@ An ERC-20 is offered only when its balance, less what the batch itself moves out
 - A coin-only list that loads after the first estimate is still checked.
 - A native send whose value leaves too little coin for the fee falls to the ERC-20.
 - A batch that spends all of an ERC-20 does not offer it for the fee; one that leaves at least its ceiling does. Code: `outflowOf` and `paysAfterOutflow` in `packages/ui/src/utils/feePreselect.ts`.
+- A token the fee estimate finds short after the calls is not offered, and reads "Used by this transaction" when its balance covered the fee before them.
+- The paymaster refusing a token while estimating: the other tokens are estimated without it, and "Insufficient funds" shows when nothing else can pay.
+- The paymaster refusing a token at send time: the dialog stays open, the token leaves the offer, the fee is estimated again.
+- A token the owner picked that the estimate then finds short stays selected, unpayable, with Confirm disabled and the row saying why. Handing it back to the preselection is behind `handBackUnpayableOwnerPick`, which no dialog sets.
 
 ## How to get to it (user POV)
 
@@ -28,7 +34,7 @@ Playground `/core`, connected, `eth_sendTransaction` with `value` 0 to any addre
 tools/verify/fee-token-checks.sh
 ```
 
-Proof: `vitest.txt` shows the `useGasEstimation preselects a fee token the account can pay with` and `useGasEstimation offers a fee token only if what the batch leaves of it covers the fee` blocks passing, `ReactUIHandler hands the batch outflow to the fee estimate` passing, plus `preselectFeeToken` agreeing with the Lean vectors. `lean.txt` shows `Model.FeePreselect` built. All six sub-features are covered here, including the two a person cannot easily reach by hand (the late coin-only list and the native send).
+Proof: `vitest.txt` shows the `useGasEstimation preselects a fee token the account can pay with`, `useGasEstimation offers a fee token only if what the batch leaves of it covers the fee` and `useGasEstimation reads what the fee estimate found after the calls` blocks passing, `ReactUIHandler hands the batch outflow to the fee estimate` and `ReactUIHandler on a fee token refused at send time` passing, plus `preselectFeeToken` agreeing with the Lean vectors. `lean.txt` shows `Model.FeePreselect` built. Every sub-feature is covered here, including the two a person cannot easily reach by hand (the late coin-only list and the native send).
 
 ## Driving it with a person on Base Sepolia (layer 3)
 
