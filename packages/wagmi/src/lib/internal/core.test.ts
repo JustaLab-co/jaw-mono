@@ -345,14 +345,16 @@ describe('approveRecovery with a wallet other than JAW', () => {
     commitment: toOwnerBytes(GUARDIAN.address),
     delay: 60,
     approvedAt: null,
+    recognized: true,
   };
   const ceremony: Ceremony = {
     requestId: REQUEST_ID,
     account: ACCOUNT,
     subject: SUBJECT,
     salt: SALT,
-    expiry: '2030-01-01T00:00:00.000Z',
-    createdAt: '2029-12-31T00:00:00.000Z',
+    // Core approves only a request that ends within the 30 days a request lasts.
+    expiry: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+    createdAt: new Date().toISOString(),
     configChainId: 84_532,
     threshold: 2,
     collected: 0,
