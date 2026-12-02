@@ -74,3 +74,31 @@ mutation read Solady's body mask without the space bit
 mutation let Solady scan past the first '('
 -   !flagged startMask (name.headD 40) && (name.takeWhile (· != 40)).all (!flagged bodyMask ·)
 +   !flagged startMask (name.headD 40) && name.all (!flagged bodyMask ·)
+
+mutation skip the struct name check, the rule before this round
+-   structNamesWord primary types &&
++   true &&
+
+mutation accept an empty struct name
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
++   ts.all fun (k, _) => k.all isWord || !fieldTypes.any (names · k)
+
+mutation refuse a struct named outside \w+ even when no field names it
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
++   ts.all fun (k, _) => (!k.isEmpty && k.all isWord)
+
+mutation check only the primary type's own fields
+-   let fieldTypes := (reached p ts).flatMap fun t => ((lookup ts t).getD []).map (·.type)
++   let fieldTypes := [p].flatMap fun t => ((lookup ts t).getD []).map (·.type)
+
+mutation match a struct only by its exact name, not an array of it
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := ft == k
+
+mutation match a struct only as an array
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := (k ++ [91]).isPrefixOf ft
+
+mutation match any field type that starts with the name
+- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
++ def names (ft k : List Nat) : Bool := k.isPrefixOf ft

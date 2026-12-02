@@ -106,8 +106,19 @@ def splitAfterParen : List Nat → List Nat → List (List Nat)
 /-- toJustanAccount.ts `sortContentsType`, how the envelope sorts the contents type. -/
 def sortContentsType (s : List Nat) : List Nat := (sort (splitAfterParen s [])).flatten
 
+/-- A field type names the type `k`, or an array of it. -/
+def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+
+/-- toJustanAccount.ts `unsignableReason`: no type named outside \w+ is named by a field type
+of a reached type. ox follows a field type only up to its first non-word character, so it would
+leave such a struct out of the hash, which then is not EIP-712. -/
+def structNamesWord (p : List Nat) (ts : Types) : Bool :=
+  let fieldTypes := (reached p ts).flatMap fun t => ((lookup ts t).getD []).map (·.type)
+  ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
+
 /-- toJustanAccount.ts `unsignableReason` returns undefined. -/
 def signable (primary : List Nat) (types : Types) : Bool :=
+  structNamesWord primary types &&
   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
 
 /-! Vectors, the same as packages/core/src/account/signableTypedData.vectors.json. Each is a
@@ -140,6 +151,20 @@ def mail (field dep : String) : Types :=
 #guard eip712 (codes "Mail") (mail "a" "Holder") = codes "Holder(string n)Mail(Holder p,uint256 a)"
 -- "Mail(Person p,uint256 a)b)Person(string n)" sorts "b)" last, so that ')' is refused.
 #guard !signable (codes "Mail") (mail "a)b" "Person")
+-- A reached struct named outside \w+, the hash would leave its definition out.
+#guard !signable (codes "Mail") (mail "a" "Per$son")
+#guard ["Per$son[2][]", "Per$son[x]"].all fun t => !signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Per$son", [⟨codes "n", codes "string"⟩])]
+#guard !signable (codes "Mail") (mail "a" "")
+#guard !signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes "Person"⟩]), (codes "Person", [⟨codes "q", codes "Per$son"⟩]),
+   (codes "Per$son", [⟨codes "n", codes "string"⟩])]
+-- A non-word field type that names no type, or such a type nothing names, signs.
+#guard signable (codes "Mail") [(codes "Mail", [⟨codes "p", codes "Per$son"⟩])]
+#guard signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes "Per$son"⟩]), (codes "Per$", [⟨codes "n", codes "string"⟩])]
+#guard signable (codes "Permit")
+  [(codes "Permit", [⟨codes "value", codes "uint256"⟩]), (codes "Per$son", [⟨codes "n", codes "string"⟩])]
 -- A ')' in a dependency the sort keeps in place signs.
 #guard signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes "Person"⟩]), (codes "Person", [⟨codes "a)b", codes "string"⟩])]
@@ -201,14 +226,16 @@ theorem solady_rejected_refused (name : List Nat) (h : soladyAccepts name = fals
 theorem signable_primary (p : List Nat) (ts : Types) (h : signable p ts = true) :
     soladyAccepts p = true := by
   simp only [signable, Bool.and_eq_true] at h
-  exact accepted_passes_solady p h.1
+  exact accepted_passes_solady p h.1.2
 
-/-- The account refuses typed data exactly when its primary type is unsignable or the
-envelope's sort reorders the contents type, so a ')' that leaves the order alone signs. -/
+/-- The account refuses typed data exactly when a reached struct is named outside \w+, its
+primary type is unsignable or the envelope's sort reorders the contents type, so a ')' that
+leaves the order alone signs. -/
 theorem signable_iff (p : List Nat) (ts : Types) :
     signable p ts = true ↔
-      isSignablePrimaryType p = true ∧ sortContentsType (encodeType p ts) = eip712 p ts := by
-  simp [signable]
+      structNamesWord p ts = true ∧ isSignablePrimaryType p = true ∧
+        sortContentsType (encodeType p ts) = eip712 p ts := by
+  simp [signable, Bool.and_assoc]
 
 def permit : Types := [(codes "Permit", [⟨codes "value", codes "uint256"⟩])]
 

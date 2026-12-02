@@ -312,6 +312,13 @@
       "valueHash": "288463dc5eaab18690ba7c4650d8930ef0d347d3e65dce04090f0b246a59539d"
     },
     {
+      "name": "SignableTypedData.names",
+      "kind": "definition",
+      "type": "List Nat → List Nat → Bool",
+      "typeHash": "62fc0380c9815438c1a31ab0977b8beb6dc0e787f5b85b62b4ebc01fa29d54d1",
+      "valueHash": "f66f91ac6fe3a584f0d658667fb5de42b132deea288f3f297f8da2d76b8ed12a"
+    },
+    {
       "name": "SignableTypedData.permit",
       "kind": "definition",
       "type": "SignableTypedData.Types",
@@ -337,20 +344,20 @@
       "kind": "definition",
       "type": "List Nat → SignableTypedData.Types → Bool",
       "typeHash": "f5ddd1c9fde6c8ba2c7b0ffa54d5ab4eb94263434f44d3aee829edd289eeeb39",
-      "valueHash": "41ce2d170b4eb971e1006eca67f7a5bc750965d78c244f0059036ac04b24515c"
+      "valueHash": "590ebfa7b237a7aa005c8d5c5a6da5aa25da3c37b21fbb023a9c0f6945956a80"
     },
     {
       "name": "SignableTypedData.signable.eq_1",
       "kind": "theorem",
-      "type": "∀ (primary : List Nat) (types : SignableTypedData.Types), SignableTypedData.signable primary types = (SignableTypedData.isSignablePrimaryType primary && SignableTypedData.sortContentsType (SignableTypedData.encodeType primary types) == SignableTypedData.eip712 primary types)",
-      "typeHash": "276a46e8b5424586f095bf44709b85fe9dd0d8a873f2ff4be4f37cc89366fe48",
+      "type": "∀ (primary : List Nat) (types : SignableTypedData.Types), SignableTypedData.signable primary types = (SignableTypedData.structNamesWord primary types && SignableTypedData.isSignablePrimaryType primary && SignableTypedData.sortContentsType (SignableTypedData.encodeType primary types) == SignableTypedData.eip712 primary types)",
+      "typeHash": "984853e000ca6759e15805eb20842574f99b73d0d2cc2706593b9a49a9af5988",
       "valueHash": null
     },
     {
       "name": "SignableTypedData.signable_iff",
       "kind": "theorem",
-      "type": "∀ (p : List Nat) (ts : SignableTypedData.Types), SignableTypedData.signable p ts = true ↔ SignableTypedData.isSignablePrimaryType p = true ∧ SignableTypedData.sortContentsType (SignableTypedData.encodeType p ts) = SignableTypedData.eip712 p ts",
-      "typeHash": "1bb15cd1c7926af04e13821d79505a66ae60c6b85887b0afa4996eb553338965",
+      "type": "∀ (p : List Nat) (ts : SignableTypedData.Types), SignableTypedData.signable p ts = true ↔ SignableTypedData.structNamesWord p ts = true ∧ SignableTypedData.isSignablePrimaryType p = true ∧ SignableTypedData.sortContentsType (SignableTypedData.encodeType p ts) = SignableTypedData.eip712 p ts",
+      "typeHash": "fc7879a97c5584fe615081f49d23d89cabd31fdf17a84f85c3e5a55d598d04e5",
       "valueHash": null
     },
     {
@@ -424,6 +431,20 @@
       "valueHash": null
     },
     {
+      "name": "SignableTypedData.structNamesWord",
+      "kind": "definition",
+      "type": "List Nat → SignableTypedData.Types → Bool",
+      "typeHash": "9a6c50b86efe5558f87f2ebe9163dc23d8a611229d3f639f9db0249dc4d5db16",
+      "valueHash": "0bf67356655ef9e657032ada74988078e50955db20959865fe933bf4a1020897"
+    },
+    {
+      "name": "SignableTypedData.structNamesWord.match_1",
+      "kind": "definition",
+      "type": "(motive : List Nat × List SignableTypedData.Field → Sort u_1) → (x : List Nat × List SignableTypedData.Field) → ((k : List Nat) → (snd : List SignableTypedData.Field) → motive (k, snd)) → motive x",
+      "typeHash": "79f555e0b01b4cfb1a5f39629e67b8c0b0a702d48f316ac4294fa295d5e1e814",
+      "valueHash": "3bae3cb45e1e4229e3eb67f05fe5b0add03888b9c306bb930d56d5e174f07117"
+    },
+    {
       "name": "SignableTypedData.text",
       "kind": "definition",
       "type": "SignableTypedData.Types → List Nat → List Nat",
@@ -452,14 +473,14 @@
       "valueHash": null
     },
     {
-      "name": "match_111",
+      "name": "match_117",
       "kind": "definition",
       "type": "(motive : List Nat × SignableTypedData.Types → Sort u_1) → (x : List Nat × SignableTypedData.Types) → ((pt : List Nat) → (ts : SignableTypedData.Types) → motive (pt, ts)) → motive x",
       "typeHash": "4ac4bc341ad7a95c74baefd0a57e071046a8fa5dadf4d78ec0ced07ea1025eac",
       "valueHash": "2b43cbfc10468e191d9b946133c12288260c73b18bef027d9e3bf3062c2d4dd9"
     },
     {
-      "name": "match_113",
+      "name": "match_119",
       "kind": "definition",
       "type": "(motive : String × String × Bool → Sort u_1) → (x : String × String × Bool) → ((p f : String) → (ok : Bool) → motive (p, f, ok)) → motive x",
       "typeHash": "ff55a96be92d36fda29f11b90f0d44f325493810c500decdb3ff19e6093ee535",
