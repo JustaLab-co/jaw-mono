@@ -11,9 +11,15 @@ git -C "$root" rev-parse HEAD > "$out/commit.txt"
 (cd "$root" && NX_DAEMON=false bunx nx run @jaw.id/core:generate-sdk-info) > "$out/sdk-info.txt" 2>&1 \
   || { echo "sdk-info  FAILED, see $out/sdk-info.txt"; exit 1; }
 (cd "$root/packages/ui" && bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts \
-  src/react/ReactUIHandler.feeOutflow.test.tsx src/react/ReactUIHandler.feeRefusal.test.tsx) > "$out/vitest.txt" 2>&1 \
+  src/react/ReactUIHandler.feeOutflow.test.tsx src/react/ReactUIHandler.feeRefusal.test.tsx \
+  src/react/ReactUIHandler.permissionFeeRefusal.test.tsx) > "$out/vitest.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/vitest.txt"
+# The keys permission popup's send path, against the built @jaw.id/ui it imports.
+(cd "$root" && NX_DAEMON=false NO_COLOR=1 FORCE_COLOR=0 bunx nx test @jaw-mono/keys-jaw-id --outputStyle=static \
+  -- src/components/PermissionModal/feeRefusal.test.tsx) > "$out/keys-permission.txt" 2>&1 \
+  || { grep -E "Test Files|Tests " "$out/keys-permission.txt" || true; echo "keys perm FAILED, see $out/keys-permission.txt"; exit 1; }
+grep -E "Test Files|Tests " "$out/keys-permission.txt"
 
 if command -v lake >/dev/null 2>&1 || [ -x "$HOME/.elan/bin/lake" ]; then
   export PATH="$HOME/.elan/bin:$PATH"
