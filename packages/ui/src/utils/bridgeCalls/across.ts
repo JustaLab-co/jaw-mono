@@ -76,8 +76,13 @@ const WITHDRAW_ALL = encodeFunctionData({
   args: [0n],
 });
 // The periphery takes a fillDeadline of up to a year as an offset from the block the deposit lands
-// in, so the date the screen shows would not be the deadline. Across quotes send a timestamp.
-const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+// in, so the date the screen shows would not be the deadline. It takes a quoteTimestamp of up to a
+// year as an age back from that block, so no deadline can be checked against it. Across quotes send
+// timestamps.
+export const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
+// A SpokePool takes a deposit up to depositQuoteTimeBuffer after its quote time and puts no floor
+// on the fill deadline, so a deadline closer to the quote than that can be past when it lands.
+const DEPOSIT_QUOTE_TIME_BUFFER = 3600;
 // Solidity ignores calldata after the arguments, where Across and other front ends append their tags.
 const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;
@@ -211,7 +216,8 @@ function fieldsOf(
   if (decoded.functionName === 'deposit') {
     if (!toPool) return undefined;
     const [depositor, recipient, inputToken, outputToken, inputAmount, outputAmount, destinationChainId] = decoded.args;
-    const { 9: fillDeadline, 11: message } = decoded.args;
+    const { 8: quoteTimestamp, 9: fillDeadline, 11: message } = decoded.args;
+    if (!isFillableDeadline(quoteTimestamp, fillDeadline)) return undefined;
     const native = value !== 0n;
     if (native && !wrapsValue(inputToken, inputAmount, value, required(origin.wrappedNative))) return undefined;
     return {
@@ -231,10 +237,10 @@ function fieldsOf(
   if (decoded.functionName === 'depositNative') {
     const [spokePool, depositor, recipient, inputToken, inputAmount, outputToken, outputAmount, destinationChainId] =
       decoded.args;
-    const { 10: fillDeadline, 12: message } = decoded.args;
+    const { 9: quoteTimestamp, 10: fillDeadline, 12: message } = decoded.args;
     if (!isAddressEqual(spokePool, origin.spokePool) || value !== inputAmount) return undefined;
     if (!isAddressEqual(inputToken, required(origin.wrappedNative))) return undefined;
-    if (fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
+    if (!isPeripheryDeadline(quoteTimestamp, fillDeadline)) return undefined;
     return {
       depositor: getAddress(depositor),
       recipient: addressOf(recipient),
@@ -251,7 +257,7 @@ function fieldsOf(
   const [{ submissionFees, depositData, swapToken, swapTokenAmount, minExpectedInputTokenAmount, spokePool }] =
     decoded.args;
   if (!isAddressEqual(spokePool, origin.spokePool) || submissionFees.amount !== 0n) return undefined;
-  if (depositData.fillDeadline <= MAX_RELATIVE_TIME_SECONDS) return undefined;
+  if (!isPeripheryDeadline(depositData.quoteTimestamp, depositData.fillDeadline)) return undefined;
   // The periphery deposits whatever the exchange returns and only checks it against
   // minExpectedInputTokenAmount, so that floor must cover the output the screen shows.
   if (!floorCoversOutput(contracts, call.chainId, depositData, minExpectedInputTokenAmount)) return undefined;
@@ -333,9 +339,27 @@ function payoutOf(
 function plainPayout(contracts: BridgeContracts, fields: Fields): Payout | undefined {
   const { recipient, outputToken, message, destinationChainId } = fields;
   if (message !== '0x' || !Number.isSafeInteger(destinationChainId)) return undefined;
-  const handlers = Object.values(contracts.chains).flatMap(({ across }) => (across ? [across.multicallHandler] : []));
-  if (handlers.some((handler) => isAddressEqual(handler, recipient))) return undefined;
+  if (isPinnedHandler(contracts, recipient)) return undefined;
   return { recipient, received: outputToken };
+}
+
+export function isPinnedHandler(contracts: BridgeContracts, address: Address): boolean {
+  return Object.values(contracts.chains).some(
+    ({ across }) => across && isAddressEqual(across.multicallHandler, address)
+  );
+}
+
+/**
+ * A deadline given as a date rather than an offset, and not yet past at the latest time the SpokePool takes
+ * the deposit. It sets no fill window: a deposit mined at the end of the quote buffer can leave relayers no
+ * time to fill it.
+ */
+export function isFillableDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
+  return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
+}
+
+function isPeripheryDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
+  return quoteTimestamp > MAX_RELATIVE_TIME_SECONDS && isFillableDeadline(quoteTimestamp, fillDeadline);
 }
 
 function addressOf(word: Hex): Address {

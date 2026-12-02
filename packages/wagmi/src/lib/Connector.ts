@@ -210,11 +210,7 @@ export function jaw(parameters: JawParameters) {
           chainId: currentChainId!,
         };
       } catch (error) {
-        if (
-          /(user closed modal|accounts received is empty|user denied account|request rejected)/i.test(
-            (error as Error).message
-          )
-        )
+        if ((error as { code?: number }).code === UserRejectedRequestError.code)
           throw new UserRejectedRequestError(error as Error);
         throw error;
       }

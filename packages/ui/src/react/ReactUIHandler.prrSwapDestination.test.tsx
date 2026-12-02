@@ -54,6 +54,9 @@ const SPENDER = '0x2222222222222222222222222222222222222222';
 const WETH = '0x4200000000000000000000000000000000000006';
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 
+// One expiry for every grant, so two grants opened a second apart still compare equal.
+const EXPIRY = Math.floor(Date.now() / 1000) + 86_400;
+
 const CALL = { target: '0x3333333333333333333333333333333333333333', selector: '0xa9059cbb' };
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
@@ -74,7 +77,7 @@ async function openGrant(swapDestination?: unknown, calls = [CALL]) {
     data: {
       address: ACCOUNT,
       chainId: 8453,
-      expiry: Math.floor(Date.now() / 1000) + 86_400,
+      expiry: EXPIRY,
       spender: SPENDER,
       permissions: { calls },
       ...(swapDestination === undefined ? {} : { capabilities: { swapDestination } }),

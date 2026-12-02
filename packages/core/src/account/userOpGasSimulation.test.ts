@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Client, Hex } from 'viem';
-import { entryPoint08Address, type UserOperation } from 'viem/account-abstraction';
-import { intrinsicGas, simulateUserOpGasUsage } from './userOpGasSimulation.js';
+import { encodeFunctionData, parseAbi, type Client, type Hex } from 'viem';
+import { entryPoint08Address, toPackedUserOperation, type UserOperation } from 'viem/account-abstraction';
+import { entryPointReplay, intrinsicGas, simulateUserOpGasUsage } from './userOpGasSimulation.js';
 
 const SENDER = '0x1111111111111111111111111111111111111111' as const;
 const PAYMASTER = '0x888888888888Ec68A58AB8094Cc1AD20Ba3D2402' as const;
@@ -138,5 +138,47 @@ describe('simulateUserOpGasUsage', () => {
     it('returns null when the RPC call fails', async () => {
         const { client } = fakeClient(new Error('eth_simulateV1 not supported'));
         expect(await simulateUserOpGasUsage(client, userOp, entryPoint08Address)).toBeNull();
+    });
+});
+
+describe('entryPointReplay', () => {
+    const createSender = parseAbi(['function createSender(bytes initCode) returns (address)']);
+
+    it('runs the callData from the EntryPoint and asks the chain nothing for a deployed account', async () => {
+        const client = {
+            request: async () => {
+                throw new Error('no RPC expected');
+            },
+        } as unknown as Client;
+
+        const replay = await entryPointReplay(client, entryPoint08Address, userOp);
+
+        expect(replay).toEqual({
+            execute: { account: entryPoint08Address, to: SENDER, data: userOp.callData },
+        });
+    });
+
+    it('deploys through SenderCreator with the same initCode the packed userOp carries', async () => {
+        const { client } = fakeClient([]);
+        const withFactory = { ...userOp, factory: PAYMASTER, factoryData: '0xabcd' as Hex };
+
+        const replay = await entryPointReplay(client, entryPoint08Address, {
+            sender: withFactory.sender,
+            factory: withFactory.factory,
+            factoryData: withFactory.factoryData,
+            callData: withFactory.callData,
+        });
+
+        expect(replay).toEqual({
+            deploy: {
+                account: entryPoint08Address,
+                to: SENDER_CREATOR,
+                data: encodeFunctionData({
+                    abi: createSender,
+                    args: [toPackedUserOperation(withFactory).initCode],
+                }),
+            },
+            execute: { account: entryPoint08Address, to: SENDER, data: userOp.callData },
+        });
     });
 });
