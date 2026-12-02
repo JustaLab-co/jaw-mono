@@ -16,6 +16,7 @@ type DialogProps = {
   isPayingWithErc20: boolean;
   isProcessing: boolean;
   selectedFeeToken: FeeTokenOption | null;
+  feeTokens: FeeTokenOption[];
   onFeeTokenSelect: (token: FeeTokenOption) => void;
   onConfirm: () => Promise<void>;
 };
@@ -170,14 +171,20 @@ describe('TransactionModal on a fee token the paymaster refuses at send time', (
     async (method, send) => {
       // Enough coin to pay, so USDC is only selected because the owner picked it.
       await open(method, [coin(10n ** 16n), token({})]);
-      const usdc = dialog.selectedFeeToken?.isNative === false ? dialog.selectedFeeToken : undefined;
-      await act(async () => dialog.onFeeTokenSelect(usdc ?? token({})));
+      const usdc = dialog.feeTokens.find((t) => t.symbol === 'USDC');
+      expect(usdc?.gasCostMaxFormatted).toBeDefined();
+      await act(async () => usdc && dialog.onFeeTokenSelect(usdc));
       await flush();
       expect(dialog.selectedFeeToken?.symbol).toBe('USDC');
 
       account[send].mockRejectedValueOnce(refusal(USDC));
       await confirm();
 
+      // The first send paid with the USDC the owner picked.
+      const [url, context] =
+        method === 'wallet_sendCalls' ? account[send].mock.calls[0].slice(2) : account[send].mock.calls[0].slice(1, 3);
+      expect(url).toBeDefined();
+      expect((context as { token?: string }).token).toBe(USDC);
       expect(onError).not.toHaveBeenCalled();
       expect(onSuccess).not.toHaveBeenCalled();
       expect(dialog.isProcessing).toBe(false);
