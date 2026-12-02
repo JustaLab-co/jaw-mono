@@ -130,7 +130,17 @@ describe('Eip712Dialog, Safe transaction', () => {
   );
 
   it('does not show the Safe view for typed data a Safe would not accept', async () => {
-    await render(safeTx({ name: 'Safe', chainId: 84532, verifyingContract: SAFE }));
+    // A domain that hashes a name: its signature covers another domain than the Safe's.
+    const request = safeTx({ name: 'Safe', chainId: 84532, verifyingContract: SAFE });
+    await render({
+      ...request,
+      types: { ...request.types, EIP712Domain: [{ name: 'name', type: 'string' }, ...request.types.EIP712Domain] },
+    });
     expect(safeView()).toBeNull();
+  });
+
+  it('shows the Safe view for a domain key the declared EIP712Domain leaves out, which signs as the Safe one', async () => {
+    await render(safeTx({ name: 'Safe', chainId: 84532, verifyingContract: SAFE }));
+    expect(safeView()?.textContent).toBe(`Safe ${SAFE} nonce 4 chain 84532 ETH`);
   });
 });
