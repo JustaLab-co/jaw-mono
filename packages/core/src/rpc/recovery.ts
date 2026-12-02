@@ -2,6 +2,7 @@ import {
     createPublicClient,
     encodeAbiParameters,
     encodeFunctionData,
+    encodePacked,
     getAddress,
     hexToBigInt,
     isHex,
@@ -21,11 +22,13 @@ import { abi as justanAccountAbi } from '../account/toJustanAccount.js';
 import { restCall } from '../api/index.js';
 import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
+import { RecoveryBackendError } from '../errors/recoveryBackendError.js';
 import { jawHttp } from '../utils/jawHttp.js';
 import type { RequestArguments } from '../provider/index.js';
 import type { RequestCapabilities } from './permissions.js';
 import { isHexString, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
 import { RECOVERY_MANAGER_ABI } from './recoveryAbi.js';
+import { recoveryCall } from './recoveryBackend.js';
 
 /**
  * How long a signed config batch stays submittable, in seconds. The backend
@@ -608,13 +611,16 @@ export interface NormalizedRecoveryRequestParams {
  * backend was still paging after `MAX_CEREMONY_LIST_PAGES` pages. Nothing is
  * known about the requests past that point, so a screen says it could not
  * check rather than that nothing is pending. Carries -32603 for JSON-RPC
- * callers.
+ * callers, and its name and account as `data`, so `describeRecoveryError`
+ * reads it on either side of the provider.
  */
 export class RecoveryListIncompleteError extends Error {
     /** -32603, the JSON-RPC internal error */
     readonly code = standardErrorCodes.rpc.internal;
     /** The account whose requests were being read */
     readonly account: Address;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: { name: 'RecoveryListIncompleteError'; account: Address };
 
     constructor(account: Address) {
         super(
@@ -622,6 +628,7 @@ export class RecoveryListIncompleteError extends Error {
         );
         this.name = 'RecoveryListIncompleteError';
         this.account = account;
+        this.data = { name: 'RecoveryListIncompleteError', account };
     }
 }
 
@@ -1398,60 +1405,189 @@ function apiKeyHeaders(apiKey?: string): { 'x-api-key'?: string } {
     return apiKey ? { 'x-api-key': apiKey } : {};
 }
 
+/** Whether a configs read is what the backend answers: the chains, each one that answered with its methods. */
+function isRecoveryConfigBody(body: unknown): boolean {
+    return (
+        isRecord(body) &&
+        Array.isArray(body.chains) &&
+        body.chains.every((chain) => isRecord(chain) && (chain.status !== 'OK' || Array.isArray(chain.recoveries)))
+    );
+}
+
+/** Whether a ceremony list page is what the backend answers: its ceremonies. */
+function isCeremonyListBody(body: unknown): boolean {
+    return isRecord(body) && Array.isArray(body.ceremonies);
+}
+
 /**
  * The account's recovery state on every recovery-supported chain, read from
  * the chain. Each method is marked `recognized` or not; one with another
  * provider is returned like any other, so a screen can show it and offer to
  * remove it.
+ *
+ * @throws {RecoveryBackendError} when the read fails, after the retries a read gets, or answers a body that is not a list of chains
  */
 export async function getRecoveryConfig(account: Address, apiKey?: string): Promise<RecoveryConfigResponse> {
-    const response = await restCall('GET_RECOVERY_CONFIG', 'GET', {}, apiKeyHeaders(apiKey), { account });
+    const response = await recoveryCall(
+        'GET_RECOVERY_CONFIG',
+        () => restCall('GET_RECOVERY_CONFIG', 'GET', {}, apiKeyHeaders(apiKey), { account }),
+        { accept: isRecoveryConfigBody }
+    );
     return {
         ...response,
-        chains: (response.chains ?? []).map((chain) =>
-            chain.status === 'OK' && Array.isArray(chain.recoveries)
-                ? { ...chain, recoveries: chain.recoveries.map(withRecognition) }
-                : chain
+        chains: response.chains.map((chain) =>
+            chain.status === 'OK' ? { ...chain, recoveries: chain.recoveries.map(withRecognition) } : chain
         ),
     } as RecoveryConfigResponse;
 }
 
 /**
- * Submit a signed admin batch. The backend dry-runs it on every chain, then
- * queues one relayer job per chain and answers with their initial status.
+ * The id the backend gives a signed admin batch: `keccak256(abi.encodePacked(account, salt))`
  */
-export async function submitAdminBatch(request: SubmitAdminBatchRequest, apiKey?: string): Promise<AdminBatch> {
-    return await restCall('SUBMIT_ADMIN_BATCH', 'POST', request, apiKeyHeaders(apiKey));
+export function computeAdminBatchId(account: Address, salt: Hex): Hex {
+    return keccak256(encodePacked(['address', 'bytes32'], [account, salt]));
 }
 
+/** Whether a batch the backend holds is the one `request` signed: its id, its expiry and its networks. */
+function isSubmittedBatch(batch: AdminBatch, request: SubmitAdminBatchRequest): boolean {
+    let id: string;
+    try {
+        id = computeAdminBatchId(request.account, request.salt).toLowerCase();
+    } catch {
+        return false;
+    }
+    const held = new Set(Array.isArray(batch.chains) ? batch.chains.map((chain) => chain.chainId) : []);
+    const sent = new Set(request.chainIds);
+    return (
+        typeof batch.id === 'string' &&
+        batch.id.toLowerCase() === id &&
+        Date.parse(batch.expiry) === request.expiry * 1000 &&
+        held.size === sent.size &&
+        [...sent].every((chainId) => held.has(chainId))
+    );
+}
+
+/**
+ * Submit a signed admin batch. The backend dry-runs it on every chain, then
+ * queues one relayer job per chain and answers with their initial status.
+ *
+ * Sent again only when the backend answers `quota_busy`, which it raises
+ * before anything is stored. A batch whose answer never arrived may have
+ * landed, so it is not sent again here. When the same signed batch is
+ * submitted again and the backend answers `batch_exists`, the batch it holds
+ * under this account and salt is read back and returned if it has this
+ * batch's expiry and networks.
+ *
+ * @throws {RecoveryBackendError} when the backend refuses the batch or cannot be reached
+ */
+export async function submitAdminBatch(request: SubmitAdminBatchRequest, apiKey?: string): Promise<AdminBatch> {
+    try {
+        return await recoveryCall('SUBMIT_ADMIN_BATCH', () =>
+            restCall('SUBMIT_ADMIN_BATCH', 'POST', request, apiKeyHeaders(apiKey))
+        );
+    } catch (error) {
+        if (!(error instanceof RecoveryBackendError) || error.code !== 'batch_exists') throw error;
+        let held: AdminBatch;
+        try {
+            held = await getAdminBatch(computeAdminBatchId(request.account, request.salt), apiKey);
+        } catch {
+            // The batch the backend holds could not be read back: its refusal stands.
+            throw error;
+        }
+        if (isSubmittedBatch(held, request)) return held;
+        throw error;
+    }
+}
+
+/**
+ * An admin batch and the status of its job on every chain.
+ *
+ * @throws {RecoveryBackendError} when the read fails, after the retries a read gets
+ */
 export async function getAdminBatch(id: Hex, apiKey?: string): Promise<AdminBatch> {
-    return await restCall('GET_ADMIN_BATCH', 'GET', {}, apiKeyHeaders(apiKey), { id });
+    return await recoveryCall('GET_ADMIN_BATCH', () =>
+        restCall('GET_ADMIN_BATCH', 'GET', {}, apiKeyHeaders(apiKey), { id })
+    );
+}
+
+/** Whether a ceremony the backend holds is the one `request` opens: the same tuple, hashing to its id. */
+function isCreatedCeremony(ceremony: Ceremony, request: CreateCeremonyRequest): boolean {
+    let id: string;
+    try {
+        id = computeRequestId(request.account, request.subject, request.salt).toLowerCase();
+        assertCeremonyForRequest(ceremony, id as Hex);
+    } catch {
+        return false;
+    }
+    return (
+        ceremony.account.toLowerCase() === request.account.toLowerCase() &&
+        ceremony.subject.toLowerCase() === request.subject.toLowerCase() &&
+        ceremony.salt.toLowerCase() === request.salt.toLowerCase()
+    );
 }
 
 /**
  * Open a ceremony for a new owner. The backend sets the expiry.
+ *
+ * The ceremony's id is the hash of the account, subject and salt sent, and
+ * the backend refuses a second ceremony with the same id (`ceremony_exists`)
+ * before anything else. So the same tuple is sent again when no answer
+ * arrived, or when the backend answers `quota_busy`; and when the backend
+ * answers `ceremony_exists`, the ceremony it holds under that id is read back
+ * and returned if it is the one sent.
+ *
+ * @throws {RecoveryBackendError} when the backend refuses the ceremony or cannot be reached
  */
 export async function createCeremony(request: CreateCeremonyRequest, apiKey?: string): Promise<CreatedCeremony> {
-    return await restCall('CREATE_CEREMONY', 'POST', request, apiKeyHeaders(apiKey));
+    try {
+        return await recoveryCall('CREATE_CEREMONY', () =>
+            restCall('CREATE_CEREMONY', 'POST', request, apiKeyHeaders(apiKey))
+        );
+    } catch (error) {
+        if (!(error instanceof RecoveryBackendError) || error.code !== 'ceremony_exists') throw error;
+        let held: Ceremony;
+        try {
+            held = await getCeremony(computeRequestId(request.account, request.subject, request.salt), apiKey);
+        } catch {
+            // The ceremony the backend holds could not be read back: its refusal stands.
+            throw error;
+        }
+        if (!isCreatedCeremony(held, request)) throw error;
+        const { requestId, account, subject, salt, expiry } = held;
+        return { requestId, account, subject, salt, expiry };
+    }
 }
 
 /**
  * Post a guardian's proof. The backend verifies it against the provider on
  * chain before counting it.
+ *
+ * The same proof is sent again when the error passes soon: the backend takes
+ * a repeated approval of the same guardian as the same approval.
+ *
+ * @throws {RecoveryBackendError} when the backend refuses the approval or cannot be reached; `stored` says whether it was recorded anyway
  */
 export async function approveCeremony(
     requestId: Hex,
     request: ApproveCeremonyRequest,
     apiKey?: string
 ): Promise<CeremonyApproval> {
-    return await restCall('APPROVE_CEREMONY', 'POST', request, apiKeyHeaders(apiKey), { requestId });
+    return await recoveryCall('APPROVE_CEREMONY', () =>
+        restCall('APPROVE_CEREMONY', 'POST', request, apiKeyHeaders(apiKey), { requestId })
+    );
 }
 
 /**
  * A ceremony as the backend holds it, each guardian marked `recognized` or not
+ *
+ * @throws {RecoveryBackendError} when the read fails, after the retries a read gets
  */
 export async function getCeremony(requestId: Hex, apiKey?: string): Promise<Ceremony> {
-    const ceremony = await restCall('GET_CEREMONY', 'GET', {}, apiKeyHeaders(apiKey), { requestId });
+    const ceremony = await recoveryCall(
+        'GET_CEREMONY',
+        () => restCall('GET_CEREMONY', 'GET', {}, apiKeyHeaders(apiKey), { requestId }),
+        { accept: isRecord }
+    );
     return Array.isArray(ceremony.guardians)
         ? { ...ceremony, guardians: ceremony.guardians.map(withRecognition) }
         : (ceremony as Ceremony);
@@ -1466,23 +1602,29 @@ export async function getCeremony(requestId: Hex, apiKey?: string): Promise<Cere
  * @param options.pending - true keeps the ceremonies still collecting approvals, waiting to execute, or with a cancel that did not land, on at least one chain; false the others
  * @param options.subject - Keeps the ceremonies that would install this new owner
  * @param options.before - The `nextCursor` of the previous page; omitted for the first page
+ * @throws {RecoveryBackendError} when the read fails, after the retries a read gets, or answers a body with no ceremonies
  */
 export async function listCeremonies(
     account: Address,
     options?: CeremonyListFilter & { before?: string },
     apiKey?: string
 ): Promise<CeremonyListResponse> {
-    return await restCall(
+    return await recoveryCall(
         'LIST_CEREMONIES',
-        'GET',
-        {
-            account,
-            ...(options?.executed === undefined ? {} : { executed: options.executed ? 'true' : 'false' }),
-            ...(options?.pending === undefined ? {} : { pending: options.pending ? 'true' : 'false' }),
-            ...(options?.subject === undefined ? {} : { subject: options.subject }),
-            ...(options?.before === undefined ? {} : { before: options.before }),
-        },
-        apiKeyHeaders(apiKey)
+        () =>
+            restCall(
+                'LIST_CEREMONIES',
+                'GET',
+                {
+                    account,
+                    ...(options?.executed === undefined ? {} : { executed: options.executed ? 'true' : 'false' }),
+                    ...(options?.pending === undefined ? {} : { pending: options.pending ? 'true' : 'false' }),
+                    ...(options?.subject === undefined ? {} : { subject: options.subject }),
+                    ...(options?.before === undefined ? {} : { before: options.before }),
+                },
+                apiKeyHeaders(apiKey)
+            ),
+        { accept: isCeremonyListBody }
     );
 }
 
@@ -1492,6 +1634,7 @@ export async function listCeremonies(
  * list that could not be read in full is never returned in part.
  *
  * @throws {RecoveryListIncompleteError} (-32603) when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+ * @throws {RecoveryBackendError} when a page cannot be read
  */
 export async function listAllCeremonies(
     account: Address,
@@ -1692,6 +1835,7 @@ function ownershipSkip(owner: boolean | null | undefined): RecoveryCancelSkipRea
  * @param params.ceremony - The ceremony the guardian was shown; read from the backend when omitted
  * @returns The approvals collected so far, and whether this one queued the request
  * @throws -32602 when the ceremony's id does not match it, its expiry has passed or is too far ahead, the signer is not one of its guardians, or the network its guardians are read from did not answer; nothing is signed
+ * @throws {RecoveryBackendError} when the ceremony cannot be read or the backend refuses the approval; its `stored` says whether the approval was recorded anyway
  *
  * @example
  * ```typescript
@@ -1967,6 +2111,7 @@ export function normalizeRecoveryRequestParams(
  *
  * @param connectedAddress - Optional connected account address to inject if no address in params
  * @returns The config on every supported chain and the requests that can still complete
+ * @throws {RecoveryBackendError} when the config or a page of the list cannot be read
  */
 export async function handleGetRecoveryRequest(
     request: RequestArguments,
@@ -2009,6 +2154,7 @@ export async function withOnChain(listed: CeremonyListEntry[], apiKey?: string):
  * @param request - The wallet_getRecoveryStatus request
  * @param apiKey - API key for the recovery backend, if the caller has one
  * @returns The ceremony, as getCeremony returns it
+ * @throws {RecoveryBackendError} when the ceremony cannot be read
  */
 export async function handleGetRecoveryStatusRequest(
     request: RequestArguments,

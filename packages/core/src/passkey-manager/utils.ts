@@ -3,6 +3,7 @@ import type { CreateWebAuthnCredentialParameters } from 'viem/account-abstractio
 import type * as WebAuthnP256 from 'ox/WebAuthnP256';
 import * as PublicKey from 'ox/PublicKey';
 import { restCall } from '../api/index.js';
+import { recoveryCall } from '../rpc/recoveryBackend.js';
 import type { Address } from 'viem';
 import type {
     PasskeyRegistrationRequest,
@@ -731,7 +732,7 @@ export async function updatePasskeyInBackend(
  * @param apiKey - Optional API key for authentication
  * @param dev - Whether to use the staging environment (ignored when serverUrl is given)
  * @param serverUrl - Optional passkeys endpoint URL; the link is posted to its sibling `accounts` path
- * @throws {PasskeyRegistrationError} If the request fails, or the backend holds no account at `address`
+ * @throws {RecoveryBackendError} If the request fails: `account_not_found` when the backend holds no account at `address`, `passkey_already_registered` when the credential is linked to another account. Linking a passkey already linked to `address` succeeds, so a failure that passes soon is sent again.
  */
 export async function addPasskeyToAccountInBackend(
     address: Address,
@@ -741,8 +742,8 @@ export async function addPasskeyToAccountInBackend(
     serverUrl?: string
 ): Promise<void> {
     const endpoint = serverUrl ? accountsEndpoint(serverUrl) : undefined;
-    try {
-        await restCall(
+    await recoveryCall('ADD_ACCOUNT_PASSKEY', () =>
+        restCall(
             'ADD_ACCOUNT_PASSKEY',
             'POST',
             request,
@@ -752,13 +753,8 @@ export async function addPasskeyToAccountInBackend(
             endpoint?.baseUrl,
             undefined,
             endpoint ? `${endpoint.path}/:address/passkeys` : undefined
-        );
-    } catch (error) {
-        throw new PasskeyRegistrationError(
-            `Failed to link passkey to account: ${error instanceof Error ? error.message : 'Unknown error'}`,
-            error
-        );
-    }
+        )
+    );
 }
 
 /**

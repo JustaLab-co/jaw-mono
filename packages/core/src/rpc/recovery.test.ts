@@ -66,7 +66,8 @@ function sentCall() {
 describe('the backend client', () => {
     beforeEach(() => {
         vi.mocked(restCall).mockReset();
-        vi.mocked(restCall).mockResolvedValue({ ceremonies: [], nextCursor: null } as never);
+        // A body each read accepts: the configs read needs its chains, the list its ceremonies.
+        vi.mocked(restCall).mockResolvedValue({ chains: [], ceremonies: [], nextCursor: null } as never);
     });
 
     test('Given an API key, When the configs are read, Then the account is a path param and the key a header', async () => {

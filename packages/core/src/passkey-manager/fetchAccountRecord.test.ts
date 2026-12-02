@@ -1,10 +1,7 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-    PasskeyRegistrationError,
-    accountsEndpoint,
-    addPasskeyToAccountInBackend,
-    fetchAccountRecordFromBackend,
-} from './utils.js';
+import { RecoveryBackendError } from '../errors/recoveryBackendError.js';
+import { accountsEndpoint, addPasskeyToAccountInBackend, fetchAccountRecordFromBackend } from './utils.js';
 import type { AccountRecord } from '../account/accountRecord.js';
 
 const request = vi.fn();
@@ -121,11 +118,33 @@ describe('addPasskeyToAccountInBackend', () => {
         );
     });
 
-    it('fails with a registration error when the backend refuses, as it does for an address it has no account at', async () => {
-        request.mockRejectedValue(new Error('404'));
-
-        await expect(addPasskeyToAccountInBackend(RECORD.address, PASSKEY)).rejects.toBeInstanceOf(
-            PasskeyRegistrationError
+    it('fails with a typed backend error when the backend refuses, as it does for an address it has no account at', async () => {
+        // The wallet API's 404 for an address it holds no record at.
+        const body = {
+            statusCode: 404,
+            result: { data: null, error: `AccountNotFoundException: no account record for ${RECORD.address}` },
+        };
+        const config = { headers: new AxiosHeaders() };
+        request.mockRejectedValue(
+            new AxiosError(
+                'Request failed with status code 404',
+                'ERR_BAD_REQUEST',
+                config,
+                {},
+                {
+                    status: 404,
+                    statusText: 'Not Found',
+                    headers: {},
+                    config,
+                    data: body,
+                }
+            )
         );
+
+        const error = await addPasskeyToAccountInBackend(RECORD.address, PASSKEY).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(RecoveryBackendError);
+        expect(error).toMatchObject({ code: 'account_not_found', status: 404, retry: { kind: 'no' }, stored: false });
+        expect(request).toHaveBeenCalledTimes(1);
     });
 });

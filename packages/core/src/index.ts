@@ -188,6 +188,14 @@ export {
     normalizeRecoveryRequestParams,
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
+    computeAdminBatchId,
+    // Recovery errors: what a failed call means, and whether to send it again
+    describeRecoveryError,
+    decideRecoveryRetry,
+    type RecoveryErrorDescription,
+    type RecoveryErrorKind,
+    type RecoveryQuotaBucket,
+    type RecoveryRetryDecision,
     RECOVERY_MANAGER_ABI,
     SIGNATURE_RECOVERY_PROVIDER_ABI,
 } from './rpc/index.js';

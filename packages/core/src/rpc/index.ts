@@ -189,6 +189,15 @@ export {
     normalizeRecoveryRequestParams,
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
+    computeAdminBatchId,
 } from './recovery.js';
+
+export { decideRecoveryRetry, type RecoveryRetryDecision } from './recoveryBackend.js';
+export {
+    describeRecoveryError,
+    type RecoveryErrorDescription,
+    type RecoveryErrorKind,
+    type RecoveryQuotaBucket,
+} from './recoveryErrors.js';
 
 export { RECOVERY_MANAGER_ABI, SIGNATURE_RECOVERY_PROVIDER_ABI } from './recoveryAbi.js';

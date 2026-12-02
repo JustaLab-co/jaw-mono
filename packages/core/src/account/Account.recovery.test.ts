@@ -27,7 +27,8 @@ import {
 } from '../constants.js';
 import { abi as justanAccountAbi } from './toJustanAccount.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
-import { PasskeyRegistrationError, createPasskeyUtils } from '../passkey-manager/utils.js';
+import { createPasskeyUtils } from '../passkey-manager/utils.js';
+import { RecoveryBackendError } from '../errors/recoveryBackendError.js';
 import { deriveAccountRecordV1, deriveAccountRecordV2, type AccountRecord } from './accountRecord.js';
 import {
     AdminOpType,
@@ -1340,6 +1341,20 @@ describe('Account.startRecovery', () => {
         expect(sent('ADD_ACCOUNT_PASSKEY')).toEqual([]);
     });
 
+    it('fails with a typed backend error before any passkey prompt when the config read answers no chains, rather than saying recovery is not set up', async () => {
+        vi.mocked(restCall).mockImplementation((async (route: string) => {
+            if (route === 'GET_RECOVERY_CONFIG') return { configs: [] };
+            throw new Error(`unexpected route ${route}`);
+        }) as never);
+
+        const error = await start().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(RecoveryBackendError);
+        expect(error).toMatchObject({ code: 'unknown', route: 'GET_RECOVERY_CONFIG' });
+        expect(createPasskeyUtils).not.toHaveBeenCalled();
+        expect(sent('CREATE_CEREMONY')).toEqual([]);
+    });
+
     it('refuses before any passkey prompt when no network that answered has recovery and another did not answer', async () => {
         backend.chains = [chain(CONNECTED, NOT_DEPLOYED), unreachable(10)];
 
@@ -1410,7 +1425,10 @@ describe('Account.startRecovery', () => {
     });
 
     it('fails, saying the request is open and carrying its id and the new passkey, when the backend refuses the link after the request was opened', async () => {
-        backend.linkError = new Error('404');
+        // What restCall throws for the wallet API's 404: its free text as the message, the status on it.
+        backend.linkError = Object.assign(new Error(`AccountNotFoundException: no account record for ${ACCOUNT}`), {
+            status: 404,
+        });
 
         const error = await start().catch((e: unknown) => e);
 
@@ -1426,7 +1444,14 @@ describe('Account.startRecovery', () => {
             publicKey: NEW_PUBLIC_KEY,
             message: expect.stringContaining(`Recovery request ${requestId} is open`),
         });
-        expect((error as RecoveryPasskeyNotLinkedError).cause).toBeInstanceOf(PasskeyRegistrationError);
+        const { cause } = error as RecoveryPasskeyNotLinkedError;
+        expect(cause).toBeInstanceOf(RecoveryBackendError);
+        expect(cause).toMatchObject({
+            code: 'account_not_found',
+            status: 404,
+            route: 'ADD_ACCOUNT_PASSKEY',
+            stored: false,
+        });
         expect(storage.getItem('accounts') ?? []).toEqual([]);
     });
 

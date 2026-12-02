@@ -481,7 +481,7 @@ export class PasskeyManager {
      * @param credentialId - The passkey credential ID
      * @param publicKey - The public key associated with the passkey
      * @param name - Username or display name
-     * @throws {PasskeyRegistrationError} If the backend refuses the link
+     * @throws {RecoveryBackendError} If the backend refuses the link or cannot be reached
      */
     async addPasskeyToAccount(
         address: Address,

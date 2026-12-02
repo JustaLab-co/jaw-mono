@@ -525,6 +525,9 @@ export type CommunicatorOptions = {
 };
 
 // @public
+export function computeAdminBatchId(account: Address_2, salt: Hex): Hex;
+
+// @public
 export function computeEffectiveGasPrice(gas: Pick<UserOpGasFields, 'maxFeePerGas' | 'maxPriorityFeePerGas'>, baseFeePerGas: bigint, bufferBps?: bigint): bigint;
 
 // @public
@@ -619,6 +622,9 @@ export function createSmartAccountForAddress(targetAddress: Address_2, account: 
 // @public (undocumented)
 export type CustomErrorArg<T> = ServerErrorOptions<T>;
 
+// @public
+export function decideRecoveryRetry(error: Pick<RecoveryBackendError, 'code' | 'route' | 'retry'>, attempt: number, random?: () => number): RecoveryRetryDecision;
+
 // @public (undocumented)
 export function decrypt(sharedSecret: CryptoKey, input: EncryptedData): Promise<string>;
 
@@ -639,6 +645,9 @@ export function deriveAccountRecordV2(publicKey: Hex): AccountRecord;
 
 // @public
 export function deriveSharedSecret(ownPrivateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<CryptoKey>;
+
+// @public
+export function describeRecoveryError(error: unknown): RecoveryErrorDescription;
 
 // @public
 export function diffRecoveryConfig(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): AdminOp[];
@@ -850,7 +859,7 @@ export function generateKeyPair(): Promise<CryptoKeyPair>;
 // @public (undocumented)
 export function get(obj: unknown, path: string): unknown;
 
-// @public (undocumented)
+// @public
 export function getAdminBatch(id: Hex, apiKey?: string): Promise<AdminBatch>;
 
 // @public
@@ -947,6 +956,9 @@ export function isMobile(userAgent?: string): boolean;
 
 // @public
 export function isReconnectRequiredFailure(error: unknown): boolean;
+
+// @public
+export function isRecoveryBackendError(value: unknown): value is RecoveryBackendError;
 
 // @public
 export function isSafari(userAgent?: string): boolean;
@@ -2226,6 +2238,54 @@ export function recoveryAdminTypedData(message: RecoveryAdminMessage, contracts?
 }): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'>;
 
 // @public
+export type RecoveryBackendCode = 'invalid_request' | 'bad_request' | 'not_found' | 'payload_too_large' | 'unsupported_media_type' | 'request_rejected' | 'database_unavailable' | 'internal_error' | 'relayer_not_configured' | 'api_key_required' | 'quota_busy' | 'quota_exceeded' | 'chain_unreachable' | 'chain_disabled' | 'chain_not_supported' | 'ceremony_exists' | 'salt_used' | 'subject_already_owner' | 'account_not_enrolled' | 'unrecoverable_config' | 'invalid_subject' | 'ceremony_not_found' | 'not_a_guardian' | 'ceremony_expired' | 'ceremony_not_collecting' | 'invalid_proof' | 'invalid_admin_op' | 'cancel_not_solo' | 'invalid_owner_bytes' | 'expiry_out_of_range' | 'admin_batch_rejected' | 'batch_exists' | 'cancel_already_queued' | 'request_not_pending' | 'request_not_found' | 'batch_not_found' | 'api_key_invalid' | 'api_key_not_found' | 'origin_not_allowed' | 'keyless_origin_refused' | 'access_refused' | 'api_key_service_unavailable' | 'keyless_origin_unavailable' | 'account_not_found' | 'passkey_already_registered' | 'invalid_public_key' | 'network' | 'timeout' | 'gateway' | 'unknown';
+
+// @public
+export class RecoveryBackendError extends Error {
+    constructor(init: RecoveryBackendErrorInit);
+    readonly code: RecoveryBackendCode;
+    readonly detail: string | null;
+    readonly retry: RecoveryRetry;
+    readonly route: RecoveryRoute;
+    readonly status: number | null;
+    readonly stored: boolean | null;
+    toRpcData(): RecoveryBackendErrorData;
+}
+
+// @public
+export interface RecoveryBackendErrorData {
+    // (undocumented)
+    code: RecoveryBackendCode;
+    // (undocumented)
+    detail: string | null;
+    // (undocumented)
+    retry: RecoveryRetry;
+    // (undocumented)
+    status: number | null;
+    // (undocumented)
+    stored: boolean | null;
+}
+
+// @public
+export interface RecoveryBackendErrorInit {
+    // (undocumented)
+    cause?: unknown;
+    // (undocumented)
+    code: RecoveryBackendCode;
+    // (undocumented)
+    detail: string | null;
+    message?: string;
+    // (undocumented)
+    retry: RecoveryRetry;
+    // (undocumented)
+    route: RecoveryRoute;
+    // (undocumented)
+    status: number | null;
+    // (undocumented)
+    stored: boolean | null;
+}
+
+// @public
 export type RecoveryCancelNetwork = {
     chainId: number;
     status: 'cancel-requested';
@@ -2282,6 +2342,57 @@ export type RecoveryConfigResponse = {
 };
 
 // @public
+export type RecoveryErrorDescription = {
+    retry: RecoveryRetry;
+    stored: boolean | null;
+} & ({
+    kind: Exclude<RecoveryErrorKind, 'network-down' | 'network-off' | 'network-unsupported' | 'daily-limit' | 'already-approved-held' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-rejected' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked'>;
+}
+/** The networks that did not answer, when the service named them */
+| {
+    kind: 'network-down';
+    chainIds: number[];
+} | {
+    kind: 'network-off' | 'network-unsupported';
+    chainId: number | null;
+} | {
+    kind: 'daily-limit' | 'already-approved-held';
+    bucket: RecoveryQuotaBucket | null;
+}
+/** The batch already on its way, when the service named it */
+| {
+    kind: 'cancel-already-queued';
+    batchId: Hex | null;
+}
+/** The first network that holds nothing to cancel, and why, as the service named them */
+| {
+    kind: 'nothing-to-cancel';
+    chainId: number | null;
+    reason: string | null;
+}
+/** The network that refused the change and the contract error it gave, as the service named them */
+| {
+    kind: 'change-rejected';
+    chainId: number | null;
+    reason: string | null;
+} | {
+    kind: 'recovery-not-finished' | 'account-not-on-network';
+    account: Address_2;
+    chainId: number;
+} | {
+    kind: 'list-incomplete';
+    account: Address_2;
+} | {
+    kind: 'passkey-not-linked';
+    requestId: Hex;
+    account: Address_2;
+    credentialId: string;
+});
+
+// @public
+export type RecoveryErrorKind = 'request-expired' | 'request-closed' | 'request-not-found' | 'not-a-guardian' | 'invalid-approval' | 'already-approved-held' | 'daily-limit' | 'busy' | 'no-connection' | 'network-down' | 'network-off' | 'network-unsupported' | 'not-set-up' | 'guardians-insufficient' | 'already-owner' | 'already-exists' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-not-found' | 'change-rejected' | 'too-large' | 'rejected-by-wallet-service' | 'app-not-allowed' | 'service-unavailable' | 'account-not-found' | 'passkey-in-use' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked' | 'unknown';
+
+// @public
 export type RecoveryGuardianSigner = {
     address: Address_2;
     signTypedData: (typedData: TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'>) => Promise<Hex>;
@@ -2292,6 +2403,10 @@ export class RecoveryListIncompleteError extends Error {
     constructor(account: Address_2);
     readonly account: Address_2;
     readonly code: -32603;
+    readonly data: {
+        name: 'RecoveryListIncompleteError';
+        account: Address_2;
+    };
 }
 
 // @public
@@ -2348,9 +2463,20 @@ export class RecoveryPasskeyNotLinkedError extends Error {
     readonly cause: unknown;
     readonly code: -32603;
     readonly credentialId: string;
+    readonly data: {
+        name: 'RecoveryPasskeyNotLinkedError';
+        requestId: Hex;
+        account: Address_2;
+        credentialId: string;
+        publicKey: Hex;
+        cause: RecoveryBackendErrorData | null;
+    };
     readonly publicKey: Hex;
     readonly requestId: Hex;
 }
+
+// @public
+export type RecoveryQuotaBucket = 'account' | 'source' | 'workspace' | 'ceremonies';
 
 // @public
 export function recoveryRequestCode(requestId: Hex): string;
@@ -2361,6 +2487,29 @@ export type RecoveryRequestOnChain = {
     pending: boolean | null;
     executeAt: string | null;
 };
+
+// @public
+export type RecoveryRetry = {
+    kind: 'no';
+} | {
+    kind: 'later';
+} | {
+    kind: 'soon';
+    afterMs: number;
+} | {
+    kind: 'after-fix';
+};
+
+// @public
+export type RecoveryRetryDecision = {
+    retry: false;
+} | {
+    retry: true;
+    afterMs: number;
+};
+
+// @public
+export type RecoveryRoute = 'GET_RECOVERY_CONFIG' | 'SUBMIT_ADMIN_BATCH' | 'GET_ADMIN_BATCH' | 'CREATE_CEREMONY' | 'APPROVE_CEREMONY' | 'GET_CEREMONY' | 'LIST_CEREMONIES' | 'ADD_ACCOUNT_PASSKEY';
 
 // @public
 export type RecoverySetupResult = {

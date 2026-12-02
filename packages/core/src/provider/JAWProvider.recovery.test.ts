@@ -12,6 +12,7 @@ import { store } from '../store/index.js';
 import { clearSignerType } from '../signer/index.js';
 import { restCall } from '../api/index.js';
 import { Communicator } from '../communicator/index.js';
+import { describeRecoveryError } from '../rpc/recoveryErrors.js';
 import {
     deriveSharedSecret,
     encryptContent,
@@ -174,6 +175,22 @@ describe('the recovery ceremony in AppSpecific mode', () => {
             ).rejects.toMatchObject({ code: -32602 });
 
             expect(restCall).not.toHaveBeenCalled();
+        });
+
+        it('rejects a request the backend does not hold with a numeric code and what a screen needs as data', async () => {
+            // What restCall throws for the backend's envelope: its code as the message, the status on it.
+            vi.mocked(restCall).mockRejectedValue(Object.assign(new Error('ceremony_not_found'), { status: 404 }));
+            const provider = newProvider();
+
+            const error = await provider
+                .request({ method: 'wallet_getRecoveryStatus', params: [{ requestId: REQUEST_ID }] })
+                .catch((e: unknown) => e);
+
+            expect(error).toMatchObject({
+                code: -32001,
+                data: { code: 'ceremony_not_found', status: 404, detail: null, retry: { kind: 'no' }, stored: false },
+            });
+            expect(describeRecoveryError(error)).toMatchObject({ kind: 'request-not-found' });
         });
     });
 });

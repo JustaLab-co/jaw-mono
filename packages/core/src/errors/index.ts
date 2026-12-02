@@ -19,3 +19,13 @@ export {
 } from './utils.js';
 
 export { serializeError } from './serializeError.js';
+
+export {
+    RecoveryBackendError,
+    isRecoveryBackendError,
+    type RecoveryBackendCode,
+    type RecoveryBackendErrorData,
+    type RecoveryBackendErrorInit,
+    type RecoveryRetry,
+    type RecoveryRoute,
+} from './recoveryBackendError.js';

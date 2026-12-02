@@ -1,0 +1,399 @@
+/**
+ * What a screen reads from a recovery error, on either side of the provider:
+ * the description of an error as thrown and of the same error after it
+ * crossed as JSON-RPC must be the same.
+ */
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import type { Hex } from 'viem';
+import {
+    AccountNotOnNetworkError,
+    RecoveryNotFinishedError,
+    RecoveryPasskeyNotLinkedError,
+} from '../account/Account.js';
+import { serializeError } from '../errors/serializeError.js';
+import {
+    RecoveryBackendError,
+    recoveryBackendError,
+    type RecoveryBackendCode,
+    type RecoveryRoute,
+} from '../errors/recoveryBackendError.js';
+import { RecoveryListIncompleteError } from './recovery.js';
+import { describeRecoveryError, type RecoveryErrorKind } from './recoveryErrors.js';
+
+fc.configureGlobal({ seed: 0x7ec, numRuns: 200 });
+
+const ACCOUNT = '0x1f4201aED7443a59a3f849E6A07dbF438FFB6C62' as const;
+const PUBLIC_KEY = `0x${'44'.repeat(64)}` as Hex;
+const REQUEST_ID = `0x${'ab'.repeat(32)}` as Hex;
+
+/** The error the provider hands a dApp: what `JAWProvider.request` rejects with, as JSON. */
+function crossed(error: unknown): unknown {
+    return JSON.parse(JSON.stringify(serializeError(error)));
+}
+
+/** Every code with a description of its own: all of them but internal_error and unknown. */
+const DESCRIBED = [
+    'invalid_request',
+    'bad_request',
+    'not_found',
+    'payload_too_large',
+    'unsupported_media_type',
+    'request_rejected',
+    'database_unavailable',
+    'relayer_not_configured',
+    'api_key_required',
+    'quota_busy',
+    'quota_exceeded',
+    'chain_unreachable',
+    'chain_disabled',
+    'chain_not_supported',
+    'ceremony_exists',
+    'salt_used',
+    'subject_already_owner',
+    'account_not_enrolled',
+    'unrecoverable_config',
+    'invalid_subject',
+    'ceremony_not_found',
+    'not_a_guardian',
+    'ceremony_expired',
+    'ceremony_not_collecting',
+    'invalid_proof',
+    'invalid_admin_op',
+    'cancel_not_solo',
+    'invalid_owner_bytes',
+    'expiry_out_of_range',
+    'admin_batch_rejected',
+    'batch_exists',
+    'cancel_already_queued',
+    'request_not_pending',
+    'request_not_found',
+    'batch_not_found',
+    'api_key_invalid',
+    'api_key_not_found',
+    'origin_not_allowed',
+    'keyless_origin_refused',
+    'api_key_service_unavailable',
+    'keyless_origin_unavailable',
+    'access_refused',
+    'account_not_found',
+    'passkey_already_registered',
+    'invalid_public_key',
+    'network',
+    'timeout',
+    'gateway',
+] as const;
+
+const KINDS: RecoveryErrorKind[] = [
+    'request-expired',
+    'request-closed',
+    'request-not-found',
+    'not-a-guardian',
+    'invalid-approval',
+    'already-approved-held',
+    'daily-limit',
+    'busy',
+    'no-connection',
+    'network-down',
+    'network-off',
+    'network-unsupported',
+    'not-set-up',
+    'guardians-insufficient',
+    'already-owner',
+    'already-exists',
+    'cancel-already-queued',
+    'nothing-to-cancel',
+    'change-not-found',
+    'change-rejected',
+    'too-large',
+    'rejected-by-wallet-service',
+    'app-not-allowed',
+    'service-unavailable',
+    'account-not-found',
+    'passkey-in-use',
+    'recovery-not-finished',
+    'account-not-on-network',
+    'list-incomplete',
+    'passkey-not-linked',
+    'unknown',
+];
+
+describe('a backend error, as a screen reads it', () => {
+    it.each<[string, RecoveryRoute, RecoveryBackendCode, string | null, Record<string, unknown>]>([
+        ['an expired request', 'APPROVE_CEREMONY', 'ceremony_expired', null, { kind: 'request-expired' }],
+        [
+            'a request that takes no more approvals',
+            'APPROVE_CEREMONY',
+            'ceremony_not_collecting',
+            null,
+            { kind: 'request-closed' },
+        ],
+        [
+            'a request the backend does not hold',
+            'GET_CEREMONY',
+            'ceremony_not_found',
+            null,
+            { kind: 'request-not-found' },
+        ],
+        ['an approver who is not a guardian', 'APPROVE_CEREMONY', 'not_a_guardian', null, { kind: 'not-a-guardian' }],
+        [
+            'an approval recorded and held by a daily limit',
+            'APPROVE_CEREMONY',
+            'quota_exceeded',
+            'account',
+            { kind: 'already-approved-held', bucket: 'account', stored: true, retry: { kind: 'later' } },
+        ],
+        [
+            'a request a daily limit refused',
+            'CREATE_CEREMONY',
+            'quota_exceeded',
+            'ceremonies',
+            { kind: 'daily-limit', bucket: 'ceremonies', stored: false },
+        ],
+        [
+            'a busy quota',
+            'CREATE_CEREMONY',
+            'quota_busy',
+            null,
+            { kind: 'busy', retry: { kind: 'soon', afterMs: 1_000 } },
+        ],
+        ['no connection', 'GET_CEREMONY', 'network', null, { kind: 'no-connection' }],
+        [
+            'networks that did not answer',
+            'GET_RECOVERY_CONFIG',
+            'chain_unreachable',
+            '84532,10',
+            { kind: 'network-down', chainIds: [84_532, 10] },
+        ],
+        [
+            'the chain proxy not answering',
+            'LIST_CEREMONIES',
+            'chain_unreachable',
+            'proxy',
+            { kind: 'network-down', chainIds: [] },
+        ],
+        [
+            'a network switched off',
+            'APPROVE_CEREMONY',
+            'chain_disabled',
+            '8453',
+            { kind: 'network-off', chainId: 8453 },
+        ],
+        [
+            'a network recovery does not run on',
+            'SUBMIT_ADMIN_BATCH',
+            'chain_not_supported',
+            '10',
+            { kind: 'network-unsupported', chainId: 10 },
+        ],
+        ['an account without recovery', 'CREATE_CEREMONY', 'account_not_enrolled', null, { kind: 'not-set-up' }],
+        [
+            'a cancel already on its way',
+            'SUBMIT_ADMIN_BATCH',
+            'cancel_already_queued',
+            `0x${'0b'.repeat(32)}`,
+            { kind: 'cancel-already-queued', batchId: `0x${'0b'.repeat(32)}` },
+        ],
+        [
+            'a network with nothing to cancel',
+            'SUBMIT_ADMIN_BATCH',
+            'request_not_pending',
+            '8453 never_queued',
+            { kind: 'nothing-to-cancel', chainId: 8453, reason: 'never_queued' },
+        ],
+        [
+            'a change a network refused',
+            'SUBMIT_ADMIN_BATCH',
+            'admin_batch_rejected',
+            '10 JustaRecoveryManager_InvalidOwnerProof',
+            { kind: 'change-rejected', chainId: 10, reason: 'JustaRecoveryManager_InvalidOwnerProof' },
+        ],
+        ['a body too large', 'APPROVE_CEREMONY', 'payload_too_large', null, { kind: 'too-large' }],
+        [
+            'a malformed request',
+            'LIST_CEREMONIES',
+            'invalid_request',
+            'before must be a nextCursor',
+            { kind: 'rejected-by-wallet-service' },
+        ],
+        ['a key the backend does not know', 'GET_CEREMONY', 'api_key_not_found', null, { kind: 'app-not-allowed' }],
+        ['a relayer with no key', 'CREATE_CEREMONY', 'relayer_not_configured', null, { kind: 'service-unavailable' }],
+        [
+            'a passkey registered elsewhere',
+            'ADD_ACCOUNT_PASSKEY',
+            'passkey_already_registered',
+            null,
+            { kind: 'passkey-in-use' },
+        ],
+        [
+            'an error the backend could not handle',
+            'CREATE_CEREMONY',
+            'internal_error',
+            null,
+            { kind: 'unknown', stored: null },
+        ],
+    ])('describes %s', (_, route, code, detail, expected) => {
+        const error = recoveryBackendError(route, code, 400, detail);
+
+        expect(describeRecoveryError(error)).toMatchObject(expected);
+    });
+
+    it('describes every code with its retry and stored, the same after the error crossed the provider', () => {
+        fc.assert(
+            fc.property(
+                fc.constantFrom<RecoveryRoute>(
+                    'GET_RECOVERY_CONFIG',
+                    'SUBMIT_ADMIN_BATCH',
+                    'GET_ADMIN_BATCH',
+                    'CREATE_CEREMONY',
+                    'APPROVE_CEREMONY',
+                    'GET_CEREMONY',
+                    'LIST_CEREMONIES',
+                    'ADD_ACCOUNT_PASSKEY'
+                ),
+                fc.constantFrom<RecoveryBackendCode>(...DESCRIBED, 'internal_error', 'unknown'),
+                fc.option(fc.string(), { nil: null }),
+                (route, code, detail) => {
+                    const error = recoveryBackendError(route, code, 500, detail);
+                    const described = describeRecoveryError(error);
+
+                    expect(described.retry).toEqual(error.retry);
+                    expect(described.stored).toBe(error.stored);
+                    expect(describeRecoveryError(crossed(error))).toEqual(described);
+                }
+            ),
+            { numRuns: 50 }
+        );
+    });
+
+    it('gives every code but internal_error and unknown a kind other than unknown', () => {
+        const codes = DESCRIBED;
+        for (const code of codes) {
+            expect(describeRecoveryError(recoveryBackendError('APPROVE_CEREMONY', code, 400, null)).kind).not.toBe(
+                'unknown'
+            );
+        }
+    });
+});
+
+describe('across the provider', () => {
+    it.each([
+        ['passes later', 'APPROVE_CEREMONY', 'quota_exceeded', -32005],
+        ['passes soon', 'GET_CEREMONY', 'chain_unreachable', -32002],
+        ['names a request the backend does not hold', 'GET_CEREMONY', 'ceremony_not_found', -32001],
+        ['needs the request changed', 'SUBMIT_ADMIN_BATCH', 'expiry_out_of_range', -32000],
+        ['will not pass', 'APPROVE_CEREMONY', 'ceremony_expired', -32603],
+    ] as const)(
+        'carries a numeric code for an error that %s, and what a screen needs as data',
+        (_, route, code, rpc) => {
+            const error = recoveryBackendError(route, code, 409, 'detail');
+
+            expect(crossed(error)).toMatchObject({
+                code: rpc,
+                message: error.message,
+                data: { code, status: 409, detail: 'detail', retry: error.retry, stored: error.stored },
+            });
+        }
+    );
+
+    it('never carries the HTTP client error it was read from, which holds the headers and the raw body', () => {
+        const cause = {
+            config: { headers: { 'x-api-key': 'secret' } },
+            response: { data: '<html>secret page</html>' },
+        };
+        const error = new RecoveryBackendError({
+            code: 'gateway',
+            status: 502,
+            detail: null,
+            route: 'GET_CEREMONY',
+            retry: { kind: 'soon', afterMs: 2_000 },
+            stored: false,
+            cause,
+        });
+
+        expect(JSON.stringify(crossed(error))).not.toMatch(/secret/);
+        expect(error.cause).toBe(cause);
+    });
+
+    it.each([
+        [
+            'a recovery that has not executed',
+            new RecoveryNotFinishedError(ACCOUNT, 10, PUBLIC_KEY),
+            { kind: 'recovery-not-finished', account: ACCOUNT, chainId: 10, retry: { kind: 'later' } },
+        ],
+        [
+            'an account not deployed on the network',
+            new AccountNotOnNetworkError(ACCOUNT, 8453, PUBLIC_KEY),
+            { kind: 'account-not-on-network', account: ACCOUNT, chainId: 8453, retry: { kind: 'after-fix' } },
+        ],
+        [
+            'a request list that could not be read in full',
+            new RecoveryListIncompleteError(ACCOUNT),
+            { kind: 'list-incomplete', account: ACCOUNT },
+        ],
+        [
+            'a request open with a passkey not linked',
+            new RecoveryPasskeyNotLinkedError(
+                { requestId: REQUEST_ID, account: ACCOUNT, credentialId: 'cred-2', publicKey: PUBLIC_KEY },
+                recoveryBackendError('ADD_ACCOUNT_PASSKEY', 'network', null, null)
+            ),
+            {
+                kind: 'passkey-not-linked',
+                requestId: REQUEST_ID,
+                account: ACCOUNT,
+                credentialId: 'cred-2',
+                stored: true,
+                retry: { kind: 'soon', afterMs: 1_000 },
+            },
+        ],
+    ])("describes core's own error for %s the same before and after it crossed", (_, error, expected) => {
+        const described = describeRecoveryError(error);
+
+        expect(described).toMatchObject(expected);
+        expect(describeRecoveryError(crossed(error))).toEqual(described);
+    });
+
+    it('reads an error wrapped as the cause of another, as a library wraps a provider error', () => {
+        const error = recoveryBackendError('APPROVE_CEREMONY', 'ceremony_expired', 410, null);
+        const wrapped = new Error('An internal error was received.', { cause: crossed(error) });
+
+        expect(describeRecoveryError(wrapped)).toEqual(describeRecoveryError(error));
+    });
+});
+
+describe('describeRecoveryError on anything', () => {
+    it('always answers a kind from the closed set, with a retry and a stored', () => {
+        fc.assert(
+            fc.property(
+                fc.oneof(
+                    fc.anything(),
+                    fc.record({ code: fc.integer(), message: fc.string(), data: fc.anything() }),
+                    fc.record({
+                        code: fc.integer(),
+                        data: fc.record({ code: fc.string(), retry: fc.anything(), stored: fc.anything() }),
+                    }),
+                    fc.record({
+                        name: fc.constantFrom('RecoveryPasskeyNotLinkedError', 'RecoveryNotFinishedError'),
+                        account: fc.anything(),
+                    })
+                ),
+                (value) => {
+                    const described = describeRecoveryError(value);
+
+                    expect(described).toBeDefined();
+                    expect(KINDS).toContain(described.kind);
+                    expect(['no', 'later', 'soon', 'after-fix']).toContain(described.retry.kind);
+                    expect([true, false, null]).toContain(described.stored);
+                }
+            )
+        );
+    });
+
+    it('answers unknown for an error that is not a recovery error', () => {
+        expect(describeRecoveryError(new Error('boom'))).toEqual({
+            kind: 'unknown',
+            retry: { kind: 'no' },
+            stored: null,
+        });
+    });
+});

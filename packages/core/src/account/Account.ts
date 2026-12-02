@@ -130,6 +130,7 @@ import {
 } from '../constants.js';
 import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
+import { RecoveryBackendError, type RecoveryBackendErrorData } from '../errors/recoveryBackendError.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
 
@@ -223,7 +224,9 @@ export class AccountNotOnNetworkError extends RecoveryNotFinishedError {
  * request stays open until it expires and the guardians can approve it, but
  * signing in with the new passkey finds the account only once the link
  * exists: retry it with `PasskeyManager.addPasskeyToAccount` and the
- * credential this error carries. Carries -32603 for JSON-RPC callers.
+ * credential this error carries. Carries -32603 for JSON-RPC callers, and
+ * its name, the request, the new passkey and the link's failure as `data`, so
+ * `describeRecoveryError` reads it on either side of the provider.
  */
 export class RecoveryPasskeyNotLinkedError extends Error {
     /** -32603, the JSON-RPC internal error */
@@ -236,10 +239,19 @@ export class RecoveryPasskeyNotLinkedError extends Error {
     readonly credentialId: string;
     /** The new passkey's public key: the subject of the request */
     readonly publicKey: Hex;
+    /** What the error carries across the JSON-RPC boundary; `cause` is null unless the link failed with a `RecoveryBackendError` */
+    readonly data: {
+        name: 'RecoveryPasskeyNotLinkedError';
+        requestId: Hex;
+        account: Address;
+        credentialId: string;
+        publicKey: Hex;
+        cause: RecoveryBackendErrorData | null;
+    };
 
     constructor(
         started: { requestId: Hex; account: Address; credentialId: string; publicKey: Hex },
-        /** The passkey server's refusal of the link */
+        /** The passkey server's refusal of the link, a `RecoveryBackendError` when the backend was called */
         public override readonly cause: unknown
     ) {
         super(
@@ -252,6 +264,11 @@ export class RecoveryPasskeyNotLinkedError extends Error {
         this.account = started.account;
         this.credentialId = started.credentialId;
         this.publicKey = started.publicKey;
+        this.data = {
+            name: 'RecoveryPasskeyNotLinkedError',
+            ...started,
+            cause: cause instanceof RecoveryBackendError ? cause.toRpcData() : null,
+        };
     }
 }
 
@@ -1737,6 +1754,7 @@ export class Account {
      * @returns The request to share with the guardians, and the new passkey
      * @throws -32602 when the username is empty or longer than 100 characters, recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
      * @throws {RecoveryPasskeyNotLinkedError} when the request is open but the backend refused the link; it carries the request id and the new passkey
+     * @throws {RecoveryBackendError} when the recovery config cannot be read (before any passkey prompt) or the request cannot be opened; its `stored` says whether a request is open anyway
      *
      * @example
      * ```typescript
@@ -1813,6 +1831,7 @@ export class Account {
      * @param ceremony - The ceremony the guardian was shown, signed without a second read; read from the backend when omitted
      * @returns The approvals collected so far, and whether this one queued the request
      * @throws -32602 when the ceremony's id does not match it, its expiry has passed or is too far ahead, or this key is not one of its guardians; nothing is signed
+     * @throws {RecoveryBackendError} when the ceremony cannot be read or the backend refuses the approval; its `stored` says whether the approval was recorded anyway
      *
      * @example
      * ```typescript
@@ -1860,6 +1879,7 @@ export class Account {
      * @returns The status per network; a change that changes nothing sends nothing
      * @throws -32602 when a method names another provider or a commitment the provider cannot verify, an address guardian being added is a contract, no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
      * @throws -32603 when a network's owners, or the code at a guardian's address, cannot be read; nothing is signed
+     * @throws {RecoveryBackendError} when the config cannot be read (nothing is signed), or the backend refuses or does not answer the signed batch
      *
      * @example
      * ```typescript
@@ -1927,6 +1947,7 @@ export class Account {
      * @returns One entry per signed group, with its batch id and networks, and the networks skipped
      * @throws -32602 when the base's config cannot be copied, a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops, or an address guardian added is a contract on a network it goes to; nothing is signed
      * @throws -32603 when a network's owners, or the code at a guardian's address, cannot be read; nothing is signed
+     * @throws {RecoveryBackendError} when the config cannot be read (nothing is signed), or the backend refuses or does not answer a signed batch
      *
      * @example
      * ```typescript
@@ -1969,6 +1990,7 @@ export class Account {
      * @param requestId - The ceremony's request id
      * @returns The batch, and what was done on each network of the request
      * @throws -32602 when the ceremony does not match `requestId` or is not for this account, the request is pending on no network, or no network where it is can take the cancel (the error's `data.networks` says why for each); nothing is signed
+     * @throws {RecoveryBackendError} when the ceremony or the config cannot be read (nothing is signed), or the backend refuses or does not answer the signed cancel
      */
     async cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult> {
         const [ceremony, { chains: configs }] = await Promise.all([
@@ -2017,6 +2039,8 @@ export class Account {
      * would not take it: what the recovery screen shows before the owner signs.
      * A network one ordinary transaction would fix is marked
      * `enabledByTransaction`.
+     *
+     * @throws {RecoveryBackendError} when the config cannot be read
      */
     async getRecoveryNetworks(): Promise<RecoveryNetworksPlan> {
         const { chains } = await getRecoveryConfig(this.address, this._apiKey);
@@ -2048,6 +2072,7 @@ export class Account {
      * read says `pending: null`.
      *
      * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+     * @throws {RecoveryBackendError} when the config or a page of the list cannot be read
      */
     async getRecovery(): Promise<RecoveryState> {
         const [{ chains }, listed] = await Promise.all([
