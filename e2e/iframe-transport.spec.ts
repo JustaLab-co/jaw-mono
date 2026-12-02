@@ -78,6 +78,32 @@ test('an unreachable keys app never shows a broken frame and the dApp keeps work
   await expect(page.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
 });
 
+// Safari can't create a passkey in a cross-origin iframe, and a recovery start
+// always creates one, so the start goes to the popup even where a connect would
+// embed. Only a trusted host tells the two apart on WebKit: an untrusted one gets
+// the popup for every request, start or not. No passkey is made: the start
+// screen opening in the popup is the whole check.
+test('a recovery start opens the popup on WebKit even for a trusted host', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'webkit', 'only WebKit keeps a passkey-creating request off the iframe');
+  test.skip(process.env.JAW_E2E_TRUSTED !== '1', 'set JAW_E2E_TRUSTED=1 against a keys app that trusts localhost');
+  // The start screen reads nothing before an account is typed; anything else the apps ask is answered empty.
+  await context.route('https://api.justaname.id/**', (route) => route.fulfill({ status: 404, json: {} }));
+  await page.goto('/core', { waitUntil: 'networkidle' });
+  const start = page.getByRole('button', { name: 'wallet_startRecovery', exact: true });
+  if (!(await start.isVisible())) await page.getByRole('button', { name: /^Recovery/ }).click();
+  await start.click();
+
+  const [popup] = await Promise.all([
+    context.waitForEvent('page'),
+    page
+      .getByRole('button', { name: /^Execute/ })
+      .last()
+      .click(),
+  ]);
+  await expect(popup.getByText('Recover your account.')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('dialog[data-jaw][open]')).toHaveCount(0);
+});
+
 // Needs the keys app started with JAW_TRUSTED_HOSTS=localhost, so it only runs
 // when asked for. A connect is the only way the iframe mounts off Chromium.
 test('a trusted host gets the see-through iframe on every engine', async ({ page, browserName }) => {
