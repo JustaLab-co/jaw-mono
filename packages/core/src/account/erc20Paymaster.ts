@@ -144,6 +144,8 @@ export class Erc20EstimationError extends Error {
     readonly reason: Erc20EstimationReason;
     /** The fee token the paymaster refused, when the reason is `fee-not-payable-after-calls`. */
     readonly token?: Address;
+    /** The paymaster's JSON-RPC code (-32602), when the reason is `fee-not-payable-after-calls`. */
+    readonly code?: number;
 
     constructor(
         phase: Erc20EstimationPhase,
@@ -158,6 +160,7 @@ export class Erc20EstimationError extends Error {
         } else if (isFeeRefusal(cause)) {
             this.reason = 'fee-not-payable-after-calls';
             this.token = feeToken;
+            this.code = findInChain(cause, RpcRequestError)?.code;
         } else {
             this.reason = bundlerReason(cause);
         }

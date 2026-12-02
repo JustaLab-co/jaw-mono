@@ -438,6 +438,7 @@ export class Erc20EstimationError extends Error {
     constructor(phase: Erc20EstimationPhase, cause: unknown, feeToken?: Address_2);
     // (undocumented)
     readonly cause: unknown;
+    readonly code?: number;
     // (undocumented)
     readonly phase: Erc20EstimationPhase;
     readonly reason: Erc20EstimationReason;

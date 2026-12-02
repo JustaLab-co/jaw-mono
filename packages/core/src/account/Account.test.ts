@@ -10,6 +10,7 @@ import {
 import { Account } from './Account.js';
 import { Erc20EstimationError } from './erc20Paymaster.js';
 import { spenderPrefundCall } from './spenderPrefund.js';
+import { serializeError } from '../errors/index.js';
 import { ERC20_PAYMASTER_ADDRESS, jawPaymasterUrl } from '../constants.js';
 
 // Mock dependencies
@@ -1740,6 +1741,23 @@ describe('Account — ERC-20 paymaster approval', () => {
         expect(error.reason).toBe('fee-not-payable-after-calls');
         expect(error.token).toBe(USDC);
     });
+
+    it.each(['sendCalls', 'sendTransaction'] as const)(
+        'keeps the -32602 code of a fee refused at %s, for callers and serializeError',
+        async (method) => {
+            const smartAccount = await import('./smartAccount.js');
+            vi.mocked(smartAccount[method]).mockRejectedValue(FEE_REFUSAL);
+            const account = await makeAccount();
+
+            const error = await account[method]([{ to: RECIPIENT }]).then(
+                () => undefined,
+                (e: unknown) => e
+            );
+
+            expect((error as { code?: number }).code).toBe(-32602);
+            expect(serializeError(error).code).toBe(-32602);
+        }
+    );
 
     it('passes any other send failure through as it came', async () => {
         const { sendCalls } = await import('./smartAccount.js');
