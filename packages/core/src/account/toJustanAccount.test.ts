@@ -801,6 +801,81 @@ describe('toJustanAccount unit tests', () => {
                 expect(signature).toBe(wrapTypedDataSignature({ ...typedData, signature: inner } as never));
             });
 
+            it('signs every shape readSafeTxTypedData reads exactly as the plain Safe transaction', async () => {
+                // The account parses uints with BigInt() and hashes the domain with the declared
+                // EIP712Domain, ignoring keys it doesn't list and types nothing refers to. Each of
+                // these shapes of a delegatecall SafeTx with a refund therefore signs the same Safe
+                // transaction, which is why readSafeTxTypedData must read every one of them, or it
+                // would show without the Safe view and its warnings.
+                const owner = {
+                    type: 'local' as const,
+                    address: MOCK_ADDRESS,
+                    sign: vi.fn(async ({ hash }: { hash: Hex }) => hash),
+                } as any;
+
+                const { readContract } = await import('viem/actions');
+                const { toSmartAccount } = await import('viem/account-abstraction');
+                vi.mocked(readContract).mockResolvedValue(MOCK_ADDRESS);
+                vi.mocked(toSmartAccount).mockImplementation((params: any) => ({ ...params }));
+
+                const account = await toJustanAccount({
+                    client: MOCK_PUBLIC_CLIENT,
+                    owners: [owner],
+                    factoryAddress: MOCK_FACTORY_ADDRESS,
+                });
+
+                const { SAFE_TX_TYPES, readSafeTxTypedData } = await import('../safe/safeTx.js');
+                const safe = '0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0';
+                const message = {
+                    to: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+                    value: '0',
+                    data: '0x0123',
+                    operation: 1,
+                    safeTxGas: '0',
+                    baseGas: '0',
+                    gasPrice: '3',
+                    gasToken: '0x0000000000000000000000000000000000000000',
+                    refundReceiver: '0x0000000000000000000000000000000000000000',
+                    nonce: '3',
+                };
+                const safeTx = ({
+                    domain = {},
+                    types = {},
+                    fields = {},
+                }: {
+                    domain?: Record<string, unknown>;
+                    types?: Record<string, unknown>;
+                    fields?: Record<string, unknown>;
+                } = {}) => ({
+                    domain: { chainId: 84532, verifyingContract: safe, ...domain },
+                    types: { ...SAFE_TX_TYPES, ...types },
+                    primaryType: 'SafeTx',
+                    message: { ...message, ...fields },
+                });
+
+                const plain = safeTx();
+                const signed = await account.signTypedData(plain as never);
+                const read = readSafeTxTypedData(plain);
+                expect(read?.tx.operation).toBe(1);
+                for (const shape of [
+                    { domain: { chainId: '84532' } },
+                    { domain: { chainId: '0x14a34' } },
+                    { domain: { chainId: ' 84532' } },
+                    { domain: { chainId: '0X14A34' } },
+                    { domain: { name: 'Safe' } },
+                    { fields: { gasPrice: '+3' } },
+                    { fields: { nonce: ' 3' } },
+                    { fields: { nonce: '0b11' } },
+                    { fields: { operation: '0x1' } },
+                    { fields: { data: '0x123' } },
+                    { types: { Extra: [{ name: 'x', type: 'uint256' }] } },
+                ]) {
+                    const request = safeTx(shape);
+                    expect(await account.signTypedData(request as never)).toBe(signed);
+                    expect(readSafeTxTypedData(request)).toEqual(read);
+                }
+            });
+
             it('should throw error for address-type owner', async () => {
                 const mockAddressOwner = MOCK_ADDRESS;
 

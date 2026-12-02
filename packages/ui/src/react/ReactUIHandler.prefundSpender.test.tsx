@@ -82,9 +82,12 @@ const REQUEST = {
   },
 };
 
+const handlers: InstanceType<typeof ReactUIHandler>[] = [];
+
 /** Open the grant dialog and settle the wrapper's mount effects. */
 async function openGrant(capabilities?: Record<string, unknown>, permissions?: Record<string, unknown>) {
   const handler = new ReactUIHandler();
+  handlers.push(handler);
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 8453,
@@ -122,7 +125,10 @@ beforeEach(() => {
   dialogProps = {};
   estimatedCalls = [];
 });
-afterEach(() => {
+// Unmount inside act, or React renders after jsdom is torn down and the run
+// fails on an uncaught "window is not defined".
+afterEach(async () => {
+  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
   document.body.innerHTML = '';
 });
 

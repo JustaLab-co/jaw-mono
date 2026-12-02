@@ -19,6 +19,7 @@ import { useDecodedCalldata } from '../../hooks/useDecodedCalldata';
 import { useAssetPreview } from '../../hooks/useAssetPreview';
 import { useAddressIdentity } from '../../hooks/useAddressIdentities';
 import { isKnownSafe, useSafeRead, type SafeRead } from '../../hooks/useSafeRead';
+import { useHasCode } from '../../hooks/useHasCode';
 import { NAME_SOURCES } from '../TransactionDialog/CallSections';
 import { allowanceFlag } from '../../utils/allowances';
 import { createTokenResolver } from '../../utils/clearSigning';
@@ -28,6 +29,7 @@ import { sanitizeDisplayName } from '../../utils/sanitize';
 import {
   nonceText,
   safeAllowanceWarningTexts,
+  safeCallMayRunOutText,
   safeCallOutOfGasText,
   safeIdentityWarning,
   safeSummaryText,
@@ -38,7 +40,8 @@ import {
 } from '../../utils/safeTxText';
 import { SafeCreationView } from './SafeCreationView';
 import { SAFE_LOGO_URL } from '../../utils/safeLogo';
-import { safeCallGasNeeded } from '../../utils/safeGas';
+import { safeCallGasBounds, safeCallGasLimit } from '../../utils/safeGas';
+import { useSafeCallGasCheck } from '../../hooks/useSafeCallGasCheck';
 
 export interface SafeTxViewProps {
   /** The chain the Safe is on: the SafeTx domain's chain, or the transaction's. */
@@ -62,6 +65,14 @@ export interface SafeTxViewProps {
    */
   safeInfo?: SafeRead;
 }
+
+/** Whether the Safe's calls have gas enough, when it pays a refund and so caps them at safeTxGas. */
+type SafeGasVerdict =
+  | { kind: 'checking' }
+  | { kind: 'fits' }
+  /** `atLeast` when known from the bounds; a measured run gives no figure. */
+  | { kind: 'outOfGas'; atLeast?: bigint }
+  | { kind: 'mayRunOut'; atLeast: bigint; atMost: bigint };
 
 /**
  * A Safe transaction shown from the Safe's point of view: which Safe, what it will
@@ -98,8 +109,17 @@ export function SafeTxView({
   // at a nonce the Safe has not used, with gas for its call. A used nonce can never run, and
   // anything else only answers like a Safe, so its calls don't run as the Safe would make them.
   const usedNonce = nonce !== undefined && safeInfo.status === 'read' && nonce < safeInfo.nonce;
-  // A call that gets no gas fails, so what it would move is not shown either.
-  const callFails = warnings.some((w) => w.kind === 'callGetsNoGas');
+  // A call that gets no gas fails, so what it would move is not shown either. A value-only call
+  // still carries the 2300 stipend, which is enough for a plain account: when the receiver has no
+  // code it runs, so it is neither warned about nor kept from the preview.
+  const noGas = warnings.find((w) => w.kind === 'callGetsNoGas');
+  const receiverCode = useHasCode(noGas?.valueOnly ? tx.to : undefined, chainId, apiKey);
+  const valueOnlyRuns = noGas?.valueOnly === true && receiverCode === 'none';
+  const shownWarnings = useMemo(
+    () => (valueOnlyRuns ? warnings.filter((w) => w.kind !== 'callGetsNoGas') : warnings),
+    [warnings, valueOnlyRuns]
+  );
+  const callFails = noGas !== undefined && !valueOnlyRuns;
   const previewable = simulatable && isKnownSafe(safeInfo) && !usedNonce && !callFails;
   const assets = useAssetPreview({
     account: safe,
@@ -109,22 +129,44 @@ export function SafeTxView({
     enabled: previewable,
   });
 
-  // With gasPrice above 0 Safe gives the call safeTxGas and no more: when the simulated calls need
-  // more, they fail on chain, so their balance changes are not shown and the owner is told.
-  const gasNeeded = useMemo(
-    () =>
-      tx.gasPrice > 0n && tx.safeTxGas > 0n && assets.gasUsed && !assets.willRevert
-        ? safeCallGasNeeded(calls, assets.gasUsed, { batch })
-        : undefined,
-    [tx.gasPrice, tx.safeTxGas, assets.gasUsed, assets.willRevert, calls, batch]
+  // With gasPrice above 0 Safe gives the call safeTxGas and no more: a call that needs more fails
+  // on chain, while the nonce is used and the refund paid. A single call is run again held to
+  // safeTxGas, which answers it outright. A batch shares safeTxGas inside MultiSend, which a run
+  // of each call can't reproduce, so its need is bounded from the simulated gas instead: below
+  // the least it can need it fails for certain; between that and the most, it may.
+  const gasCheckApplies = tx.gasPrice > 0n && tx.safeTxGas > 0n && !!assets.gasUsed && !assets.willRevert;
+  const singleCall = !batch && calls.length === 1 ? calls[0] : undefined;
+  const singleCallGas = singleCall ? safeCallGasLimit(singleCall, tx.safeTxGas) : null;
+  const measured = useSafeCallGasCheck({
+    enabled: gasCheckApplies && singleCallGas !== null,
+    safe,
+    call: singleCall,
+    gas: singleCallGas,
+    chainId,
+    apiKey,
+  });
+  const gasBounds = useMemo(
+    () => (gasCheckApplies && assets.gasUsed ? safeCallGasBounds(calls, assets.gasUsed, { batch }) : undefined),
+    [gasCheckApplies, assets.gasUsed, calls, batch]
   );
-  const outOfGas = gasNeeded !== undefined && gasNeeded > tx.safeTxGas;
+  const gas: SafeGasVerdict | undefined = !gasCheckApplies
+    ? undefined
+    : measured === 'fits' || measured === 'outOfGas' || measured === 'checking'
+      ? { kind: measured }
+      : gasBounds && tx.safeTxGas < gasBounds.atLeast
+        ? { kind: 'outOfGas', atLeast: gasBounds.atLeast }
+        : gasBounds && tx.safeTxGas < gasBounds.atMost
+          ? { kind: 'mayRunOut', ...gasBounds }
+          : { kind: 'fits' };
+  // Balance changes are shown only once the call is known to have gas for them.
+  const gasHidesPreview = gas?.kind === 'outOfGas' || gas?.kind === 'checking';
 
   const refundUnit = useRefundUnit(warnings, chainId, apiKey, nativeSymbol);
   const warningTexts = [
-    ...safeTxWarningTexts(warnings, { callCount: calls.length, refundUnit }),
+    ...safeTxWarningTexts(shownWarnings, { callCount: calls.length, refundUnit }),
     ...safeAllowanceWarningTexts(calls),
-    ...(outOfGas ? [safeCallOutOfGasText(tx.safeTxGas, gasNeeded)] : []),
+    ...(gas?.kind === 'outOfGas' ? [safeCallOutOfGasText(tx.safeTxGas, gas.atLeast)] : []),
+    ...(gas?.kind === 'mayRunOut' ? [safeCallMayRunOutText(tx.safeTxGas, gas.atLeast, gas.atMost)] : []),
   ];
   // A signature proposes (or approves) the action; execTransaction carries it out.
   const heading = nonce === undefined ? 'Safe Action' : 'Safe Action Proposal';
@@ -164,7 +206,7 @@ export function SafeTxView({
         ))}
       </div>
 
-      {previewable && !outOfGas && (
+      {previewable && !gasHidesPreview && (
         <AssetPreview
           onBehalf
           assetsOut={assets.assetsOut}

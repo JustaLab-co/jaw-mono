@@ -26,17 +26,19 @@ export const ORIGIN = 'https://app.example';
 
 /**
  * A passkey that records the challenge it was asked to sign and then refuses,
- * the way a user cancelling the prompt does. Everything above it is real: the
- * keys modal, the @jaw.id/ui dialog, core's ERC-7739 wrapping, and viem/ox's
- * WebAuthn request. The account address is fixed, so no RPC is needed.
+ * by default the way a user cancelling the prompt does. Everything above it is
+ * real: the keys modal, the @jaw.id/ui dialog, core's ERC-7739 wrapping, and
+ * viem/ox's WebAuthn request. The account address is fixed, so no RPC is needed.
  */
-export async function corpusAccount() {
+export async function corpusAccount(
+  refusal: unknown = new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError')
+) {
   const passkey = { challenge: undefined as Hex | undefined };
   const owner = toWebAuthnAccount({
     credential: { id: 'corpus-credential', publicKey: `0x04${'11'.repeat(64)}` },
     getFn: async (options) => {
       passkey.challenge = bytesToHex(new Uint8Array(options?.publicKey?.challenge as ArrayBuffer));
-      throw new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError');
+      throw refusal;
     },
   });
   const client = createClient({

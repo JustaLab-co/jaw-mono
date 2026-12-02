@@ -28,6 +28,7 @@ import { callTitle } from './DecodedCalldata';
 import { resolveFeeBlock } from '../../utils/transactionFailure';
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
+import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
 import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, SingleCallData } from './CallSections';
 import { SafeRequestCall, safeCallTarget } from '../SafeTxView';
 import { isKnownSafe, useSafeRead } from '../../hooks/useSafeRead';
@@ -189,7 +190,7 @@ export const TransactionDialog = ({
     apiKey
   );
   // Under a permission the granter's funds move; until it is known, the batch is not read.
-  const { bridge, tokensAndQuoteChecked } = useBridgeBatch(
+  const { bridge, tokensAndQuoteChecked, lifiBlocked } = useBridgeBatch(
     bridgeContracts,
     transactions,
     isPermissioned ? onBehalfOf : walletAddress,
@@ -205,7 +206,8 @@ export const TransactionDialog = ({
     !outflowPending &&
     !permissionBlocks &&
     bridgeSettled &&
-    tokensAndQuoteChecked;
+    tokensAndQuoteChecked &&
+    !lifiBlocked;
   const transfer = bridge?.transfer;
   const title =
     transfer?.title ?? (isNativeSend ? "You're Sending" : (callTitle(singleCallDecode) ?? 'Review Transaction'));
@@ -497,6 +499,8 @@ export const TransactionDialog = ({
               estimatingTokenCosts={estimatingTokenCosts || outflowPending}
               disabled={isProcessing}
             />
+
+            {lifiBlocked && <InlineWarning text={LIFI_BLOCKED} />}
 
             {/* Actions. The spec gives Confirm the wider half — 128 / 165 of the content width.
                 `font-semibold` is repeated even though `text-button` carries weight 600: Button's

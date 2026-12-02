@@ -1,4 +1,17 @@
-import type { Hex } from 'viem';
+import type { Address, Hex } from 'viem';
+import { simulateCalls } from 'viem/actions';
+import { getJawPublicClient } from './publicClient';
+
+function calldataBytes(data: Hex): { zero: bigint; nonZero: bigint } {
+  let zero = 0n;
+  let nonZero = 0n;
+  const bytes = data.slice(2);
+  for (let i = 0; i < bytes.length; i += 2) {
+    if (bytes.slice(i, i + 2) === '00') zero += 1n;
+    else nonZero += 1n;
+  }
+  return { zero, nonZero };
+}
 
 /**
  * What a transaction pays before its call runs: 21,000, plus 4 for each zero byte of calldata
@@ -6,49 +19,97 @@ import type { Hex } from 'viem';
  * pay it, since it runs inside `execTransaction`.
  */
 export function intrinsicGas(data: Hex): bigint {
-  let gas = 21_000n;
-  const bytes = data.slice(2);
-  for (let i = 0; i < bytes.length; i += 2) gas += bytes.slice(i, i + 2) === '00' ? 4n : 16n;
-  return gas;
+  const { zero, nonZero } = calldataBytes(data);
+  return 21_000n + zero * 4n + nonZero * 16n;
 }
 
 /**
- * A call to an account not yet touched. A single call's cold access is paid by the Safe's own
- * frame, not from the gas the call gets; in a batch, MultiSend makes each call from inside that
- * gas, so it is counted there.
+ * The least a transaction is charged for its calldata (EIP-7623): 21,000 plus 10 for each zero
+ * byte and 40 for each other byte. A call that runs little is charged this instead, so its
+ * `gasUsed` then says nothing about how much it ran.
  */
+export function calldataFloorGas(data: Hex): bigint {
+  const { zero, nonZero } = calldataBytes(data);
+  return 21_000n + zero * 10n + nonZero * 40n;
+}
+
+/**
+ * The gas limit that gives a single call, simulated on its own, exactly the gas Safe 1.5.0 gives
+ * it with `gasPrice` above 0: `safeTxGas`, on top of what the transaction pays before running. A
+ * call that sends value also gets the 2,300 every value transfer carries inside the Safe. A
+ * storage refund is applied only after the run, so a call that needs more than `safeTxGas` runs
+ * out within this limit. Null when the calldata floor is above it: a node won't run the call for
+ * less, so no simulation can hold it to `safeTxGas`.
+ */
+export function safeCallGasLimit(call: { data: Hex; value: bigint }, safeTxGas: bigint): bigint | null {
+  const limit = intrinsicGas(call.data) + safeTxGas + (call.value > 0n ? 2_300n : 0n);
+  return limit < calldataFloorGas(call.data) ? null : limit;
+}
+
+/** A call to an account not yet touched, which MultiSend makes from inside the gas it gets. */
 const COLD_CALL = 2_600n;
 /** MultiSendCallOnly reading and dispatching each packed call: a margin, not a measurement. */
 const BATCH_OVERHEAD = 10_000n;
 
 /**
- * The most gas a simulated call ran on before its storage refund. `gasUsed` is net of the
- * refund (EIP-3529: clearing a slot gives gas back, up to a fifth of what the transaction used),
- * while a call given exactly `safeTxGas` needs its gas before any refund. Since the refund is at
- * most a fifth, the gas before it is at most `gasUsed × 5 / 4`, rounded up.
+ * What the Safe's calls need of `safeTxGas`, from what each used when simulated on its own.
+ * - `atLeast`: what the calls ran on after their storage refunds, without what each transaction
+ *   paid before running. Before its refund a call needs at least that, so `safeTxGas` below it
+ *   fails for certain. No margins are added, so it is never said wrongly; a call charged the
+ *   calldata floor counts as 0, since its `gasUsed` doesn't say what it ran.
+ * - `atMost`: what each call ran on, plus the most a refund could have given back (a fifth of the
+ *   gas before it, so a quarter of the gas after), and, in a batch, a cold call to each target
+ *   and MultiSend's own work. With `safeTxGas` at or above it, the calls have gas enough.
+ * In between, whether they fit depends on refunds the simulation can't separate out.
  */
-export function gasBeforeRefund(gasUsed: bigint): bigint {
-  return (gasUsed * 5n + 3n) / 4n;
-}
-
-/**
- * About how much gas a Safe's calls need when the Safe makes them: each simulated call's gas
- * before its storage refund, without what a transaction pays before running it, plus, in a
- * MultiSend batch, a cold call to each target and the batch's own work. With `gasPrice` above 0,
- * Safe 1.5.0 gives its call `safeTxGas` and no more, so a call needing more fails, while the
- * nonce is used and the refund paid. An upper estimate: a call that clears no storage is counted
- * high by up to a quarter, so it can warn for a call that would just fit, never miss one that
- * doesn't. Safe's own checks and the EIP-7623 calldata floor move it by a little either way.
- */
-export function safeCallGasNeeded(
+export function safeCallGasBounds(
   calls: readonly { data: Hex }[],
   gasUsed: readonly bigint[],
   { batch }: { batch: boolean }
-): bigint {
-  let needed = batch ? BATCH_OVERHEAD : 0n;
+): { atLeast: bigint; atMost: bigint } {
+  let atLeast = 0n;
+  let atMost = batch ? BATCH_OVERHEAD : 0n;
   calls.forEach((call, i) => {
-    const ran = gasBeforeRefund(gasUsed[i] ?? 0n) - intrinsicGas(call.data);
-    needed += (ran > 0n ? ran : 0n) + (batch ? COLD_CALL : 0n);
+    const used = gasUsed[i] ?? 0n;
+    const before = intrinsicGas(call.data);
+    const ran = used > before ? used - before : 0n;
+    if (used > calldataFloorGas(call.data)) atLeast += ran;
+    atMost += ran + (used + 3n) / 4n + (batch ? COLD_CALL : 0n);
   });
-  return needed;
+  return { atLeast, atMost };
+}
+
+/**
+ * Whether a single call runs within the gas Safe gives it, simulated from the Safe with the limit
+ * from `safeCallGasLimit`. `'outOfGas'` when it reverts there (the caller has already seen it run
+ * with gas to spare); `'unknown'` when it could not be simulated, so the caller falls back to
+ * `safeCallGasBounds`.
+ */
+export async function checkSafeCallGas({
+  safe,
+  call,
+  gas,
+  chainId,
+  apiKey,
+}: {
+  safe: Address;
+  call: { to: Address; data: Hex; value: bigint };
+  gas: bigint;
+  chainId: number;
+  apiKey?: string;
+}): Promise<'fits' | 'outOfGas' | 'unknown'> {
+  try {
+    const { results } = await simulateCalls(getJawPublicClient(chainId, apiKey), {
+      account: safe,
+      // viem hands each call's fields to eth_simulateV1, so the gas limit holds.
+      calls: [{ to: call.to, data: call.data, value: call.value, gas } as { to: Address; data: Hex; value: bigint }],
+    });
+    const [result] = results;
+    if (!result) return 'unknown';
+    if (result.status === 'success') return 'fits';
+    // A call that spent nothing and returned nothing was refused, not run (see assetPreview).
+    return result.gasUsed === 0n && result.data === '0x' ? 'unknown' : 'outOfGas';
+  } catch {
+    return 'unknown';
+  }
 }

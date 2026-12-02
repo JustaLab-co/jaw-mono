@@ -128,8 +128,14 @@ describe('safeTxWarningTexts', () => {
   });
 
   it('says a call that gets no gas will fail, while its number is used and the refund paid', () => {
-    expect(texts([{ kind: 'callGetsNoGas' }])).toEqual([
+    expect(texts([{ kind: 'callGetsNoGas', valueOnly: false }])).toEqual([
       'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund.',
+    ]);
+  });
+
+  it('says a value-only call with no gas fails if the receiver is a contract', () => {
+    expect(texts([{ kind: 'callGetsNoGas', valueOnly: true }])).toEqual([
+      'This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it sends carries only the minimum gas and fails if the receiver is a contract, such as another Safe or a smart account. Running it still uses up its number and pays the refund.',
     ]);
   });
 

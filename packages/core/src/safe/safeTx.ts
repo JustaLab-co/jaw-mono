@@ -1,8 +1,6 @@
 import {
     decodeFunctionData,
     getAddress,
-    getTypesForEIP712Domain,
-    hashDomain,
     hashTypedData,
     hexToBigInt,
     isAddress,
@@ -12,7 +10,6 @@ import {
     slice,
     type Address,
     type Hex,
-    type TypedDataDomain,
 } from 'viem';
 
 /**
@@ -96,7 +93,11 @@ function sameAddress(a: string, b: string): boolean {
     return a.toLowerCase() === b.toLowerCase();
 }
 
-/** A whole number in range, from the forms typed data carries it in, or null. */
+/**
+ * A whole number in range, read as the signer reads it: a bigint, a safe integer, or any string
+ * `BigInt()` parses (so " 3", "+3", "0X3", "0b11" and "0o3" too, since they sign as 3). Null for
+ * anything else, or a number out of range.
+ */
 function readUint(value: unknown, max = UINT256_MAX): bigint | null {
     let n: bigint;
     try {
@@ -104,7 +105,7 @@ function readUint(value: unknown, max = UINT256_MAX): bigint | null {
         else if (typeof value === 'number') {
             if (!Number.isSafeInteger(value)) return null;
             n = BigInt(value);
-        } else if (typeof value === 'string' && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(value)) n = BigInt(value);
+        } else if (typeof value === 'string') n = BigInt(value);
         else return null;
     } catch {
         return null;
@@ -117,13 +118,14 @@ function readAddress(value: unknown): Address | null {
 }
 
 /**
- * A hex string, `0x` included. A missing or null value is not read as empty bytes: the signer
- * refuses it, so reading it as `0x` would describe something that cannot be signed.
+ * A hex string, `0x` included. An odd number of digits is read as the signer reads it, with a
+ * leading 0 (`0x123` signs as `0x0123`). A missing or null value is not read as empty bytes: the
+ * signer refuses it, so reading it as `0x` would describe something that cannot be signed.
  */
 function readBytes(value: unknown): Hex | null {
-    return typeof value === 'string' && isHex(value, { strict: true }) && value.length % 2 === 0
-        ? (value.toLowerCase() as Hex)
-        : null;
+    if (typeof value !== 'string' || !isHex(value, { strict: true })) return null;
+    const digits = value.slice(2).toLowerCase();
+    return `0x${digits.length % 2 === 0 ? digits : `0${digits}`}` as Hex;
 }
 
 function readOperation(value: unknown): SafeOperation | null {
@@ -145,11 +147,13 @@ function fieldsMatch(actual: unknown, expected: readonly { name: string; type: s
 /**
  * The SafeTx a typed-data request asks to sign, or null when it is not one.
  *
- * It must be exactly what a Safe 1.5.0 verifies: `primaryType` "SafeTx", the SafeTx type
- * field for field, a domain of `chainId` and `verifyingContract` only, and no other types.
- * Anything else hashes differently from what the Safe checks, so it is not read as a Safe
- * transaction: a screen then shows the request as plain typed data rather than a Safe
- * transaction the signature could not approve.
+ * Its fields are read as leniently as the signer reads them, and the request is a SafeTx exactly
+ * when signing it approves the Safe transaction read from it (`signsAs`): `primaryType` "SafeTx",
+ * the SafeTx type field for field, and a domain that hashes as `chainId` and `verifyingContract`.
+ * Anything the signer leaves out of the hash, such as a domain key the declared `EIP712Domain`
+ * doesn't list or a type nothing refers to, doesn't stop it being read; anything that changes the
+ * hash does. Reading more strictly than the signer would let a request that approves a Safe
+ * transaction show as plain typed data, without the Safe view and its warnings.
  */
 export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
     if (!typedData || typeof typedData !== 'object') return null;
@@ -158,15 +162,11 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
         return null;
     }
 
-    const typeNames = Object.keys(types);
-    if (typeNames.some((name) => name !== 'SafeTx' && name !== 'EIP712Domain')) return null;
     const declared = types as Record<string, unknown>;
     if (!fieldsMatch(declared.SafeTx, SAFE_TX_TYPES.SafeTx)) return null;
     if ('EIP712Domain' in declared && !fieldsMatch(declared.EIP712Domain, SAFE_TX_TYPES.EIP712Domain)) return null;
 
     if (!domain || typeof domain !== 'object') return null;
-    const domainKeys = Object.keys(domain).filter((k) => (domain as Record<string, unknown>)[k] !== undefined);
-    if (domainKeys.some((k) => k !== 'chainId' && k !== 'verifyingContract')) return null;
     const chainId = readUint((domain as Record<string, unknown>).chainId, BigInt(Number.MAX_SAFE_INTEGER));
     const safe = readAddress((domain as Record<string, unknown>).verifyingContract);
     if (chainId === null || chainId === 0n || safe === null) return null;
@@ -206,31 +206,19 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
 }
 
 /**
- * Whether signing the typed data exactly as received approves this Safe transaction. Two
- * hashes must match what the Safe checks:
- * - the typed data's own hash, as `hashTypedData` gives it;
- * - the domain separator the account's ERC-7739 wrapper uses, which it derives from the domain's
- *   values (`getTypesForEIP712Domain`) whatever `EIP712Domain` is declared, and which leaves out a
- *   `chainId` given as a string.
- * Either differing means the signature would not approve the Safe transaction read from it.
+ * Whether signing the typed data exactly as received approves this Safe transaction. The
+ * signer hashes the typed data as `hashTypedData` does: with the declared `EIP712Domain` when
+ * there is one, and otherwise with types derived from the domain's values, which leave out a
+ * `chainId` given as a string. So a request can read as a SafeTx on one chain while its
+ * signature covers another domain. Comparing the two hashes catches that, and any other way
+ * the reading and the signing could part.
  */
 function signsAs(typedData: unknown, request: SafeTxRequest): boolean {
     try {
-        const { domain } = typedData as { domain: TypedDataDomain };
-        return (
-            hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request) &&
-            wrapperDomainSeparator(domain) ===
-                wrapperDomainSeparator({ chainId: request.chainId, verifyingContract: request.safe })
-        );
+        return hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request);
     } catch {
         return false;
     }
-}
-
-/** The domain separator the ERC-7739 wrapper uses: the domain's types derived from its values. */
-function wrapperDomainSeparator(domain: TypedDataDomain): Hex {
-    const types = { EIP712Domain: getTypesForEIP712Domain({ domain }) };
-    return hashDomain({ domain, types } as Parameters<typeof hashDomain>[0]);
 }
 
 /** The hash the Safe's owners approve: Safe's `getTransactionHash` for these fields. */
@@ -463,10 +451,12 @@ export type SafeTxWarning =
     /** The Safe pays for running the transaction. */
     | { kind: 'refund'; refund: SafeRefund }
     /**
-     * `safeTxGas` is 0 while `gasPrice` is above 0, so Safe gives the call no gas: a call with
-     * data fails, while the nonce is still used up and the refund still paid.
+     * `safeTxGas` is 0 while `gasPrice` is above 0, so Safe gives the call no gas, while the nonce
+     * is still used up and the refund still paid. A call with data fails. A call that only sends
+     * value (`valueOnly`) gets just the 2300 gas every value transfer carries, so it fails when
+     * the receiver is a contract that needs more, such as another Safe or a smart account.
      */
-    | { kind: 'callGetsNoGas' };
+    | { kind: 'callGetsNoGas'; valueOnly: boolean };
 
 /**
  * What a Safe transaction does: the calls the Safe makes (each call of a MultiSendCallOnly
@@ -511,8 +501,11 @@ export function analyzeSafeTx(
     const refund = getSafeRefund(tx);
     if (refund) warnings.push({ kind: 'refund', refund });
     // Safe 1.5.0 forwards `safeTxGas` to the call whenever `gasPrice` is above 0 (and all the gas
-    // left when it is 0), so with both at their extremes the call gets none.
-    if (tx.gasPrice > 0n && tx.safeTxGas === 0n && tx.data !== '0x') warnings.push({ kind: 'callGetsNoGas' });
+    // left when it is 0), so with both at their extremes the call gets none. A call with neither
+    // data nor value does nothing either way.
+    if (tx.gasPrice > 0n && tx.safeTxGas === 0n && (tx.data !== '0x' || tx.value > 0n)) {
+        warnings.push({ kind: 'callGetsNoGas', valueOnly: tx.data === '0x' });
+    }
 
     return { calls, batch, warnings };
 }

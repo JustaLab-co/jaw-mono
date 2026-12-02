@@ -26,6 +26,30 @@ vi.mock('../../hooks/useSafeRead', async (importOriginal) => ({
   },
 }));
 
+// Whether the receiver of a value-only call has code: the one read made for it.
+const receiver = vi.hoisted(() => ({
+  code: 'loading' as import('../../hooks/useHasCode').HasCode,
+  asked: [] as (string | undefined)[],
+}));
+vi.mock('../../hooks/useHasCode', () => ({
+  useHasCode: (address: string | undefined) => {
+    receiver.asked.push(address);
+    return address ? receiver.code : 'loading';
+  },
+}));
+
+// The run of a single call held to safeTxGas: what it answers, and what it was asked.
+const gasCheck = vi.hoisted(() => ({
+  result: 'fits' as import('../../hooks/useSafeCallGasCheck').SafeCallGasCheck,
+  asked: [] as { enabled: boolean; gas: bigint | null }[],
+}));
+vi.mock('../../hooks/useSafeCallGasCheck', () => ({
+  useSafeCallGasCheck: ({ enabled, gas }: { enabled: boolean; gas: bigint | null }) => {
+    gasCheck.asked.push({ enabled, gas });
+    return enabled ? gasCheck.result : 'idle';
+  },
+}));
+
 const preview = vi.hoisted(() => ({ calls: [] as unknown[], result: {} as Record<string, unknown> }));
 vi.mock('../../hooks/useAssetPreview', () => ({
   useAssetPreview: (config: unknown) => {
@@ -61,6 +85,7 @@ vi.mock('../../utils/clearSigning', async (original) => ({
 }));
 
 import { SafeRequestCall, SafeTxView, safeCallTarget } from './index';
+import { intrinsicGas } from '../../utils/safeGas';
 import type { SafeRead } from '../../hooks/useSafeRead';
 
 const SAFE: Address = '0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0';
@@ -120,6 +145,10 @@ afterEach(() => {
   decoding.decoded = null;
   tokens.clear();
   safeState.read = { status: 'loading' };
+  receiver.code = 'loading';
+  receiver.asked = [];
+  gasCheck.result = 'fits';
+  gasCheck.asked = [];
 });
 
 async function render(element: ReturnType<typeof createElement>) {
@@ -185,6 +214,37 @@ describe('SafeTxView', () => {
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
 
+  it.each([
+    ['is a contract', 'code'],
+    ["couldn't be read", 'unavailable'],
+    ['is still being read', 'loading'],
+  ] as const)(
+    'warns that a value-only call with no gas fails when the receiver %s, and shows no balance changes',
+    async (_, code) => {
+      receiver.code = code;
+      readSafe();
+      await render(view({ tx: tx({ to: RECIPIENT, value: 10n ** 15n, data: '0x', gasPrice: 1n, safeTxGas: 0n }) }));
+      expect(receiver.asked.at(-1)).toBe(RECIPIENT);
+      expect(alerts().join(' ')).toContain('fails if the receiver is a contract');
+      expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
+    }
+  );
+
+  it('lets a value-only call with no gas to a plain account run: no warning, and its balance changes shown', async () => {
+    // The 2300 stipend is enough for an account with no code.
+    receiver.code = 'none';
+    readSafe();
+    await render(view({ tx: tx({ to: RECIPIENT, value: 10n ** 15n, data: '0x', gasPrice: 1n, safeTxGas: 0n }) }));
+    expect(alerts().join(' ')).not.toContain('no gas');
+    expect(preview.calls.at(-1)).toMatchObject({ enabled: true });
+  });
+
+  it('reads no receiver code for a call that gets gas', async () => {
+    readSafe();
+    await render(view({ tx: tx({ to: RECIPIENT, value: 1n, data: '0x' }) }));
+    expect(receiver.asked.every((a) => a === undefined)).toBe(true);
+  });
+
   it('warns that a call with no gas will fail, and shows no balance changes for it', async () => {
     readSafe();
     await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 0n }) }));
@@ -192,31 +252,76 @@ describe('SafeTxView', () => {
     expect(preview.calls.at(-1)).toMatchObject({ enabled: false });
   });
 
-  it('warns that a call given less gas than it needs will fail, and shows no balance changes for it', async () => {
+  it('runs a single call held to safeTxGas, and warns when it runs out there, showing no balance changes', async () => {
     // With gasPrice above 0 Safe gives the call safeTxGas and no more. A shown preview reads
     // "Could not simulate" here, so its absence says it isn't on screen.
     readSafe();
+    gasCheck.result = 'outOfGas';
     preview.result = { gasUsed: [60_000n], error: true };
     await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 20_000n }) }));
+    // Held to what the transaction pays before running, plus safeTxGas.
+    expect(gasCheck.asked.at(-1)).toEqual({ enabled: true, gas: intrinsicGas(TRANSFER) + 20_000n });
     expect(alerts().join(' ')).toContain(
-      'This transaction gives its call 20,000 gas (safeTxGas), but the call needs about'
+      'This transaction gives its call 20,000 gas (safeTxGas), which is not enough for it, so what it shows the Safe doing will fail.'
     );
     expect(text()).not.toContain('Could not simulate');
   });
 
-  it('says nothing about gas when safeTxGas covers the call, and shows its balance changes', async () => {
+  it('says nothing about gas when the held run fits, and shows its balance changes', async () => {
+    // A call that clears no storage: (gasUsed - 21,000) x 5/4 would have warned at 23,680.
     readSafe();
-    preview.result = { gasUsed: [60_000n], error: true };
-    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 100_000n }) }));
-    expect(alerts().join(' ')).not.toContain('but the call needs about');
+    preview.result = { gasUsed: [45_047n], error: true };
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 23_680n }) }));
+    expect(alerts().join(' ')).not.toContain('safeTxGas');
     expect(text()).toContain('Could not simulate');
+  });
+
+  it('shows no balance changes while the held run is still answering', async () => {
+    readSafe();
+    gasCheck.result = 'checking';
+    preview.result = { gasUsed: [60_000n], error: true };
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: 20_000n }) }));
+    expect(text()).not.toContain('Could not simulate');
+  });
+
+  it('falls back to the bounds when the held run could not be simulated', async () => {
+    readSafe();
+    gasCheck.result = 'unknown';
+    const ran = 60_000n - intrinsicGas(TRANSFER);
+    preview.result = { gasUsed: [60_000n], error: true };
+    // Below what the call ran on after its refund: fails for certain.
+    await render(view({ tx: tx({ gasPrice: 1n, safeTxGas: ran - 1n }) }));
+    expect(alerts().join(' ')).toContain(`but its calls need at least ${ran.toLocaleString('en-US')}`);
+    expect(text()).not.toContain('Could not simulate');
+  });
+
+  it('warns that a batch may run out when safeTxGas falls where a refund decides, and keeps its balance changes', async () => {
+    readSafe();
+    const data = multiSend(packed(0, USDC, 0n, TRANSFER), packed(0, RECIPIENT, 10n ** 15n, '0x'));
+    preview.result = { gasUsed: [45_047n, 21_000n], error: true };
+    const atLeast = 45_047n - intrinsicGas(TRANSFER);
+    await render(view({ tx: tx({ to: MULTI_SEND, operation: 1, data, gasPrice: 1n, safeTxGas: atLeast + 1_000n }) }));
+    // A batch shares safeTxGas inside MultiSend, so no call is run on its own held to it.
+    expect(gasCheck.asked.every((a) => !a.enabled)).toBe(true);
+    expect(alerts().join(' ')).toContain('which may not be enough: they need between about');
+    expect(text()).toContain('Could not simulate');
+  });
+
+  it('warns that a batch will fail when safeTxGas is below the least its calls can need', async () => {
+    readSafe();
+    const data = multiSend(packed(0, USDC, 0n, TRANSFER), packed(0, RECIPIENT, 10n ** 15n, '0x'));
+    preview.result = { gasUsed: [45_047n, 21_000n], error: true };
+    await render(view({ tx: tx({ to: MULTI_SEND, operation: 1, data, gasPrice: 1n, safeTxGas: 1_000n }) }));
+    expect(alerts().join(' ')).toContain('but its calls need at least');
+    expect(text()).not.toContain('Could not simulate');
   });
 
   it('says nothing about gas when gasPrice is 0, where Safe gives the call all the gas left', async () => {
     readSafe();
     preview.result = { gasUsed: [60_000n], error: true };
     await render(view({ tx: tx({ gasPrice: 0n, safeTxGas: 1n }) }));
-    expect(alerts().join(' ')).not.toContain('but the call needs about');
+    expect(gasCheck.asked.every((a) => !a.enabled)).toBe(true);
+    expect(alerts().join(' ')).not.toContain('safeTxGas');
     expect(text()).toContain('Could not simulate');
   });
 
@@ -239,7 +344,8 @@ describe('SafeTxView', () => {
     await render(view());
     // Labelled a plain address: neither a Safe nor a contract.
     expect(text()).toContain('Address0xCebA...bEF0');
-    expect(text()).toContain("Couldn't check this address on this network.");
+    // A failed add-on read shows nothing extra.
+    expect(text()).not.toContain("Couldn't check");
     expect(text()).not.toContain('Contract0x');
     expect(document.body.innerHTML).not.toContain('%2312FF80');
     expect(alerts()).toEqual([]);

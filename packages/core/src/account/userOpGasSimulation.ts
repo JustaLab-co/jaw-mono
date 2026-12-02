@@ -1,6 +1,6 @@
 import { Address, Client, Hex, encodeFunctionData } from 'viem';
 import { readContract, simulateBlocks } from 'viem/actions';
-import { entryPoint08Abi, toPackedUserOperation, type UserOperation } from 'viem/account-abstraction';
+import { entryPoint08Abi, getInitCode, toPackedUserOperation, type UserOperation } from 'viem/account-abstraction';
 import { abi as accountAbi } from './toJustanAccount.js';
 
 /** Gas actually consumed by the userOp phases, measured via eth_simulateV1. */
@@ -36,6 +36,43 @@ export function intrinsicGas(data: Hex): bigint {
     return 21_000n + calldataGas;
 }
 
+/** One call of an eth_simulateV1 block. */
+export interface SimulatedCall {
+    account: Address;
+    to: Address;
+    data: Hex;
+}
+
+/**
+ * The userOp's state changes as the EntryPoint makes them, so the AA sender
+ * guards pass: the deploy through SenderCreator.createSender when the account is
+ * undeployed, then the callData. A caller places its own calls around them.
+ */
+export async function entryPointReplay(
+    client: Client,
+    entryPointAddress: Address,
+    userOp: Pick<UserOperation<'0.8'>, 'sender' | 'factory' | 'factoryData' | 'callData'>
+): Promise<{ deploy?: SimulatedCall; execute: SimulatedCall }> {
+    const execute = { account: entryPointAddress, to: userOp.sender, data: userOp.callData };
+    if (!userOp.factory) return { execute };
+
+    const senderCreator = await readContract(client, {
+        address: entryPointAddress,
+        abi: entryPoint08Abi,
+        functionName: 'senderCreator',
+    });
+    const deploy = {
+        account: entryPointAddress,
+        to: senderCreator,
+        data: encodeFunctionData({
+            abi: senderCreatorAbi,
+            functionName: 'createSender',
+            args: [getInitCode(userOp)],
+        }),
+    };
+    return { deploy, execute };
+}
+
 // Below this a phase did no real work (sender looked codeless) — not representative.
 const MIN_PHASE_GAS = 1_000n;
 
@@ -62,23 +99,7 @@ export async function simulateUserOpGasUsage(
             args: [packed, DUMMY_USER_OP_HASH, 0n],
         });
 
-        let deployCall: { account: Address; to: Address; data: Hex } | undefined;
-        if (userOp.factory) {
-            const senderCreator = await readContract(client, {
-                address: entryPointAddress,
-                abi: entryPoint08Abi,
-                functionName: 'senderCreator',
-            });
-            deployCall = {
-                account: entryPointAddress,
-                to: senderCreator,
-                data: encodeFunctionData({
-                    abi: senderCreatorAbi,
-                    functionName: 'createSender',
-                    args: [packed.initCode],
-                }),
-            };
-        }
+        const { deploy: deployCall, execute } = await entryPointReplay(client, entryPointAddress, userOp);
 
         const [block] = await simulateBlocks(client, {
             blocks: [
@@ -86,7 +107,7 @@ export async function simulateUserOpGasUsage(
                     calls: [
                         ...(deployCall ? [deployCall] : []),
                         { account: entryPointAddress, to: userOp.sender, data: validateData },
-                        { account: entryPointAddress, to: userOp.sender, data: userOp.callData },
+                        execute,
                     ],
                 },
             ],

@@ -127,20 +127,18 @@ describe('readSafeTxTypedData', () => {
     );
 
     it.each(['84532', '0x14a34'])(
-        'is null for a chainId given as the string %s even when EIP712Domain is declared, since the signature wrapper leaves it out',
+        'reads a chainId given as the string %s when EIP712Domain is declared, since the signer then hashes it as a uint256',
         (chainId) => {
-            // hashTypedData honours the declared type and hashes the string as a uint256, but the
-            // account's ERC-7739 wrapper derives the domain from the values and drops it, so the
-            // signature could not work.
+            // The account signs with the declared EIP712Domain, so this request signs exactly what
+            // the numeric one does (see toJustanAccount.test.ts), and must get the Safe view.
             const request = typedData({ domain: { chainId, verifyingContract: SAFE } });
-            const asNumber = readSafeTxTypedData(typedData());
-            if (!asNumber) throw new Error('the number-chainId request must read');
-            expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(asNumber));
-            expect(readSafeTxTypedData(request)).toBeNull();
+            const read = readSafeTxTypedData(request);
+            expect(read?.chainId).toBe(84532);
+            expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(read as never));
         }
     );
 
-    it('reads a chainId given as a bigint, which the signature wrapper keeps', () => {
+    it('reads a chainId given as a bigint', () => {
         expect(readSafeTxTypedData(typedData({ domain: { chainId: 84532n, verifyingContract: SAFE } }))?.chainId).toBe(
             84532
         );
@@ -152,7 +150,6 @@ describe('readSafeTxTypedData', () => {
 
     it.each([
         ['another primary type', { primaryType: 'Permit' }],
-        ['an extra type', { types: { ...SAFE_TX_TYPES, Extra: [{ name: 'x', type: 'uint256' }] } }],
         [
             'SafeTx fields in another order',
             { types: { ...SAFE_TX_TYPES, SafeTx: [...SAFE_TX_TYPES.SafeTx].reverse() } },
@@ -167,8 +164,11 @@ describe('readSafeTxTypedData', () => {
             },
         ],
         [
-            'a domain with a name (an older Safe, or not a Safe)',
-            { domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE } },
+            'a domain with a name and no declared EIP712Domain, which the signer then hashes',
+            {
+                types: { SafeTx: SAFE_TX_TYPES.SafeTx },
+                domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE },
+            },
         ],
         [
             'a declared domain type with a name',
@@ -191,7 +191,6 @@ describe('readSafeTxTypedData', () => {
         ['a fractional value', { value: 1.5 }],
         ['a value past uint256', { value: (2n ** 256n).toString() }],
         ['a malformed address', { to: '0x1234' }],
-        ['odd-length data', { data: '0xabc' }],
         // The signer refuses these, so they are not read as empty data.
         ['null data', { data: null }],
         ['missing data', { data: undefined }],
@@ -199,6 +198,34 @@ describe('readSafeTxTypedData', () => {
         ['a missing nonce', { nonce: undefined }],
     ])('is null for a message with %s', (_, fields) => {
         expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, ...fields } }))).toBeNull();
+    });
+
+    // Each of these signs exactly as the plain request does (see toJustanAccount.test.ts), so it
+    // approves the same Safe transaction and must get the Safe view and its warnings.
+    it.each([
+        ['a uint with spaces', { message: { nonce: ' 3 ' } }],
+        ['a uint with a plus sign', { message: { gasPrice: '+0' } }],
+        ['a uint in upper-case hex', { message: { value: '0X0' } }],
+        ['a uint in binary', { message: { nonce: '0b11' } }],
+        ['a uint in octal', { message: { nonce: '0o3' } }],
+        ['an operation with a space', { message: { operation: ' 0' } }],
+        ['a chainId with a space', { domain: { chainId: ' 84532', verifyingContract: SAFE } }],
+        ['a chainId in upper-case hex', { domain: { chainId: '0X14A34', verifyingContract: SAFE } }],
+        [
+            'a domain key the declared EIP712Domain leaves out',
+            { domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE } },
+        ],
+        ['a type nothing refers to', { types: { ...SAFE_TX_TYPES, Extra: [{ name: 'x', type: 'uint256' }] } }],
+    ])('reads %s, which signs as the plain request', (_, { message, ...overrides }: Record<string, any>) => {
+        const plain = readSafeTxTypedData(typedData());
+        const request = typedData({ ...overrides, message: { ...typedData().message, ...message } });
+        expect(readSafeTxTypedData(request)).toEqual(plain);
+        expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(plain as never));
+    });
+
+    it('reads odd-length data as the signer does, with a leading 0', () => {
+        const request = typedData({ message: { ...typedData().message, data: '0xabc' } });
+        expect(readSafeTxTypedData(request)?.tx.data).toBe('0x0abc');
     });
 
     it.each([null, undefined, 'SafeTx', 42, {}])('is null for %s', (input) => {
@@ -498,16 +525,27 @@ describe('analyzeSafeTx', () => {
         // Safe 1.5.0 forwards safeTxGas to the call whenever gasPrice is above 0.
         expect(analyzeSafeTx(SAFE, tx({ baseGas: 10n, gasPrice: 3n })).warnings).toEqual([
             { kind: 'refund', refund: { token: 'native', gasPrice: 3n, baseGas: 10n, receiver: 'executor' } },
-            { kind: 'callGetsNoGas' },
+            { kind: 'callGetsNoGas', valueOnly: false },
         ]);
     });
 
-    it('does not flag a call that gets gas, or one with no data', () => {
+    it('flags a call that only sends value and gets no gas, which fails if the receiver is a contract', () => {
+        // With no gas forwarded, a value transfer carries only the 2300 stipend.
+        expect(
+            analyzeSafeTx(SAFE, tx({ to: RECIPIENT, value: 1n, data: '0x', baseGas: 10n, gasPrice: 3n })).warnings
+        ).toEqual([
+            { kind: 'refund', refund: { token: 'native', gasPrice: 3n, baseGas: 10n, receiver: 'executor' } },
+            { kind: 'callGetsNoGas', valueOnly: true },
+        ]);
+    });
+
+    it('does not flag a call that gets gas, or one with neither data nor value', () => {
         const noGas = (overrides: Partial<SafeTx>) =>
             analyzeSafeTx(SAFE, tx(overrides)).warnings.some((w) => w.kind === 'callGetsNoGas');
         expect(noGas({ gasPrice: 0n })).toBe(false);
         expect(noGas({ gasPrice: 3n, safeTxGas: 50000n })).toBe(false);
-        expect(noGas({ gasPrice: 3n, to: RECIPIENT, value: 1n, data: '0x' })).toBe(false);
+        expect(noGas({ gasPrice: 3n, safeTxGas: 50000n, to: RECIPIENT, value: 1n, data: '0x' })).toBe(false);
+        expect(noGas({ gasPrice: 3n, to: RECIPIENT, value: 0n, data: '0x' })).toBe(false);
     });
 
     it('flags calldata shorter than a selector sent to the Safe, which reaches its fallback', () => {

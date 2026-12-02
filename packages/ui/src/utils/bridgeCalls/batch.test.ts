@@ -6,9 +6,16 @@ import {
   PROD_RELAY_DEPOSIT,
   RELAY_USDC_APPROVE,
   RELAY_USDC_DEPOSIT,
+  RELAY_SWAP,
+  RELAY_SWAP_ACCOUNT,
   RELAY_USDC_FEE_DEPOSIT,
   SIGNER,
 } from './fixtures';
+import { baseArbitrumAcrossMcp, baseArbitrumPolymerMcp, baseUsdcWethMcp, LIFI_UNREAD_CALLS } from './lifi.fixtures';
+import { overlay } from './overlay';
+import { parse } from './parse';
+import { readTokens } from './readTokens';
+import { nodeFor } from './tokenNode';
 import type { BridgeCall } from './view';
 import { BridgeContracts } from './table';
 import { BRIDGE_CHAINS } from './contracts';
@@ -622,5 +629,205 @@ describe('given a bridge deposit and calls outside the bridge', () => {
   it('when the Across prod batch has only its approve and deposit, then no call is outside the bridge', () => {
     const batch = readBridgeBatch(contracts, [SPOKE_APPROVE, ACROSS_CALLS.prod], SIGNER);
     expect(batch?.notices).toEqual([]);
+  });
+});
+
+describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
+  const f = baseUsdcWethMcp;
+  const account = getAddress(f.receiver);
+  const approveDiamond = (amount: bigint): BridgeCall => ({
+    chainId: 8453,
+    to: f.fromToken,
+    data: '0x095ea7b3' + f.to.slice(2).toLowerCase().padStart(64, '0') + amount.toString(16).padStart(64, '0'),
+    value: '0',
+  });
+  const swap: BridgeCall = { chainId: f.chainId, to: f.to, data: f.data, value: f.value };
+
+  it('when it is the swap LI.FI quoted, then it reads as a swap through LI.FI with no alert or notice', () => {
+    const batch = readBridgeBatch(contracts, [approveDiamond(f.fromAmount), swap], account);
+
+    expect(batch).toMatchObject({
+      transfer: {
+        provider: 'lifi',
+        title: 'Swap through LI.FI',
+        send: usdc(8453, BASE_USDC, f.fromAmount),
+        receive: { kind: 'minimum', amount: { amount: f.toAmountMin, token: { symbol: 'WETH' } } },
+        sameChain: true,
+        details: [{ label: 'Recipient', value: 'This account', copy: account }],
+      },
+      alerts: [],
+      notices: [],
+    });
+  });
+
+  it('when the approve covers more than the swap takes, then a notice names the step', () => {
+    const batch = readBridgeBatch(contracts, [approveDiamond(maxUint256), swap], account);
+
+    expect(batch?.notices).toEqual([
+      'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.',
+    ]);
+  });
+
+  it('when the approve covers exactly what two swaps of that token pull, then no notice; one unit more, a notice', () => {
+    const exact = readBridgeBatch(contracts, [approveDiamond(2n * f.fromAmount), swap, swap], account);
+    const over = readBridgeBatch(contracts, [approveDiamond(2n * f.fromAmount + 1n), swap, swap], account);
+
+    expect(exact?.notices).toEqual([]);
+    expect(over?.notices).toEqual([
+      'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.',
+    ]);
+  });
+
+  it('when another swap in the batch pulls another token, then only the approved token counts', () => {
+    const other = { ...swap, data: f.data.replaceAll(f.fromToken.slice(2).toLowerCase(), '5'.repeat(40)) };
+    const batch = readBridgeBatch(contracts, [approveDiamond(f.fromAmount + 1n), swap, other], account);
+
+    expect(batch?.notices).toContain(
+      'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.'
+    );
+  });
+
+  it('when a large approve goes to another bridge, then no LI.FI notice', () => {
+    const across = {
+      ...approveDiamond(maxUint256),
+      data: approveDiamond(maxUint256).data!.replace(
+        f.to.slice(2).toLowerCase(),
+        BASE_SPOKE_POOL.slice(2).toLowerCase()
+      ),
+    };
+
+    expect(readBridgeBatch(contracts, [across, swap], account)?.notices).toEqual([]);
+  });
+
+  it('when no LI.FI call in the batch spends the approve, then the notice names it', () => {
+    // One unit, which the Relay swap's USDC would cover if it counted against LI.FI's allowance.
+    const batch = readBridgeBatch(contracts, [approveDiamond(1n), RELAY_SWAP], getAddress(RELAY_SWAP_ACCOUNT));
+
+    expect(batch?.notices).toContain(
+      'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.'
+    );
+  });
+
+  it('when the approve is of a token the swap does not take, then the notice names it', () => {
+    const weth = { ...approveDiamond(10n ** 12n), to: BASE_WETH };
+    const batch = readBridgeBatch(contracts, [weth, approveDiamond(f.fromAmount), swap], account);
+
+    expect(batch?.notices).toEqual([
+      'Step 1 lets LI.FI spend more WETH than this batch takes. Check it before you confirm.',
+    ]);
+  });
+
+  it('when a second approve follows the swap, then the allowance it leaves is named', () => {
+    const batch = readBridgeBatch(
+      contracts,
+      [approveDiamond(f.fromAmount), swap, approveDiamond(f.fromAmount)],
+      account
+    );
+
+    expect(batch?.notices).toEqual([
+      'Step 3 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.',
+    ]);
+  });
+
+  it('when a live table gives the diamond an Across role, then the call still reads as LI.FI', () => {
+    const live = JSON.parse(JSON.stringify({ version: 9, chains: { 8453: BRIDGE_CHAINS[8453] } }));
+    live.chains[8453].across.prefundedStore = f.to;
+    const parsed = parse(live);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const merged = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, parsed.contracts.chains) });
+
+    expect(readBridgeBatch(merged, [approveDiamond(maxUint256), swap], account)).toMatchObject({
+      transfer: { provider: 'lifi', title: 'Swap through LI.FI' },
+      alerts: [],
+      notices: ['Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.'],
+    });
+  });
+
+  it('when the swap takes a token outside the table, then the notices name it by address', () => {
+    const unknown = '0x5555555555555555555555555555555555555555';
+    const swapUnknown = { ...swap, data: f.data.replaceAll(f.fromToken.slice(2).toLowerCase(), unknown.slice(2)) };
+    const approveUnknown = { ...approveDiamond(maxUint256), to: unknown };
+
+    expect(readBridgeBatch(contracts, [approveUnknown, swapUnknown], account)?.notices).toEqual([
+      `This screen does not know the token ${getAddress(unknown)}. Check it before you confirm.`,
+      `Step 1 lets LI.FI spend more ${getAddress(unknown)} than this batch takes. Check it before you confirm.`,
+    ]);
+  });
+
+  it('when the approve is of a token outside the table that calls itself USDC, then the notice names it by address', async () => {
+    const fake = '0x5555555555555555555555555555555555555555';
+    const approveFake = { ...approveDiamond(maxUint256), to: fake };
+    const first = readBridgeBatchWithUnread(contracts, [approveFake], account);
+    const reads = await readTokens(first?.unread ?? [], nodeFor({ [fake]: { symbol: 'USDC', decimals: 6n } }));
+
+    expect(readBridgeBatch(contracts.withReads(reads), [approveFake], account)?.notices).toContain(
+      `Step 1 lets LI.FI spend more ${getAddress(fake)} than this batch takes. Check it before you confirm.`
+    );
+  });
+
+  it('when the diamond call is a facet the screen does not read, then the red alert says it cannot be confirmed', () => {
+    const batch = readBridgeBatch(contracts, [approveDiamond(f.fromAmount), LIFI_UNREAD_CALLS[0]], account);
+
+    expect(batch?.transfer).toBeUndefined();
+    expect(batch?.alerts).toEqual(['This screen cannot read the LI.FI call in step 2, so it cannot be confirmed.']);
+  });
+
+  it('when the diamond call stands alone and cannot be read, then the alert names no step', () => {
+    expect(readBridgeBatch(contracts, [LIFI_UNREAD_CALLS[0]], account)?.alerts).toEqual([
+      'This screen cannot read this LI.FI call, so it cannot be confirmed.',
+    ]);
+  });
+});
+
+describe('given the bridge the MCP server builds through LI.FI from Base to Arbitrum', () => {
+  const f = baseArbitrumAcrossMcp;
+  const account = getAddress(f.receiver);
+  const approve: BridgeCall = {
+    chainId: 8453,
+    to: f.fromToken,
+    data: '0x095ea7b3' + f.to.slice(2).toLowerCase().padStart(64, '0') + f.fromAmount.toString(16).padStart(64, '0'),
+    value: '0',
+  };
+  const bridge: BridgeCall = { chainId: f.chainId, to: f.to, data: f.data, value: f.value };
+
+  it('when it is read, then it shows a bridge to Arbitrum through LI.FI, with the refund and the bridge in the details', () => {
+    const batch = readBridgeBatch(contracts, [approve, bridge], account);
+
+    expect(batch).toMatchObject({
+      transfer: {
+        provider: 'lifi',
+        title: 'Bridge to Arbitrum',
+        send: usdc(8453, BASE_USDC, f.fromAmount),
+        receive: { kind: 'minimum', amount: usdc(42161, ARB_USDC, f.toAmountMin) },
+        details: [
+          { label: 'Recipient', value: 'This account', copy: account },
+          { label: 'Refund to', value: 'This account', copy: account },
+          { label: 'Fill by', value: new Date(1795724146 * 1000).toUTCString() },
+          { label: 'Bridge', value: 'Across V4' },
+        ],
+      },
+      alerts: [],
+      notices: [],
+    });
+  });
+
+  it('when it goes over Polymer, then the details name the bridge and carry no fill deadline', () => {
+    const p = baseArbitrumPolymerMcp;
+    const call: BridgeCall = { chainId: p.chainId, to: p.to, data: p.data, value: p.value };
+
+    expect(readBridgeBatch(contracts, [approve, call], account)?.transfer?.details).toEqual([
+      { label: 'Recipient', value: 'This account', copy: account },
+      { label: 'Refund to', value: 'This account', copy: account },
+      { label: 'Bridge', value: 'Polymer CCTP' },
+    ]);
+  });
+
+  it('when another account signs it, then the recipient and the refund address are named', () => {
+    const batch = readBridgeBatch(contracts, [approve, bridge], getAddress(OTHER));
+
+    expect(batch?.notices).toEqual([
+      notThisAccount('The recipient', account),
+      notThisAccount('The refund address', account),
+    ]);
   });
 });
