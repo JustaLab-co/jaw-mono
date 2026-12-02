@@ -30,7 +30,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { hashTypedData as erc7739HashTypedData } from 'viem/experimental/erc7739';
 import { describe, expect, it } from 'vitest';
-import { toJustanAccount, unsignableReason } from './toJustanAccount.js';
+import { toJustanAccount, unsignableReason, wrapTypedDataSignature } from './toJustanAccount.js';
 import { CONTRACT_NAME, CONTRACT_VERSION } from '../constants.js';
 
 const owner = privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
@@ -119,6 +119,21 @@ async function onChain(request: Request): Promise<'valid' | 'invalid' | 'refused
     return soladyHash(hashTypedData(request as never), signature) === signed ? 'valid' : 'invalid';
 }
 
+/**
+ * The same replay for the envelope the account would send with its refusal rule
+ * turned off. An envelope that cannot even be built carries no valid signature.
+ */
+function guardOff(request: Request): 'valid' | 'invalid' {
+    let envelope: Hex;
+    try {
+        envelope = wrapTypedDataSignature({ ...request, signature: '0x' } as never);
+    } catch {
+        return 'invalid';
+    }
+    const signed = erc7739HashTypedData({ ...request, verifierDomain: verifier } as never);
+    return soladyHash(hashTypedData(request as never), envelope) === signed ? 'valid' : 'invalid';
+}
+
 const DOMAIN = { name: 'App', version: '1', chainId: 1 };
 
 /** Read rather than imported, so the vectors stay plain data with no build wiring. */
@@ -166,6 +181,61 @@ describe('a signature the account agrees to make', () => {
         );
     });
 
+    it('is refused only when it would not validate', async () => {
+        await fc.assert(
+            fc.asyncProperty(request, async (r) => {
+                if (guardOff(r) === 'valid') expect(await onChain(r)).toBe('valid');
+            }),
+            { numRuns: 400 }
+        );
+    });
+
+    // Types the primary type never reaches are not in the contents type or the hash.
+    it.each([
+        ['a ")" in a type nothing reaches', { Unused: [{ name: 'a)b', type: 'uint256' }] }],
+        ['a type that is a string', { Junk: 'x' }],
+        ['a type that is null', { Junk: null }],
+        ['a type with a null field', { Junk: [null] }],
+        ['a type with a field without a name', { Junk: [{ type: 'uint256' }] }],
+    ])('validates with %s', async (_label, extra) => {
+        const r = {
+            domain: DOMAIN,
+            types: { Permit: [{ name: 'value', type: 'uint256' }], ...extra },
+            primaryType: 'Permit',
+            message: { value: 1n },
+        } as unknown as Request;
+        expect(await onChain(r)).toBe('valid');
+    });
+
+    // "Mail(Person p,uint256 a)b)Person(string n)" splits into "Mail(Person p,uint256 a)",
+    // "b)" and "Person(string n)", and "b)" sorts last, so the contract rebuilds another type.
+    it('refuses a ")" the sort moves, which would not validate', async () => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: {
+                Mail: [
+                    { name: 'p', type: 'Person' },
+                    { name: 'a)b', type: 'uint256' },
+                ],
+                Person: [{ name: 'n', type: 'string' }],
+            },
+            primaryType: 'Mail',
+            message: { p: { n: 'x' }, 'a)b': 1n },
+        };
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it('validates with a ")" in a dependency the sort keeps in place', async () => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type: 'Person' }], Person: [{ name: 'a)b', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p: { 'a)b': 'x' } },
+        };
+        expect(await onChain(r)).toBe('valid');
+    });
+
     it.each([
         ['implicit mode', 'Mail', 'Person'],
         ['explicit mode', 'Zed', 'Alpha'],
@@ -195,5 +265,6 @@ describe('a signature the account agrees to make', () => {
         };
         expect(unsignableReason(r.primaryType, r.types) === undefined).toBe(signable);
         expect(await onChain(r)).toBe(signable ? 'valid' : 'refused');
+        expect(guardOff(r)).toBe(signable ? 'valid' : 'invalid');
     });
 });
