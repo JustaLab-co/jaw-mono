@@ -12,6 +12,7 @@ import type { FeeTokenOption } from '../components/FeeTokenSelector';
 type DialogProps = {
   gasEstimationError?: string;
   isProcessing: boolean;
+  estimatingTokenCosts: boolean;
   status?: string;
   selectedFeeToken: FeeTokenOption | null;
   feeTokens: FeeTokenOption[];
@@ -245,6 +246,28 @@ describe('ReactUIHandler permission dialogs on a fee token the paymaster refuses
       expect(dialog!.isProcessing).toBe(false);
       expect(dialog!.selectedFeeToken?.isSelectable).not.toBe(true);
       expect(dialog!.gasEstimationError).toBe('Insufficient funds');
+    }
+  );
+
+  it.each(modes)(
+    'for a %s, keeps Confirm waiting on the new estimate after a refusal',
+    async (_mode, request, send) => {
+      // DAI is left to estimate once USDC is refused.
+      await open(request, [
+        coin(10n ** 16n),
+        token({}),
+        token({ uid: 'dai', symbol: 'DAI', address: DAI, decimals: 18 }),
+      ]);
+      expect(dialog!.estimatingTokenCosts).toBe(false);
+      // The estimate after the refusal has not answered yet.
+      estimateErc20.mockImplementation(() => new Promise(() => undefined));
+
+      account[send].mockRejectedValueOnce(refusal(USDC));
+      await confirm();
+
+      expect(settled).toBeUndefined();
+      expect(dialog!.isProcessing).toBe(false);
+      expect(dialog!.estimatingTokenCosts).toBe(true);
     }
   );
 
