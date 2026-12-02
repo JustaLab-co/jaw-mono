@@ -1335,6 +1335,25 @@ describe('the fee balance after the calls', () => {
             expect((error as Erc20EstimationError).token).toBe(USDC);
         });
 
+        it('keeps trying the other quotes until one is accepted', async () => {
+            const USDT = '0x3333333333333333333333333333333333333333' as const;
+            stubNetwork({
+                after: {},
+                refuse: [USDC, DAI],
+                quotes: { quotes: [...QUOTES.quotes, { ...QUOTES.quotes[0], token: USDT }] },
+            });
+
+            const estimates = await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, [
+                ...tokens,
+                { address: USDT, symbol: 'USDT', decimals: 6, balance: 10n ** 12n },
+            ]);
+
+            expect(tokensAskedOf('pm_getPaymasterData').at(-1)).toBe(USDT.toLowerCase());
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, USDT).hasSufficientBalance).toBe(true);
+        });
+
         it('does not retry a refusal when there is no other quote', async () => {
             stubNetwork({ after: {}, refuse: [USDC], quotes: { quotes: [QUOTES.quotes[0]] } });
 

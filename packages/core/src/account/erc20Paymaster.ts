@@ -468,20 +468,24 @@ export async function estimateErc20PaymasterCosts(
     const blockPromise = publicClient.getBlock({ blockTag: 'latest' }).catch(() => null);
 
     // A token the paymaster refuses after the calls is tried no further: the
-    // estimate is made once more with the best of the others, and the refused
-    // one is reported short. The first refusal is thrown if that fails the same way.
-    const first = richestAfterCalls(quotes, balancesAfter).tokenAddress;
-    const others = quotes.filter((q) => q.tokenAddress !== first);
-    let refused: Address | undefined;
-    let userOp: Awaited<ReturnType<typeof prepareWith>>;
-    try {
-        userOp = await prepareWith(first);
-    } catch (error) {
-        if (!isTypedFeeRefusal(error) || others.length === 0) throw error;
-        refused = first;
-        userOp = await prepareWith(richestAfterCalls(others, balancesAfter).tokenAddress).catch((retry: unknown) => {
-            throw isTypedFeeRefusal(retry) ? error : retry;
-        });
+    // estimate is made again with the best of the others, until one is accepted,
+    // and the refused ones are reported short. The first refusal is thrown when
+    // every quote is refused.
+    let left = quotes;
+    const refused: Address[] = [];
+    let firstRefusal: unknown;
+    let userOp: Awaited<ReturnType<typeof prepareWith>> | undefined;
+    while (!userOp) {
+        const token = richestAfterCalls(left, balancesAfter).tokenAddress;
+        try {
+            userOp = await prepareWith(token);
+        } catch (error) {
+            if (!isTypedFeeRefusal(error)) throw error;
+            firstRefusal ??= error;
+            refused.push(token);
+            left = left.filter((q) => q.tokenAddress !== token);
+            if (left.length === 0) throw firstRefusal;
+        }
     }
 
     // 4. Extract gas fields from userOp
@@ -682,8 +686,8 @@ export function calculateTokenEstimatesFromGas(
         displayGasPrice?: bigint;
         measuredGas?: bigint;
         balancesAfter?: ReadonlyMap<Address, bigint>;
-        /** A token the paymaster refused as short after the calls, whatever its balance read. */
-        refused?: Address;
+        /** Tokens the paymaster refused as short after the calls, whatever their balance read. */
+        refused?: readonly Address[];
     }
 ): TokenEstimate[] {
     return quotes.map((quote) => {
@@ -702,7 +706,7 @@ export function calculateTokenEstimatesFromGas(
 
         const tokenCostApproved = withApprovalMargin(tokenCostMax);
         const after = balanceAfter(opts?.balancesAfter, quote.tokenAddress);
-        const refused = opts?.refused?.toLowerCase() === quote.tokenAddress.toLowerCase();
+        const refused = opts?.refused?.some((t) => t.toLowerCase() === quote.tokenAddress.toLowerCase()) ?? false;
         let feeAfterCalls: FeeAfterCalls = { status: 'unchecked' };
         if (after !== undefined) {
             feeAfterCalls = { status: refused || after < tokenCostApproved ? 'short' : 'covered', balanceAfter: after };
