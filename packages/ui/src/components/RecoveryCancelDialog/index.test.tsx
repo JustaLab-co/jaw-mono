@@ -485,12 +485,67 @@ describe('before the request is on screen', () => {
 
   // The manager on Base holds the request although the backend lists it on no network: the cancel
   // would go to Base, so the screen that offers it names Base.
-  it.fails('names every network a cancel goes to before it offers one', async () => {
+  it('names every network a cancel goes to before it offers one', async () => {
     manager = { 8453: 'held' };
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED')] }) });
 
     const offered = button('Cancel recovery')?.disabled === false;
     expect(offered && !text.includes('BaseIncluded')).toBe(false);
+  });
+
+  it('lists a network the backend leaves out of the request while its manager holds it, and includes it like any other', async () => {
+    manager = { 8453: 'held', 1: 'gone' };
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED'), chain(1, 'NOT_INCLUDED')] }),
+    });
+
+    expect(text).not.toContain('No network is listed for it');
+    expect(text).toContain('BaseIncluded');
+    expect(text).toContain('EthereumNothing to cancel hereNot included');
+    expect(text).toContain('Paid by JAW');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+
+    await act(async () => button('Cancel recovery')?.click());
+    expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('says in red where a manager the backend leaves out holds the request but this passkey is not an owner', async () => {
+    manager = { 8453: 'held' };
+    owners.set(8453, false);
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED')] }) });
+
+    expect(text).toContain('BaseThis passkey isn’t an owner hereNot included');
+    expect(text).toMatch(
+      /This request can still complete on Base after .+ \(4[67]h \d+m left\)\. A cancel can’t be sent there right now\. Sign in with a passkey that controls the account on Base, then cancel it there\./
+    );
+    expect(text).not.toContain('BaseIncluded');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('offers no cancel while the review lists no network, and reads the networks again on Try again', async () => {
+    manager = { 8453: 'unread' };
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED')] }) });
+
+    expect(text).toContain('No network is listed for it.');
+    expect(text).not.toContain('Included');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+
+    manager = { 8453: 'held' };
+    await act(async () => button('Try again')?.click());
+    await act(async () => undefined);
+
+    expect(readRecoveryRequestNetworks).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('BaseIncluded');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
+  it('offers no cancel for a request that lists no network at all', async () => {
+    manager = {};
+    const text = await show({ ceremony: ceremony({ chains: [] }) });
+
+    expect(text).toContain('No network is listed for it.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+    expect(button('Try again')).toBeDefined();
   });
 });
 

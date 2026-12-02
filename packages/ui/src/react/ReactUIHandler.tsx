@@ -88,6 +88,7 @@ import { type LocalStorageAccount, type CreatedAccountData } from '../components
 import {
   getStoredLocalAccounts,
   getLastAuthenticatedCredentialId,
+  storedAccountAddress,
 } from '../components/OnboardingDialog/accountHelpers';
 import { selectDefaultAccount } from '../components/OnboardingDialog/selectDefaultAccount';
 import { signsFor } from '../utils/signsFor';
@@ -1013,6 +1014,17 @@ function storedPublicKeyOf(account: LocalStorageAccount, apiKey?: string): Hex |
 }
 
 /**
+ * The address of a passkey stored on this device: the one its row carries, else the one its stored
+ * entry resolves to (`storedAccountAddress`), offline and with no prompt. Undefined when the device
+ * doesn't hold it.
+ */
+function storedAddressOf(account: LocalStorageAccount, apiKey?: string): Address | undefined {
+  if (account.address) return account.address as Address;
+  const stored = Account.getStoredAccounts(apiKey).find((entry) => entry.credentialId === account.credentialId);
+  return stored ? storedAccountAddress(stored) : undefined;
+}
+
+/**
  * The signed-in passkey's public key when it is the account at `address`; undefined when this
  * device does not know it. A known key that is none of a request's guardians is refused before
  * any prompt.
@@ -1366,7 +1378,13 @@ function OnboardingDialogWrapper({
   );
   // A silent connect with a session answers without any screen: nothing to warn on, nothing read.
   const answersSilently = !!request.data.silent && !!Account.getAuthenticatedAddress(apiKey);
-  const warnedAddress = answersSilently ? undefined : (welcomeAccount?.address as Address | undefined);
+  // An account an older version stored without its address: the dialog fills it in from the stored
+  // key after this list was read, so it is resolved here the same way, with no prompt.
+  const welcomeAddress = useMemo(
+    () => (welcomeAccount ? storedAddressOf(welcomeAccount, apiKey) : undefined),
+    [welcomeAccount, apiKey]
+  );
+  const warnedAddress = answersSilently ? undefined : welcomeAddress;
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
   const openRequests =
     pendingRecoveries.status === 'pending'

@@ -15,6 +15,7 @@ import {
   describeRecoveryError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
+  deriveAccountRecordV1,
   standardErrors,
   type Ceremony,
   type CeremonyApproval,
@@ -1021,6 +1022,23 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
       'expected-credential',
       expectedOwner.publicKey
     );
+  });
+
+  // An entry an older version stored has no address: the address its key resolves to is read, with
+  // no prompt, the first time the connect screen opens.
+  it('warns about an account stored without its address, the first time the connect screen opens', async () => {
+    storedAccounts.mockReturnValue([{ ...OWNER, address: undefined }]);
+    const resolved = deriveAccountRecordV1(OWNER.publicKey).address;
+    listAllCeremonies.mockImplementation(async (account: Address) =>
+      account === resolved ? [{ ...entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'), account: resolved }] : []
+    );
+    await openConnect();
+
+    expect(listAllCeremonies).toHaveBeenCalledWith(resolved, { pending: true }, 'test-key');
+    expect(document.body.textContent).toContain('Someone is recovering this account');
+    expect(reviewButton()).toBeDefined();
+    expect(getAccount).not.toHaveBeenCalled();
+    expect(restoreAccount).not.toHaveBeenCalled();
   });
 
   it('keeps a failed veto on screen with the connect still open', async () => {

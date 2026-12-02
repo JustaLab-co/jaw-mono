@@ -45,6 +45,7 @@ import {
   recoveryCanComplete,
   recoveryCancelHeadline,
   recoveryCancelOutcomes,
+  recoveryLiveOnChain,
   recoveryNothingToCancel,
   recoveryRequestStage,
   type RecoveryCancelNetworkOutcome,
@@ -134,7 +135,16 @@ export const RecoveryCancelDialog = ({
   const review = useCancelReview(problem || result ? null : ceremony, ownerKey, apiKey);
   const relay = useRecoveryRelayStatus(result?.batchId, result?.chains ?? [], apiKey);
 
-  const included = review.state === 'ready' ? review.networks.filter((n) => n.status === 'cancel-requested') : [];
+  // The review lists the request's networks when the backend names one, or when a manager holds
+  // the request on a network the backend lists as not part of it. Otherwise it lists none.
+  const listsNetworks =
+    !!ceremony &&
+    !problem &&
+    (recoveryRequestStage(ceremony) !== 'unknown' ||
+      (review.state === 'ready' && recoveryLiveOnChain(review.onChain).length > 0));
+  // The networks the cancel is sent to are exactly the ones the review lists as included.
+  const included =
+    listsNetworks && review.state === 'ready' ? review.networks.filter((n) => n.status === 'cancel-requested') : [];
   // A failure on screen offers its own next step: the cancel button waits until it is cleared.
   const canConfirm = included.length > 0 && !isCancelling && !failure;
   // An earlier cancel ended there without landing: the request is still live, and a new cancel
@@ -404,8 +414,20 @@ export const RecoveryCancelDialog = ({
       >
         {!ceremony || problem ? (
           renderLoad()
-        ) : recoveryRequestStage(ceremony) === 'unknown' ? (
-          <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
+        ) : !listsNetworks ? (
+          <RecoveryNotice
+            tone="destructive"
+            title="This request couldn’t be loaded"
+            action={
+              <Button
+                variant="secondary"
+                onClick={review.retry}
+                className="rounded-box text-button h-11 px-4 font-semibold"
+              >
+                Try again
+              </Button>
+            }
+          >
             No network is listed for it. This screen tries again on its own.
           </RecoveryNotice>
         ) : (

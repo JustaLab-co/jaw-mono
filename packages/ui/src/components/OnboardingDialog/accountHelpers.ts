@@ -1,4 +1,6 @@
 import { Account, type PasskeyAccount } from '@jaw.id/core';
+import { resolveAccountRecord } from '@jaw.id/core/internal';
+import type { Address } from 'viem';
 import type { LocalStorageAccount } from './types';
 
 /** Map a stored core account to the OnboardingDialog account shape. */
@@ -29,6 +31,24 @@ export async function backfillLocalAccountAddresses(params: { apiKey?: string })
     if (account.credentialId && account.address) byCredentialId[account.credentialId] = account.address;
   }
   return byCredentialId;
+}
+
+/**
+ * The address of a stored account, offline and with no prompt: the one stored with it, else the
+ * one its stored record or public key resolves to, which is what `backfillLocalAccountAddresses`
+ * fills in. A connect screen reads the stored list before the dialog's backfill writes that
+ * address, so it resolves the address here to read the account's requests on the first open.
+ * Undefined when the entry resolves to none.
+ */
+export function storedAccountAddress(
+  account: Pick<PasskeyAccount, 'address' | 'account' | 'publicKey'>
+): Address | undefined {
+  if (account.address) return account.address;
+  try {
+    return resolveAccountRecord(account.account, account.publicKey).address;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
