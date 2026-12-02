@@ -726,6 +726,7 @@ describe('simulateAssetChanges', () => {
     const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
 
     expect(result).toMatchObject({ willRevert: true, deltas: [], revertCause: 'balance' });
+    expect(result.gasUsed).toEqual(calls.map(() => 0n));
     expect(node.simulations()).toBe(2);
   });
 
@@ -734,7 +735,8 @@ describe('simulateAssetChanges', () => {
 
     const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
 
-    expect(result).toEqual({ deltas: [], willRevert: false, unreadable: true });
+    // The node's gas for each call comes back too: this stub reports 0 for every one.
+    expect(result).toEqual({ deltas: [], willRevert: false, unreadable: true, gasUsed: calls.map(() => 0n) });
   });
 
   it('rejects, rather than reporting a revert, when the node refused to run the batch', async () => {

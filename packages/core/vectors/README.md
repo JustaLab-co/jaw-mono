@@ -281,6 +281,112 @@ first: it validates on current Solady, but the bytes differ from what deployed
 accounts built on an older Solady accept. And hashing the app domain with the
 fields present in the domain object instead of the declared `EIP712Domain`.
 
+## Safe transactions
+
+`safe-tx-hash.json` and `safe-multisend.json` pin `src/safe/safeTx.ts`, which
+reads Safe (multisig) transactions for the screens that show an owner what a
+Safe will do.
+
+Every `expected` in `safe-tx-hash.json` is the Safe's own answer: Safe's
+`getTransactionHash` read on Base Sepolia, from a Safe 1.5.0 account
+(`0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0`). Safe 1.5.0 is the only version
+supported. The first entry is a transfer
+that ran on chain at nonce 0. The struct, from `Safe.sol`:
+
+```solidity
+bytes32 private constant SAFE_TX_TYPEHASH = keccak256(
+    "SafeTx(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,uint256 nonce)"
+);
+```
+
+Reading a hash back from the Safe, first entry:
+
+```bash
+RPC=https://sepolia.base.org
+Z=0x0000000000000000000000000000000000000000
+XFER=$(cast calldata "transfer(address,uint256)" 0x65Dca2A2E86e9a02A4169dCb0D6dE0a8a2D921e0 100000)
+cast call 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 \
+  "getTransactionHash(address,uint256,bytes,uint8,uint256,uint256,uint256,address,address,uint256)(bytes32)" \
+  0x036CbD53842c5426634e7929541eC2318f3dCF7e 0 $XFER 0 0 0 0 $Z $Z 0 --rpc-url $RPC
+```
+
+The same hash by hand, which needs no network. The domain has only `chainId`
+and `verifyingContract` in Safe 1.5.0:
+
+```bash
+SAFE=0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0
+DS=$(cast keccak $(cast abi-encode "f(bytes32,uint256,address)" \
+  $(cast keccak "EIP712Domain(uint256 chainId,address verifyingContract)") 84532 $SAFE))
+SH=$(cast keccak $(cast abi-encode "f(bytes32,address,uint256,bytes32,uint8,uint256,uint256,uint256,address,address,uint256)" \
+  $(cast keccak "SafeTx(address to,uint256 value,bytes data,uint8 operation,uint256 safeTxGas,uint256 baseGas,uint256 gasPrice,address gasToken,address refundReceiver,uint256 nonce)") \
+  0x036CbD53842c5426634e7929541eC2318f3dCF7e 0 $(cast keccak $XFER) 0 0 0 0 $Z $Z 0))
+cast keccak $(cast concat-hex 0x1901 $DS $SH)
+```
+
+The fourth entry sets every field a refund uses (`safeTxGas` 50000, `baseGas`
+21000, `gasPrice` 1 gwei, USDC as `gasToken`, a `refundReceiver`), so a field
+hashed in the wrong place or left out moves it. Its `data` is the first
+`safe-multisend.json` input.
+
+`safe-multisend.json` inputs are `cast` output; the expected calls are written
+by hand from the values handed to `cast`. Each call is packed as
+`uint8 operation ‖ address to ‖ uint256 value ‖ uint256 dataLength ‖ bytes data`,
+from `MultiSendCallOnly.sol`. First entry:
+
+```bash
+USDC=0x036CbD53842c5426634e7929541eC2318f3dCF7e
+R=0x65Dca2A2E86e9a02A4169dCb0D6dE0a8a2D921e0
+XFER=$(cast calldata "transfer(address,uint256)" $R 100000)
+APPROVE=$(cast calldata "approve(address,uint256)" $R $(cast max-uint))
+P1=$(cast abi-encode --packed "(uint8,address,uint256,uint256,bytes)" 0 $USDC 0 68 $XFER)
+P2=$(cast abi-encode --packed "(uint8,address,uint256,uint256,bytes)" 0 $USDC 0 68 $APPROVE)
+P3=$(cast abi-encode --packed "(uint8,address,uint256,uint256,bytes)" 0 $R 1000000000000000 0 0x)
+cast calldata "multiSend(bytes)" $(cast concat-hex $P1 $P2 $P3)
+```
+
+Second entry, one call that asks for a delegatecall, which MultiSendCallOnly
+refuses on chain and which the reader must still report rather than drop:
+
+```bash
+cast calldata "multiSend(bytes)" \
+  $(cast abi-encode --packed "(uint8,address,uint256,uint256,bytes)" 1 0x9999999999999999999999999999999999999999 0 4 0x12345678)
+```
+
+### Safe proxy code
+
+`SAFE_PROXY_CODE_HASHES` in `src/safe/safeCreation.ts` holds the keccak256 of the
+runtime code of the proxies Safe's 1.3.0, 1.4.1 and 1.5.0 factories create. Each is the
+same for every proxy that factory creates, on every chain, since the implementation a
+proxy runs is in its storage slot 0, not in its code. A 1.3.0 or 1.4.1 Safe moved to
+1.5.0 with Safe's SafeMigration keeps its old proxy code, so all three are listed, and
+slot 0 decides the version. The 1.5.0 proxy, read from the same Safe on Base and Base
+Sepolia, and from a second Safe:
+
+```bash
+for RPC in https://mainnet.base.org https://sepolia.base.org; do
+  cast keccak $(cast code 0x89E249cAF087c9C69B37917fb944e18Fd8e3d1C4 --rpc-url $RPC)
+done
+cast keccak $(cast code 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 --rpc-url https://sepolia.base.org)
+# 0x4e381985ca68b3e5d27b4425fa581c19cf33146d3f887a3cfca96f55528ea46f, three times
+
+cast storage 0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0 0 --rpc-url https://sepolia.base.org
+# 0x000000000000000000000000edd160febbd92e350d4d398fb636302fccd67c7e, Safe 1.5.0 L2
+```
+
+The 1.4.1 proxy, from a 1.4.1 Safe on Base Sepolia, and the 1.3.0 proxy, as both 1.3.0
+factories (canonical and eip155) report it. Creating a proxy through either on a fork
+of Base Sepolia gives the same code:
+
+```bash
+cast keccak $(cast code 0x6f2D6963921a9294f61EC4C967dF19B44070E69d --rpc-url https://sepolia.base.org)
+# 0xd7d408ebcd99b2b70be43e20253d6d92a8ea8fab29bd3be7f55b10032331fb4c
+
+for F in 0xa6B71E26C5e0845f74c812102Ca7114b6a896AB2 0xC22834581EbC8527d974F8a1c97E1bEA4EF910BC; do
+  cast keccak $(cast call $F "proxyRuntimeCode()(bytes)" --rpc-url https://sepolia.base.org)
+done
+# 0xb89c1b3bdf2cf8827818646bce9a8f6e372885f8c55e5c07acbd307cb133b000, twice
+```
+
 ## Two things worth knowing
 
 **The offsets point at the keys.** Solady's `WebAuthn.verify` compares the 21
