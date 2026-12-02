@@ -93,7 +93,11 @@ function sameAddress(a: string, b: string): boolean {
     return a.toLowerCase() === b.toLowerCase();
 }
 
-/** A whole number in range, from the forms typed data carries it in, or null. */
+/**
+ * A whole number in range, read as the signer reads it: a bigint, a safe integer, or any string
+ * `BigInt()` parses (so " 3", "+3", "0X3", "0b11" and "0o3" too, since they sign as 3). Null for
+ * anything else, or a number out of range.
+ */
 function readUint(value: unknown, max = UINT256_MAX): bigint | null {
     let n: bigint;
     try {
@@ -101,7 +105,7 @@ function readUint(value: unknown, max = UINT256_MAX): bigint | null {
         else if (typeof value === 'number') {
             if (!Number.isSafeInteger(value)) return null;
             n = BigInt(value);
-        } else if (typeof value === 'string' && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(value)) n = BigInt(value);
+        } else if (typeof value === 'string') n = BigInt(value);
         else return null;
     } catch {
         return null;
@@ -114,13 +118,14 @@ function readAddress(value: unknown): Address | null {
 }
 
 /**
- * A hex string, `0x` included. A missing or null value is not read as empty bytes: the signer
- * refuses it, so reading it as `0x` would describe something that cannot be signed.
+ * A hex string, `0x` included. An odd number of digits is read as the signer reads it, with a
+ * leading 0 (`0x123` signs as `0x0123`). A missing or null value is not read as empty bytes: the
+ * signer refuses it, so reading it as `0x` would describe something that cannot be signed.
  */
 function readBytes(value: unknown): Hex | null {
-    return typeof value === 'string' && isHex(value, { strict: true }) && value.length % 2 === 0
-        ? (value.toLowerCase() as Hex)
-        : null;
+    if (typeof value !== 'string' || !isHex(value, { strict: true })) return null;
+    const digits = value.slice(2).toLowerCase();
+    return `0x${digits.length % 2 === 0 ? digits : `0${digits}`}` as Hex;
 }
 
 function readOperation(value: unknown): SafeOperation | null {
@@ -142,11 +147,13 @@ function fieldsMatch(actual: unknown, expected: readonly { name: string; type: s
 /**
  * The SafeTx a typed-data request asks to sign, or null when it is not one.
  *
- * It must be exactly what a Safe 1.5.0 verifies: `primaryType` "SafeTx", the SafeTx type
- * field for field, a domain of `chainId` and `verifyingContract` only, and no other types.
- * Anything else hashes differently from what the Safe checks, so it is not read as a Safe
- * transaction: a screen then shows the request as plain typed data rather than a Safe
- * transaction the signature could not approve.
+ * Its fields are read as leniently as the signer reads them, and the request is a SafeTx exactly
+ * when signing it approves the Safe transaction read from it (`signsAs`): `primaryType` "SafeTx",
+ * the SafeTx type field for field, and a domain that hashes as `chainId` and `verifyingContract`.
+ * Anything the signer leaves out of the hash, such as a domain key the declared `EIP712Domain`
+ * doesn't list or a type nothing refers to, doesn't stop it being read; anything that changes the
+ * hash does. Reading more strictly than the signer would let a request that approves a Safe
+ * transaction show as plain typed data, without the Safe view and its warnings.
  */
 export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
     if (!typedData || typeof typedData !== 'object') return null;
@@ -155,15 +162,11 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
         return null;
     }
 
-    const typeNames = Object.keys(types);
-    if (typeNames.some((name) => name !== 'SafeTx' && name !== 'EIP712Domain')) return null;
     const declared = types as Record<string, unknown>;
     if (!fieldsMatch(declared.SafeTx, SAFE_TX_TYPES.SafeTx)) return null;
     if ('EIP712Domain' in declared && !fieldsMatch(declared.EIP712Domain, SAFE_TX_TYPES.EIP712Domain)) return null;
 
     if (!domain || typeof domain !== 'object') return null;
-    const domainKeys = Object.keys(domain).filter((k) => (domain as Record<string, unknown>)[k] !== undefined);
-    if (domainKeys.some((k) => k !== 'chainId' && k !== 'verifyingContract')) return null;
     const chainId = readUint((domain as Record<string, unknown>).chainId, BigInt(Number.MAX_SAFE_INTEGER));
     const safe = readAddress((domain as Record<string, unknown>).verifyingContract);
     if (chainId === null || chainId === 0n || safe === null) return null;
