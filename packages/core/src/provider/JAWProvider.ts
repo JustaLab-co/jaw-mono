@@ -31,6 +31,7 @@ import {
     handleGetCapabilitiesRequest,
     handleGetCallsHistoryRequest,
 } from '../rpc/index.js';
+import { normalizeRecoveryParams } from '../rpc/recovery.js';
 import { Signer } from '../signer/index.js';
 
 import { createSigner, loadSignerType, storeSignerType, clearSignerType } from '../signer/index.js';
@@ -168,6 +169,12 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
             }
             signer = this.signer;
             if (!signer) {
+                // With no session, the methods that open a screen sign in
+                // (AppSpecific) or exchange keys with keys (CrossPlatform)
+                // before the signer validates the request. A recovery request
+                // is validated here first, so one that is refused prompts and
+                // opens nothing.
+                normalizeRecoveryParams(args);
                 switch (args.method) {
                     case 'eth_requestAccounts': {
                         signer = this.initSigner(signerType);

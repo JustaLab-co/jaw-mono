@@ -89,13 +89,20 @@ const MODES = [
     },
 ] as const;
 
-/** What a method does when the provider has no session yet. */
+/**
+ * What a method does when the provider has no session yet. A recovery method's
+ * params are validated before the provider routes it, so its case carries a
+ * well-formed request in `params`.
+ */
 type NoSessionOutcome =
     | { kind: 'rejects'; code: number }
     | { kind: 'answers'; expect: (result: unknown) => void }
     | { kind: 'connects' }
-    | { kind: 'ephemeral'; withoutAccount?: true }
-    | { kind: 'delegates'; handler: () => Mock };
+    | { kind: 'ephemeral'; withoutAccount?: true; params?: unknown[] }
+    | { kind: 'delegates'; handler: () => Mock; params?: unknown[] };
+
+/** One recovery request, named by its id. */
+const RECOVERY_REQUEST = [{ requestId: `0x${'ab'.repeat(32)}` }];
 
 const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // Silent reads answered from local state. A wallet library probes these on
@@ -119,7 +126,11 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     wallet_getCallsHistory: { kind: 'delegates', handler: () => handleGetCallsHistoryRequest as Mock },
     wallet_getPermissions: { kind: 'delegates', handler: () => handleGetPermissionsRequest as Mock },
     wallet_getRecovery: { kind: 'delegates', handler: () => handleGetRecoveryRequest as Mock },
-    wallet_getRecoveryStatus: { kind: 'delegates', handler: () => handleGetRecoveryStatusRequest as Mock },
+    wallet_getRecoveryStatus: {
+        kind: 'delegates',
+        handler: () => handleGetRecoveryStatusRequest as Mock,
+        params: RECOVERY_REQUEST,
+    },
     wallet_getCapabilities: { kind: 'delegates', handler: () => handleGetCapabilitiesRequest as Mock },
 
     // Establish the session.
@@ -131,10 +142,18 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     wallet_sign: { kind: 'ephemeral' },
     wallet_grantPermissions: { kind: 'ephemeral' },
     wallet_revokePermissions: { kind: 'ephemeral' },
-    wallet_setupRecovery: { kind: 'ephemeral' },
-    wallet_cancelRecovery: { kind: 'ephemeral' },
+    wallet_setupRecovery: {
+        kind: 'ephemeral',
+        params: [
+            {
+                recoveries: [{ commitment: '0x1234567890123456789012345678901234567890', delay: 172_800 }],
+                threshold: 1,
+            },
+        ],
+    },
+    wallet_cancelRecovery: { kind: 'ephemeral', params: RECOVERY_REQUEST },
     // A guardian approves as an account, so it signs in first like the rest.
-    wallet_approveRecovery: { kind: 'ephemeral' },
+    wallet_approveRecovery: { kind: 'ephemeral', params: RECOVERY_REQUEST },
     // The user recovering has no account on this device, so nothing signs in
     // first: the request goes to keys as its own handshake, or straight to the
     // UI handler.
@@ -219,7 +238,7 @@ describe('EIP-1193 conformance', () => {
                 const handler = outcome.handler();
                 handler.mockResolvedValue('ok');
 
-                await expect(newProvider(mode).request({ method })).resolves.toBe('ok');
+                await expect(newProvider(mode).request({ method, params: outcome.params })).resolves.toBe('ok');
                 expect(handler).toHaveBeenCalled();
                 expect(createSigner).not.toHaveBeenCalled();
             });
@@ -249,7 +268,7 @@ describe('EIP-1193 conformance', () => {
                 (signer.request as Mock).mockResolvedValue('signed');
                 const provider = newProvider(mode);
 
-                await expect(provider.request({ method })).resolves.toBe('signed');
+                await expect(provider.request({ method, params: outcome.params })).resolves.toBe('signed');
                 // Exactly this handshake and no other: a method with no account
                 // behind it must not run the AppSpecific silent connect, which
                 // would show onboarding to a user who has nothing to sign in to.
@@ -265,19 +284,39 @@ describe('EIP-1193 conformance', () => {
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
             });
 
+            // A recovery request that is refused makes no signer, so nothing signs in or opens.
+            it.each([
+                ['wallet_setupRecovery', [{ recoveries: [], threshold: 1 }]],
+                ['wallet_cancelRecovery', [{ requestId: '0xab' }]],
+                ['wallet_startRecovery', [{ account: '0xabc' }]],
+                ['wallet_approveRecovery', [{ requestId: '0xab' }]],
+                ['wallet_getRecovery', [{ address: '0xabc' }]],
+                ['wallet_getRecoveryStatus', [{ requestId: '0xab' }]],
+            ])('%s refuses malformed params with -32602 before any signer is made', async (method, params) => {
+                await expect(newProvider(mode).request({ method, params })).rejects.toMatchObject({
+                    code: standardErrorCodes.rpc.invalidParams,
+                });
+                expect(createSigner).not.toHaveBeenCalled();
+                expect(handleGetRecoveryRequest).not.toHaveBeenCalled();
+                expect(handleGetRecoveryStatusRequest).not.toHaveBeenCalled();
+            });
+
             // Declining is the common way out of a signing dialog, and the
             // handshake left state behind: session keys in CrossPlatform, the
             // persisted account in AppSpecific. It must not outlive the request.
-            it.each(casesOf('ephemeral'))('%s cleans up the throwaway signer when the user rejects', async (method) => {
-                (signer.request as Mock).mockRejectedValue(standardErrors.provider.userRejectedRequest());
-                const provider = newProvider(mode);
+            it.each(casesOf('ephemeral'))(
+                '%s cleans up the throwaway signer when the user rejects',
+                async (method, outcome) => {
+                    (signer.request as Mock).mockRejectedValue(standardErrors.provider.userRejectedRequest());
+                    const provider = newProvider(mode);
 
-                await expect(provider.request({ method })).rejects.toMatchObject({
-                    code: standardErrorCodes.provider.userRejectedRequest,
-                });
-                expect(signer.cleanup).toHaveBeenCalled();
-                await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
-            });
+                    await expect(provider.request({ method, params: outcome.params })).rejects.toMatchObject({
+                        code: standardErrorCodes.provider.userRejectedRequest,
+                    });
+                    expect(signer.cleanup).toHaveBeenCalled();
+                    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+                }
+            );
 
             // Cleanup rotates the CrossPlatform session keys, so running it
             // before the request would leave the request nothing to encrypt with.

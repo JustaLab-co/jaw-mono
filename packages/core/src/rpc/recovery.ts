@@ -606,6 +606,20 @@ export interface NormalizedRecoveryRequestParams {
     requestId: Hex;
 }
 
+/** A wallet_getRecovery request after validation: the account it names, when it names one. */
+export interface NormalizedGetRecoveryParams {
+    address?: Address;
+}
+
+/** The params of a recovery method as its normalizer returns them, tagged with the method. */
+export type NormalizedRecoveryParams =
+    | { method: 'wallet_setupRecovery'; params: NormalizedSetupRecoveryParams }
+    | { method: 'wallet_cancelRecovery'; params: NormalizedCancelRecoveryParams }
+    | { method: 'wallet_startRecovery'; params: NormalizedStartRecoveryParams }
+    | { method: 'wallet_approveRecovery'; params: NormalizedRecoveryRequestParams }
+    | { method: 'wallet_getRecoveryStatus'; params: NormalizedRecoveryRequestParams }
+    | { method: 'wallet_getRecovery'; params: NormalizedGetRecoveryParams };
+
 /**
  * Thrown when the account's recovery requests could not be read in full: the
  * backend was still paging after `MAX_CEREMONY_LIST_PAGES` pages. Nothing is
@@ -1956,6 +1970,7 @@ const SETUP_METHOD = 'wallet_setupRecovery';
 const CANCEL_METHOD = 'wallet_cancelRecovery';
 const GET_METHOD = 'wallet_getRecovery';
 const START_METHOD = 'wallet_startRecovery';
+const APPROVE_METHOD = 'wallet_approveRecovery';
 const STATUS_METHOD = 'wallet_getRecoveryStatus';
 
 /** The largest delay the manager stores: `addRecovery` takes a uint32 */
@@ -2124,6 +2139,46 @@ export function normalizeRecoveryRequestParams(
 }
 
 /**
+ * Validates wallet_getRecovery params: the account to read, when the request
+ * names one. A request that names none reads the connected account, so the
+ * absence is not refused here. The address is checked before it goes into a
+ * request path.
+ */
+export function normalizeGetRecoveryParams(params: unknown): NormalizedGetRecoveryParams {
+    const requested = Array.isArray(params) && isRecord(params[0]) ? params[0].address : undefined;
+    const address = optionalHexAddress(requested, GET_METHOD, 'address');
+    return address ? { address } : {};
+}
+
+/**
+ * Validates the params of a recovery method with that method's normalizer;
+ * undefined for any other method. The one place a recovery method is matched
+ * to its normalizer: the signer runs it before a screen opens, and the provider
+ * before it signs anyone in or exchanges keys with keys, so a request that is
+ * refused prompts and opens nothing, in both modes.
+ *
+ * @throws -32602 when the method's normalizer refuses the params
+ */
+export function normalizeRecoveryParams(request: RequestArguments): NormalizedRecoveryParams | undefined {
+    switch (request.method) {
+        case SETUP_METHOD:
+            return { method: SETUP_METHOD, params: normalizeSetupRecoveryParams(request.params) };
+        case CANCEL_METHOD:
+            return { method: CANCEL_METHOD, params: normalizeCancelRecoveryParams(request.params) };
+        case START_METHOD:
+            return { method: START_METHOD, params: normalizeStartRecoveryParams(request.params) };
+        case APPROVE_METHOD:
+            return { method: APPROVE_METHOD, params: normalizeRecoveryRequestParams(request.params, APPROVE_METHOD) };
+        case STATUS_METHOD:
+            return { method: STATUS_METHOD, params: normalizeRecoveryRequestParams(request.params, STATUS_METHOD) };
+        case GET_METHOD:
+            return { method: GET_METHOD, params: normalizeGetRecoveryParams(request.params) };
+        default:
+            return undefined;
+    }
+}
+
+/**
  * Handle wallet_getRecovery request
  *
  * Reads the account named in the params, or the connected account when the
@@ -2146,9 +2201,7 @@ export async function handleGetRecoveryRequest(
     apiKey: string | undefined,
     connectedAddress?: Address
 ): Promise<RecoveryState> {
-    const params = request.params;
-    const requested = Array.isArray(params) && isRecord(params[0]) ? params[0].address : undefined;
-    const address = optionalHexAddress(requested, GET_METHOD, 'address') ?? connectedAddress;
+    const address = normalizeGetRecoveryParams(request.params).address ?? connectedAddress;
     if (!address) {
         throw standardErrors.rpc.invalidParams({ message: `${GET_METHOD} requires an address parameter` });
     }

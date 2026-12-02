@@ -7,9 +7,8 @@
  * Every recovery method is driven in both modes, with and without a session:
  * the reads (wallet_getRecovery, wallet_getRecoveryStatus) answer with no
  * screen and no message to keys; the others reach a screen, or keys, with the
- * params validation produced. A malformed request from a connected app, and a
- * malformed recovery start, are refused with -32602 before any screen opens or
- * anything is sent.
+ * params validation produced. A malformed recovery request, with or without a
+ * session, is refused with -32602 before any screen opens or anything is sent.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -857,27 +856,31 @@ describe('a recovery failure keys answers, in CrossPlatform mode', () => {
     });
 });
 
-// validateSigningRequest documents these refusals as made before any dialog opens, in both modes.
-// With no session the provider signs in (AppSpecific) or exchanges keys with keys (CrossPlatform)
-// first, so the refusal comes after that.
-describe('a malformed recovery request with no session', () => {
+// With no session, the methods that open a screen sign in (AppSpecific) or exchange keys with keys
+// (CrossPlatform) first. A recovery request is validated before that, so a malformed one is refused
+// with -32602 with nothing prompted, opened, sent or read, in both modes.
+describe('a recovery request with no session', () => {
     beforeEach(() => new KeyManager().clear());
 
     const MALFORMED: Array<[method: string, params: unknown]> = [
         ['wallet_setupRecovery', [{ ...SETUP, threshold: 0 }]],
         ['wallet_cancelRecovery', [{ requestId: '0xab' }]],
         ['wallet_approveRecovery', [{ requestId: '0xab' }]],
+        ['wallet_startRecovery', [{ account: '0xabc' }]],
+        ['wallet_getRecovery', [{ address: '0xabc' }]],
+        ['wallet_getRecoveryStatus', [{ requestId: '0xab' }]],
     ];
 
-    it.fails.each(MALFORMED)('%s is refused in AppSpecific mode before any screen opens', async (method, params) => {
-        const provider = newProvider();
+    it.each(MALFORMED)('%s is refused in AppSpecific mode before any screen opens', async (method, params) => {
+        const provider = newProvider({ recoveryApproveUrl: 'https://wallet.example/recover' });
 
         await expect(provider.request({ method, params } as never)).rejects.toMatchObject({ code: -32602 });
 
         expect(screens()).toEqual([]);
+        expect(restCall).not.toHaveBeenCalled();
     });
 
-    it.fails.each(MALFORMED)(
+    it.each(MALFORMED)(
         '%s is refused in CrossPlatform mode before any keys window is readied',
         async (method, params) => {
             const received = keysSession(keysAnswer);
@@ -887,6 +890,85 @@ describe('a malformed recovery request with no session', () => {
 
             expect(received).toEqual([]);
             expect(Communicator.prototype.waitForPopupLoaded).not.toHaveBeenCalled();
+            expect(restCall).not.toHaveBeenCalled();
+        }
+    );
+
+    /**
+     * A well-formed request of each method with no session, and what happens first: the methods
+     * that act for an account sign in or exchange keys before their screen, the start goes out as
+     * a handshake of its own, and the reads are answered with no screen and no message to keys.
+     */
+    const WELL_FORMED: Array<
+        [
+            method: string,
+            params: unknown,
+            appSpecificScreens: string[],
+            keysReceived: Array<[kind: string, method: string]>,
+        ]
+    > = [
+        [
+            'wallet_setupRecovery',
+            [SETUP],
+            ['wallet_connect', 'wallet_setupRecovery'],
+            [
+                ['handshake', 'handshake'],
+                ['action', 'wallet_setupRecovery'],
+            ],
+        ],
+        [
+            'wallet_cancelRecovery',
+            [{ requestId: REQUEST_ID }],
+            ['wallet_connect', 'wallet_cancelRecovery'],
+            [
+                ['handshake', 'handshake'],
+                ['action', 'wallet_cancelRecovery'],
+            ],
+        ],
+        [
+            'wallet_approveRecovery',
+            [{ requestId: REQUEST_ID }],
+            ['wallet_connect', 'wallet_approveRecovery'],
+            [
+                ['handshake', 'handshake'],
+                ['action', 'wallet_approveRecovery'],
+            ],
+        ],
+        ['wallet_startRecovery', [{}], ['wallet_startRecovery'], [['handshake', 'wallet_startRecovery']]],
+        ['wallet_getRecovery', [{ address: OWNER_KEY }], [], []],
+        ['wallet_getRecoveryStatus', [{ requestId: REQUEST_ID }], [], []],
+    ];
+
+    it.each(WELL_FORMED)(
+        '%s, well formed, signs in first only where it acts for an account, in AppSpecific mode',
+        async (method, params, appSpecificScreens) => {
+            vi.mocked(restCall).mockImplementation(async (route: string) => {
+                if (route === 'GET_RECOVERY_CONFIG') return { chains: [] } as never;
+                if (route === 'LIST_CEREMONIES') return { ceremonies: [], nextCursor: null } as never;
+                return CEREMONY as never;
+            });
+            const provider = newProvider({ recoveryApproveUrl: 'https://wallet.example/recover' });
+
+            await provider.request({ method, params } as never);
+
+            expect(screens().map((screen) => screen.type)).toEqual(appSpecificScreens);
+        }
+    );
+
+    it.each(WELL_FORMED)(
+        '%s, well formed, exchanges keys first only where it acts for an account, in CrossPlatform mode',
+        async (method, params, _appSpecificScreens, keysReceived) => {
+            vi.mocked(restCall).mockImplementation(async (route: string) => {
+                if (route === 'GET_RECOVERY_CONFIG') return { chains: [] } as never;
+                if (route === 'LIST_CEREMONIES') return { ceremonies: [], nextCursor: null } as never;
+                return CEREMONY as never;
+            });
+            const received = keysSession(keysAnswer);
+            const provider = newCrossPlatformProvider();
+
+            await provider.request({ method, params } as never);
+
+            expect(received.map((call) => [call.kind, call.method])).toEqual(keysReceived);
         }
     );
 });

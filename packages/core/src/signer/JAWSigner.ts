@@ -18,16 +18,7 @@ import {
     normalizeRevokePermissionsParams,
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
-import {
-    normalizeCancelRecoveryParams,
-    normalizeRecoveryRequestParams,
-    normalizeSetupRecoveryParams,
-    normalizeStartRecoveryParams,
-    type NormalizedCancelRecoveryParams,
-    type NormalizedRecoveryRequestParams,
-    type NormalizedSetupRecoveryParams,
-    type NormalizedStartRecoveryParams,
-} from '../rpc/recovery.js';
+import { normalizeRecoveryParams, type NormalizedRecoveryParams } from '../rpc/recovery.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
@@ -86,10 +77,8 @@ export type NormalizedSigningParams =
     | { method: 'wallet_sendCalls'; params: NormalizedSendCallsParams }
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
-    | { method: 'wallet_setupRecovery'; params: NormalizedSetupRecoveryParams }
-    | { method: 'wallet_cancelRecovery'; params: NormalizedCancelRecoveryParams }
-    | { method: 'wallet_startRecovery'; params: NormalizedStartRecoveryParams }
-    | { method: 'wallet_approveRecovery'; params: NormalizedRecoveryRequestParams }
+    // Of the recovery methods, only the four that open a screen reach a signer here.
+    | NormalizedRecoveryParams
     | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams };
 
 /**
@@ -241,19 +230,10 @@ export abstract class JAWSigner implements Signer {
             // These run before any screen opens, so a malformed proposal or
             // account, or a missing request id, is refused with -32602 in both modes.
             case 'wallet_setupRecovery':
-                return { method: 'wallet_setupRecovery', params: normalizeSetupRecoveryParams(request.params) };
-
             case 'wallet_cancelRecovery':
-                return { method: 'wallet_cancelRecovery', params: normalizeCancelRecoveryParams(request.params) };
-
             case 'wallet_startRecovery':
-                return { method: 'wallet_startRecovery', params: normalizeStartRecoveryParams(request.params) };
-
             case 'wallet_approveRecovery':
-                return {
-                    method: 'wallet_approveRecovery',
-                    params: normalizeRecoveryRequestParams(request.params, 'wallet_approveRecovery'),
-                };
+                return normalizeRecoveryParams(request);
 
             // Runs before the screen opens, so a malformed chainId is refused
             // with -32602 in BOTH modes. Validating in the AppSpecific handler
