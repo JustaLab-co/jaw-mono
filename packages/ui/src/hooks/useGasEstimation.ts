@@ -40,6 +40,11 @@ export interface UseGasEstimationConfig {
   assetsOut?: AssetDelta[];
   /** The asset preview failed or couldn't read its amounts, so it can't say what the batch moves out. */
   previewFailed?: boolean;
+  /**
+   * Hand the owner's pick back to the preselection once the estimate finds it can't pay. Off by
+   * default: the pick stays selected, Confirm stays disabled and the fee row says why.
+   */
+  handBackUnpayableOwnerPick?: boolean;
 }
 
 /**
@@ -64,6 +69,12 @@ export interface UseGasEstimationResult {
   isPayingWithErc20: boolean;
   /** Re-estimate gas (useful after transaction changes) */
   refetch: () => void;
+  /**
+   * Takes the fee token a send was refused for out of the offer, until the calls change, and
+   * estimates again. True when `error` is the paymaster refusing a fee token on offer that the
+   * calls would leave short, so the caller keeps the dialog open; false for any other error.
+   */
+  markFeeRefused: (error: unknown) => boolean;
 }
 
 // ============================================================================
@@ -125,6 +136,12 @@ function describeFailure(error: unknown): string {
   if (!line) return 'Unknown error';
   const chars = [...line];
   return chars.length > MAX_FAILURE_LENGTH ? `${chars.slice(0, MAX_FAILURE_LENGTH - 1).join('')}…` : line;
+}
+
+/** The fee token the paymaster refused because the calls would leave it short, if `error` is that. */
+function refusedFeeToken(error: unknown): string | undefined {
+  if (!(error instanceof Erc20EstimationError) || error.reason !== 'fee-not-payable-after-calls') return undefined;
+  return error.token?.toLowerCase();
 }
 
 /** A fee token with no estimate behind it: nothing to show, and not selectable. */
@@ -209,6 +226,7 @@ export function useGasEstimation({
   onFeeTokensUpdate,
   assetsOut,
   previewFailed = false,
+  handBackUnpayableOwnerPick = false,
 }: UseGasEstimationConfig): UseGasEstimationResult {
   // -------------------------------------------------------------------------
   // State
@@ -262,6 +280,15 @@ export function useGasEstimation({
     [chainId, permissionId, address, apiKey, isSponsored, transactionCalls]
   );
   const ethEstimatedForRef = useRef<string>('');
+
+  // Fee tokens the paymaster refused for these calls, each true when its balance covered the fee
+  // before the calls, so the batch is what leaves it short. Kept until the calls change.
+  const refusedRef = useRef<{ key: string; tokens: Map<string, boolean> }>({ key: ethInputsKey, tokens: new Map() });
+  if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
+  const tokenEstimatesRef = useRef<TokenEstimate[]>([]);
+  tokenEstimatesRef.current = tokenEstimates;
+  const handBackRef = useRef(handBackUnpayableOwnerPick);
+  handBackRef.current = handBackUnpayableOwnerPick;
 
   // The preview lands after the first estimate, so what it moves out of an ERC-20 fee token
   // re-runs the estimate; the coin estimate is reused, as it is when the token list arrives.
@@ -398,6 +425,36 @@ export function useGasEstimation({
       // Resolve the correct smart account for estimation (handles address override)
       const resolvedSmartAccount = await account.getSmartAccountFor(address);
 
+      // A token the paymaster refuses while estimating leaves the offer, and the rest are estimated
+      // again without it, so one drained token can't fail the others. Each round drops a token on
+      // offer, so this ends.
+      const refused = refusedRef.current.tokens;
+      const estimateErc20 = async (): Promise<TokenEstimate[]> => {
+        for (;;) {
+          const tokens = erc20TokensWithBalance.filter((t) => !refused.has(t.address.toLowerCase()));
+          if (tokens.length === 0) return [];
+          try {
+            return await estimateErc20PaymasterCosts(
+              resolvedSmartAccount,
+              callsWithBigIntValue,
+              account.getChain(),
+              paymasterUrl,
+              tokens.map((t) => ({
+                address: t.address as Address,
+                symbol: t.symbol,
+                decimals: t.decimals,
+                balance: t.balance,
+              })),
+              permissionId ? { permissionId, apiKey } : undefined
+            );
+          } catch (error) {
+            const token = refusedFeeToken(error);
+            if (!token || !tokens.some((t) => t.address.toLowerCase() === token)) throw error;
+            refused.set(token, false);
+          }
+        }
+      };
+
       // Run ETH and ERC-20 estimation in parallel. The ETH leg is skipped when nothing it
       // depends on has changed — re-running it just to pick up the fee-token list would repeat
       // a bundler round-trip for a result we already have.
@@ -412,21 +469,7 @@ export function useGasEstimation({
           : account.calculateGasCost(effectiveCalls, permissionId || address ? { permissionId, address } : undefined),
         // ERC-20 gas estimation (only for tokens with balance > 0)
         // Tokens with 0 balance will be marked as not selectable below
-        erc20TokensWithBalance.length > 0
-          ? estimateErc20PaymasterCosts(
-              resolvedSmartAccount,
-              callsWithBigIntValue,
-              account.getChain(),
-              paymasterUrl,
-              erc20TokensWithBalance.map((t) => ({
-                address: t.address as Address,
-                symbol: t.symbol,
-                decimals: t.decimals,
-                balance: t.balance,
-              })),
-              permissionId ? { permissionId, apiKey } : undefined
-            )
-          : Promise.resolve([]),
+        estimateErc20(),
       ]);
 
       // Check if this estimation is still current (handle race conditions)
@@ -447,10 +490,21 @@ export function useGasEstimation({
           if (token.isNative) return token;
 
           const estimate = erc20Estimates.find((e) => e.tokenAddress.toLowerCase() === token.address.toLowerCase());
+          const usedByCalls = refused.get(token.address.toLowerCase());
+          if (usedByCalls !== undefined) {
+            return usedByCalls
+              ? { ...unpriced(token), usedByTransaction: true }
+              : { ...unpriced(token), gasCostFormatted: 'Insufficient' };
+          }
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
           if (token.balance === 0n || !estimate) return unpriced(token);
 
+          // Core folds a short verdict into hasSufficientBalance, so the balance before the calls
+          // tells a batch that drains the token from a balance that never covered the fee.
+          const short = estimate.feeAfterCalls?.status === 'short';
+          const coversBefore = short ? token.balance >= estimate.tokenCostApproved : estimate.hasSufficientBalance;
           const leftCovers =
+            !short &&
             !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
             paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
           return {
@@ -464,7 +518,7 @@ export function useGasEstimation({
             exchangeRate: estimate.exchangeRate,
             exchangeRateNativeToUsd: estimate.exchangeRateNativeToUsd,
             isSelectable: estimate.hasSufficientBalance && leftCovers,
-            usedByTransaction: estimate.hasSufficientBalance && !leftCovers,
+            usedByTransaction: coversBefore && !leftCovers,
           };
         });
 
@@ -555,6 +609,19 @@ export function useGasEstimation({
     return estimateGas();
   }, [estimateGas]);
 
+  const markFeeRefused = useCallback(
+    (error: unknown) => {
+      const token = refusedFeeToken(error);
+      const offered = feeTokensRef.current.find((t) => !t.isNative && t.address.toLowerCase() === token);
+      if (!token || !offered) return false;
+      const estimate = tokenEstimatesRef.current.find((e) => e.tokenAddress.toLowerCase() === token);
+      refusedRef.current.tokens.set(token, !!estimate && offered.balance >= estimate.tokenCostApproved);
+      void estimateGas();
+      return true;
+    },
+    [estimateGas]
+  );
+
   // -------------------------------------------------------------------------
   // Result Handlers
   // -------------------------------------------------------------------------
@@ -576,7 +643,11 @@ export function useGasEstimation({
     setGasEstimationError(pick?.isNative ? '' : INSUFFICIENT_FUNDS_ERROR);
     setSelectedFeeToken((prev) => {
       const owner = ownerPickRef.current;
-      return prev && owner && prev.address.toLowerCase() === owner.address ? prev : pick;
+      if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
+      const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
+      if (!handBackRef.current || ownerToken?.isSelectable) return prev;
+      if (ownerPickRef.current === owner) ownerPickRef.current = null;
+      return pick;
     });
   }, []);
 
@@ -678,5 +749,6 @@ export function useGasEstimation({
     setSelectedFeeToken: pickFeeToken,
     isPayingWithErc20,
     refetch: forceRefetch,
+    markFeeRefused,
   };
 }

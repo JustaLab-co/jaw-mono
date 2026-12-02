@@ -1881,6 +1881,7 @@ function TransactionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -2018,6 +2019,8 @@ function TransactionDialogWrapper({
       });
     } catch (error) {
       console.error('Transaction failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) return;
       const errorObj = error instanceof Error ? error : new Error(String(error));
       const errorMessage = errorObj.message;
       // Check if user cancelled passkey prompt (NotAllowedError)
@@ -2228,6 +2231,7 @@ function SendTransactionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -2357,6 +2361,8 @@ function SendTransactionDialogWrapper({
       onApprove(txHash);
     } catch (error) {
       console.error('Transaction failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) return;
       const errorObj = error instanceof Error ? error : new Error(String(error));
       const errorMessage = errorObj.message;
       // Check if user cancelled passkey prompt (NotAllowedError)
