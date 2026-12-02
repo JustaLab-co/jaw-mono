@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The automated proof of the fee-token preselection: the hook and pure-function tests, and the
-# Lean model when a Lean toolchain is installed. Output goes to evidence/<timestamp>/.
+# Lean model when a Lean toolchain is installed. Output goes to evidence/<timestamp>/. Vitest runs
+# with NO_COLOR, so its summary stays plain under CI or FORCE_COLOR.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 out="$root/tools/verify/evidence/$(date +%Y%m%d-%H%M%S)-fee-token"
@@ -10,7 +11,7 @@ git -C "$root" rev-parse HEAD > "$out/commit.txt"
 # The tests import @jaw.id/core from source, which needs its generated sdk-info.ts.
 (cd "$root" && NX_DAEMON=false bunx nx run @jaw.id/core:generate-sdk-info) > "$out/sdk-info.txt" 2>&1 \
   || { echo "sdk-info  FAILED, see $out/sdk-info.txt"; exit 1; }
-(cd "$root/packages/ui" && bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts \
+(cd "$root/packages/ui" && NO_COLOR=1 bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts \
   src/react/ReactUIHandler.feeOutflow.test.tsx) > "$out/vitest.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/vitest.txt"
