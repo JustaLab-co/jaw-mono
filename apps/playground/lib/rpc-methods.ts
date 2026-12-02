@@ -1179,6 +1179,31 @@ console.log('Recovery:', recovery);`,
       },
     ],
   },
+  {
+    id: 'wallet_startRecovery',
+    name: 'wallet_startRecovery',
+    method: 'wallet_startRecovery',
+    category: 'recovery',
+    description:
+      'Open the wallet’s screen for a lost passkey: find the account, create a new passkey, ask the guardians',
+    requiresConnection: false,
+    parameters: [
+      {
+        name: 'account',
+        type: 'address',
+        label: 'Account',
+        description: 'The account to recover (optional: the wallet asks when it is left empty)',
+        required: false,
+      },
+    ],
+    getCodeSnippet: (params) => `const started = await jaw.provider.request({
+  method: 'wallet_startRecovery',
+  params: [${params.account ? `{ account: '${params.account}' }` : '{}'}],
+});
+
+console.log('Recovery started:', started);`,
+    buildParams: (params) => [params.account ? { account: params.account } : {}],
+  },
 
   // ===== Asset Methods =====
   {

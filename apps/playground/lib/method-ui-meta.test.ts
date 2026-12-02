@@ -101,3 +101,23 @@ describe('splitMethodName', () => {
     expect(splitMethodName('encodeFunctionData')).toEqual({ prefix: '', rest: 'encodeFunctionData' });
   });
 });
+
+describe('wallet_startRecovery', () => {
+  const start = RPC_METHODS.find((r) => r.method === 'wallet_startRecovery');
+  const ACCOUNT = '0x2222222222222222222222222222222222222222';
+
+  it('opens the dialog and runs with no connection', () => {
+    expect(start && opensDialog(start)).toBe(true);
+    expect(start?.requiresConnection).toBe(false);
+  });
+
+  it('sends the account it is given, and an empty envelope without one so the wallet asks', () => {
+    expect(start?.buildParams({ account: ACCOUNT }, {})).toEqual([{ account: ACCOUNT }]);
+    expect(start?.buildParams({}, { address: ACCOUNT })).toEqual([{}]);
+  });
+
+  it('shows the same params in its snippet', () => {
+    expect(start?.getCodeSnippet({ account: ACCOUNT })).toContain(`params: [{ account: '${ACCOUNT}' }]`);
+    expect(start?.getCodeSnippet({})).toContain('params: [{}]');
+  });
+});
