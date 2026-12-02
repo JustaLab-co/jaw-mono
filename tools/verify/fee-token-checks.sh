@@ -15,7 +15,7 @@ git -C "$root" rev-parse HEAD > "$out/commit.txt"
   || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/vitest.txt"
 # The keys popup's send path, against the built @jaw.id/ui it imports.
-(cd "$root" && NX_DAEMON=false bunx nx test @jaw-mono/keys-jaw-id --outputStyle=static \
+(cd "$root" && NX_DAEMON=false NO_COLOR=1 FORCE_COLOR=0 bunx nx test @jaw-mono/keys-jaw-id --outputStyle=static \
   -- src/components/TransactionModal/feeRefusal.test.tsx) > "$out/keys.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/keys.txt" || true; echo "keys      FAILED, see $out/keys.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/keys.txt"
