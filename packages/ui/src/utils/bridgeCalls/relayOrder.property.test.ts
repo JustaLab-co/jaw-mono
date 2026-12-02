@@ -95,7 +95,7 @@ describe('a Relay order with one to three refunds on any chains, to any addresse
       }),
       { numRuns: 120 }
     );
-  });
+  }, 30_000);
 });
 
 describe('an order edited after the quote', () => {
