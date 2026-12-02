@@ -150,7 +150,6 @@ describe('readSafeTxTypedData', () => {
 
     it.each([
         ['another primary type', { primaryType: 'Permit' }],
-        ['an extra type', { types: { ...SAFE_TX_TYPES, Extra: [{ name: 'x', type: 'uint256' }] } }],
         [
             'SafeTx fields in another order',
             { types: { ...SAFE_TX_TYPES, SafeTx: [...SAFE_TX_TYPES.SafeTx].reverse() } },
@@ -165,8 +164,11 @@ describe('readSafeTxTypedData', () => {
             },
         ],
         [
-            'a domain with a name (an older Safe, or not a Safe)',
-            { domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE } },
+            'a domain with a name and no declared EIP712Domain, which the signer then hashes',
+            {
+                types: { SafeTx: SAFE_TX_TYPES.SafeTx },
+                domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE },
+            },
         ],
         [
             'a declared domain type with a name',
@@ -189,7 +191,6 @@ describe('readSafeTxTypedData', () => {
         ['a fractional value', { value: 1.5 }],
         ['a value past uint256', { value: (2n ** 256n).toString() }],
         ['a malformed address', { to: '0x1234' }],
-        ['odd-length data', { data: '0xabc' }],
         // The signer refuses these, so they are not read as empty data.
         ['null data', { data: null }],
         ['missing data', { data: undefined }],
@@ -197,6 +198,34 @@ describe('readSafeTxTypedData', () => {
         ['a missing nonce', { nonce: undefined }],
     ])('is null for a message with %s', (_, fields) => {
         expect(readSafeTxTypedData(typedData({ message: { ...typedData().message, ...fields } }))).toBeNull();
+    });
+
+    // Each of these signs exactly as the plain request does (see toJustanAccount.test.ts), so it
+    // approves the same Safe transaction and must get the Safe view and its warnings.
+    it.each([
+        ['a uint with spaces', { message: { nonce: ' 3 ' } }],
+        ['a uint with a plus sign', { message: { gasPrice: '+0' } }],
+        ['a uint in upper-case hex', { message: { value: '0X0' } }],
+        ['a uint in binary', { message: { nonce: '0b11' } }],
+        ['a uint in octal', { message: { nonce: '0o3' } }],
+        ['an operation with a space', { message: { operation: ' 0' } }],
+        ['a chainId with a space', { domain: { chainId: ' 84532', verifyingContract: SAFE } }],
+        ['a chainId in upper-case hex', { domain: { chainId: '0X14A34', verifyingContract: SAFE } }],
+        [
+            'a domain key the declared EIP712Domain leaves out',
+            { domain: { name: 'Safe', chainId: 84532, verifyingContract: SAFE } },
+        ],
+        ['a type nothing refers to', { types: { ...SAFE_TX_TYPES, Extra: [{ name: 'x', type: 'uint256' }] } }],
+    ])('reads %s, which signs as the plain request', (_, { message, ...overrides }: Record<string, any>) => {
+        const plain = readSafeTxTypedData(typedData());
+        const request = typedData({ ...overrides, message: { ...typedData().message, ...message } });
+        expect(readSafeTxTypedData(request)).toEqual(plain);
+        expect(hashTypedData(request as Parameters<typeof hashTypedData>[0])).toBe(hashSafeTx(plain as never));
+    });
+
+    it('reads odd-length data as the signer does, with a leading 0', () => {
+        const request = typedData({ message: { ...typedData().message, data: '0xabc' } });
+        expect(readSafeTxTypedData(request)?.tx.data).toBe('0x0abc');
     });
 
     it.each([null, undefined, 'SafeTx', 42, {}])('is null for %s', (input) => {

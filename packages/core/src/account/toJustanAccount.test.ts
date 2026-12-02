@@ -801,10 +801,12 @@ describe('toJustanAccount unit tests', () => {
                 expect(signature).toBe(wrapTypedDataSignature({ ...typedData, signature: inner } as never));
             });
 
-            it('signs a Safe transaction with a declared EIP712Domain and a string chainId exactly as with a number', async () => {
-                // The account hashes and wraps typed data with the declared EIP712Domain, so a
-                // string chainId declared as uint256 signs the same Safe transaction. That is why
-                // readSafeTxTypedData must read such a request as a SafeTx.
+            it('signs every shape readSafeTxTypedData reads exactly as the plain Safe transaction', async () => {
+                // The account parses uints with BigInt() and hashes the domain with the declared
+                // EIP712Domain, ignoring keys it doesn't list and types nothing refers to. Each of
+                // these shapes of a delegatecall SafeTx with a refund therefore signs the same Safe
+                // transaction, which is why readSafeTxTypedData must read every one of them, or it
+                // would show without the Safe view and its warnings.
                 const owner = {
                     type: 'local' as const,
                     address: MOCK_ADDRESS,
@@ -824,28 +826,53 @@ describe('toJustanAccount unit tests', () => {
 
                 const { SAFE_TX_TYPES, readSafeTxTypedData } = await import('../safe/safeTx.js');
                 const safe = '0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0';
-                const safeTx = (chainId: number | string) => ({
-                    domain: { chainId, verifyingContract: safe },
-                    types: SAFE_TX_TYPES,
+                const message = {
+                    to: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+                    value: '0',
+                    data: '0x0123',
+                    operation: 1,
+                    safeTxGas: '0',
+                    baseGas: '0',
+                    gasPrice: '3',
+                    gasToken: '0x0000000000000000000000000000000000000000',
+                    refundReceiver: '0x0000000000000000000000000000000000000000',
+                    nonce: '3',
+                };
+                const safeTx = ({
+                    domain = {},
+                    types = {},
+                    fields = {},
+                }: {
+                    domain?: Record<string, unknown>;
+                    types?: Record<string, unknown>;
+                    fields?: Record<string, unknown>;
+                } = {}) => ({
+                    domain: { chainId: 84532, verifyingContract: safe, ...domain },
+                    types: { ...SAFE_TX_TYPES, ...types },
                     primaryType: 'SafeTx',
-                    message: {
-                        to: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
-                        value: '0',
-                        data: '0x',
-                        operation: 0,
-                        safeTxGas: '0',
-                        baseGas: '0',
-                        gasPrice: '0',
-                        gasToken: '0x0000000000000000000000000000000000000000',
-                        refundReceiver: '0x0000000000000000000000000000000000000000',
-                        nonce: '3',
-                    },
+                    message: { ...message, ...fields },
                 });
 
-                const asNumber = await account.signTypedData(safeTx(84532) as never);
-                for (const chainId of ['84532', '0x14a34']) {
-                    expect(await account.signTypedData(safeTx(chainId) as never)).toBe(asNumber);
-                    expect(readSafeTxTypedData(safeTx(chainId))?.chainId).toBe(84532);
+                const plain = safeTx();
+                const signed = await account.signTypedData(plain as never);
+                const read = readSafeTxTypedData(plain);
+                expect(read?.tx.operation).toBe(1);
+                for (const shape of [
+                    { domain: { chainId: '84532' } },
+                    { domain: { chainId: '0x14a34' } },
+                    { domain: { chainId: ' 84532' } },
+                    { domain: { chainId: '0X14A34' } },
+                    { domain: { name: 'Safe' } },
+                    { fields: { gasPrice: '+3' } },
+                    { fields: { nonce: ' 3' } },
+                    { fields: { nonce: '0b11' } },
+                    { fields: { operation: '0x1' } },
+                    { fields: { data: '0x123' } },
+                    { types: { Extra: [{ name: 'x', type: 'uint256' }] } },
+                ]) {
+                    const request = safeTx(shape);
+                    expect(await account.signTypedData(request as never)).toBe(signed);
+                    expect(readSafeTxTypedData(request)).toEqual(read);
                 }
             });
 
