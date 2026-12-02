@@ -257,6 +257,27 @@ describe('PermissionModal swap destination', () => {
     expect(grantPermissions.mock.calls[0][2]).toEqual({ spends: [], calls: permissions.calls });
   });
 
+  it('reports a dismissed passkey prompt as 4001, wrapped the way ox throws it', async () => {
+    grantPermissions.mockRejectedValueOnce(
+      Object.assign(new Error('Failed to request credential.'), {
+        name: 'Authentication.SignFailedError',
+        cause: new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'),
+      })
+    );
+    const onError = await render(grantWith({}));
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+  });
+
+  it('reports any other failure to grant as -32603', async () => {
+    grantPermissions.mockRejectedValueOnce(new Error('relay unreachable'));
+    const onError = await render(grantWith({}));
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32603);
+  });
+
   it('shows no swap token when the request names none', async () => {
     await render(grantWith({}));
 

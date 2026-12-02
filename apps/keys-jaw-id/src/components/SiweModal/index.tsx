@@ -1,6 +1,6 @@
 'use client';
 
-import { SiweDialog, useChainIconURI } from '@jaw.id/ui';
+import { SiweDialog, isPasskeyCancel, useChainIconURI } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useSessionAccount } from '../../hooks';
 import { useCallback, useMemo, useState } from 'react';
@@ -80,11 +80,9 @@ export const SiweModal = ({
       console.error('Error signing SIWE message:', error);
       setSiweStatus(`Error: ${error instanceof Error ? error.message : 'Sign in failed'}`);
       const errorObj = error instanceof Error ? error : new Error(String(error));
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      const errorCode =
-        error instanceof Error && error.name === 'NotAllowedError'
-          ? standardErrorCodes.provider.userRejectedRequest
-          : standardErrorCodes.rpc.internal;
+      const errorCode = isPasskeyCancel(error)
+        ? standardErrorCodes.provider.userRejectedRequest
+        : standardErrorCodes.rpc.internal;
       onError(errorObj, errorCode);
       setIsProcessing(false);
     }
