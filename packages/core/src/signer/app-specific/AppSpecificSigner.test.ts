@@ -121,8 +121,8 @@ describe('AppSpecificSigner', () => {
                 paymasters: { 1: { url: 'https://paymaster.test.com' } },
                 appName: 'Test App',
                 appLogoUrl: 'https://test.com/logo.png',
-                // No preference set: keys' own guardian page.
-                recoveryApproveUrl: 'https://keys.jaw.id/recover/approve',
+                // No preference set: no guardian page, since keys' page cannot serve this app's passkeys.
+                recoveryApproveUrl: undefined,
             });
         });
 

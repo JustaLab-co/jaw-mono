@@ -352,9 +352,11 @@ The enrol call is `addOwnerAddress(address)` on the account itself,
 The op payloads are `cast abi-encode` and the calls `cast calldata`, as above.
 Name the shared values once. `MANAGER` and `PROVIDER` are the SDK's
 `RECOVERY_MANAGER_ADDRESS` and `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`.
-`OP_PROVIDER` is the provider the op and call entries take as input: any
-address does, since those encoders read no constant, so it stays the value
-those entries were first made with.
+`OP_PROVIDER` is the provider the op and call entries take as input, the
+value those entries were first made with. The add encoders accept only the
+provider of the deployment they encode for, so `recovery.vectors.test.ts`
+names `OP_PROVIDER` as that deployment's (`contracts.provider`) and the bytes
+stay as they are.
 
 ```bash
 MANAGER=0xdC1131981F1679Ab68B3a58F0FD89E210c0ffb57
@@ -474,3 +476,47 @@ jq '{contracts, deployment, typehashes, computeRecoveryId, requestId, recoverDig
   <jan-back-mono>/apps/recovery/test/external/recovery-contracts/fixtures/contract-fixtures.json \
   > recovery-backend-fixtures.json
 ```
+
+## `recovery-passkey-proof.json`
+
+A passkey's proof as the recovery contracts verify it: a WebAuthn assertion
+whose challenge is the digest, checked by `SignatureProofLib.isValidPasskeyProof`
+in `jaw-recovery` @ `7058c23`. The provider uses it for a passkey guardian's
+approval and the manager for a passkey owner's admin batch, so one vector pins
+the proof bytes for both. Unlike the entries above, `expected` is not only an
+encoding: `SignatureRecoveryProvider.verify` accepted it, called by the manager.
+
+The proof is Solady's struct, `cast abi-encode`d as for `signature-webauthn.json`:
+
+```bash
+cast abi-encode "f((bytes,bytes,uint256,uint256,bytes32,bytes32))" \
+  "($AUTH,$(cast from-utf8 "$CLIENT_DATA_JSON"),23,1,$R,$S)"
+```
+
+with every value from `input`. The key is P-256 private key `0xa1` repeated 32
+times; `publicKey` is its `x ‖ y` and the guardian's commitment. The other
+inputs are the `recoverDigest` entry of `recovery-calls.json` for a 64-byte
+subject, so `digest` equals that entry's `expected`. `authenticatorData` is
+`sha256("keys.jaw.id") ‖ 0x05 ‖ 0x00000000` (user present and verified,
+counter 0). `clientDataJSON` carries the digest as its challenge in base64url
+without padding, the encoding Solady's `WebAuthn.verify` compares against.
+`r` and `s` are an ox `P256.sign` (low-s, no extra entropy) over
+`sha256(authenticatorData ‖ sha256(clientDataJSON))`. Since `r` and `s` are
+inputs, re-deriving the proof needs no key, only the command above.
+
+To see the contract accept it, deploy both contracts on an `anvil` started with
+`--hardfork osaka`, as in the `recovery-calls.json` section. Osaka has the
+P-256 precompile at `0x100` that Solady's `P256.verifySignature` calls first,
+so neither its fallback verifier nor its canary needs code. Then:
+
+```bash
+cast call $PROVIDER 'recoverDigest(address,address,bytes,bytes32,uint256)(bytes32)' \
+  $MANAGER $ACCOUNT $SUBJECT $SALT 2000000000 --rpc-url $RPC        # digest
+cast call $PROVIDER 'verify(address,bytes,bytes32,uint256,bytes,bytes)(bytes4)' \
+  $ACCOUNT $SUBJECT $SALT 2000000000 $PUBLIC_KEY $PROOF \
+  --from $MANAGER --rpc-url $RPC                                    # 0xc412c92e
+```
+
+`--from` matters: the digest binds its caller as the manager, so the same call
+from any other address reverts with `SignatureRecoveryProvider_InvalidSignature()`
+(`0xb518530a`), as does the proof with one bit of `s` flipped.

@@ -411,9 +411,9 @@ export interface UIHandlerConfig {
     serverUrl?: string;
     /**
      * The page guardians open to approve a recovery started from this app's
-     * own screens (the `recoveryApproveUrl` preference, else keys' page); the
-     * request id is appended as a path segment. Absent when the preference is
-     * not a valid URL.
+     * own screens: the `recoveryApproveUrl` preference, with the request id
+     * appended as a path segment. Absent when the app set no preference, or
+     * one that is not a valid URL, so a screen can tell no page is set.
      */
     recoveryApproveUrl?: string;
 }

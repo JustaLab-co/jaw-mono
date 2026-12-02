@@ -61,10 +61,17 @@ const vectors: Vector[] = JSON.parse(
     readFileSync(new URL('../../vectors/recovery-calls.json', import.meta.url), 'utf8')
 );
 
+/**
+ * The provider the op and call entries take as input (`OP_PROVIDER` in
+ * vectors/README.md). The add encoders accept only the provider of the
+ * deployment they encode for, so the entries name it as that deployment's.
+ */
+const AT_THE_VECTORS_PROVIDER = { provider: '0xf67C870EF05A5038a4225456Cb08e238fF3B59b8' as Address };
+
 function encode(vector: Vector): Hex {
     switch (vector.encoder) {
         case 'addRecoveryOp':
-            return addRecoveryOp(vector.input).data;
+            return addRecoveryOp(vector.input, AT_THE_VECTORS_PROVIDER).data;
         case 'removeRecoveryOp':
             return removeRecoveryOp(vector.input.recoveryId).data;
         case 'setThresholdOp':
@@ -74,7 +81,7 @@ function encode(vector: Vector): Hex {
         case 'buildEnrollRecoveryCall':
             return buildEnrollRecoveryCall(vector.input.account).data;
         case 'buildAddRecoveryCall':
-            return buildAddRecoveryCall(vector.input.account, vector.input.method).data;
+            return buildAddRecoveryCall(vector.input.account, vector.input.method, AT_THE_VECTORS_PROVIDER).data;
         case 'buildRemoveRecoveryCall':
             return buildRemoveRecoveryCall(vector.input.account, vector.input.recoveryId).data;
         case 'buildSetRecoveryThresholdCall':

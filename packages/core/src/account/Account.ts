@@ -87,14 +87,19 @@ import {
     type AdminOp,
     type Ceremony,
     type CeremonyApproval,
+    type RecoveryCancelNetwork,
+    type RecoveryCancelResult,
     type RecoveryChange,
     type RecoveryConfig,
     type RecoveryNetworkStatus,
     type RecoveryNetworksPlan,
     type RecoverySetupResult,
+    type RecoverySkippedNetwork,
     type RecoveryState,
+    type RecoverySyncResult,
     type StartedRecovery,
     approveCeremonyAs,
+    assertCeremonyForRequest,
     assertRecoveryAdminBatchLimits,
     assertRecoveryConfig,
     cancelRequestOp,
@@ -105,9 +110,12 @@ import {
     listAllCeremonies,
     planRecoveryChanges,
     planRecoveryNetworks,
+    planRecoverySync,
     randomSalt,
+    readRecoveryRequestNetworks,
     recoveryAdminExpirySeconds,
     recoveryAdminTypedData,
+    recoveryCancelSkip,
     submitAdminBatch,
     toOwnerBytes,
 } from '../rpc/recovery.js';
@@ -116,6 +124,7 @@ import {
     JAW_RPC_URL,
     JAW_PAYMASTER_URL,
     jawPaymasterUrl,
+    PERMISSIONS_MANAGER_ADDRESS,
     RECOVERY_MANAGER_ADDRESS,
 } from '../constants.js';
 import { standardErrorCodes } from '../errors/constants.js';
@@ -271,6 +280,23 @@ export interface SendCallsOptions {
      * the caller failed to keep.
      */
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
+}
+
+/**
+ * One owner of the account on a network, as `ownerAtIndex` holds it
+ */
+export interface AccountOwner {
+    /** The owner's slot: what `removeOwnerAtIndex` takes. Slots are never reused. */
+    index: number;
+    /** 32 bytes (a padded address) or 64 bytes (a passkey's x, y) */
+    ownerBytes: Hex;
+    /**
+     * - `signer`: the key this Account signs with
+     * - `permissions-manager`: the permissions manager, which runs granted permissions
+     * - `recovery-manager`: the recovery manager, which adds a recovered owner
+     * - `other`: any other owner, such as a passkey a recovery replaced
+     */
+    kind: 'signer' | 'permissions-manager' | 'recovery-manager' | 'other';
 }
 
 /**
@@ -1816,7 +1842,11 @@ export class Account {
      * `getAdminBatch` until no network is in flight.
      *
      * A network that did not answer the config read is not relayed to; it shows
-     * as `unreachable` in `getRecoveryNetworks`.
+     * as `unreachable` in `getRecoveryNetworks`. The result lists, in
+     * `skipped`, every network left as it is that a screen should name: one
+     * `behind` or `out-of-sync`, which `syncRecovery` brings into line once the
+     * owner agrees, one where this key is `not-owner`, and one `unreachable`.
+     * This never repairs them itself.
      *
      * Every method uses `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, which verifies
      * an address guardian with plain ecrecover. So before the signing prompt,
@@ -1855,49 +1885,138 @@ export class Account {
             });
         }
 
+        const skipped = networks.flatMap((network): RecoverySkippedNetwork[] =>
+            network.status === 'behind' ||
+            network.status === 'out-of-sync' ||
+            network.status === 'not-owner' ||
+            network.status === 'unreachable'
+                ? [{ chainId: network.chainId, reason: network.status }]
+                : []
+        );
+
         const ops = diffRecoveryConfig(base, config);
-        if (ops.length === 0) return { door: 'relay', chains: [] };
+        if (ops.length === 0) return { door: 'relay', chains: [], skipped };
 
         const chainIds = networks.filter((network) => network.status === 'ready').map((network) => network.chainId);
         await Account.assertAddressGuardiansAreKeys(planRecoveryChanges(base, config), chainIds, this._apiKey);
-        return await this.relayRecoveryOps(ops, chainIds);
+        return { ...(await this.relayRecoveryOps(ops, chainIds)), skipped };
     }
 
     /**
-     * Veto a pending recovery request on every network it reached where this
-     * key is an owner: where its request is queued or waiting out its delay, or
-     * where an earlier cancel did not land. One owner signature, relayed, that
-     * stays submittable for a day less ten minutes
+     * Bring the networks that are `behind` or `out-of-sync` into line with the
+     * base network (see `getRecoveryNetworks`): copy its guardians and
+     * threshold there, and nothing else. Only the owner starts it;
+     * `setupRecovery` never does.
+     *
+     * One batch only carries one op list, and each network needs the ops that
+     * take its own config to the base's, so networks are grouped by those ops:
+     * one owner signature and one relayed batch per group, signed in turn. If
+     * a later signature is refused or fails, the groups before it are already
+     * relayed. `planRecoverySync` returns the same groups without signing, for
+     * a screen to show what each signature does and how many it takes.
+     *
+     * Every rule of `setupRecovery` holds: the base's methods must use the
+     * signature provider with commitments it can verify, an address guardian
+     * added is read for code on every network it goes to, and no batch
+     * exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS`
+     * networks. A network where this key is not an owner, or that did not
+     * answer, is left as it is and listed in `skipped`.
+     *
+     * @param options.chainIds - The networks to repair; every one that differs from the base when omitted
+     * @returns One entry per signed group, with its batch id and networks, and the networks skipped
+     * @throws -32602 when the base's config cannot be copied, a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops, or an address guardian added is a contract on a network it goes to; nothing is signed
+     * @throws -32603 when a network's owners, or the code at a guardian's address, cannot be read; nothing is signed
+     *
+     * @example
+     * ```typescript
+     * const { networks } = await account.getRecoveryNetworks();
+     * if (networks.some((network) => network.status === 'behind')) {
+     *   const { batches } = await account.syncRecovery();
+     * }
+     * ```
+     */
+    async syncRecovery(options?: { chainIds?: number[] }): Promise<RecoverySyncResult> {
+        const { groups, skipped } = planRecoverySync(await this.getRecoveryNetworks(), options?.chainIds);
+        for (const group of groups) {
+            await Account.assertAddressGuardiansAreKeys(group.changes, group.chainIds, this._apiKey);
+        }
+
+        const batches: RecoverySyncResult['batches'] = [];
+        for (const group of groups) {
+            const { batchId, chains } = await this.relayRecoveryOps(group.ops, group.chainIds);
+            batches.push({ batchId: batchId as Hex, chainIds: group.chainIds, chains });
+        }
+        return { batches, skipped };
+    }
+
+    /**
+     * Veto a recovery request on every network where it is pending or may
+     * still land, and report every network of the request. One owner
+     * signature, relayed, that stays submittable for a day less ten minutes
      * (`DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS`).
      *
+     * The ceremony is checked against `requestId` before anything is read on
+     * chain or signed. A network takes the cancel when the backend says the
+     * request is queued, waiting out its delay, or has a cancel that did not
+     * land there, or when the manager there holds the request whatever the
+     * backend says. Each other network is listed as skipped, with why:
+     * `not-owner` (this key is not an owner there), `switched-off` (recovery is
+     * off there, so the backend refuses a batch naming it; the request there
+     * can still execute), `nothing-to-cancel`, or `unreachable` (a read needed
+     * to decide failed; a failed read never counts as nothing to cancel).
+     *
      * @param requestId - The ceremony's request id
-     * @returns The status per network
+     * @returns The batch, and what was done on each network of the request
+     * @throws -32602 when the ceremony does not match `requestId` or is not for this account, the request is pending on no network, or no network where it is can take the cancel (the error's `data.networks` says why for each); nothing is signed
      */
-    async cancelRecovery(requestId: Hex): Promise<RecoverySetupResult> {
-        const ceremony = await getCeremony(requestId, this._apiKey);
-        const pending = ceremony.chains
-            .filter(
-                (chain) =>
-                    chain.status === 'PENDING' ||
-                    chain.status === 'REQUESTED' ||
-                    chain.status === 'CANCEL_NOT_DELIVERED'
-            )
-            .map((chain) => chain.chainId);
-        if (pending.length === 0) {
+    async cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult> {
+        const [ceremony, { chains: configs }] = await Promise.all([
+            getCeremony(requestId, this._apiKey),
+            getRecoveryConfig(this.address, this._apiKey),
+        ]);
+        assertCeremonyForRequest(ceremony, requestId);
+        if (ceremony.account.toLowerCase() !== this.address.toLowerCase()) {
             throw standardErrors.rpc.invalidParams({
-                message: `Recovery request ${requestId} is not pending on any chain`,
+                message: `Recovery request ${requestId} is not for this account`,
             });
         }
 
-        const owned = await this.readRecoveryOwnership(pending);
-        const chainIds = pending.filter((chainId) => owned.get(chainId) === true);
+        const onChain = await readRecoveryRequestNetworks(ceremony, this._apiKey);
+        const configOf = new Map(configs.map((config) => [config.chainId, config]));
+        const skips = ceremony.chains.map((chain, i) =>
+            recoveryCancelSkip(chain, onChain[i], configOf.get(chain.chainId))
+        );
+        const owned = await Account.readOwnershipSettled(
+            this.address,
+            this.recoveryOwnerBytes(),
+            ceremony.chains.filter((_, i) => !skips[i]).map((chain) => chain.chainId),
+            this._apiKey
+        );
+        const networks = ceremony.chains.map(({ chainId }, i): RecoveryCancelNetwork => {
+            const owner = owned.get(chainId);
+            const skip = skips[i] ?? (owner === true ? undefined : owner === false ? 'not-owner' : 'unreachable');
+            return skip ? { chainId, status: 'skipped', reason: skip } : { chainId, status: 'cancel-requested' };
+        });
+
+        const chainIds = networks
+            .filter((network) => network.status === 'cancel-requested')
+            .map((network) => network.chainId);
         if (chainIds.length === 0) {
+            const reasons = networks.flatMap((network) =>
+                network.status === 'skipped' && network.reason !== 'nothing-to-cancel'
+                    ? [`chain ${network.chainId} ${network.reason}`]
+                    : []
+            );
             throw standardErrors.rpc.invalidParams({
-                message: `This key is not an owner on any network where recovery request ${requestId} is pending`,
+                message:
+                    reasons.length === 0
+                        ? `Recovery request ${requestId} is not pending on any chain`
+                        : `Recovery request ${requestId} cannot be cancelled on any network where it may be pending: ${reasons.join(', ')}`,
+                data: { networks },
             });
         }
 
-        return await this.relayRecoveryOps([cancelRequestOp(requestId)], chainIds);
+        return { ...(await this.relayRecoveryOps([cancelRequestOp(requestId)], chainIds)), networks };
     }
 
     /**
@@ -1930,14 +2049,143 @@ export class Account {
      * veto banner needs. A list that could not be read in full rejects; it is
      * never returned in part or empty.
      *
+     * Each request also carries `onChain`: the manager's own answer on every
+     * network of the request, so a screen sees a request that is live on a
+     * network whatever the backend reports there. A network that could not be
+     * read says `pending: null`.
+     *
      * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
      */
     async getRecovery(): Promise<RecoveryState> {
-        const [{ chains }, pending] = await Promise.all([
+        const [{ chains }, listed] = await Promise.all([
             getRecoveryConfig(this.address, this._apiKey),
             listAllCeremonies(this.address, { pending: true }, this._apiKey),
         ]);
+        const pending = await Promise.all(
+            listed.map(async (entry) => ({
+                ...entry,
+                onChain: await readRecoveryRequestNetworks(entry, this._apiKey),
+            }))
+        );
         return { chains, pending };
+    }
+
+    // ============================================
+    // Owners
+    // ============================================
+
+    /**
+     * The account's owners on the connected network, read from the chain:
+     * every slot from 0 to `nextOwnerIndex`, leaving out the ones removed.
+     * Each is marked as this Account's own signing key, the permissions
+     * manager, the recovery manager, or another owner. After a recovery, the
+     * lost passkey is one of the others until `removeOwner` removes it.
+     *
+     * @returns The owners in slot order
+     * @throws -32603 when the owners cannot be read, as on a network where the account has no code
+     *
+     * @example
+     * ```typescript
+     * const others = (await account.listOwners()).filter((owner) => owner.kind === 'other');
+     * ```
+     */
+    async listOwners(): Promise<AccountOwner[]> {
+        const publicClient = createPublicClient({
+            chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
+            transport: jawHttp(this._chain.rpcUrl),
+        });
+        let slots: Hex[];
+        try {
+            const next = await publicClient.readContract({
+                address: this.address,
+                abi: justanAccountAbi,
+                functionName: 'nextOwnerIndex',
+            });
+            slots = await Promise.all(
+                Array.from({ length: Number(next) }, (_, index) =>
+                    publicClient.readContract({
+                        address: this.address,
+                        abi: justanAccountAbi,
+                        functionName: 'ownerAtIndex',
+                        args: [BigInt(index)],
+                    })
+                )
+            );
+        } catch (error) {
+            throw standardErrors.rpc.internal({
+                message: `Could not read the account's owners on chain ${this._chain.id}; try again`,
+                data: { cause: error instanceof Error ? error.message : String(error) },
+            });
+        }
+
+        return slots.flatMap((ownerBytes, index): AccountOwner[] =>
+            ownerBytes === '0x' ? [] : [{ index, ownerBytes, kind: this.ownerKind(ownerBytes) }]
+        );
+    }
+
+    /**
+     * Remove an owner on the connected network, such as the passkey a
+     * recovery replaced. An ordinary transaction from the account on this one
+     * network, through `sendTransaction`, paid like any other (by the
+     * account's paymaster when it has one): the account calls its own
+     * `removeOwnerAtIndex` with the owner's slot. Other networks keep the owner
+     * until it is removed there too.
+     *
+     * @param ownerBytes - The owner to remove: a 20-byte address, a 32-byte padded address or a 64-byte passkey public key, as `listOwners` returns it
+     * @returns The transaction hash, once it landed
+     * @throws -32602 when the owner is the key this Account signs with, the permissions manager, the recovery manager, not an owner on this network, or the last owner; nothing is sent
+     * @throws -32603 when the owners cannot be read
+     *
+     * @example
+     * ```typescript
+     * const [lost] = (await account.listOwners()).filter((owner) => owner.kind === 'other');
+     * const hash = await account.removeOwner(lost.ownerBytes);
+     * ```
+     */
+    async removeOwner(ownerBytes: Hex): Promise<Hash> {
+        const target = (
+            isHex(ownerBytes, { strict: true }) && size(ownerBytes) === 32 ? ownerBytes : toOwnerBytes(ownerBytes)
+        ).toLowerCase();
+        const refusals: Record<Exclude<AccountOwner['kind'], 'other'>, string> = {
+            signer: 'the key this account signs with',
+            'permissions-manager': 'the permissions manager',
+            'recovery-manager': 'the recovery manager',
+        };
+        const kind = this.ownerKind(target as Hex);
+        if (kind !== 'other') {
+            throw standardErrors.rpc.invalidParams({ message: `Cannot remove ${refusals[kind]} as an owner` });
+        }
+
+        const owners = await this.listOwners();
+        const owner = owners.find((candidate) => candidate.ownerBytes.toLowerCase() === target);
+        if (!owner) {
+            throw standardErrors.rpc.invalidParams({
+                message: `${ownerBytes} is not an owner of this account on chain ${this._chain.id}`,
+            });
+        }
+        if (owners.length === 1) {
+            throw standardErrors.rpc.invalidParams({ message: 'Cannot remove the last owner of this account' });
+        }
+
+        return await this.sendTransaction([
+            {
+                to: this.address,
+                data: encodeFunctionData({
+                    abi: justanAccountAbi,
+                    functionName: 'removeOwnerAtIndex',
+                    args: [BigInt(owner.index), owner.ownerBytes],
+                }),
+            },
+        ]);
+    }
+
+    /** What an owner is to this Account, by its owner bytes. @internal */
+    private ownerKind(ownerBytes: Hex): AccountOwner['kind'] {
+        const bytes = ownerBytes.toLowerCase();
+        if (bytes === this.recoveryOwnerBytes().toLowerCase()) return 'signer';
+        if (bytes === toOwnerBytes(PERMISSIONS_MANAGER_ADDRESS).toLowerCase()) return 'permissions-manager';
+        if (bytes === toOwnerBytes(RECOVERY_MANAGER_ADDRESS).toLowerCase()) return 'recovery-manager';
+        return 'other';
     }
 
     /**
@@ -1999,6 +2247,29 @@ export class Account {
                         message: `Could not read the account's owners on chain ${chainId}; try again`,
                         data: { cause: error instanceof Error ? error.message : String(error) },
                     });
+                }
+            })
+        );
+        return new Map(chainIds.map((chainId, i) => [chainId, owned[i]]));
+    }
+
+    /**
+     * `readOwnership`, with a read that fails answering null for its network
+     * instead of failing them all.
+     * @internal
+     */
+    private static async readOwnershipSettled(
+        address: Address,
+        ownerBytes: Hex,
+        chainIds: number[],
+        apiKey?: string
+    ): Promise<Map<number, boolean | null>> {
+        const owned = await Promise.all(
+            chainIds.map(async (chainId) => {
+                try {
+                    return (await Account.readOwnership(address, ownerBytes, [chainId], apiKey)).get(chainId) ?? null;
+                } catch {
+                    return null;
                 }
             })
         );

@@ -45,6 +45,7 @@ import {
     AdminOpType,
     addRecoveryOp,
     assertRecoveryAdminBatchLimits,
+    buildAddRecoveryCall,
     cancelRequestOp,
     computeRecoveryId,
     diffRecoveryConfig,
@@ -52,6 +53,7 @@ import {
     MAX_CEREMONY_LIST_PAGES,
     normalizeSetupRecoveryParams,
     planRecoveryNetworks,
+    planRecoverySync,
     recoveryAdminExpirySeconds,
     recoveryCommitmentProblem,
     recoveryRequestCode,
@@ -94,7 +96,8 @@ describe('the op payloads, as the manager decodes them', () => {
     it('ADD_RECOVERY carries the provider, the commitment and the delay', () => {
         fc.assert(
             fc.property(address, commitment, fc.integer({ min: 0, max: 2 ** 32 - 1 }), (provider, c, delay) => {
-                const op = addRecoveryOp({ provider, commitment: c, delay });
+                // At a deployment whose provider is `provider`: the one an add may name.
+                const op = addRecoveryOp({ provider, commitment: c, delay }, { provider });
 
                 expect(op.opType).toBe(AdminOpType.ADD_RECOVERY);
                 const [sentProvider, sentCommitment, sentDelay] = decodeAbiParameters(ADD_DATA, op.data);
@@ -102,6 +105,25 @@ describe('the op payloads, as the manager decodes them', () => {
                 expect(sentCommitment).toBe(c);
                 expect(sentDelay).toBe(delay);
             })
+        );
+    });
+
+    it("refuses with -32602 a provider other than the deployment's, in the op and in the account-door call", () => {
+        fc.assert(
+            fc.property(
+                address.filter((a) => a.toLowerCase() !== PROVIDER.toLowerCase()),
+                commitment,
+                (provider, c) => {
+                    const refusal = expect.objectContaining({
+                        code: -32602,
+                        message: `provider must be the signature recovery provider ${PROVIDER}`,
+                    });
+                    expect(() => addRecoveryOp({ provider, commitment: c, delay: 60 })).toThrow(refusal);
+                    expect(() => buildAddRecoveryCall(ACCOUNT, { provider, commitment: c, delay: 60 })).toThrow(
+                        refusal
+                    );
+                }
+            )
         );
     });
 
@@ -416,6 +438,163 @@ describe('a network that did not answer the config read', () => {
                 expect(plan.base).toEqual(answered.base);
                 expect(plan.networks.filter((network) => network.config.status === 'OK')).toEqual(answered.networks);
             })
+        );
+    });
+});
+
+/** A plan's inputs: the networks, who owns the account on each, and the connected chain id. */
+const planInputs = networks.chain((chains) =>
+    fc.record({
+        chains: fc.constant(chains),
+        owners: fc
+            .array(fc.boolean(), { minLength: chains.length, maxLength: chains.length })
+            .map((owns) => new Map(chains.map((chain, i) => [chain.chainId, owns[i]]))),
+        connected: fc.constantFrom(0, ...chains.map((chain) => chain.chainId)),
+        shuffled: fc.shuffledSubarray(chains, { minLength: chains.length, maxLength: chains.length }),
+    })
+);
+
+/** The networks a change could land on, as the planner reads them. */
+function couldTakeAChange(
+    chains: RecoveryChainConfig[],
+    owners: ReadonlyMap<number, boolean>
+): ReachableRecoveryChainConfig[] {
+    return chains.filter(
+        (chain): chain is ReachableRecoveryChainConfig =>
+            chain.status === 'OK' && chain.deployed && chain.enrolled && owners.get(chain.chainId) === true
+    );
+}
+
+describe('the base a recovery change is planned from', () => {
+    it('never holds no guardians while a network that could take the change holds some', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected }) => {
+                const { base } = planRecoveryNetworks(chains, owners, connected);
+                const candidates = couldTakeAChange(chains, owners);
+
+                expect(base === undefined).toBe(candidates.length === 0);
+                if (candidates.some((chain) => chain.recoveries.length > 0)) {
+                    expect(base?.recoveries.length).toBeGreaterThan(0);
+                }
+            })
+        );
+    });
+
+    it('is the connected network when it could take the change and holds guardians, or when none of them does', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected }) => {
+                const candidates = couldTakeAChange(chains, owners);
+                const own = candidates.find((chain) => chain.chainId === connected);
+                const noneHold = candidates.every((chain) => chain.recoveries.length === 0);
+                fc.pre(own !== undefined && (own.recoveries.length > 0 || noneHold));
+
+                expect(planRecoveryNetworks(chains, owners, connected).base?.chainId).toBe(connected);
+            })
+        );
+    });
+
+    it('is the same network whatever order the networks come in', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected, shuffled }) => {
+                expect(planRecoveryNetworks(shuffled, owners, connected).base?.chainId).toBe(
+                    planRecoveryNetworks(chains, owners, connected).base?.chainId
+                );
+            })
+        );
+    });
+
+    it('marks behind exactly the networks that could take the change, hold no guardians, and trail a base that holds some', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected }) => {
+                const { base, networks: planned } = planRecoveryNetworks(chains, owners, connected);
+                const candidates = new Set(couldTakeAChange(chains, owners).map((chain) => chain.chainId));
+
+                for (const network of planned) {
+                    const empty = network.config.status === 'OK' && network.config.recoveries.length === 0;
+                    const expected = candidates.has(network.chainId) && empty && (base?.recoveries.length ?? 0) > 0;
+                    expect(network.status === 'behind').toBe(expected);
+                }
+            })
+        );
+    });
+});
+
+/** The config a manager holds, as methods and a threshold, in a stable order. */
+function held(manager: Manager) {
+    return {
+        recoveries: [...manager.registered.values()]
+            .map(({ commitment: c, delay }) => ({ commitment: c.toLowerCase(), delay }))
+            .sort((a, b) => a.commitment.localeCompare(b.commitment)),
+        threshold: manager.threshold,
+    };
+}
+
+describe('bringing networks into line with the base', () => {
+    it('takes every network of a group to the base config when its ops land there in order', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected }) => {
+                const plan = planRecoveryNetworks(chains, owners, connected);
+                const { base, groups } = planRecoverySync(plan);
+                const configOf = new Map(plan.networks.map((network) => [network.chainId, network.config]));
+
+                for (const group of groups) {
+                    for (const chainId of group.chainIds) {
+                        const manager = asManager(configOf.get(chainId) as ReachableRecoveryChainConfig);
+
+                        for (const op of group.ops) apply(manager, op);
+
+                        expect(held(manager)).toEqual(held(asManager(base as ReachableRecoveryChainConfig)));
+                    }
+                }
+            })
+        );
+    });
+
+    it('puts every network that is behind or out of sync in exactly one group, and no other network', () => {
+        fc.assert(
+            fc.property(planInputs, ({ chains, owners, connected }) => {
+                const plan = planRecoveryNetworks(chains, owners, connected);
+                const { base, groups } = planRecoverySync(plan);
+
+                const grouped = groups.flatMap((group) => group.chainIds).sort((a, b) => a - b);
+                const differing = plan.networks
+                    .filter((network) => network.status === 'behind' || network.status === 'out-of-sync')
+                    .map((network) => network.chainId)
+                    .sort((a, b) => a - b);
+                expect(grouped).toEqual((base?.recoveries.length ?? 0) > 0 ? differing : []);
+            })
+        );
+    });
+
+    it('never asks for more than 16 ops or 32 networks in one signature, however many networks are behind', () => {
+        const behind = fc.integer({ min: 1, max: 100 }).map((count) =>
+            Array.from({ length: count }, (_, i) => ({
+                chainId: 1_000 + i,
+                status: 'OK' as const,
+                deployed: true,
+                enrolled: true,
+                threshold: 1,
+                recoveries: [],
+            }))
+        );
+        fc.assert(
+            fc.property(
+                current.filter((config) => config.enrolled && config.recoveries.length > 0),
+                behind,
+                (base, rest) => {
+                    const chains = [base, ...rest];
+                    const owners = new Map(chains.map((chain) => [chain.chainId, true]));
+
+                    const { groups } = planRecoverySync(planRecoveryNetworks(chains, owners, base.chainId));
+
+                    expect(groups.flatMap((group) => group.chainIds)).toHaveLength(rest.length);
+                    for (const group of groups) {
+                        expect(group.ops.length).toBeLessThanOrEqual(16);
+                        expect(group.chainIds.length).toBeLessThanOrEqual(32);
+                        expect(() => assertRecoveryAdminBatchLimits(group.ops, group.chainIds)).not.toThrow();
+                    }
+                }
+            )
         );
     });
 });

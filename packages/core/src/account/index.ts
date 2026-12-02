@@ -10,6 +10,7 @@ export {
     type TransactionCall,
     type SendCallsOptions,
     type AccountMetadata,
+    type AccountOwner,
 } from './Account.js';
 
 // Call status types (EIP-5792)

@@ -5,7 +5,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+    addRecoveryOp,
     planRecoveryNetworks,
+    planRecoverySync,
+    removeRecoveryOp,
+    setThresholdOp,
     toOwnerBytes,
     computeRecoveryId,
     type ReachableRecoveryChainConfig,
@@ -114,11 +118,87 @@ describe('planRecoveryNetworks', () => {
         ['another guardian', { recoveries: [method(B)] }],
         ['another wait', { recoveries: [method(A, 120)] }],
         ['another threshold', { recoveries: [method(A), method(B)], threshold: 2 }],
-        ['no guardians yet', { threshold: 1, recoveries: [] }],
     ])('marks a network with %s as out of sync with the base', (_, change) => {
         const plan = planRecoveryNetworks([chain(CONNECTED), chain(10, change)], owners(CONNECTED, 10), CONNECTED);
 
         expect(plan.networks[1].status).toBe('out-of-sync');
+    });
+
+    it('marks a network with no guardians yet as behind the base, not out of sync', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED), chain(10, { threshold: 1, recoveries: [] })],
+            owners(CONNECTED, 10),
+            CONNECTED
+        );
+
+        expect(plan.networks.map(({ chainId, status }) => [chainId, status])).toEqual([
+            [CONNECTED, 'ready'],
+            [10, 'behind'],
+        ]);
+    });
+
+    describe('the base', () => {
+        const EMPTY = { threshold: 1, recoveries: [] };
+
+        it('is the network that holds the guardians when the connected one holds none', () => {
+            const plan = planRecoveryNetworks([chain(10), chain(CONNECTED, EMPTY)], owners(10, CONNECTED), CONNECTED);
+
+            expect(plan.base?.chainId).toBe(10);
+            expect(plan.networks.map(({ chainId, status }) => [chainId, status])).toEqual([
+                [10, 'ready'],
+                [CONNECTED, 'behind'],
+            ]);
+        });
+
+        it('is the connected network when it holds guardians, even if the others agree on different ones', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10, { recoveries: [method(B)] }), chain(8453, { recoveries: [method(B)] }), chain(CONNECTED)],
+                owners(10, 8453, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.base?.chainId).toBe(CONNECTED);
+            expect(plan.networks.map(({ status }) => status)).toEqual(['out-of-sync', 'out-of-sync', 'ready']);
+        });
+
+        it('is the network whose guardians the most others share when the connected one has none', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10, { recoveries: [method(B)] }), chain(8453), chain(42_161), chain(CONNECTED, EMPTY)],
+                owners(10, 8453, 42_161, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.base?.chainId).toBe(8453);
+            expect(plan.networks.map(({ status }) => status)).toEqual(['out-of-sync', 'ready', 'ready', 'behind']);
+        });
+
+        it('is the lowest chain id among networks the same number of others agree with, whatever the order given', () => {
+            const chains = [chain(8453, { recoveries: [method(B)] }), chain(10), chain(CONNECTED, EMPTY)];
+
+            const plan = planRecoveryNetworks(chains, owners(8453, 10, CONNECTED), CONNECTED);
+            const reversed = planRecoveryNetworks([...chains].reverse(), owners(8453, 10, CONNECTED), CONNECTED);
+
+            expect(plan.base?.chainId).toBe(10);
+            expect(reversed.base?.chainId).toBe(10);
+        });
+
+        it('is the connected network when no network holds guardians', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10, EMPTY), chain(CONNECTED, EMPTY)],
+                owners(10, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.base?.chainId).toBe(CONNECTED);
+            expect(plan.networks.map(({ status }) => status)).toEqual(['ready', 'ready']);
+        });
+
+        it('never comes from a network where the key is not an owner, even one holding guardians', () => {
+            const plan = planRecoveryNetworks([chain(10), chain(CONNECTED, EMPTY)], owners(CONNECTED), CONNECTED);
+
+            expect(plan.base?.chainId).toBe(CONNECTED);
+            expect(plan.networks.map(({ status }) => status)).toEqual(['not-owner', 'ready']);
+        });
     });
 
     it('treats the same guardians in another order as in sync', () => {
@@ -166,5 +246,133 @@ describe('planRecoveryNetworks', () => {
 
         expect(plan.base).toBeUndefined();
         expect(plan.networks.map(({ status }) => status)).toEqual(['unreachable', 'not-deployed']);
+    });
+});
+
+describe('planRecoverySync', () => {
+    const EMPTY = { threshold: 1, recoveries: [] };
+    const C = toOwnerBytes('0xcccccccccccccccccccccccccccccccccccccccc');
+    /** The base holds A and B, either approving. */
+    const BASE = { recoveries: [method(A), method(B)], threshold: 1 };
+
+    function sync(chains: Parameters<typeof planRecoveryNetworks>[0], chainIds?: number[]) {
+        return planRecoverySync(
+            planRecoveryNetworks(chains, owners(...chains.map(({ chainId }) => chainId)), CONNECTED),
+            chainIds
+        );
+    }
+
+    it('copies the base guardians to every network that is behind, all of them in one signed batch', () => {
+        const { base, groups, skipped } = sync([chain(CONNECTED, BASE), chain(10, EMPTY), chain(8453, EMPTY)]);
+
+        expect(base?.chainId).toBe(CONNECTED);
+        expect(groups).toEqual([
+            {
+                chainIds: [10, 8453],
+                changes: expect.any(Array),
+                ops: [addRecoveryOp({ commitment: A, delay: 60 }), addRecoveryOp({ commitment: B, delay: 60 })],
+            },
+        ]);
+        expect(skipped).toEqual([]);
+    });
+
+    it('gives a network with other guardians its own batch, which adds the base guardians and removes its own', () => {
+        const { groups } = sync([chain(CONNECTED, BASE), chain(10, EMPTY), chain(8453, { recoveries: [method(C)] })]);
+
+        expect(groups.map(({ chainIds }) => chainIds)).toEqual([[10], [8453]]);
+        expect(groups[1].ops).toEqual([
+            addRecoveryOp({ commitment: A, delay: 60 }),
+            addRecoveryOp({ commitment: B, delay: 60 }),
+            removeRecoveryOp(computeRecoveryId(ACCOUNT, PROVIDER, C)),
+        ]);
+    });
+
+    it("sets the base's threshold where it differs", () => {
+        const { groups } = sync([
+            chain(CONNECTED, { ...BASE, threshold: 2 }),
+            chain(10, { recoveries: [method(A), method(B)], threshold: 1 }),
+        ]);
+
+        expect(groups).toEqual([{ chainIds: [10], changes: expect.any(Array), ops: [setThresholdOp(2)] }]);
+    });
+
+    it('leaves out the networks already in line, and the ones it cannot reach without saying they differ', () => {
+        const { groups, skipped } = sync([
+            chain(CONNECTED, BASE),
+            chain(10, BASE),
+            chain(8453, NOT_DEPLOYED),
+            chain(42_161, { enrolled: false, threshold: 1, recoveries: [] }),
+        ]);
+
+        expect(groups).toEqual([]);
+        expect(skipped).toEqual([]);
+    });
+
+    it('reports a network where the key is not an owner, and one that did not answer, and repairs neither', () => {
+        const chains = [chain(CONNECTED, BASE), chain(10, EMPTY), unreachable(8453)];
+
+        const { groups, skipped } = planRecoverySync(planRecoveryNetworks(chains, owners(CONNECTED), CONNECTED));
+
+        expect(groups).toEqual([]);
+        expect(skipped).toEqual([
+            { chainId: 10, reason: 'not-owner' },
+            { chainId: 8453, reason: 'unreachable' },
+        ]);
+    });
+
+    it('repairs only the networks asked for, and reports only those', () => {
+        const chains = [chain(CONNECTED, BASE), chain(10, EMPTY), chain(8453, EMPTY), unreachable(42_161)];
+
+        const { groups, skipped } = sync(chains, [8453]);
+
+        expect(groups.map(({ chainIds }) => chainIds)).toEqual([[8453]]);
+        expect(skipped).toEqual([]);
+    });
+
+    it('has nothing to copy when no network can take a change, or the base holds no guardians', () => {
+        expect(sync([chain(CONNECTED, NOT_DEPLOYED), chain(10, NOT_DEPLOYED)]).groups).toEqual([]);
+        expect(sync([chain(CONNECTED, EMPTY), chain(10, EMPTY)]).groups).toEqual([]);
+    });
+
+    it('refuses with -32602 to copy a base that holds a method with another provider', () => {
+        const other = '0x5555555555555555555555555555555555555555' as const;
+        const foreign = { ...method(C), provider: other, recognized: false };
+
+        expect(() =>
+            sync([chain(CONNECTED, { recoveries: [method(A), foreign], threshold: 1 }), chain(10, EMPTY)])
+        ).toThrow(
+            expect.objectContaining({
+                code: -32602,
+                message: expect.stringContaining(`chain ${CONNECTED} cannot be copied`),
+            })
+        );
+    });
+
+    it('refuses with -32602 a network that needs more operations than one batch carries', () => {
+        const many = Array.from({ length: 9 }, (_, i) =>
+            method(toOwnerBytes(`0x${(i + 1).toString(16).padStart(40, '0')}`))
+        );
+        const others = Array.from({ length: 9 }, (_, i) =>
+            method(toOwnerBytes(`0x${(i + 1).toString(16).padStart(40, 'f')}`))
+        );
+
+        expect(() =>
+            sync([
+                chain(CONNECTED, { recoveries: many, threshold: 1 }),
+                chain(10, { recoveries: others, threshold: 1 }),
+            ])
+        ).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining('Chain 10 needs 18 operations') })
+        );
+    });
+
+    it('splits networks that need the same batch into batches of at most 32 networks', () => {
+        const behind = Array.from({ length: 40 }, (_, i) => chain(1_000 + i, EMPTY));
+
+        const { groups } = sync([chain(CONNECTED, BASE), ...behind]);
+
+        expect(groups.map(({ chainIds }) => chainIds.length)).toEqual([32, 8]);
+        expect(groups.flatMap(({ chainIds }) => chainIds)).toEqual(behind.map(({ chainId }) => chainId));
+        expect(new Set(groups.map(({ ops }) => JSON.stringify(ops))).size).toBe(1);
     });
 });

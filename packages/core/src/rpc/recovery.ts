@@ -1,4 +1,5 @@
 import {
+    createPublicClient,
     encodeAbiParameters,
     encodeFunctionData,
     getAddress,
@@ -9,16 +10,18 @@ import {
     size,
     slice,
     toHex,
+    zeroAddress,
     type Address,
     type Hex,
     type TypedDataDefinition,
 } from 'viem';
 import * as P256 from 'ox/P256';
-import { RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
+import { JAW_RPC_URL, RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 import { abi as justanAccountAbi } from '../account/toJustanAccount.js';
 import { restCall } from '../api/index.js';
 import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
+import { jawHttp } from '../utils/jawHttp.js';
 import type { RequestArguments } from '../provider/index.js';
 import type { RequestCapabilities } from './permissions.js';
 import { isHexString, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
@@ -408,6 +411,63 @@ export type RecoverySetupResult = {
     batchId?: Hex;
     /** One entry per chain the operation targets */
     chains: AdminBatchChain[];
+    /**
+     * Set by Account.setupRecovery: the networks the change was not relayed to
+     * whose guardians stay as they are, and why; empty when there are none. A
+     * `behind` or `out-of-sync` one can be brought into line with
+     * `Account.syncRecovery`.
+     */
+    skipped?: RecoverySkippedNetwork[];
+};
+
+/**
+ * Why a cancel was not sent to a network of the request:
+ * - `not-owner`: this key is not an owner there, so the manager refuses its signature.
+ * - `switched-off`: recovery is switched off there, and the backend refuses a
+ *   batch that names it; a request there can still execute once its delay passes.
+ * - `nothing-to-cancel`: the manager holds no request by this id there and none can still land.
+ * - `unreachable`: a read needed to decide did not answer; try again.
+ */
+export type RecoveryCancelSkipReason = 'not-owner' | 'switched-off' | 'nothing-to-cancel' | 'unreachable';
+
+/** One network of a request, and what Account.cancelRecovery did there. */
+export type RecoveryCancelNetwork =
+    | { chainId: number; status: 'cancel-requested' }
+    | { chainId: number; status: 'skipped'; reason: RecoveryCancelSkipReason };
+
+/**
+ * What Account.cancelRecovery returns: the relayed batch, and every network
+ * of the request with what was done there.
+ */
+export type RecoveryCancelResult = RecoverySetupResult & {
+    /** Every network of the request, in the order the ceremony lists them */
+    networks: RecoveryCancelNetwork[];
+};
+
+/**
+ * A recovery request as one network's manager holds it (`recoveryRequest`).
+ * The manager deletes a request when it executes or is cancelled, so a request
+ * that never landed there, executed or was cancelled all read as not pending.
+ */
+export type RecoveryRequestOnChain = {
+    chainId: number;
+    /**
+     * true: the manager holds the request, and anyone can execute it from
+     * `executeAt`, whatever the backend says; false: it holds none by this id;
+     * null: the read failed, so nothing is known.
+     */
+    pending: boolean | null;
+    /** When the request becomes executable, ISO 8601; null unless pending */
+    executeAt: string | null;
+};
+
+/** One request of the account that can still complete, as Account.getRecovery returns it. */
+export type PendingRecoveryRequest = CeremonyListEntry & {
+    /**
+     * Set by Account.getRecovery: the request as each network of `chains`
+     * holds it on chain, whatever the backend status there
+     */
+    onChain?: RecoveryRequestOnChain[];
 };
 
 /**
@@ -421,7 +481,7 @@ export type RecoveryState = {
      * list: collecting approvals, waiting to execute, or with a cancel that did
      * not land, on a chain; newest first
      */
-    pending: CeremonyListEntry[];
+    pending: PendingRecoveryRequest[];
 };
 
 /**
@@ -760,12 +820,36 @@ export function recoverTypedData(
     };
 }
 
-export function addRecoveryOp(method: RecoveryMethodInput): AdminOp {
+/**
+ * The provider an add names: the method's own, or the deployment's when it
+ * names none. Only the deployment's provider is accepted: the manager takes
+ * any contract as a provider, and one that accepts any proof would let
+ * whoever proposed it recover the account.
+ * @throws -32602 when the method names another provider
+ */
+function providerToAdd(method: RecoveryMethodInput, contracts?: { provider?: Address }): Address {
+    const expected = contracts?.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS;
+    const provider = method.provider ?? expected;
+    if (provider.toLowerCase() !== expected.toLowerCase()) {
+        throw standardErrors.rpc.invalidParams({
+            message: `provider must be the signature recovery provider ${expected}`,
+        });
+    }
+    return provider;
+}
+
+/**
+ * The admin op that registers a method.
+ *
+ * @param contracts.provider - The provider of the deployment the op is for; `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` when omitted
+ * @throws -32602 when the method names a provider other than the deployment's
+ */
+export function addRecoveryOp(method: RecoveryMethodInput, contracts?: { provider?: Address }): AdminOp {
     return {
         opType: AdminOpType.ADD_RECOVERY,
         data: encodeAbiParameters(
             [{ type: 'address' }, { type: 'bytes' }, { type: 'uint32' }],
-            [method.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS, method.commitment, method.delay]
+            [providerToAdd(method, contracts), method.commitment, method.delay]
         ),
     };
 }
@@ -981,8 +1065,12 @@ export function diffRecoveryConfig(current: ReachableRecoveryChainConfig, desire
  *   account created before recovery, or a 7702 or local-key account before its
  *   next transaction there).
  * - `not-owner`: the key signing the change is not an owner there.
+ * - `behind`: it holds no guardians while the base network holds some, as a
+ *   network the account started using after setup does; `planRecoverySync`
+ *   copies the base's guardians there.
  * - `out-of-sync`: its guardians or threshold differ from the base network's,
- *   so the same change would not apply there.
+ *   so the same change would not apply there; `planRecoverySync` brings it to
+ *   the base's.
  * - `unreachable`: the network did not answer the config read, so nothing about
  *   the account there is known; the change is not relayed there.
  */
@@ -991,6 +1079,7 @@ export type RecoveryNetworkStatus =
     | 'not-deployed'
     | 'not-available'
     | 'not-owner'
+    | 'behind'
     | 'out-of-sync'
     | 'unreachable';
 
@@ -1025,8 +1114,12 @@ export type RecoveryNetworksPlan = {
  * that did not answer the config read is `unreachable`, never assumed to be
  * undeployed or unenrolled.
  *
- * The base is the connected network when it can take the change, otherwise
- * the first network that can, in the order given.
+ * The base is chosen among the networks that could take a change. A network
+ * with no guardians is never the base while another of them holds some, so a
+ * network the account started using after setup never hides the guardians it
+ * has elsewhere: it is `behind` instead. Among the networks with guardians, or
+ * among all of them when none has any, the base is the connected network,
+ * else the one whose config the most others share, else the lowest chain id.
  *
  * @param signerIsOwner - Whether the signing key owns the account, per chain
  * id; a deployed, enrolled network missing from it counts as not owned.
@@ -1045,19 +1138,45 @@ export function planRecoveryNetworks(
     };
 
     const candidates = chains.filter((chain): chain is ReachableRecoveryChainConfig => reachable(chain) === 'ready');
-    const base = candidates.find((chain) => chain.chainId === connectedChainId) ?? candidates[0];
+    const base = recoveryBase(candidates, connectedChainId);
 
     const networks = chains.map((config) => {
         const status = reachable(config);
-        const inSync = config.status !== 'OK' || !base || sameRecoveryConfig(config, base);
         return {
             chainId: config.chainId,
-            status: status === 'ready' && !inSync ? 'out-of-sync' : status,
+            status: status === 'ready' && base && config.status === 'OK' ? syncStatus(config, base) : status,
             config,
         } satisfies RecoveryNetwork;
     });
 
     return { ...(base ? { base } : {}), networks };
+}
+
+/**
+ * The network a change is planned from, among those that can take one: see
+ * `planRecoveryNetworks`.
+ */
+function recoveryBase(
+    candidates: ReachableRecoveryChainConfig[],
+    connectedChainId: number
+): ReachableRecoveryChainConfig | undefined {
+    const guarded = candidates.filter((chain) => chain.recoveries.length > 0);
+    const pool = guarded.length > 0 ? guarded : candidates;
+    const connected = pool.find((chain) => chain.chainId === connectedChainId);
+    if (connected) return connected;
+
+    const agreeing = (chain: ReachableRecoveryChainConfig) =>
+        candidates.filter((other) => other.chainId !== chain.chainId && sameRecoveryConfig(other, chain)).length;
+    return [...pool].sort((a, b) => agreeing(b) - agreeing(a) || a.chainId - b.chainId)[0];
+}
+
+/** How a network that can take a change stands against the base. */
+function syncStatus(
+    config: ReachableRecoveryChainConfig,
+    base: ReachableRecoveryChainConfig
+): 'ready' | 'behind' | 'out-of-sync' {
+    if (sameRecoveryConfig(config, base)) return 'ready';
+    return config.recoveries.length === 0 && base.recoveries.length > 0 ? 'behind' : 'out-of-sync';
 }
 
 /** Whether two networks hold the same threshold and the same methods, each with the same wait. */
@@ -1066,6 +1185,121 @@ function sameRecoveryConfig(a: ReachableRecoveryChainConfig, b: ReachableRecover
         new Set(config.recoveries.map((method) => `${methodKey(method.provider, method.commitment)}:${method.delay}`));
     const [left, right] = [methods(a), methods(b)];
     return a.threshold === b.threshold && left.size === right.size && [...left].every((key) => right.has(key));
+}
+
+/**
+ * A network a change or a repair was not relayed to, and why: its status in
+ * `getRecoveryNetworks`. `behind` and `out-of-sync` are what
+ * `Account.syncRecovery` repairs; `not-owner` needs a key that owns the
+ * account there; `unreachable` needs another try.
+ */
+export type RecoverySkippedNetwork = {
+    chainId: number;
+    reason: 'behind' | 'out-of-sync' | 'not-owner' | 'unreachable';
+};
+
+/**
+ * Networks whose configs differ from the base's the same way, and the one
+ * batch that takes each of them to the base's config: one owner signature.
+ */
+export type RecoverySyncGroup = {
+    /** The networks this batch is relayed to, ascending; at most `MAX_RECOVERY_ADMIN_CHAINS` */
+    chainIds: number[];
+    /** The changes, as a confirm screen lists them */
+    changes: RecoveryChange[];
+    /** The ops the owner signs, in order; at most `MAX_RECOVERY_ADMIN_OPS` */
+    ops: AdminOp[];
+};
+
+/**
+ * What a repair would do before anything is signed: the base config it copies,
+ * one group per signature, and the networks it leaves as they are.
+ */
+export type RecoverySyncPlan = {
+    /** The config every group copies; absent when no network can take a change */
+    base?: ReachableRecoveryChainConfig;
+    /** One per owner signature, ordered by their lowest chain id; empty when nothing differs from the base */
+    groups: RecoverySyncGroup[];
+    /** The networks asked about that a relayed repair cannot reach: `not-owner` or `unreachable` */
+    skipped: RecoverySkippedNetwork[];
+};
+
+/**
+ * What Account.syncRecovery returns: one entry per group that was signed and
+ * relayed. Poll each `batchId` with `getAdminBatch` until no network is in
+ * flight.
+ */
+export type RecoverySyncResult = {
+    batches: Array<{ batchId: Hex; chainIds: number[]; chains: AdminBatchChain[] }>;
+    skipped: RecoverySkippedNetwork[];
+};
+
+/**
+ * The repair that brings networks into line with the base: for each network
+ * that is `behind` or `out-of-sync`, the ops that take it from its own config
+ * to the base's (`diffRecoveryConfig`). Networks that need the same ops share
+ * one group, so one signature; a group is split when it names more networks
+ * than one batch reaches. It only ever copies the base's config and signs
+ * nothing.
+ *
+ * @param plan - The networks, as `planRecoveryNetworks` or `Account.getRecoveryNetworks` returns them
+ * @param chainIds - The networks to repair; every one that differs when omitted
+ * @throws -32602 when the base's config cannot be copied (a method with another provider, or a commitment the provider cannot verify), or a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops to match it
+ */
+export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan {
+    const asked = plan.networks.filter((network) => chainIds === undefined || chainIds.includes(network.chainId));
+    const skipped = asked.flatMap((network): RecoverySkippedNetwork[] =>
+        network.status === 'not-owner' || network.status === 'unreachable'
+            ? [{ chainId: network.chainId, reason: network.status }]
+            : []
+    );
+    const { base } = plan;
+    const targets = asked.flatMap((network) =>
+        (network.status === 'behind' || network.status === 'out-of-sync') && network.config.status === 'OK'
+            ? [network.config]
+            : []
+    );
+    if (!base || base.recoveries.length === 0 || targets.length === 0) {
+        return { ...(base ? { base } : {}), groups: [], skipped };
+    }
+
+    const desired: RecoveryConfig = {
+        recoveries: base.recoveries.map(({ provider, commitment, delay }) => ({ provider, commitment, delay })),
+        threshold: base.threshold,
+    };
+    try {
+        assertRecoveryConfig(desired);
+    } catch (error) {
+        throw standardErrors.rpc.invalidParams({
+            message: `The guardians on chain ${base.chainId} cannot be copied: ${error instanceof Error ? error.message : String(error)}`,
+        });
+    }
+
+    const byOps = new Map<string, Omit<RecoverySyncGroup, 'chainIds'> & { chainIds: number[] }>();
+    for (const target of targets) {
+        const changes = planRecoveryChanges(target, desired);
+        const ops = changes.map(changeToOp);
+        if (ops.length > MAX_RECOVERY_ADMIN_OPS) {
+            throw standardErrors.rpc.invalidParams({
+                message: `Chain ${target.chainId} needs ${ops.length} operations to match chain ${base.chainId}; one signed change carries at most ${MAX_RECOVERY_ADMIN_OPS}`,
+            });
+        }
+        const key = ops.map((op) => `${op.opType}:${op.data.toLowerCase()}`).join('|');
+        const group = byOps.get(key);
+        if (group) group.chainIds.push(target.chainId);
+        else byOps.set(key, { chainIds: [target.chainId], changes, ops });
+    }
+
+    const groups = [...byOps.values()].flatMap(({ chainIds: ids, changes, ops }) => {
+        const sorted = [...ids].sort((a, b) => a - b);
+        return Array.from({ length: Math.ceil(sorted.length / MAX_RECOVERY_ADMIN_CHAINS) }, (_, i) => ({
+            chainIds: sorted.slice(i * MAX_RECOVERY_ADMIN_CHAINS, (i + 1) * MAX_RECOVERY_ADMIN_CHAINS),
+            changes,
+            ops,
+        }));
+    });
+    groups.sort((a, b) => a.chainIds[0] - b.chainIds[0]);
+    return { base, groups, skipped };
 }
 
 /**
@@ -1103,14 +1337,23 @@ export function buildEnrollRecoveryCall(account: Address): { to: Address; data: 
     };
 }
 
-export function buildAddRecoveryCall(account: Address, method: RecoveryMethodInput): { to: Address; data: Hex } {
-    const { provider, commitment, delay } = withProvider(method);
+/**
+ * The account-door call that registers a method.
+ *
+ * @param contracts.provider - The provider of the deployment the call is for; `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` when omitted
+ * @throws -32602 when the method names a provider other than the deployment's
+ */
+export function buildAddRecoveryCall(
+    account: Address,
+    method: RecoveryMethodInput,
+    contracts?: { provider?: Address }
+): { to: Address; data: Hex } {
     return {
         to: RECOVERY_MANAGER_ADDRESS,
         data: encodeFunctionData({
             abi: RECOVERY_MANAGER_ABI,
             functionName: 'addRecovery',
-            args: [account, provider, commitment, delay],
+            args: [account, providerToAdd(method, contracts), method.commitment, method.delay],
         }),
     };
 }
@@ -1268,6 +1511,105 @@ export async function listAllCeremonies(
         before = response.nextCursor;
     }
     throw new RecoveryListIncompleteError(account);
+}
+
+/**
+ * A recovery request as the manager on one network holds it, read from the
+ * chain. The backend's status for a network is its own bookkeeping: a network
+ * it reports as failed, switched off or not included can still hold the
+ * request, which anyone can execute once its delay passes. A read that fails
+ * answers `pending: null`, never false.
+ *
+ * @param apiKey - API key for JAW's RPC, if the caller has one
+ */
+export async function readRecoveryRequest(
+    requestId: Hex,
+    chainId: number,
+    apiKey?: string
+): Promise<RecoveryRequestOnChain> {
+    const client = createPublicClient({
+        chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
+        transport: jawHttp(
+            apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`
+        ),
+    });
+    let request: { account: Address; executeAt: bigint };
+    try {
+        request = await client.readContract({
+            address: RECOVERY_MANAGER_ADDRESS,
+            abi: RECOVERY_MANAGER_ABI,
+            functionName: 'recoveryRequest',
+            args: [requestId],
+        });
+    } catch {
+        return { chainId, pending: null, executeAt: null };
+    }
+    const pending = request.account !== zeroAddress;
+    return {
+        chainId,
+        pending,
+        executeAt: pending ? new Date(Number(request.executeAt) * 1000).toISOString() : null,
+    };
+}
+
+/**
+ * The request as every network of the ceremony holds it on chain, whatever
+ * the backend status there: one `readRecoveryRequest` per entry of `chains`,
+ * in parallel and in the same order. The networks where it is live are those
+ * with `pending: true`; `pending: null` is a network that could not be read.
+ *
+ * @param apiKey - API key for JAW's RPC, if the caller has one
+ */
+export async function readRecoveryRequestNetworks(
+    ceremony: Pick<Ceremony, 'requestId' | 'chains'>,
+    apiKey?: string
+): Promise<RecoveryRequestOnChain[]> {
+    return await Promise.all(
+        ceremony.chains.map((chain) => readRecoveryRequest(ceremony.requestId, chain.chainId, apiKey))
+    );
+}
+
+/**
+ * Why a network of the request cannot take a cancel, before the signing key's
+ * ownership is read; undefined when it can.
+ *
+ * A cancel is needed where the manager holds the request, where the request
+ * may still land (its job queued or in flight, or held while the network is
+ * switched off), or where the backend says it is pending and the chain could
+ * not be read. A network the backend reports as requested whose manager no
+ * longer holds the request is `nothing-to-cancel`: the backend refuses a
+ * cancel batch naming a network whose request landed and is gone. A failed
+ * read is never taken as nothing to cancel.
+ *
+ * A network that needs one still cannot take it when recovery is switched off
+ * there (the ceremony says `DISABLED`, or the config read, which lists only
+ * the networks that are on, leaves it out), when the config read could not
+ * reach it, or when the account has no code there.
+ *
+ * @param config - The network's entry in the config read; undefined when the read leaves it out
+ * @internal
+ */
+export function recoveryCancelSkip(
+    chain: CeremonyChain,
+    onChain: RecoveryRequestOnChain | undefined,
+    config: RecoveryChainConfig | undefined
+): RecoveryCancelSkipReason | undefined {
+    const live = onChain?.pending ?? null;
+    const mayLand =
+        chain.status === 'PENDING' ||
+        ((chain.status === 'CANCEL_NOT_DELIVERED' || chain.status === 'DISABLED') && chain.executeAt === null);
+    const backendPending =
+        chain.status === 'PENDING' ||
+        chain.status === 'REQUESTED' ||
+        chain.status === 'CANCEL_NOT_DELIVERED' ||
+        chain.status === 'DISABLED';
+    if (live === false && !mayLand) return 'nothing-to-cancel';
+    if (live === null && !backendPending) return 'unreachable';
+
+    if (chain.status === 'DISABLED' || !config) return 'switched-off';
+    if (config.status !== 'OK') return 'unreachable';
+    if (!config.deployed) return 'not-owner';
+    return undefined;
 }
 
 /**

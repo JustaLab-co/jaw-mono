@@ -234,9 +234,12 @@ describe('the calls, byte for byte', () => {
         const [add, threshold] = F.calldata.executeRecoveryAdmin.ops;
         const [recovery] = F.getRecoveriesReturn.recoveries;
 
-        expect(addRecoveryOp({ provider: PROVIDER, commitment: recovery.commitment, delay: recovery.delay })).toEqual(
-            add
-        );
+        expect(
+            addRecoveryOp(
+                { provider: PROVIDER, commitment: recovery.commitment, delay: recovery.delay },
+                AT_THE_FIXTURE_DEPLOYMENT
+            )
+        ).toEqual(add);
         expect(setThresholdOp(1)).toEqual(threshold);
     });
 

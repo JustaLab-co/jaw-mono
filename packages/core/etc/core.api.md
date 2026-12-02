@@ -32,7 +32,7 @@ export class Account {
         permissionId?: Hex;
         address?: Address_2;
     }): Promise<string>;
-    cancelRecovery(requestId: Hex): Promise<RecoverySetupResult>;
+    cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult>;
     get chainId(): number;
     static create(config: AccountConfig, options: CreateAccountOptions): Promise<Account>;
     estimateGas(calls: TransactionCall[], options?: {
@@ -57,8 +57,10 @@ export class Account {
     static getStoredAccounts(apiKey?: string, storage?: SyncStorage): PasskeyAccount[];
     grantPermissions(expiry: number, spender: Address_2, permissions: PermissionsDetail, paymasterUrlOverride?: string, paymasterContextOverride?: Record<string, unknown>, address?: Address_2, options?: GrantPermissionsOptions): Promise<WalletGrantPermissionsResponse>;
     static import(config: AccountConfig): Promise<Account>;
+    listOwners(): Promise<AccountOwner[]>;
     static logout(apiKey?: string, storage?: SyncStorage): void;
     quoteSpenderPrefund(spender: Address_2, permissions: PermissionsDetail, address?: Address_2): Promise<SpenderPrefundQuote | null>;
+    removeOwner(ownerBytes: Hex): Promise<Hash>;
     static restore(config: AccountConfig, credentialId: string, publicKey: `0x${string}`): Promise<Account>;
     revokePermission(permissionId: Hex, paymasterUrlOverride?: string, paymasterContextOverride?: Record<string, unknown>, address?: Address_2): Promise<RevokePermissionApiResponse>;
     // Warning: (ae-forgotten-export) The symbol "BundledTransactionResult" needs to be exported by the entry point index.d.ts
@@ -72,6 +74,9 @@ export class Account {
         address?: Address_2;
     }): Promise<Hex>;
     static startRecovery(config: AccountConfig, options: StartRecoveryOptions): Promise<StartedRecovery>;
+    syncRecovery(options?: {
+        chainIds?: number[];
+    }): Promise<RecoverySyncResult>;
 }
 
 // @public
@@ -107,6 +112,13 @@ export class AccountNotOnNetworkError extends RecoveryNotFinishedError {
 }
 
 // @public
+export interface AccountOwner {
+    index: number;
+    kind: 'signer' | 'permissions-manager' | 'recovery-manager' | 'other';
+    ownerBytes: Hex;
+}
+
+// @public
 export type AccountRecord = {
     address: Address_2;
     version: number;
@@ -127,8 +139,10 @@ export interface AddFundsUIRequest extends BaseUIRequest {
     type: 'wallet_addFunds';
 }
 
-// @public (undocumented)
-export function addRecoveryOp(method: RecoveryMethodInput): AdminOp;
+// @public
+export function addRecoveryOp(method: RecoveryMethodInput, contracts?: {
+    provider?: Address_2;
+}): AdminOp;
 
 // @public (undocumented)
 export type Address = `0x${string}`;
@@ -257,8 +271,10 @@ export interface BaseUIRequest {
 // @public
 export const BRIDGE_APP_NAME_MAX_LENGTH = 64;
 
-// @public (undocumented)
-export function buildAddRecoveryCall(account: Address_2, method: RecoveryMethodInput): {
+// @public
+export function buildAddRecoveryCall(account: Address_2, method: RecoveryMethodInput, contracts?: {
+    provider?: Address_2;
+}): {
     to: Address_2;
     data: Hex;
 };
@@ -1346,6 +1362,11 @@ export type PaymasterServiceCapability = {
 export function peekCapabilities(request: RequestArguments, apiKey: string | undefined, showTestnets?: boolean): CapabilitiesResult | undefined;
 
 // @public
+export type PendingRecoveryRequest = CeremonyListEntry & {
+    onChain?: RecoveryRequestOnChain[];
+};
+
+// @public
 export type Permission = {
     account: Address_2;
     spender: Address_2;
@@ -1415,6 +1436,9 @@ export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desir
 // @public
 export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean>, connectedChainId: number): RecoveryNetworksPlan;
 
+// @public
+export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan;
+
 // @public (undocumented)
 export interface ProviderConnectInfo {
     // (undocumented)
@@ -1461,6 +1485,12 @@ export type ReachableRecoveryChainConfig = {
     threshold: number;
     recoveries: RecoveryMethod[];
 };
+
+// @public
+export function readRecoveryRequest(requestId: Hex, chainId: number, apiKey?: string): Promise<RecoveryRequestOnChain>;
+
+// @public
+export function readRecoveryRequestNetworks(ceremony: Pick<Ceremony, 'requestId' | 'chains'>, apiKey?: string): Promise<RecoveryRequestOnChain[]>;
 
 // @public
 export const RECONNECT_REQUIRED: "JAW_RECONNECT_REQUIRED";
@@ -2196,6 +2226,24 @@ export function recoveryAdminTypedData(message: RecoveryAdminMessage, contracts?
 }): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'>;
 
 // @public
+export type RecoveryCancelNetwork = {
+    chainId: number;
+    status: 'cancel-requested';
+} | {
+    chainId: number;
+    status: 'skipped';
+    reason: RecoveryCancelSkipReason;
+};
+
+// @public
+export type RecoveryCancelResult = RecoverySetupResult & {
+    networks: RecoveryCancelNetwork[];
+};
+
+// @public
+export type RecoveryCancelSkipReason = 'not-owner' | 'switched-off' | 'nothing-to-cancel' | 'unreachable';
+
+// @public
 export interface RecoveryCapability {
     // (undocumented)
     supported: boolean;
@@ -2271,7 +2319,7 @@ export type RecoveryNetworksPlan = {
 };
 
 // @public
-export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' | 'not-owner' | 'out-of-sync' | 'unreachable';
+export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' | 'not-owner' | 'behind' | 'out-of-sync' | 'unreachable';
 
 // @public
 export class RecoveryNotFinishedError extends Error {
@@ -2302,16 +2350,54 @@ export class RecoveryPasskeyNotLinkedError extends Error {
 export function recoveryRequestCode(requestId: Hex): string;
 
 // @public
+export type RecoveryRequestOnChain = {
+    chainId: number;
+    pending: boolean | null;
+    executeAt: string | null;
+};
+
+// @public
 export type RecoverySetupResult = {
     door: 'account' | 'relay';
     batchId?: Hex;
     chains: AdminBatchChain[];
+    skipped?: RecoverySkippedNetwork[];
+};
+
+// @public
+export type RecoverySkippedNetwork = {
+    chainId: number;
+    reason: 'behind' | 'out-of-sync' | 'not-owner' | 'unreachable';
 };
 
 // @public
 export type RecoveryState = {
     chains: RecoveryChainConfig[];
-    pending: CeremonyListEntry[];
+    pending: PendingRecoveryRequest[];
+};
+
+// @public
+export type RecoverySyncGroup = {
+    chainIds: number[];
+    changes: RecoveryChange[];
+    ops: AdminOp[];
+};
+
+// @public
+export type RecoverySyncPlan = {
+    base?: ReachableRecoveryChainConfig;
+    groups: RecoverySyncGroup[];
+    skipped: RecoverySkippedNetwork[];
+};
+
+// @public
+export type RecoverySyncResult = {
+    batches: Array<{
+        batchId: Hex;
+        chainIds: number[];
+        chains: AdminBatchChain[];
+    }>;
+    skipped: RecoverySkippedNetwork[];
 };
 
 // @public (undocumented)

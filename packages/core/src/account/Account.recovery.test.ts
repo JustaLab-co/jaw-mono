@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     decodeAbiParameters,
+    decodeFunctionData,
     getAddress,
     parseAbiParameters,
     recoverTypedDataAddress,
@@ -19,12 +20,18 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { Account, RecoveryPasskeyNotLinkedError } from './Account.js';
 import { sendTransaction } from './smartAccount.js';
 import { restCall } from '../api/index.js';
-import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
+import {
+    PERMISSIONS_MANAGER_ADDRESS,
+    RECOVERY_MANAGER_ADDRESS,
+    SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+} from '../constants.js';
+import { abi as justanAccountAbi } from './toJustanAccount.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
 import { PasskeyRegistrationError, createPasskeyUtils } from '../passkey-manager/utils.js';
 import { deriveAccountRecordV1, deriveAccountRecordV2, type AccountRecord } from './accountRecord.js';
 import {
     AdminOpType,
+    addRecoveryOp,
     computeRecoveryId,
     computeRequestId,
     MAX_CEREMONY_LIST_PAGES,
@@ -75,14 +82,26 @@ vi.mock('../passkey-manager/utils.js', async (importOriginal) => ({
 }));
 
 // The chain reads: whether the signing key owns the account on each network,
-// and the code at a guardian's address. Only the client is faked; the requests
-// it is asked to make are checked below.
-const { ownerReads, codeReads } = vi.hoisted(() => ({
+// the code at a guardian's address, the manager's pending request, and the
+// account's owner slots. Only the client is faked; the requests it is asked to
+// make are checked below.
+const { ownerReads, codeReads, requestReads, slotReads } = vi.hoisted(() => ({
     ownerReads: { owned: new Map<number, boolean | Error>(), asked: [] as Array<{ chainId: number; args: unknown }> },
     codeReads: {
         /** By `${chainId}:${address}`, lowercase; no entry is an address with no code */
         code: new Map<string, `0x${string}` | Error>(),
         asked: [] as Array<{ chainId: number; address: string }>,
+    },
+    requestReads: {
+        /** By chain id: when the request the manager holds there executes, or a failed read; none pending when unset */
+        held: new Map<number, bigint | Error>(),
+        asked: [] as Array<{ chainId: number; address: string; args: unknown }>,
+    },
+    slotReads: {
+        /** `ownerAtIndex` for each slot of the connected network, '0x' for a removed one */
+        slots: [] as `0x${string}`[],
+        error: undefined as Error | undefined,
+        asked: [] as Array<{ chainId: number; address: string; functionName: string; args: unknown }>,
     },
 }));
 vi.mock('viem', async (importOriginal) => {
@@ -90,12 +109,41 @@ vi.mock('viem', async (importOriginal) => {
     return {
         ...actual,
         createPublicClient: vi.fn(({ chain }: { chain: { id: number } }) => ({
-            readContract: async ({ functionName, args }: { functionName: string; args: unknown }) => {
-                if (functionName !== 'isOwnerBytes') throw new Error(`unexpected read ${functionName}`);
-                ownerReads.asked.push({ chainId: chain.id, args });
-                const owned = ownerReads.owned.get(chain.id) ?? false;
-                if (owned instanceof Error) throw owned;
-                return owned;
+            readContract: async ({
+                address,
+                functionName,
+                args,
+            }: {
+                address: string;
+                functionName: string;
+                args: unknown;
+            }) => {
+                switch (functionName) {
+                    case 'isOwnerBytes': {
+                        ownerReads.asked.push({ chainId: chain.id, args });
+                        const owned = ownerReads.owned.get(chain.id) ?? false;
+                        if (owned instanceof Error) throw owned;
+                        return owned;
+                    }
+                    case 'recoveryRequest': {
+                        requestReads.asked.push({ chainId: chain.id, address, args });
+                        const held = requestReads.held.get(chain.id);
+                        if (held instanceof Error) throw held;
+                        return held === undefined
+                            ? { account: actual.zeroAddress, executeAt: 0n, subject: '0x' }
+                            : { account: ACCOUNT, executeAt: held, subject: `0x${'bb'.repeat(32)}` };
+                    }
+                    case 'nextOwnerIndex':
+                    case 'ownerAtIndex': {
+                        slotReads.asked.push({ chainId: chain.id, address, functionName, args });
+                        if (slotReads.error) throw slotReads.error;
+                        return functionName === 'nextOwnerIndex'
+                            ? BigInt(slotReads.slots.length)
+                            : slotReads.slots[Number((args as [bigint])[0])];
+                    }
+                    default:
+                        throw new Error(`unexpected read ${functionName}`);
+                }
             },
             getCode: async ({ address }: { address: string }) => {
                 codeReads.asked.push({ chainId: chain.id, address });
@@ -120,7 +168,11 @@ const OWNER = privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88
 const PROVIDER = SIGNATURE_RECOVERY_PROVIDER_ADDRESS;
 const G1 = toOwnerBytes('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
 const G2 = toOwnerBytes('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
-const REQUEST_ID = `0x${'cd'.repeat(32)}` as const;
+const CEREMONY_SALT = `0x${'22'.repeat(32)}` as const;
+/** The request id the ceremony's own tuple hashes to */
+const REQUEST_ID = computeRequestId(ACCOUNT, G2, CEREMONY_SALT);
+/** When a request the manager holds becomes executable: 2026-11-02T00:00:00Z */
+const EXECUTE_AT = 1_793_577_600n;
 const BATCH_ID = `0x${'11'.repeat(32)}` as const;
 const CONNECTED = 84_532;
 
@@ -159,7 +211,7 @@ function ceremony(statuses: Array<[number, CeremonyChainStatus]>): Ceremony {
         requestId: REQUEST_ID,
         account: ACCOUNT,
         subject: G2,
-        salt: `0x${'22'.repeat(32)}`,
+        salt: CEREMONY_SALT,
         expiry: '2026-11-01T00:00:00.000Z',
         createdAt: '2026-10-31T00:00:00.000Z',
         configChainId: CONNECTED,
@@ -205,6 +257,12 @@ beforeEach(() => {
     ownerReads.asked = [];
     codeReads.code = new Map();
     codeReads.asked = [];
+    // The request landed on the connected network, which the backend reports as REQUESTED.
+    requestReads.held = new Map([[CONNECTED, EXECUTE_AT]]);
+    requestReads.asked = [];
+    slotReads.slots = [];
+    slotReads.error = undefined;
+    slotReads.asked = [];
     vi.mocked(sendTransaction).mockClear();
     vi.mocked(restCall).mockReset();
     vi.mocked(restCall).mockImplementation((async (route: string, _method: string, request: unknown) => {
@@ -306,6 +364,7 @@ describe('setupRecovery', () => {
                 { chainId: CONNECTED, status: 'PENDING', txHash: null },
                 { chainId: 10, status: 'PENDING', txHash: null },
             ],
+            skipped: [],
         });
     });
 
@@ -405,7 +464,7 @@ describe('setupRecovery', () => {
 
         const result = await (await account()).setupRecovery(same);
 
-        expect(result).toEqual({ door: 'relay', chains: [] });
+        expect(result).toEqual({ door: 'relay', chains: [], skipped: [] });
         expect(backend.submitted).toEqual([]);
         expect(sendTransaction).not.toHaveBeenCalled();
     });
@@ -480,7 +539,7 @@ describe('setupRecovery', () => {
 
         const result = await (await account()).setupRecovery(TWO_OF_TWO);
 
-        expect(result).toEqual({ door: 'relay', chains: [] });
+        expect(result).toEqual({ door: 'relay', chains: [], skipped: [] });
         expect(backend.submitted).toEqual([]);
     });
 
@@ -540,6 +599,60 @@ describe('setupRecovery', () => {
         ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('recoveries[0].commitment') });
 
         expect(restCall).not.toHaveBeenCalled();
+    });
+
+    it('reports the networks it left as they are: behind, out of sync, not an owner, not answering', async () => {
+        backend.chains = [
+            chain(CONNECTED),
+            chain(10, { threshold: 1, recoveries: [] }),
+            chain(8453, { recoveries: [method(G2)] }),
+            chain(42_161),
+            unreachable(137),
+            chain(1, NOT_DEPLOYED),
+        ];
+        ownerReads.owned = new Map([
+            [CONNECTED, true],
+            [10, true],
+            [8453, true],
+            [42_161, false],
+        ]);
+
+        const result = await (await account()).setupRecovery(TWO_OF_TWO);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.skipped).toEqual([
+            { chainId: 10, reason: 'behind' },
+            { chainId: 8453, reason: 'out-of-sync' },
+            { chainId: 42_161, reason: 'not-owner' },
+            { chainId: 137, reason: 'unreachable' },
+        ]);
+    });
+
+    it('reports a network that is behind even when the change sends nothing, so the caller can offer to repair it', async () => {
+        backend.chains = [chain(CONNECTED), chain(10, { threshold: 1, recoveries: [] })];
+
+        const result = await (
+            await account()
+        ).setupRecovery({ recoveries: [{ commitment: G1, delay: 60 }], threshold: 1 });
+
+        expect(result).toEqual({ door: 'relay', chains: [], skipped: [{ chainId: 10, reason: 'behind' }] });
+        expect(backend.submitted).toEqual([]);
+    });
+
+    it('plans from the network that holds the guardians when the connected one holds none, and never repairs it', async () => {
+        backend.chains = [chain(CONNECTED, { threshold: 1, recoveries: [] }), chain(10)];
+
+        const result = await (await account()).setupRecovery(TWO_OF_TWO);
+
+        const [batch] = backend.submitted;
+        expect(backend.submitted).toHaveLength(1);
+        expect(batch.chainIds).toEqual([10]);
+        // From chain 10's guardian G1: add G2 and raise the threshold, not add both.
+        expect(batch.ops).toEqual([
+            addRecoveryOp({ commitment: G2, delay: 60 }),
+            expect.objectContaining({ opType: AdminOpType.SET_THRESHOLD }),
+        ]);
+        expect(result.skipped).toEqual([{ chainId: CONNECTED, reason: 'behind' }]);
     });
 
     // The provider verifies an address guardian with plain ecrecover, which a contract never passes.
@@ -624,6 +737,108 @@ describe('setupRecovery', () => {
             expect(codeReads.asked).toEqual([]);
             expect(backend.submitted).toHaveLength(1);
         });
+    });
+});
+
+describe('syncRecovery', () => {
+    const EMPTY = { threshold: 1, recoveries: [] };
+
+    it("copies the base network's guardians to a network that is behind, with one signature", async () => {
+        backend.chains = [chain(CONNECTED), chain(10, EMPTY), chain(8453, NOT_DEPLOYED)];
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        const result = await opened.syncRecovery();
+
+        expect(sign).toHaveBeenCalledTimes(1);
+        const [batch] = backend.submitted;
+        expect(backend.submitted).toHaveLength(1);
+        expect(batch.chainIds).toEqual([10]);
+        expect(batch.ops).toEqual([addRecoveryOp({ commitment: G1, delay: 60 })]);
+        expect(await signerOf(batch)).toBe(OWNER.address);
+        expect(result).toEqual({
+            batches: [
+                { batchId: BATCH_ID, chainIds: [10], chains: [{ chainId: 10, status: 'PENDING', txHash: null }] },
+            ],
+            skipped: [],
+        });
+        sign.mockRestore();
+    });
+
+    it('signs one batch for each group of networks that differ from the base the same way', async () => {
+        backend.chains = [
+            chain(CONNECTED),
+            chain(10, EMPTY),
+            chain(8453, { recoveries: [method(G2)] }),
+            chain(42_161, EMPTY),
+        ];
+        ownerReads.owned = new Map([CONNECTED, 10, 8453, 42_161].map((chainId) => [chainId, true]));
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        const result = await opened.syncRecovery();
+
+        expect(sign).toHaveBeenCalledTimes(2);
+        expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[10, 42_161], [8453]]);
+        expect(backend.submitted[1].ops).toEqual([
+            addRecoveryOp({ commitment: G1, delay: 60 }),
+            expect.objectContaining({ opType: AdminOpType.REMOVE_RECOVERY }),
+        ]);
+        expect(result.batches.map(({ chainIds }) => chainIds)).toEqual([[10, 42_161], [8453]]);
+        sign.mockRestore();
+    });
+
+    it('repairs only the networks asked for', async () => {
+        backend.chains = [chain(CONNECTED), chain(10, EMPTY), chain(8453, EMPTY)];
+        ownerReads.owned.set(8453, true);
+
+        await (await account()).syncRecovery({ chainIds: [8453] });
+
+        expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[8453]]);
+    });
+
+    it('signs and sends nothing when every network already holds the base config', async () => {
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        const result = await opened.syncRecovery();
+
+        expect(result).toEqual({ batches: [], skipped: [] });
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
+    });
+
+    it('leaves a network where the key is not an owner, and one that did not answer, as they are and says so', async () => {
+        backend.chains = [chain(CONNECTED), chain(10, EMPTY), unreachable(8453)];
+        ownerReads.owned.set(10, false);
+
+        const result = await (await account()).syncRecovery();
+
+        expect(result).toEqual({
+            batches: [],
+            skipped: [
+                { chainId: 10, reason: 'not-owner' },
+                { chainId: 8453, reason: 'unreachable' },
+            ],
+        });
+        expect(backend.submitted).toEqual([]);
+    });
+
+    it('refuses before any signature when an address guardian it copies is a contract on a network it goes to', async () => {
+        backend.chains = [chain(CONNECTED), chain(10, EMPTY)];
+        codeReads.code.set(`10:${getAddress(`0x${G1.slice(26)}`).toLowerCase()}`, '0x6080604052');
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(opened.syncRecovery()).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('is a contract on chain 10'),
+        });
+
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
     });
 });
 
@@ -738,6 +953,7 @@ describe('cancelRecovery', () => {
             [CONNECTED, 'EXECUTED'],
             [10, 'CANCELLED'],
         ]);
+        requestReads.held = new Map();
 
         await expect((await account()).cancelRecovery(REQUEST_ID)).rejects.toMatchObject({ code: -32602 });
 
@@ -768,13 +984,194 @@ describe('cancelRecovery', () => {
 
         expect(backend.submitted).toEqual([]);
     });
+
+    it('reports every network of the request: where the cancel was requested and why each other was skipped', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'REQUESTED'],
+            [10, 'PENDING'],
+            [8453, 'EXECUTED'],
+        ]);
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(result.batchId).toBe(BATCH_ID);
+        expect(result.networks).toEqual([
+            { chainId: CONNECTED, status: 'cancel-requested' },
+            { chainId: 10, status: 'cancel-requested' },
+            { chainId: 8453, status: 'skipped', reason: 'nothing-to-cancel' },
+        ]);
+    });
+
+    it('reads the request from the manager on every network of the request', async () => {
+        await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(requestReads.asked).toEqual(
+            [CONNECTED, 10, 8453].map((chainId) => ({ chainId, address: RECOVERY_MANAGER_ADDRESS, args: [REQUEST_ID] }))
+        );
+    });
+
+    it('reports a pending network where the signing key is not an owner, rather than drop it', async () => {
+        ownerReads.owned.set(10, false);
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'not-owner' });
+    });
+
+    it('leaves out, and reports, a network the ceremony says is switched off, though the manager holds the request there', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'REQUESTED'],
+            [10, 'DISABLED'],
+        ]);
+        requestReads.held.set(10, EXECUTE_AT);
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'switched-off' });
+    });
+
+    it('leaves out, and reports, a network the config read leaves out, since it lists only the networks that are on', async () => {
+        backend.chains = [chain(CONNECTED)];
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'switched-off' });
+    });
+
+    it.each<CeremonyChainStatus>(['FAILED', 'NOT_INCLUDED', 'SKIPPED', 'EXPIRED'])(
+        'cancels where the manager holds the request though the backend says %s there',
+        async (status) => {
+            backend.ceremony = ceremony([
+                [CONNECTED, 'REQUESTED'],
+                [10, status],
+            ]);
+            requestReads.held.set(10, EXECUTE_AT);
+
+            const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+            expect(backend.submitted[0].chainIds).toEqual([CONNECTED, 10]);
+            expect(result.networks).toContainEqual({ chainId: 10, status: 'cancel-requested' });
+        }
+    );
+
+    it('reports a network it could not read as unreachable, never as one with nothing to cancel', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'REQUESTED'],
+            [10, 'FAILED'],
+        ]);
+        requestReads.held.set(10, new Error('rpc down'));
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'unreachable' });
+    });
+
+    it('still cancels where the backend says the request is waiting though the manager could not be read', async () => {
+        requestReads.held.set(CONNECTED, new Error('rpc down'));
+
+        await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED, 10]);
+    });
+
+    it('leaves out a network whose request landed and is gone, which the backend would refuse the whole batch for', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'REQUESTED'],
+            [10, 'REQUESTED'],
+        ]);
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'nothing-to-cancel' });
+    });
+
+    it('reports a network whose owner read fails as unreachable and cancels on the others', async () => {
+        ownerReads.owned.set(10, new Error('rpc down'));
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+        expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'unreachable' });
+    });
+
+    it('refuses a ceremony that does not hash to the request id, before anything is read on chain or signed', async () => {
+        backend.ceremony.salt = `0x${'33'.repeat(32)}`;
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(opened.cancelRecovery(REQUEST_ID)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('does not match'),
+        });
+
+        expect(requestReads.asked).toEqual([]);
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
+    });
+
+    it('refuses a request for another account, before anything is read on chain or signed', async () => {
+        const other = '0x00000000000000000000000000000000000000aa' as const;
+        backend.ceremony = {
+            ...backend.ceremony,
+            account: other,
+            requestId: computeRequestId(other, G2, CEREMONY_SALT),
+        };
+
+        await expect((await account()).cancelRecovery(backend.ceremony.requestId)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('is not for this account'),
+        });
+
+        expect(requestReads.asked).toEqual([]);
+        expect(backend.submitted).toEqual([]);
+    });
+
+    it('refuses, naming each network and why, when no network where the request may be pending can take the cancel', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'DISABLED'],
+            [10, 'REQUESTED'],
+        ]);
+        requestReads.held.set(10, EXECUTE_AT);
+        ownerReads.owned.set(10, false);
+
+        const error = await (await account()).cancelRecovery(REQUEST_ID).catch((e: unknown) => e);
+
+        expect(error).toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(`chain ${CONNECTED} switched-off, chain 10 not-owner`),
+            data: {
+                networks: [
+                    { chainId: CONNECTED, status: 'skipped', reason: 'switched-off' },
+                    { chainId: 10, status: 'skipped', reason: 'not-owner' },
+                ],
+            },
+        });
+        expect(backend.submitted).toEqual([]);
+    });
 });
 
 describe('getRecovery', () => {
     it('returns the config per chain and the requests that can still complete', async () => {
         const state = await (await account()).getRecovery();
 
-        expect(state).toEqual({ chains: backend.chains, pending: [backend.ceremony] });
+        expect(state).toEqual({
+            chains: backend.chains,
+            pending: [
+                {
+                    ...backend.ceremony,
+                    onChain: [
+                        { chainId: CONNECTED, pending: true, executeAt: '2026-11-02T00:00:00.000Z' },
+                        { chainId: 10, pending: false, executeAt: null },
+                        { chainId: 8453, pending: false, executeAt: null },
+                    ],
+                },
+            ],
+        });
         const list = vi.mocked(restCall).mock.calls.find((call) => call[0] === 'LIST_CEREMONIES');
         expect(list?.[2]).toEqual({ account: ACCOUNT, pending: 'true' });
     });
@@ -802,6 +1199,29 @@ describe('getRecovery', () => {
 
         expect(error).toBeInstanceOf(RecoveryListIncompleteError);
         expect((error as RecoveryListIncompleteError).account).toBe(ACCOUNT);
+    });
+
+    it('marks the networks where the manager holds the request, whatever the backend reports there', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'FAILED'],
+            [10, 'DISABLED'],
+        ]);
+        requestReads.held = new Map([[10, EXECUTE_AT]]);
+
+        const { pending } = await (await account()).getRecovery();
+
+        expect(pending[0].onChain).toEqual([
+            { chainId: CONNECTED, pending: false, executeAt: null },
+            { chainId: 10, pending: true, executeAt: '2026-11-02T00:00:00.000Z' },
+        ]);
+    });
+
+    it('marks a network it could not read with pending null, never false, and still answers', async () => {
+        requestReads.held.set(10, new Error('rpc down'));
+
+        const { pending } = await (await account()).getRecovery();
+
+        expect(pending[0].onChain).toContainEqual({ chainId: 10, pending: null, executeAt: null });
     });
 });
 
@@ -1081,5 +1501,154 @@ describe('account.approveRecovery', () => {
 
         expect(sign).not.toHaveBeenCalled();
         sign.mockRestore();
+    });
+});
+
+describe('listOwners', () => {
+    const OLD_PASSKEY = PUBLIC_KEY;
+    const SLOTS = [
+        toOwnerBytes(OWNER.address),
+        '0x',
+        toOwnerBytes(PERMISSIONS_MANAGER_ADDRESS),
+        toOwnerBytes(RECOVERY_MANAGER_ADDRESS),
+        OLD_PASSKEY,
+    ] as Hex[];
+
+    beforeEach(() => {
+        slotReads.slots = SLOTS;
+    });
+
+    it('reads every slot up to the next index on the connected network, leaving out the removed ones', async () => {
+        const owners = await (await account()).listOwners();
+
+        expect(owners.map(({ index, ownerBytes }) => [index, ownerBytes])).toEqual([
+            [0, SLOTS[0]],
+            [2, SLOTS[2]],
+            [3, SLOTS[3]],
+            [4, OLD_PASSKEY],
+        ]);
+        expect(slotReads.asked).toEqual([
+            { chainId: CONNECTED, address: ACCOUNT, functionName: 'nextOwnerIndex', args: undefined },
+            ...[0n, 1n, 2n, 3n, 4n].map((index) => ({
+                chainId: CONNECTED,
+                address: ACCOUNT,
+                functionName: 'ownerAtIndex',
+                args: [index],
+            })),
+        ]);
+    });
+
+    it("marks this account's own signing key, the permissions manager and the recovery manager", async () => {
+        const owners = await (await account()).listOwners();
+
+        expect(owners.map(({ kind }) => kind)).toEqual(['signer', 'permissions-manager', 'recovery-manager', 'other']);
+    });
+
+    it("marks a passkey account's passkey as its signing key", async () => {
+        slotReads.slots = [toOwnerBytes(RECOVERY_MANAGER_ADDRESS), PUBLIC_KEY];
+
+        const owners = await (await passkeyAccount(deriveAccountRecordV2(PUBLIC_KEY))).listOwners();
+
+        expect(owners.map(({ kind }) => kind)).toEqual(['recovery-manager', 'signer']);
+    });
+
+    it('fails with -32603 when the owners cannot be read', async () => {
+        slotReads.error = new Error('rpc down');
+
+        await expect((await account()).listOwners()).rejects.toMatchObject({
+            code: -32603,
+            message: expect.stringContaining(`on chain ${CONNECTED}`),
+        });
+    });
+});
+
+describe('removeOwner', () => {
+    const OLD_PASSKEY = PUBLIC_KEY;
+
+    beforeEach(() => {
+        slotReads.slots = [
+            toOwnerBytes(OWNER.address),
+            '0x',
+            toOwnerBytes(PERMISSIONS_MANAGER_ADDRESS),
+            toOwnerBytes(RECOVERY_MANAGER_ADDRESS),
+            OLD_PASSKEY,
+        ];
+    });
+
+    /** The one call the account sent to itself. */
+    function sentCall() {
+        expect(sendTransaction).toHaveBeenCalledTimes(1);
+        const [, calls, chain] = vi.mocked(sendTransaction).mock.calls[0];
+        expect(calls).toHaveLength(1);
+        return { ...calls[0], chainId: chain.id };
+    }
+
+    it('sends, from the account on the connected network, its own removeOwnerAtIndex with the slot and the owner', async () => {
+        const hash = await (await account()).removeOwner(OLD_PASSKEY);
+
+        expect(hash).toBe(TX_HASH);
+        const call = sentCall();
+        expect(call.to).toBe(ACCOUNT);
+        expect(call.chainId).toBe(CONNECTED);
+        expect(decodeFunctionData({ abi: justanAccountAbi, data: call.data as Hex })).toEqual({
+            functionName: 'removeOwnerAtIndex',
+            args: [4n, OLD_PASSKEY],
+        });
+    });
+
+    it('takes an owner by its 20-byte address too', async () => {
+        const other = '0x00000000000000000000000000000000000000cc' as const;
+        slotReads.slots = [toOwnerBytes(OWNER.address), toOwnerBytes(other)];
+
+        await (await account()).removeOwner(other);
+
+        expect(decodeFunctionData({ abi: justanAccountAbi, data: sentCall().data as Hex }).args).toEqual([
+            1n,
+            toOwnerBytes(other),
+        ]);
+    });
+
+    it.each([
+        ['the key this account signs with', () => toOwnerBytes(OWNER.address), 'the key this account signs with'],
+        ['the permissions manager', () => toOwnerBytes(PERMISSIONS_MANAGER_ADDRESS), 'the permissions manager'],
+        ['the recovery manager', () => RECOVERY_MANAGER_ADDRESS, 'the recovery manager'],
+    ])('refuses with -32602 to remove %s, before anything is read or sent', async (_, owner, named) => {
+        const opened = await account();
+
+        await expect(opened.removeOwner(owner())).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(`Cannot remove ${named}`),
+        });
+
+        expect(slotReads.asked).toEqual([]);
+        expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses with -32602 an owner that is not there, and sends nothing', async () => {
+        const stranger = toOwnerBytes('0x00000000000000000000000000000000000000dd');
+
+        await expect((await account()).removeOwner(stranger)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('is not an owner of this account'),
+        });
+
+        expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses with -32602 to remove the last owner, and sends nothing', async () => {
+        slotReads.slots = ['0x', OLD_PASSKEY];
+
+        await expect((await account()).removeOwner(OLD_PASSKEY)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('last owner'),
+        });
+
+        expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('refuses with -32602 owner bytes of any other length', async () => {
+        await expect((await account()).removeOwner('0x1234')).rejects.toMatchObject({ code: -32602 });
+
+        expect(sendTransaction).not.toHaveBeenCalled();
     });
 });

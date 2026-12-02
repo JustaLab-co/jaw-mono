@@ -5,6 +5,7 @@ import {
     AdminOpType,
     addRecoveryOp,
     approveCeremony,
+    buildAddRecoveryCall,
     approveRecovery,
     assertCeremonyForRequest,
     computeRecoveryId,
@@ -459,6 +460,43 @@ const ON_CHAIN: ReachableRecoveryChainConfig = {
 };
 
 const types = (ops: ReturnType<typeof diffRecoveryConfig>) => ops.map((op) => op.opType);
+
+describe('addRecoveryOp and buildAddRecoveryCall', () => {
+    const OTHER = '0x5555555555555555555555555555555555555555' as const;
+    const METHOD = { commitment: toOwnerBytes('0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'), delay: 60 };
+
+    it('encode the signature provider, whether the method names it in any case or leaves it out', () => {
+        const lower = PROVIDER.toLowerCase() as `0x${string}`;
+
+        expect(addRecoveryOp({ ...METHOD, provider: lower })).toEqual(addRecoveryOp(METHOD));
+        expect(buildAddRecoveryCall(ACCOUNT, { ...METHOD, provider: lower })).toEqual(
+            buildAddRecoveryCall(ACCOUNT, METHOD)
+        );
+    });
+
+    it('refuse another provider with -32602, naming the one they accept as wallet_setupRecovery does', () => {
+        const refusal = `must be the signature recovery provider ${PROVIDER}`;
+
+        expect(() => addRecoveryOp({ ...METHOD, provider: OTHER })).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining(refusal) })
+        );
+        expect(() => buildAddRecoveryCall(ACCOUNT, { ...METHOD, provider: OTHER })).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining(refusal) })
+        );
+        expect(() =>
+            normalizeSetupRecoveryParams([{ recoveries: [{ ...METHOD, provider: OTHER }], threshold: 1 }])
+        ).toThrow(refusal);
+    });
+
+    it('take another provider only as the provider of the deployment they encode for, and default to it', () => {
+        expect(addRecoveryOp(METHOD, { provider: OTHER })).toEqual(
+            addRecoveryOp({ ...METHOD, provider: OTHER }, { provider: OTHER })
+        );
+        expect(() => addRecoveryOp({ ...METHOD, provider: PROVIDER }, { provider: OTHER })).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining(OTHER) })
+        );
+    });
+});
 
 describe('diffRecoveryConfig', () => {
     it('emits nothing for the config already on chain', () => {

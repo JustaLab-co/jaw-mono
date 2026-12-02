@@ -79,13 +79,15 @@ export class AppSpecificSigner extends JAWSigner {
     }
 
     /**
-     * The guardian page handed to the UI handler at init. A preference that is
-     * not a valid URL is left out rather than failing the signer: the
-     * wallet_startRecovery that needs it refuses with -32602.
+     * The guardian page handed to the UI handler at init: the app's own, or
+     * undefined when it set none, since keys' page cannot serve a passkey of
+     * this app's domain. A preference that is not a valid URL is left out
+     * rather than failing the signer: the wallet_startRecovery that needs it
+     * refuses with -32602.
      */
     private recoveryApproveUrlForHandler(): string | undefined {
         try {
-            return this.recoveryApproveUrl();
+            return this.configuredRecoveryApproveUrl();
         } catch {
             return undefined;
         }
