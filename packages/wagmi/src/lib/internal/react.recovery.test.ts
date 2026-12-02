@@ -393,7 +393,7 @@ describe('useRecovery', () => {
 
   // wallet_getRecovery reads whichever account it is given, and with no connection this hook
   // reads the address it is given. Connected as another account, it reads that address the same way.
-  it.fails('reads an address it is given while another account is connected', async () => {
+  it('reads an address it is given while another account is connected', async () => {
     connect(jaw, ACCOUNT);
     const hook = await render(() => useRecovery({ address: OTHER_ACCOUNT }));
     await until(() => hook().isSuccess || hook().isError, 'the read');
@@ -401,6 +401,19 @@ describe('useRecovery', () => {
     expect(hook().error).toBeNull();
     expect(hook().data).toBe(STATE);
     expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: OTHER_ACCOUNT }] }]);
+  });
+
+  it('reads an address it is given through another connected wallet, and caches it under that address', async () => {
+    connect(injected, GUARDIAN);
+    const hook = await render(() => useRecovery({ address: ACCOUNT }));
+    await until(() => hook().isSuccess || hook().isError, 'the read');
+
+    expect(hook().error).toBeNull();
+    expect(injected.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }]);
+    expect(jaw.requests).toEqual([]);
+    expect(queryClient.getQueryData(getRecoveryQueryKey({ address: ACCOUNT, connector: injected.connector }))).toBe(
+      STATE
+    );
   });
 
   it('reads through the connector it is given', async () => {
@@ -588,6 +601,17 @@ describe('useRecoveryStatus', () => {
 
     expect(methods(jaw)).toEqual(['wallet_getRecoveryStatus']);
     expect(injected.requests).toEqual([]);
+  });
+
+  // The request id names the request, so the read takes no account: any account may be connected.
+  it('reads a request of another account while the JAW wallet is connected as someone else', async () => {
+    connect(jaw, OTHER_ACCOUNT);
+    const hook = await render(() => useRecoveryStatus({ requestId: REQUEST_ID }));
+    await until(() => hook().isSuccess || hook().isError, 'the read');
+
+    expect(hook().error).toBeNull();
+    expect(hook().data).toBe(CEREMONY);
+    expect(jaw.requests).toEqual([{ method: 'wallet_getRecoveryStatus', params: [{ requestId: REQUEST_ID }] }]);
   });
 
   it('reads through the connector it is given', async () => {

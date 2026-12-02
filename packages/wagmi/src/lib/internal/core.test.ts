@@ -680,6 +680,33 @@ test('getRecoveryQueryKey carries the address and the connector, never a chain',
   expect(getRecoveryQueryKey({})).toEqual(['recovery', { address: undefined, connectorUid: undefined }]);
 });
 
+test('getRecovery reads an address it is given while another account is connected, from the connected wallet', async () => {
+  const { config: ceremonies, jaw, wallet, connect } = ceremonyConfig();
+  connect(jaw.connector);
+
+  await expect(getRecovery(ceremonies, { address: GUARDIAN.address })).resolves.toBe(WALLET_ANSWER);
+
+  expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: GUARDIAN.address }] }]);
+  expect(wallet.requests).toEqual([]);
+});
+
+test('getRecovery reads the connected account when it is given no address', async () => {
+  const { config: ceremonies, jaw, connect } = ceremonyConfig();
+  connect(jaw.connector);
+
+  await expect(getRecovery(ceremonies)).resolves.toBe(WALLET_ANSWER);
+
+  // The wallet fills in the connected account.
+  expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: undefined }] }]);
+});
+
+test('getRecovery refuses with no connection and no address before anything is asked', async () => {
+  const { config: ceremonies, jaw } = ceremonyConfig();
+
+  await expect(getRecovery(ceremonies)).rejects.toThrow(ConnectorNotConnectedError);
+  expect(jaw.requests).toEqual([]);
+});
+
 test('getRecovery and cancelRecovery refuse with no connection before anything is asked', async () => {
   const { config: ceremonies, jaw, wallet } = ceremonyConfig();
 

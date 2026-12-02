@@ -493,7 +493,7 @@ export namespace useRecovery {
  * ```tsx
  * const { data: recovery, isLoading } = useRecovery();
  *
- * // With specific address (works even when not connected)
+ * // With specific address (read whichever account is connected, and even when none is)
  * const { data } = useRecovery({ address: '0x...' });
  * ```
  */

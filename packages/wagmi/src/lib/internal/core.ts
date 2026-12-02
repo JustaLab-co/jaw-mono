@@ -426,6 +426,7 @@ export async function cancelRecovery<config extends Config>(
 
 export namespace getRecovery {
   export type Parameters<config extends Config = Config> = {
+    /** The account to read, whichever account is connected; the connected account when left out */
     address?: Address;
     connector?: Connector;
   };
@@ -437,7 +438,10 @@ export namespace getRecovery {
 /**
  * Gets the recovery state of an account: the config on every supported chain
  * and the ceremonies not executed anywhere.
- * This calls wallet_getRecovery on the connected wallet.
+ * This calls wallet_getRecovery on the connector given, else the connected
+ * wallet. An explicit address is read as it is, whichever account that wallet
+ * is connected as: the read takes the account it names. With no address, the
+ * connected account is read.
  */
 export async function getRecovery<config extends Config>(
   config: config,
@@ -445,12 +449,14 @@ export async function getRecovery<config extends Config>(
 ): Promise<getRecovery.ReturnType> {
   const { address, connector } = parameters;
 
-  // Account-level backend read, so there is no chain to be on.
-  await getConnectorClient(config, {
-    account: address,
-    connector,
-    assertChainId: false,
-  });
+  // Account-level backend read, so there is no chain to be on. Only the
+  // connected account needs a connection to be read.
+  if (!address) {
+    await getConnectorClient(config, {
+      connector,
+      assertChainId: false,
+    });
+  }
 
   const provider = await recoveryProvider(config, connector);
   const result = await provider.request({
