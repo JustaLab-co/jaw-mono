@@ -6,7 +6,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { RpcRequestError } from 'viem';
-import { Erc20EstimationError, standardErrorCodes, type Chain, type TokenEstimate } from '@jaw.id/core';
+import {
+  Erc20EstimationError,
+  jawPaymasterUrl,
+  standardErrorCodes,
+  type Chain,
+  type TokenEstimate,
+} from '@jaw.id/core';
 import type { FeeTokenOption } from '@jaw.id/ui';
 
 type DialogProps = {
@@ -180,10 +186,10 @@ describe('TransactionModal on a fee token the paymaster refuses at send time', (
       account[send].mockRejectedValueOnce(refusal(USDC));
       await confirm();
 
-      // The first send paid with the USDC the owner picked.
-      const [url, context] =
-        method === 'wallet_sendCalls' ? account[send].mock.calls[0].slice(2) : account[send].mock.calls[0].slice(1, 3);
-      expect(url).toBeDefined();
+      // The first send paid with the USDC the owner picked, through the JAW paymaster.
+      const first = account[send].mock.calls[0];
+      const [url, context] = method === 'wallet_sendCalls' ? [first[2], first[3]] : [first[1], first[2]];
+      expect(url).toBe(jawPaymasterUrl(84532, 'test-key'));
       expect((context as { token?: string }).token).toBe(USDC);
       expect(onError).not.toHaveBeenCalled();
       expect(onSuccess).not.toHaveBeenCalled();
