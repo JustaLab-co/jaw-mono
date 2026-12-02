@@ -19,6 +19,6 @@
   { "primaryType": "HyperliquidTransaction:UsdSend", "field": "value", "signable": false },
   { "primaryType": "Foo$", "field": "value", "signable": false },
   { "primaryType": "Émail", "field": "value", "signable": false },
-  { "primaryType": "Mail", "field": "a)b", "signable": false },
+  { "primaryType": "Mail", "field": "a)b", "signable": true },
   { "primaryType": "Mail", "field": ")", "signable": false }
 ]

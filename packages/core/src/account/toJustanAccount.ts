@@ -256,9 +256,6 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
         async signTypedData(parameters) {
             const { domain = {}, types, primaryType, message } = parameters as TypedDataDefinition<TypedData, string>;
 
-            const unsignable = unsignableReason(primaryType, types);
-            if (unsignable) throw new BaseError(`Cannot sign typed data: ${unsignable}.`);
-
             const address = await this.getAddress();
 
             const nestedHash = erc7739HashTypedData({
@@ -274,6 +271,9 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
                     salt: '0x0000000000000000000000000000000000000000000000000000000000000000' as Hash,
                 },
             });
+
+            const unsignable = unsignableReason(primaryType, types);
+            if (unsignable) throw new BaseError(`Cannot sign typed data: ${unsignable}.`);
 
             if (owner.type === 'address') throw new Error('owner cannot sign');
 
@@ -504,7 +504,9 @@ export function isSignablePrimaryType(name: string): boolean {
 /**
  * Why no signature over this typed data could validate, or undefined when one
  * can. Besides the primary type, the envelope sorts the contents type by
- * splitting it after each ')', so a ')' in any type or field name reorders it.
+ * splitting it after each ')', so a ')' in a field of a type the primary type
+ * reaches can reorder it, and the contract then rebuilds another type. Only
+ * those types are read, and viem's hash has already checked their shape.
  */
 export function unsignableReason(
     primaryType: string,
@@ -513,12 +515,22 @@ export function unsignableReason(
     if (!isSignablePrimaryType(primaryType)) {
         return `the primary type ${JSON.stringify(primaryType)} must be made of ASCII letters, digits and underscores, not start with a lowercase letter, and not be EIP712Domain`;
     }
-    for (const [type, fields] of Object.entries(types)) {
-        for (const name of [type, ...fields.flatMap((f) => [f.name, f.type])]) {
-            if (name.includes(')')) return `${JSON.stringify(name)} in the types contains a ")"`;
-        }
+    const reached = [...TypedDataOx.findTypeDependencies({ primaryType, types: types as TypedData })].sort();
+    // EIP-712 order, the one the signed hash encodes the contents types in.
+    const eip712 = reached.map((t) => `${t}(${types[t].map((f) => `${f.type} ${f.name}`).join(',')})`).join('');
+    if (sortContentsType(TypedDataOx.encodeType({ primaryType, types: types as TypedData })) === eip712) {
+        return undefined;
     }
-    return undefined;
+    const paren = reached.flatMap((t) => types[t].flatMap((f) => [f.name, f.type])).find((s) => s.includes(')'));
+    return `${JSON.stringify(paren)} in the types contains a ")" that reorders the contents type`;
+}
+
+/** How the envelope sorts the contents type, the way the contract reads it back. */
+function sortContentsType(contentsType: string): string {
+    return contentsType
+        .split(/(?<=\))/)
+        .sort()
+        .join('');
 }
 
 /**
@@ -530,15 +542,14 @@ export function unsignableReason(
  * is hashed with the declared `EIP712Domain`, if any, as the signed hash is.
  * Every piece comes from ox, so the type string and the hashes cannot disagree.
  */
-function wrapTypedDataSignature(parameters: TypedDataDefinition<Record<string, unknown>, string> & { signature: Hex }) {
+export function wrapTypedDataSignature(
+    parameters: TypedDataDefinition<Record<string, unknown>, string> & { signature: Hex }
+) {
     const { domain = {}, message, primaryType, signature } = parameters;
     const types = parameters.types as TypedData;
 
     const contentsType = TypedDataOx.encodeType({ primaryType, types });
-    const sorted = contentsType
-        .split(/(?<=\))/)
-        .sort()
-        .join('');
+    const sorted = sortContentsType(contentsType);
     const contentsDescription = stringToHex(sorted === contentsType ? contentsType : sorted + primaryType);
 
     return encodePacked(

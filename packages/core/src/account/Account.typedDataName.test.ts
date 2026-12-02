@@ -81,23 +81,41 @@ describe('Account.signTypedData primary type', () => {
         expect(getFn).not.toHaveBeenCalled();
     });
 
-    it('refuses a field name with a closing paren before the passkey prompt', async () => {
-        const { account, getFn } = await restore();
-        const request = {
+    function mail(field: string) {
+        return {
             domain: { name: 'Mail', version: '1', chainId: 1 },
             types: {
                 Mail: [
-                    { name: 'from', type: 'Person' },
-                    { name: 'a)b', type: 'uint256' },
+                    { name: 'from', type: 'Holder' },
+                    { name: field, type: 'uint256' },
                 ],
-                Person: [{ name: 'name', type: 'string' }],
+                Holder: [{ name: 'name', type: 'string' }],
             },
             primaryType: 'Mail',
-            message: { from: { name: 'Cow' }, 'a)b': 1n },
+            message: { from: { name: 'Cow' }, [field]: 1n },
         };
+    }
 
-        await expect(account.signTypedData(request as never)).rejects.toThrow(/"a\)b"/);
+    it('refuses a field name whose closing paren reorders the contents type before the passkey prompt', async () => {
+        const { account, getFn } = await restore();
+
+        await expect(account.signTypedData(mail('x)') as never)).rejects.toThrow(/"x\)"/);
         expect(getFn).not.toHaveBeenCalled();
+    });
+
+    it('reaches the passkey prompt for a closing paren the contents type keeps in place', async () => {
+        const { account, getFn } = await restore();
+
+        await expect(account.signTypedData(mail('a)b') as never)).rejects.toThrow(/passkey prompt reached/);
+        expect(getFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('reaches the passkey prompt with a malformed type the primary type never reaches', async () => {
+        const { account, getFn } = await restore();
+        const request = { ...typedData('Permit'), types: { ...typedData('Permit').types, Junk: 'x' } };
+
+        await expect(account.signTypedData(request as never)).rejects.toThrow(/passkey prompt reached/);
+        expect(getFn).toHaveBeenCalledTimes(1);
     });
 
     it('reaches the passkey prompt for a capitalized primary type', async () => {

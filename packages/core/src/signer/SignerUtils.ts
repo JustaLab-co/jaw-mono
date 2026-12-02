@@ -156,7 +156,7 @@ export function assertSignableTypedData(raw: unknown): void {
         });
     }
 
-    // Hashing has checked the shape, so the types can be read as EIP-712 definitions.
+    // Hashing has checked the shape of every type the primary type reaches, the only ones read here.
     const unsignable = unsignableReason(primaryType, types as Record<string, { name: string; type: string }[]>);
     if (unsignable) {
         throw standardErrors.rpc.invalidParams({

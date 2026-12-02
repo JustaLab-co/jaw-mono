@@ -419,19 +419,19 @@ describe('assertSignableTypedData', () => {
     it.each([
         ['EIP712Domain as the primary type', { primaryType: 'EIP712Domain' }, '"EIP712Domain"'],
         [
-            'a field name with a closing paren',
+            'a field name whose closing paren reorders the contents type',
             {
                 primaryType: 'Permit',
                 types: {
                     Permit: [
                         { name: 'owner', type: 'Holder' },
-                        { name: 'a)b', type: 'uint256' },
+                        { name: 'x)', type: 'uint256' },
                     ],
                     Holder: [{ name: 'wallet', type: 'address' }],
                 },
-                message: { owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }, 'a)b': '1' },
+                message: { owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }, 'x)': '1' },
             },
-            '"a)b"',
+            '"x)"',
         ],
     ])('rejects %s with invalid params', (_label, change, named) => {
         const payload = { ...JSON.parse(VALID), ...change };
@@ -444,6 +444,25 @@ describe('assertSignableTypedData', () => {
             expect(e.code).toBe(-32602);
             expect(e.message).toContain(named);
         }
+    });
+
+    // These sign on main: the contents type and the hash only read the types the primary type reaches.
+    it.each([
+        [
+            'a closing paren the contents type keeps in place',
+            { Permit: [{ name: 'a)b', type: 'uint256' }] },
+            { 'a)b': '1' },
+        ],
+        ['a type that is a string', { Junk: 'x' }, {}],
+        ['a type that is null', { Junk: null }, {}],
+        ['a type with a null field', { Junk: [null] }, {}],
+        ['a type with a field without a name', { Junk: [{ type: 'uint256' }] }, {}],
+        ['a closing paren in a type nothing reaches', { Unused: [{ name: 'a)b', type: 'uint256' }] }, {}],
+    ])('accepts %s', (_label, types, message) => {
+        const payload = JSON.parse(VALID);
+        payload.types = { ...payload.types, ...types };
+        payload.message = { ...payload.message, ...message };
+        expect(() => assertSignableTypedData(payload)).not.toThrow();
     });
 
     it('rejects a non-JSON string', () => {
