@@ -276,3 +276,22 @@ describe('useAssetPreview loading', () => {
     expect(latest).toMatchObject({ loading: false, error: true });
   });
 });
+
+describe('useAssetPreview gas', () => {
+  it("hands on the gas each call used in the simulation, which a Safe's gas check reads", async () => {
+    simulate.mockResolvedValue({ ...OK, gasUsed: [40_259n] });
+    await render(props());
+    await act(async () => undefined);
+    expect(latest?.gasUsed).toEqual([40_259n]);
+  });
+
+  it('drops the gas of an earlier simulation when the calls change', async () => {
+    simulate.mockResolvedValueOnce({ ...OK, gasUsed: [40_259n] });
+    const rerender = await render(props());
+    await act(async () => undefined);
+    const next = deferred<unknown>();
+    simulate.mockReturnValueOnce(next.promise);
+    await rerender(props(OTHER_CALLS));
+    expect(latest?.gasUsed).toBeUndefined();
+  });
+});

@@ -27,6 +27,8 @@ export interface UseAssetPreviewResult {
   willRevert: boolean;
   /** Set only when `willRevert` — why it reverted, so a balance shortfall can read as "insufficient funds". */
   revertCause?: RevertCause;
+  /** The gas each call used in the last simulation, in order, when it ran. */
+  gasUsed?: readonly bigint[];
 }
 
 /**
@@ -48,6 +50,7 @@ export function useAssetPreview({
   const [simulated, setSimulated] = useState(false);
   const [willRevert, setWillRevert] = useState<boolean>(false);
   const [revertCause, setRevertCause] = useState<RevertCause | undefined>(undefined);
+  const [gasUsed, setGasUsed] = useState<readonly bigint[] | undefined>(undefined);
 
   // Collision-safe content key so the effect re-runs only when the batch actually changes.
   const callsKey = JSON.stringify(calls.map((c) => [c.to, c.value?.toString(), c.data]));
@@ -61,6 +64,7 @@ export function useAssetPreview({
       setSimulated(false);
       setWillRevert(false);
       setRevertCause(undefined);
+      setGasUsed(undefined);
       return;
     }
 
@@ -73,13 +77,15 @@ export function useAssetPreview({
     setSimulated(false);
     setWillRevert(false);
     setRevertCause(undefined);
+    setGasUsed(undefined);
 
     // `loading` stays true through the retry waits: the preview has not given its verdict yet.
     const run = (attempt: number) => {
       simulateAssetChanges({ chainId, apiKey, account, calls })
-        .then(({ deltas, willRevert, revertCause, unreadable }) => {
+        .then(({ deltas, willRevert, revertCause, unreadable, gasUsed }) => {
           if (cancelled) return;
           setLoading(false);
+          setGasUsed(gasUsed);
           setError(!!unreadable);
           setSimulated(true);
           setWillRevert(willRevert);
@@ -101,6 +107,7 @@ export function useAssetPreview({
           setAssetsIn([]);
           setWillRevert(false);
           setRevertCause(undefined);
+          setGasUsed(undefined);
         });
     };
     run(0);
@@ -111,5 +118,5 @@ export function useAssetPreview({
     };
   }, [enabled, account, chainId, apiKey, callsKey]);
 
-  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause };
+  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause, gasUsed };
 }
