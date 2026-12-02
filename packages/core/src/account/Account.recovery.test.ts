@@ -34,8 +34,12 @@ import {
     addRecoveryOp,
     computeRecoveryId,
     computeRequestId,
+    handleGetRecoveryRequest,
     MAX_CEREMONY_LIST_PAGES,
+    readRecoveryRequestNetworks,
     RecoveryListIncompleteError,
+    recoveryCancelNetworks,
+    recoveryCancelOwnershipChainIds,
     recoverTypedData,
     recoveryAdminTypedData,
     toOwnerBytes,
@@ -1089,6 +1093,46 @@ describe('cancelRecovery', () => {
         expect(result.networks).toContainEqual({ chainId: 10, status: 'skipped', reason: 'nothing-to-cancel' });
     });
 
+    it('decides every network as recoveryCancelNetworks does from the same reads, and relays to exactly the ones it includes', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'REQUESTED'],
+            [10, 'REQUESTED'],
+            [8453, 'FAILED'],
+            [1, 'DISABLED'],
+        ]);
+        backend.chains = [chain(CONNECTED), chain(10), chain(8453)];
+        requestReads.held = new Map([
+            [CONNECTED, EXECUTE_AT],
+            [10, EXECUTE_AT],
+            [8453, EXECUTE_AT],
+            [1, EXECUTE_AT],
+        ]);
+        ownerReads.owned = new Map<number, boolean | Error>([
+            [CONNECTED, true],
+            [10, false],
+            [8453, new Error('rpc down')],
+        ]);
+
+        const result = await (await account()).cancelRecovery(REQUEST_ID);
+
+        const onChain = await readRecoveryRequestNetworks(backend.ceremony);
+        const readable = recoveryCancelOwnershipChainIds(backend.ceremony, onChain, backend.chains);
+        const owned = new Map<number, boolean | null>(
+            readable.map((chainId) => {
+                const answer = ownerReads.owned.get(chainId);
+                return [chainId, answer instanceof Error ? null : (answer ?? false)];
+            })
+        );
+        expect(result.networks).toEqual(recoveryCancelNetworks(backend.ceremony, onChain, backend.chains, owned));
+        expect(result.networks).toEqual([
+            { chainId: CONNECTED, status: 'cancel-requested' },
+            { chainId: 10, status: 'skipped', reason: 'not-owner' },
+            { chainId: 8453, status: 'skipped', reason: 'unreachable' },
+            { chainId: 1, status: 'skipped', reason: 'switched-off' },
+        ]);
+        expect(backend.submitted[0].chainIds).toEqual([CONNECTED]);
+    });
+
     it('reports a network whose owner read fails as unreachable and cancels on the others', async () => {
         ownerReads.owned.set(10, new Error('rpc down'));
 
@@ -1222,6 +1266,29 @@ describe('getRecovery', () => {
         const { pending } = await (await account()).getRecovery();
 
         expect(pending[0].onChain).toContainEqual({ chainId: 10, pending: null, executeAt: null });
+    });
+
+    it('answers exactly as wallet_getRecovery does for the same account, the on-chain marks included', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'FAILED'],
+            [10, 'DISABLED'],
+        ]);
+        requestReads.held = new Map<number, bigint | Error>([
+            [10, EXECUTE_AT],
+            [CONNECTED, new Error('rpc down')],
+        ]);
+
+        const state = await (await account()).getRecovery();
+        const answered = await handleGetRecoveryRequest(
+            { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
+            'api-key'
+        );
+
+        expect(answered).toEqual(state);
+        expect(answered.pending[0].onChain).toEqual([
+            { chainId: CONNECTED, pending: null, executeAt: null },
+            { chainId: 10, pending: true, executeAt: '2026-11-02T00:00:00.000Z' },
+        ]);
     });
 });
 

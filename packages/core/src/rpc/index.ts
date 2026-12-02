@@ -180,6 +180,8 @@ export {
     listAllCeremonies,
     readRecoveryRequest,
     readRecoveryRequestNetworks,
+    recoveryCancelNetworks,
+    recoveryCancelOwnershipChainIds,
     approveRecovery,
     normalizeSetupRecoveryParams,
     normalizeCancelRecoveryParams,

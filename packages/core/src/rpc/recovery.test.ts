@@ -29,14 +29,18 @@ import {
     planRecoveryChanges,
     recoverTypedData,
     recoveryAdminTypedData,
+    recoveryCancelNetworks,
+    recoveryCancelOwnershipChainIds,
     RecoveryListIncompleteError,
     recoveryRequestCode,
     submitAdminBatch,
     toOwnerBytes,
     type Ceremony,
+    type CeremonyChain,
     type CeremonyListEntry,
     type ReachableRecoveryChainConfig,
     type RecoveryChainConfig,
+    type RecoveryRequestOnChain,
 } from './recovery.js';
 import { RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 import { restCall } from '../api/index.js';
@@ -715,7 +719,8 @@ describe('handleGetRecoveryRequest', () => {
             KEY
         );
 
-        expect(state).toEqual({ chains: [CHAIN], pending: [PENDING] });
+        // A request lists no network here, so there is nothing to read on chain for it.
+        expect(state).toEqual({ chains: [CHAIN], pending: [{ ...PENDING, onChain: [] }] });
         expect(reads()).toEqual([
             ['GET_RECOVERY_CONFIG', 'GET', {}, { 'x-api-key': KEY }, { account: ACCOUNT }],
             ['LIST_CEREMONIES', 'GET', { account: ACCOUNT, pending: 'true' }, { 'x-api-key': KEY }],
@@ -730,7 +735,10 @@ describe('handleGetRecoveryRequest', () => {
             KEY
         );
 
-        expect(state.pending).toEqual([listed(1), listed(2)]);
+        expect(state.pending).toEqual([
+            { ...listed(1), onChain: [] },
+            { ...listed(2), onChain: [] },
+        ]);
     });
 
     test('Given no address but a connected account, When handled, Then the connected address is injected', async () => {
@@ -766,6 +774,101 @@ describe('handleGetRecoveryRequest', () => {
         ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('address') });
 
         expect(restCall).not.toHaveBeenCalled();
+    });
+});
+
+describe('recoveryCancelNetworks', () => {
+    const EXECUTE_AT = '2026-11-02T00:00:00.000Z';
+    const network = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null) => ({
+        chainId,
+        status,
+        executeAt,
+        requestTxHash: null,
+        executeTxHash: null,
+        reason: null,
+    });
+    const on = (chainId: number, deployed = true): RecoveryChainConfig => ({
+        chainId,
+        status: 'OK',
+        deployed,
+        enrolled: deployed,
+        threshold: 1,
+        recoveries: [],
+    });
+    const held = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending: true, executeAt: EXECUTE_AT });
+    const gone = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending: false, executeAt: null });
+    const unread = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending: null, executeAt: null });
+
+    it('includes a network where the request waits and the key owns the account, and says why each other is left out', () => {
+        const ceremony = {
+            chains: [
+                network(1, 'REQUESTED', EXECUTE_AT),
+                network(10, 'REQUESTED', EXECUTE_AT),
+                network(8453, 'REQUESTED', EXECUTE_AT),
+                network(42_161, 'EXECUTED'),
+                network(137, 'DISABLED', EXECUTE_AT),
+            ],
+        };
+        const onChain = [held(1), held(10), held(8453), gone(42_161), held(137)];
+        const configs = [on(1), on(10), on(8453), on(42_161)];
+
+        expect(recoveryCancelOwnershipChainIds(ceremony, onChain, configs)).toEqual([1, 10, 8453]);
+        expect(
+            recoveryCancelNetworks(
+                ceremony,
+                onChain,
+                configs,
+                new Map([
+                    [1, true],
+                    [10, false],
+                    [8453, null],
+                ])
+            )
+        ).toEqual([
+            { chainId: 1, status: 'cancel-requested' },
+            { chainId: 10, status: 'skipped', reason: 'not-owner' },
+            { chainId: 8453, status: 'skipped', reason: 'unreachable' },
+            { chainId: 42_161, status: 'skipped', reason: 'nothing-to-cancel' },
+            { chainId: 137, status: 'skipped', reason: 'switched-off' },
+        ]);
+    });
+
+    it('never includes a network whose ownership was not read', () => {
+        const ceremony = { chains: [network(1, 'REQUESTED', EXECUTE_AT)] };
+
+        expect(recoveryCancelNetworks(ceremony, [held(1)], [on(1)], new Map())).toEqual([
+            { chainId: 1, status: 'skipped', reason: 'unreachable' },
+        ]);
+    });
+
+    it('never takes a network it could not read on chain as having nothing to cancel', () => {
+        const ceremony = { chains: [network(1, 'FAILED'), network(10, 'REQUESTED', EXECUTE_AT)] };
+
+        expect(recoveryCancelOwnershipChainIds(ceremony, [unread(1), unread(10)], [on(1), on(10)])).toEqual([10]);
+        expect(
+            recoveryCancelNetworks(ceremony, [unread(1), unread(10)], [on(1), on(10)], new Map([[10, true]]))
+        ).toEqual([
+            { chainId: 1, status: 'skipped', reason: 'unreachable' },
+            { chainId: 10, status: 'cancel-requested' },
+        ]);
+    });
+
+    it('leaves out a network where the account has no code, as one where the key owns nothing, without reading it', () => {
+        const ceremony = { chains: [network(1, 'PENDING')] };
+
+        expect(recoveryCancelOwnershipChainIds(ceremony, [gone(1)], [on(1, false)])).toEqual([]);
+        expect(recoveryCancelNetworks(ceremony, [gone(1)], [on(1, false)], new Map())).toEqual([
+            { chainId: 1, status: 'skipped', reason: 'not-owner' },
+        ]);
+    });
+
+    it('matches the request on each network by chain id, whatever order the reads come in', () => {
+        const ceremony = { chains: [network(1, 'REQUESTED', EXECUTE_AT), network(10, 'EXECUTED')] };
+
+        expect(recoveryCancelNetworks(ceremony, [gone(10), held(1)], [on(10), on(1)], new Map([[1, true]]))).toEqual([
+            { chainId: 1, status: 'cancel-requested' },
+            { chainId: 10, status: 'skipped', reason: 'nothing-to-cancel' },
+        ]);
     });
 });
 

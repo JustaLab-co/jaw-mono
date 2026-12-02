@@ -2236,6 +2236,12 @@ export type RecoveryCancelNetwork = {
 };
 
 // @public
+export function recoveryCancelNetworks(ceremony: Pick<Ceremony, 'chains'>, onChain: readonly RecoveryRequestOnChain[], configs: readonly RecoveryChainConfig[], owned: ReadonlyMap<number, boolean | null>): RecoveryCancelNetwork[];
+
+// @public
+export function recoveryCancelOwnershipChainIds(ceremony: Pick<Ceremony, 'chains'>, onChain: readonly RecoveryRequestOnChain[], configs: readonly RecoveryChainConfig[]): number[];
+
+// @public
 export type RecoveryCancelResult = RecoverySetupResult & {
     networks: RecoveryCancelNetwork[];
 };

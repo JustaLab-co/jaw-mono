@@ -1613,6 +1613,70 @@ export function recoveryCancelSkip(
 }
 
 /**
+ * The networks of a request whose ownership a cancel reads: those that pass
+ * every other check (`recoveryCancelNetworks`). The rest are decided without
+ * it, so their owners are never read.
+ *
+ * @param onChain - The request as each network's manager holds it (`readRecoveryRequestNetworks`), matched by chain id
+ * @param configs - The account's recovery config per network (`getRecoveryConfig`), which lists only the networks where recovery is on
+ */
+export function recoveryCancelOwnershipChainIds(
+    ceremony: Pick<Ceremony, 'chains'>,
+    onChain: readonly RecoveryRequestOnChain[],
+    configs: readonly RecoveryChainConfig[]
+): number[] {
+    return ceremony.chains
+        .filter(
+            (chain) =>
+                !recoveryCancelSkip(
+                    chain,
+                    onChain.find((entry) => entry.chainId === chain.chainId),
+                    configs.find((entry) => entry.chainId === chain.chainId)
+                )
+        )
+        .map((chain) => chain.chainId);
+}
+
+/**
+ * Where a cancel signed now goes, network by network: `cancel-requested`, or
+ * `skipped` with why. `Account.cancelRecovery` relays to exactly the networks
+ * this marks `cancel-requested`, so a screen that shows it before the owner
+ * signs lists what the cancel does.
+ *
+ * Each network is decided from the backend's status there, the manager's own
+ * answer, the account's recovery config, and then whether the signing key
+ * owns the account there: `not-owner` when the read says it does not, and
+ * `unreachable` when that read failed or was not made.
+ *
+ * @param onChain - The request as each network's manager holds it (`readRecoveryRequestNetworks`), matched by chain id
+ * @param configs - The account's recovery config per network (`getRecoveryConfig`), which lists only the networks where recovery is on
+ * @param owned - Whether the signing key owns the account, per network read (`recoveryCancelOwnershipChainIds`); null where the read failed
+ */
+export function recoveryCancelNetworks(
+    ceremony: Pick<Ceremony, 'chains'>,
+    onChain: readonly RecoveryRequestOnChain[],
+    configs: readonly RecoveryChainConfig[],
+    owned: ReadonlyMap<number, boolean | null>
+): RecoveryCancelNetwork[] {
+    return ceremony.chains.map((chain): RecoveryCancelNetwork => {
+        const { chainId } = chain;
+        const skip =
+            recoveryCancelSkip(
+                chain,
+                onChain.find((entry) => entry.chainId === chainId),
+                configs.find((entry) => entry.chainId === chainId)
+            ) ?? ownershipSkip(owned.get(chainId));
+        return skip ? { chainId, status: 'skipped', reason: skip } : { chainId, status: 'cancel-requested' };
+    });
+}
+
+/** What the signing key's ownership read says about a network that passed every other check. */
+function ownershipSkip(owner: boolean | null | undefined): RecoveryCancelSkipReason | undefined {
+    if (owner === true) return undefined;
+    return owner === false ? 'not-owner' : 'unreachable';
+}
+
+/**
  * Approve a ceremony as a guardian that signs with a wallet or a server key.
  *
  * What is signed is the ceremony the guardian was shown when the caller
@@ -1896,6 +1960,11 @@ export function normalizeRecoveryRequestParams(
  *
  * @param request - The wallet_getRecovery request
  * @param apiKey - API key for the recovery backend, if the caller has one
+ * Each request carries `onChain`, as `Account.getRecovery` returns it: the
+ * manager's own answer on every network of the request, so a request live on
+ * a network shows whatever the backend reports there. A network that could not
+ * be read says `pending: null`.
+ *
  * @param connectedAddress - Optional connected account address to inject if no address in params
  * @returns The config on every supported chain and the requests that can still complete
  */
@@ -1911,11 +1980,23 @@ export async function handleGetRecoveryRequest(
         throw standardErrors.rpc.invalidParams({ message: `${GET_METHOD} requires an address parameter` });
     }
 
-    const [{ chains }, pending] = await Promise.all([
+    const [{ chains }, listed] = await Promise.all([
         getRecoveryConfig(address, apiKey),
         listAllCeremonies(address, { pending: true }, apiKey),
     ]);
-    return { chains, pending };
+    return { chains, pending: await withOnChain(listed, apiKey) };
+}
+
+/**
+ * Each listed request with `onChain`: the request as every network of it
+ * holds it on chain. Shared by `handleGetRecoveryRequest` and
+ * `Account.getRecovery`, so both answer the same.
+ * @internal
+ */
+export async function withOnChain(listed: CeremonyListEntry[], apiKey?: string): Promise<PendingRecoveryRequest[]> {
+    return await Promise.all(
+        listed.map(async (entry) => ({ ...entry, onChain: await readRecoveryRequestNetworks(entry, apiKey) }))
+    );
 }
 
 /**

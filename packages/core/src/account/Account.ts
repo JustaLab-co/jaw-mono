@@ -87,7 +87,6 @@ import {
     type AdminOp,
     type Ceremony,
     type CeremonyApproval,
-    type RecoveryCancelNetwork,
     type RecoveryCancelResult,
     type RecoveryChange,
     type RecoveryConfig,
@@ -115,9 +114,11 @@ import {
     readRecoveryRequestNetworks,
     recoveryAdminExpirySeconds,
     recoveryAdminTypedData,
-    recoveryCancelSkip,
+    recoveryCancelNetworks,
+    recoveryCancelOwnershipChainIds,
     submitAdminBatch,
     toOwnerBytes,
+    withOnChain,
 } from '../rpc/recovery.js';
 import {
     EIP7702_CODE_PREFIX,
@@ -1982,21 +1983,13 @@ export class Account {
         }
 
         const onChain = await readRecoveryRequestNetworks(ceremony, this._apiKey);
-        const configOf = new Map(configs.map((config) => [config.chainId, config]));
-        const skips = ceremony.chains.map((chain, i) =>
-            recoveryCancelSkip(chain, onChain[i], configOf.get(chain.chainId))
-        );
         const owned = await Account.readOwnershipSettled(
             this.address,
             this.recoveryOwnerBytes(),
-            ceremony.chains.filter((_, i) => !skips[i]).map((chain) => chain.chainId),
+            recoveryCancelOwnershipChainIds(ceremony, onChain, configs),
             this._apiKey
         );
-        const networks = ceremony.chains.map(({ chainId }, i): RecoveryCancelNetwork => {
-            const owner = owned.get(chainId);
-            const skip = skips[i] ?? (owner === true ? undefined : owner === false ? 'not-owner' : 'unreachable');
-            return skip ? { chainId, status: 'skipped', reason: skip } : { chainId, status: 'cancel-requested' };
-        });
+        const networks = recoveryCancelNetworks(ceremony, onChain, configs, owned);
 
         const chainIds = networks
             .filter((network) => network.status === 'cancel-requested')
@@ -2061,13 +2054,7 @@ export class Account {
             getRecoveryConfig(this.address, this._apiKey),
             listAllCeremonies(this.address, { pending: true }, this._apiKey),
         ]);
-        const pending = await Promise.all(
-            listed.map(async (entry) => ({
-                ...entry,
-                onChain: await readRecoveryRequestNetworks(entry, this._apiKey),
-            }))
-        );
-        return { chains, pending };
+        return { chains, pending: await withOnChain(listed, this._apiKey) };
     }
 
     // ============================================
