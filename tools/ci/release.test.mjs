@@ -2,7 +2,9 @@
 // model what the release depends on: the version step bumps package.json,
 // commits and tags; a build stamps dist with the version on disk at that time;
 // publish records name@version of the dist it packs; npm view answers from a
-// fake registry, as a bare string when a package has one version, like npm.
+// fake registry like npm does: a bare string when a package has one version,
+// and exit 1 with an E404 body for a package never published. NPM_ERROR makes
+// every npm view fail with that code instead.
 // Usage: node --test tools/ci/release.test.mjs
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,12 +47,25 @@ esac
 
 const NPM = `#!/bin/sh
 echo "$*" >>"$LOG/npm.calls"
-node -e 'const [reg,name]=process.argv.slice(1);const v=require("fs").readFileSync(reg,"utf8").split("\\n").filter(l=>l.startsWith(name+"@")).map(l=>l.slice(name.length+1));console.log(JSON.stringify(v.length===1?v[0]:v))' "$LOG/registry" "$2"
+if [ -n "$NPM_ERROR" ]; then
+  printf '{"error":{"code":"%s","summary":"request failed"}}\\n' "$NPM_ERROR"
+  exit 1
+fi
+node -e '
+const [reg, name] = process.argv.slice(1);
+const v = require("fs").readFileSync(reg, "utf8").split("\\n").filter((l) => l.startsWith(name + "@")).map((l) => l.slice(name.length + 1));
+if (v.length === 0) {
+  console.log(JSON.stringify({ error: { code: "E404", summary: "Not Found - GET " + name } }));
+  process.exit(1);
+}
+console.log(JSON.stringify(v.length === 1 ? v[0] : v));
+' "$LOG/registry" "$2"
 `;
 
 // Each package starts built and published at its version, unless disk says
 // otherwise: { core: '1.0.1' } leaves core@1.0.1 tagged but not on npm.
-function scratch(unpublished = {}) {
+// newPackages adds packages at 0.1.0 that were never published.
+function scratch(unpublished = {}, newPackages = []) {
   const dir = mkdtempSync(join(tmpdir(), 'release-'));
   dirs.push(dir);
   const repo = join(dir, 'repo');
@@ -85,6 +100,13 @@ function scratch(unpublished = {}) {
     writeFileSync(join(repo, 'packages', pkg, 'dist'), `${disk}\n`);
     registry.push(`@jaw.id/${pkg}@${version}`);
   }
+  for (const pkg of newPackages) {
+    mkdirSync(join(repo, 'packages', pkg), { recursive: true });
+    writeFileSync(
+      join(repo, 'packages', pkg, 'package.json'),
+      JSON.stringify({ name: `@jaw.id/${pkg}`, version: '0.1.0' })
+    );
+  }
   writeFileSync(join(dir, 'registry'), registry.join('\n'));
   git('add', '.');
   git('commit', '-q', '-m', 'chore(release): publish [skip ci]');
@@ -101,7 +123,7 @@ function scratch(unpublished = {}) {
     execFileSync('bash', [script], { cwd: repo, env: { ...env, ...extra }, encoding: 'utf8' });
     return { published: lines('published'), npm: lines('npm.calls') };
   };
-  return { git, run };
+  return { git, run, lines };
 }
 
 test('a merge that bumps nothing never reaches npm', () => {
@@ -130,4 +152,17 @@ test('a bump also publishes a version an earlier release tagged but did not publ
 test('a release commit whose versions are all on npm publishes nothing', () => {
   const { run } = scratch();
   assert.deepEqual(run({ COMMIT_ONLY: '1' }).published, []);
+});
+
+test('the first release of a new package publishes it with the bumped ones', () => {
+  const { run } = scratch({}, ['kit']);
+  const { published } = run({ BUMP: '@jaw.id/core@1.0.1' });
+  assert.deepEqual(published, ['@jaw.id/core@1.0.1', '@jaw.id/kit@0.1.0']);
+});
+
+test('an npm error other than E404 stops the release before anything is built or published', () => {
+  const { run, lines } = scratch();
+  assert.throws(() => run({ BUMP: '@jaw.id/core@1.0.1', NPM_ERROR: 'ECONNREFUSED' }));
+  assert.deepEqual(lines('bunx.calls'), ['nx release --skip-publish']);
+  assert.deepEqual(lines('published'), []);
 });

@@ -17,7 +17,12 @@ missing=()
 for manifest in packages/*/package.json; do
   name=$(node -p "require('./$manifest').name")
   version=$(node -p "require('./$manifest').version")
-  published=$(npm view "$name" versions --json)
+  if ! published=$(npm view "$name" versions --json); then
+    # A package never published answers E404: it has no versions yet. Any
+    # other error stops the release here.
+    node -e 'process.exit(JSON.parse(process.argv[1]).error.code === "E404" ? 0 : 1)' "$published"
+    published='[]'
+  fi
   # npm prints a bare string instead of an array when there is one version.
   if ! node -e 'process.exit([].concat(JSON.parse(process.argv[1])).includes(process.argv[2]) ? 0 : 1)' "$published" "$version"; then
     missing+=("$name")
