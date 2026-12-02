@@ -1924,6 +1924,34 @@ export async function approveCeremonyAs(
     return await approveCeremony(requestId, { recoveryId: guardian.recoveryId, proof }, apiKey);
 }
 
+/**
+ * Whether a guardian's approval is recorded on a ceremony just read: true when the guardian is
+ * one of its guardians and its approval verified, false when it is one and has not approved,
+ * null when the guardians could not be read or the key is none of them.
+ *
+ * The guardian is known by the key it approves with, as `approveRecovery` finds it: an address
+ * (padded to 32 bytes) or a passkey's 64-byte public key. A value that is neither is none of them.
+ * Never throws.
+ */
+export function isRecoveryApprovalRecorded(
+    ceremony: Pick<Ceremony, 'guardians'>,
+    guardian: Address | Hex
+): boolean | null {
+    if (!Array.isArray(ceremony.guardians)) return null;
+    let ownerBytes: string;
+    try {
+        ownerBytes = toOwnerBytes(guardian).toLowerCase();
+    } catch {
+        return null;
+    }
+    const found = ceremony.guardians.find(
+        (candidate) =>
+            isSignatureRecoveryProvider(candidate.provider) && candidate.commitment.toLowerCase() === ownerBytes
+    );
+    if (!found) return null;
+    return found.approvedAt !== null;
+}
+
 const SETUP_METHOD = 'wallet_setupRecovery';
 const CANCEL_METHOD = 'wallet_cancelRecovery';
 const GET_METHOD = 'wallet_getRecovery';

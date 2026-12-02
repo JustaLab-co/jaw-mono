@@ -1,6 +1,7 @@
 import { backendInstance, controlledAxiosPromise, getBaseUrl } from './axiosController.js';
 import { Routes, ROUTES } from './routes/index.js';
 import { store } from '../store/index.js';
+import { recoveryTimeoutMs } from '../errors/recoveryBackendError.js';
 import qs from 'qs';
 
 const OUR_ORIGINS = [getBaseUrl(), getBaseUrl(true)].map((url) => new URL(url).origin);
@@ -74,11 +75,16 @@ export const restCall = <
     const serverIsOurs = !serverUrl || isOurHost(serverUrl);
     const dappOrigin = serverIsOurs ? store.config.get().dappOrigin : undefined;
 
+    // A recovery call that gets no answer in time fails as a timeout; every other
+    // route keeps axios's default of no limit.
+    const timeout = recoveryTimeoutMs(route);
+
     return controlledAxiosPromise<ROUTES[T]['response']>(
         backendInstance(dev, serverUrl).request({
             url,
             method,
             params,
+            ...(timeout === undefined ? {} : { timeout }),
             paramsSerializer: (params) => {
                 return qs.stringify(params, { arrayFormat: 'repeat' });
             },

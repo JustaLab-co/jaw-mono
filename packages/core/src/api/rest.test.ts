@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 
 import { restCall } from './rest.js';
+import {
+    RECOVERY_READ_TIMEOUT_MS,
+    RECOVERY_WRITE_TIMEOUT_MS,
+    RecoveryBackendError,
+} from '../errors/recoveryBackendError.js';
+import { getCeremony } from '../rpc/recovery.js';
 import { notifyReceiptReceived } from '../analytics/receiptNotification.js';
 import { setDappOrigin } from '../dappOrigin.js';
 import { JAW_BASE_URL, JAW_PROXY_URL } from '../constants.js';
@@ -136,5 +143,70 @@ describe('restCall and the calling dApp', () => {
         );
 
         expect(headersSent()).toEqual({});
+    });
+});
+
+// A connection that never answers must end the call: the recovery screens read and write through
+// these routes, and a call that never settles leaves them waiting with nothing to say.
+describe('restCall and the recovery timeouts', () => {
+    afterEach(() => {
+        request.mockReset();
+        vi.useRealTimers();
+    });
+
+    function timeoutSent() {
+        return request.mock.calls[0][0].timeout as number | undefined;
+    }
+
+    const READS = ['GET_RECOVERY_CONFIG', 'GET_ADMIN_BATCH', 'GET_CEREMONY', 'LIST_CEREMONIES'] as const;
+    const WRITES = ['SUBMIT_ADMIN_BATCH', 'CREATE_CEREMONY', 'APPROVE_CEREMONY', 'ADD_ACCOUNT_PASSKEY'] as const;
+
+    it.each(READS)('waits at most 15 seconds for an answer to the read %s', async (route) => {
+        request.mockResolvedValue({ data: { result: { data: {} } } });
+
+        await (restCall as (route: string, method: string, request: unknown) => Promise<unknown>)(route, 'GET', {});
+
+        expect(timeoutSent()).toBe(15_000);
+        expect(timeoutSent()).toBe(RECOVERY_READ_TIMEOUT_MS);
+    });
+
+    it.each(WRITES)('waits at most 30 seconds for an answer to the write %s', async (route) => {
+        request.mockResolvedValue({ data: { result: { data: {} } } });
+
+        await (restCall as (route: string, method: string, request: unknown) => Promise<unknown>)(route, 'POST', {});
+
+        expect(timeoutSent()).toBe(30_000);
+        expect(timeoutSent()).toBe(RECOVERY_WRITE_TIMEOUT_MS);
+    });
+
+    it('sets no timeout on a route that is not a recovery route', async () => {
+        request.mockResolvedValue({ data: { result: { data: {} } } });
+
+        await restCall('GET_PERMISSION', 'GET', {}, undefined, { hash: '0xabc' }, undefined, JAW_PROXY_URL);
+
+        expect(request.mock.calls[0][0]).not.toHaveProperty('timeout');
+    });
+
+    it('fails a recovery read that times out with the timeout code, after the retries a read gets', async () => {
+        vi.useFakeTimers();
+        // What axios rejects with once the request's `timeout` passes with no answer.
+        request.mockImplementation((config: InternalAxiosRequestConfig) =>
+            Promise.reject(new AxiosError(`timeout of ${config.timeout}ms exceeded`, AxiosError.ECONNABORTED, config))
+        );
+
+        const failure = getCeremony(`0x${'ab'.repeat(32)}`).catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        const error = await failure;
+
+        expect(error).toBeInstanceOf(RecoveryBackendError);
+        expect(error).toMatchObject({
+            code: 'timeout',
+            status: null,
+            route: 'GET_CEREMONY',
+            retry: { kind: 'soon', afterMs: 2_000 },
+            stored: false,
+        });
+        expect(request).toHaveBeenCalledTimes(3);
+        expect(request.mock.calls.every(([config]) => config.timeout === RECOVERY_READ_TIMEOUT_MS)).toBe(true);
     });
 });

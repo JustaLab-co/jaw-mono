@@ -189,6 +189,7 @@ export {
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
     computeAdminBatchId,
+    isRecoveryApprovalRecorded,
     // Recovery errors: what a failed call means, and whether to send it again
     describeRecoveryError,
     decideRecoveryRetry,

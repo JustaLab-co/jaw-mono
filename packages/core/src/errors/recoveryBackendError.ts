@@ -22,9 +22,38 @@ const READ_ROUTES: ReadonlySet<RecoveryRoute> = new Set([
     'LIST_CEREMONIES',
 ]);
 
+/** Every recovery route, the reads and the writes. */
+const RECOVERY_ROUTES: ReadonlySet<string> = new Set<RecoveryRoute>([
+    'GET_RECOVERY_CONFIG',
+    'SUBMIT_ADMIN_BATCH',
+    'GET_ADMIN_BATCH',
+    'CREATE_CEREMONY',
+    'APPROVE_CEREMONY',
+    'GET_CEREMONY',
+    'LIST_CEREMONIES',
+    'ADD_ACCOUNT_PASSKEY',
+]);
+
 /** Whether a route only reads. */
 export function isRecoveryReadRoute(route: RecoveryRoute): boolean {
     return READ_ROUTES.has(route);
+}
+
+/** How long a recovery read waits for an answer before it fails as `timeout`, in ms. */
+export const RECOVERY_READ_TIMEOUT_MS = 15_000;
+
+/** How long a recovery write waits for an answer before it fails as `timeout`, in ms. */
+export const RECOVERY_WRITE_TIMEOUT_MS = 30_000;
+
+/**
+ * How long a call on a route waits for an answer before it fails as `timeout`,
+ * in ms: the read timeout for a recovery read, the write timeout for any other
+ * recovery route, and undefined (no limit) for a route that is not a recovery
+ * route. A hung connection then ends the call instead of leaving it open.
+ */
+export function recoveryTimeoutMs(route: string): number | undefined {
+    if (!RECOVERY_ROUTES.has(route)) return undefined;
+    return isRecoveryReadRoute(route as RecoveryRoute) ? RECOVERY_READ_TIMEOUT_MS : RECOVERY_WRITE_TIMEOUT_MS;
 }
 
 /**

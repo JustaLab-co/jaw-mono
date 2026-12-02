@@ -18,6 +18,7 @@ import {
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
     isFirstRecoverySetup,
+    isRecoveryApprovalRecorded,
     listAllCeremonies,
     listCeremonies,
     MAX_CEREMONY_LIST_PAGES,
@@ -1553,5 +1554,79 @@ describe('assertCeremonyForRequest', () => {
         } catch (err) {
             expect((err as { code?: number }).code).toBe(-32602);
         }
+    });
+});
+
+describe('isRecoveryApprovalRecorded', () => {
+    const WALLET = '0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc' as const;
+    const PASSKEY = `0x${'5a'.repeat(64)}` as const;
+
+    function guardianOf(commitment: Hex, approvedAt: string | null, provider: Hex = PROVIDER) {
+        return {
+            recoveryId: computeRecoveryId(ACCOUNT, provider, commitment),
+            provider,
+            commitment,
+            delay: 60,
+            recognized: provider === PROVIDER,
+            approvedAt,
+        };
+    }
+
+    // A wallet guardian is stored by its address padded to 32 bytes, as approveRecovery finds it.
+    const padded = `0x${'0'.repeat(24)}${WALLET.slice(2).toLowerCase()}` as Hex;
+
+    it('says an approval is recorded when the guardian approved', () => {
+        const ceremony = { guardians: [guardianOf(padded, '2030-01-01T00:00:00.000Z')] };
+
+        expect(isRecoveryApprovalRecorded(ceremony, WALLET)).toBe(true);
+    });
+
+    it('says an approval is not recorded yet when the guardian is listed and has not approved', () => {
+        const ceremony = { guardians: [guardianOf(padded, null)] };
+
+        expect(isRecoveryApprovalRecorded(ceremony, WALLET)).toBe(false);
+    });
+
+    it('cannot tell when the guardians could not be read', () => {
+        expect(isRecoveryApprovalRecorded({ guardians: null }, WALLET)).toBeNull();
+    });
+
+    it('cannot tell for a key that is none of the guardians', () => {
+        const ceremony = { guardians: [guardianOf(padded, '2030-01-01T00:00:00.000Z')] };
+
+        expect(isRecoveryApprovalRecorded(ceremony, '0x00000000000000000000000000000000000000aa')).toBeNull();
+    });
+
+    it('finds an address guardian by its padded commitment, in any case', () => {
+        const ceremony = { guardians: [guardianOf(padded.toUpperCase().replace('0X', '0x') as Hex, '2030-01-01')] };
+
+        expect(isRecoveryApprovalRecorded(ceremony, WALLET.toLowerCase() as Hex)).toBe(true);
+    });
+
+    it('finds a passkey guardian by its 64-byte public key', () => {
+        const ceremony = {
+            guardians: [guardianOf(padded, null), guardianOf(PASSKEY, '2030-01-01T00:00:00.000Z')],
+        };
+
+        expect(isRecoveryApprovalRecorded(ceremony, PASSKEY)).toBe(true);
+        expect(isRecoveryApprovalRecorded(ceremony, WALLET)).toBe(false);
+    });
+
+    it('does not count a guardian of another provider, whose approvals this signer cannot give', () => {
+        const other = '0x00000000000000000000000000000000000000cc' as const;
+        const ceremony = { guardians: [guardianOf(PASSKEY, '2030-01-01T00:00:00.000Z', other)] };
+
+        expect(isRecoveryApprovalRecorded(ceremony, PASSKEY)).toBeNull();
+    });
+
+    it.each([
+        ['a 32-byte value', `0x${'11'.repeat(32)}` as Hex],
+        ['a value that is not hex', 'guardian' as Hex],
+        ['an empty value', '0x' as Hex],
+    ])('cannot tell for %s, and never throws', (_, key) => {
+        const ceremony = { guardians: [guardianOf(padded, '2030-01-01T00:00:00.000Z')] };
+
+        expect(() => isRecoveryApprovalRecorded(ceremony, key)).not.toThrow();
+        expect(isRecoveryApprovalRecorded(ceremony, key)).toBeNull();
     });
 });

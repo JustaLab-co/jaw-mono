@@ -190,6 +190,7 @@ export {
     handleGetRecoveryRequest,
     handleGetRecoveryStatusRequest,
     computeAdminBatchId,
+    isRecoveryApprovalRecorded,
 } from './recovery.js';
 
 export { decideRecoveryRetry, type RecoveryRetryDecision } from './recoveryBackend.js';

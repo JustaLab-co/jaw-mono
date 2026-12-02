@@ -958,6 +958,9 @@ export function isMobile(userAgent?: string): boolean;
 export function isReconnectRequiredFailure(error: unknown): boolean;
 
 // @public
+export function isRecoveryApprovalRecorded(ceremony: Pick<Ceremony, 'guardians'>, guardian: Address_2 | Hex): boolean | null;
+
+// @public
 export function isRecoveryBackendError(value: unknown): value is RecoveryBackendError;
 
 // @public
