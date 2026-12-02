@@ -12,6 +12,13 @@ export interface RecoveryStartDialogProps {
    * page of its own, and the status asks the user to get the link from the app.
    */
   approveUrl?: string;
+  /**
+   * Shows the link's host on its own line above the link, for a page the screen's host did not
+   * choose itself: the user sees where their guardians will be sent.
+   */
+  showApproveHost?: boolean;
+  /** The requesting app's origin. Given, every screen opens with the app's name and host. */
+  origin?: string;
   appName?: string;
   appLogoUrl?: string | null;
   apiKey?: string;
@@ -27,7 +34,7 @@ export interface RecoveryStartDialogProps {
   onStart: (account: Address, username: string) => void;
   /** The passkey is being created and the request opened. */
   isStarting: boolean;
-  /** Why the last start failed, shown on the review screen. */
+  /** Why the last start, or the last sign-in with the new passkey, failed: shown on the screen it came from. */
   error?: string;
   /**
    * The request to follow: set once started, or when a passkey a recovery added signs in before

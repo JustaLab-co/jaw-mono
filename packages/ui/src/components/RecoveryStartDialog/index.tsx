@@ -11,6 +11,7 @@ import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
 import { AppAvatar } from '../AppAvatar';
 import { AccountAvatar } from '../AccountAvatar';
+import { DialogAppHeader } from '../DialogAppHeader';
 import {
   Badge,
   NetworkIcon,
@@ -154,6 +155,8 @@ export const RecoveryStartDialog = ({
   onOpenChange,
   account,
   approveUrl,
+  showApproveHost = false,
+  origin,
   appName,
   appLogoUrl,
   apiKey,
@@ -387,6 +390,39 @@ export const RecoveryStartDialog = ({
     );
   };
 
+  const screen = requestId ? (
+    <RecoveryStatus
+      ceremony={request.ceremony}
+      onChain={request.onChain}
+      failed={request.failed}
+      problem={request.problem}
+      approveUrl={approveUrl}
+      showApproveHost={showApproveHost}
+      apiKey={apiKey}
+      mainnetRpcUrl={mainnetRpcUrl}
+      onDone={onDone}
+      onStartAgain={onStartAgain}
+      onOpenAccount={onOpenAccount}
+      isOpeningAccount={isOpeningAccount}
+      oldPasskey={oldPasskey}
+      onContinue={onContinue}
+      chainId={chainId}
+      error={error}
+    />
+  ) : isStarting ? (
+    <ProcessingScreen
+      seedAddress={found?.address ?? account ?? ''}
+      avatarUrl={reverse.avatar}
+      appAvatar={<AppAvatar appName={appName} appLogoUrl={appLogoUrl} />}
+      title="Creating your new passkey"
+      subtitle="Follow your device’s prompt"
+    />
+  ) : step === 'find' ? (
+    renderFind()
+  ) : (
+    renderReview()
+  );
+
   return (
     <ShellDialog
       open={open}
@@ -395,35 +431,15 @@ export const RecoveryStartDialog = ({
       onClose={onClose}
       contentClassName="min-h-[510px]"
     >
-      {requestId ? (
-        <RecoveryStatus
-          ceremony={request.ceremony}
-          onChain={request.onChain}
-          failed={request.failed}
-          problem={request.problem}
-          approveUrl={approveUrl}
-          apiKey={apiKey}
-          mainnetRpcUrl={mainnetRpcUrl}
-          onDone={onDone}
-          onStartAgain={onStartAgain}
-          onOpenAccount={onOpenAccount}
-          isOpeningAccount={isOpeningAccount}
-          oldPasskey={oldPasskey}
-          onContinue={onContinue}
-          chainId={chainId}
-        />
-      ) : isStarting ? (
-        <ProcessingScreen
-          seedAddress={found?.address ?? account ?? ''}
-          avatarUrl={reverse.avatar}
-          appAvatar={<AppAvatar appName={appName} appLogoUrl={appLogoUrl} />}
-          title="Creating your new passkey"
-          subtitle="Follow your device’s prompt"
-        />
-      ) : step === 'find' ? (
-        renderFind()
+      {origin && !isStarting ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex-none px-6 pt-6">
+            <DialogAppHeader appName={appName} appLogoUrl={appLogoUrl} origin={origin} />
+          </div>
+          {screen}
+        </div>
       ) : (
-        renderReview()
+        screen
       )}
     </ShellDialog>
   );

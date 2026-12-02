@@ -97,6 +97,8 @@ async function show(
     approveUrl?: string | null;
     oldPasskey?: ReactNode;
     onContinue?: () => void;
+    showApproveHost?: boolean;
+    error?: string;
   } = {}
 ) {
   await act(async () =>
@@ -114,6 +116,8 @@ async function show(
         oldPasskey={props.oldPasskey}
         onContinue={props.onContinue}
         chainId={props.chainId}
+        showApproveHost={props.showApproveHost}
+        error={props.error}
       />
     )
   );
@@ -190,6 +194,33 @@ describe('while the guardians are approving', () => {
     await act(async () => button('Done for now')?.click());
 
     expect(callbacks.onDone).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('where the guardians are sent', () => {
+  it('shows the link’s host on its own line above the link when asked to', async () => {
+    const text = await show(ceremony(), {
+      approveUrl: 'https://app.example:8443/guardians',
+      showApproveHost: true,
+    });
+
+    expect(text).toContain('This link opens a page on app.example:8443.');
+    expect(text.indexOf('This link opens a page on')).toBeLessThan(text.indexOf('app.example:8443/guardians/'));
+  });
+
+  it('shows no host line by default', async () => {
+    const text = await show(ceremony());
+
+    expect(text).not.toContain('This link opens a page on');
+  });
+});
+
+describe('a failure on the status screen', () => {
+  it('says why the last action failed, on whatever stage the request is at', async () => {
+    const message = 'Couldn’t sign in with this passkey. Check your connection and try again.';
+    for (const value of [ceremony(), ceremony({ chains: [chain(8453, 'EXECUTED'), chain(1, 'EXECUTED')] })]) {
+      expect(await show(value, { error: message, chainId: 8453 })).toContain(message);
+    }
   });
 });
 

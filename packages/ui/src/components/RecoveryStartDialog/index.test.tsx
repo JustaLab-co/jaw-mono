@@ -67,13 +67,15 @@ let root: Root;
 const onStart = vi.fn();
 const onSignIn = vi.fn();
 
-async function open(props: { account?: Address; withSignIn?: boolean } = {}) {
+async function open(props: { account?: Address; withSignIn?: boolean; origin?: string } = {}) {
   await act(async () =>
     root.render(
       <RecoveryStartDialog
         open
         onOpenChange={() => undefined}
         account={props.account}
+        origin={props.origin}
+        appName="Example App"
         approveUrl="https://keys.jaw.id/recover/approve"
         apiKey="test-key"
         mainnetRpcUrl="https://rpc"
@@ -125,6 +127,20 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   vi.useRealTimers();
+});
+
+describe('the requesting app', () => {
+  it('is named with its host at the top of the screen when the host passes its origin', async () => {
+    await open({ origin: 'https://app.example' });
+
+    expect(container.textContent).toContain('Example Appapp.example');
+  });
+
+  it('is not named when no origin is passed', async () => {
+    await open();
+
+    expect(container.textContent).not.toContain('Example App');
+  });
 });
 
 describe('finding the account to recover', () => {

@@ -57,8 +57,12 @@ export interface RecoveryStatusProps {
    * page of its own, and the screen asks the user to get the link from the app instead.
    */
   approveUrl?: string;
+  /** Shows the link's host on its own line above the link. */
+  showApproveHost?: boolean;
   apiKey?: string;
   mainnetRpcUrl: string;
+  /** Why the last action on this screen failed (signing in with the new passkey, say). */
+  error?: string;
   /** Done (or "Done for now") while the request is open. */
   onDone: () => void;
   /** "Start again" after an ending. Absent, an ending offers Done. */
@@ -95,8 +99,10 @@ export function RecoveryStatus({
   failed,
   problem,
   approveUrl,
+  showApproveHost = false,
   apiKey,
   mainnetRpcUrl,
+  error,
   onDone,
   onStartAgain,
   onOpenAccount,
@@ -106,6 +112,12 @@ export function RecoveryStatus({
   chainId,
 }: RecoveryStatusProps) {
   const identity = useReverseIdentity(ceremony?.account, NAME_CHAIN_ID, mainnetRpcUrl);
+
+  const errorLine = error && (
+    <div className="bg-destructive/10 rounded-box p-3">
+      <p className="text-destructive dark:text-negative text-body">{error}</p>
+    </div>
+  );
 
   const doneButton = (label: string) => (
     <Button onClick={onDone} className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1">
@@ -138,6 +150,7 @@ export function RecoveryStatus({
             <Spinner className="size-5" />
           </div>
         )}
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -201,6 +214,12 @@ export function RecoveryStatus({
         {link ? (
           <div className="flex flex-col gap-2">
             <SectionHeading label="Link for your guardians" />
+            {showApproveHost && linkHost(link) && (
+              <p className="text-muted-foreground text-body-sm">
+                This link opens a page on{' '}
+                <span className="text-foreground font-mono font-medium">{linkHost(link)}</span>.
+              </p>
+            )}
             <div className="border-border rounded-box flex min-w-0 items-center gap-2 border p-1 pl-3">
               <span className="text-secondary-foreground text-body-xs min-w-0 flex-1 truncate font-mono">
                 {link.replace(/^https?:\/\//, '')}
@@ -234,6 +253,7 @@ export function RecoveryStatus({
           <span className="text-muted-foreground">Open until</span>
           <span className="text-foreground font-medium">{formatRecoveryOpenUntil(ceremony.expiry)}</span>
         </div>
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -283,6 +303,7 @@ export function RecoveryStatus({
         <RecoveryNotice tone="info" icon={Clock}>
           Nothing left for you to do. Your old passkey can still cancel this until then. That’s what the wait is for.
         </RecoveryNotice>
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -305,6 +326,7 @@ export function RecoveryStatus({
           <SectionHeading label="Networks" />
           <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
         </div>
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -323,6 +345,7 @@ export function RecoveryStatus({
         </RecoveryScreenTitle>
         <CeremonyNetworks chains={ceremony.chains.filter((chain) => chain.status === 'EXECUTED')} apiKey={apiKey} />
         {worksOn}
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -359,6 +382,7 @@ export function RecoveryStatus({
         <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
         {worksOn}
         {oldPasskey}
+        {errorLine}
       </RecoveryScreen>
     );
   }
@@ -380,8 +404,18 @@ export function RecoveryStatus({
       }
     >
       <RecoveryScreenTitle title={ending.title}>{ending.detail}</RecoveryScreenTitle>
+      {errorLine}
     </RecoveryScreen>
   );
+}
+
+/** The host a guardian link opens, as it reads in an address bar; null for a link that doesn't parse. */
+function linkHost(link: string): string | null {
+  try {
+    return new URL(link).host;
+  } catch {
+    return null;
+  }
 }
 
 /** The account and the request's stage, above the title. */
