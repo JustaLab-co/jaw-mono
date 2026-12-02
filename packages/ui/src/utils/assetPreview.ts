@@ -122,6 +122,8 @@ export interface AssetSimulationResult {
   revertCause?: RevertCause;
   /** The calls ran clean but their token amounts couldn't be read, so `deltas` is empty. */
   unreadable?: boolean;
+  /** The gas each call used in the simulation, in order, as the node reports it (intrinsic gas included). */
+  gasUsed?: bigint[];
 }
 
 /** One entry of a `simulateBlocks` block, narrowed to what a probe reads. */
@@ -362,16 +364,18 @@ export async function simulateAssetChanges({
   if (failed && failed.gasUsed === 0n && failed.data === '0x') {
     throw new SimulationRefusedError();
   }
-  if (failed) return { deltas: [], willRevert: true, revertCause: classifyRevert(failed.error) };
+  const gasUsed = results.map((r) => r.gasUsed);
+  if (failed) return { deltas: [], willRevert: true, revertCause: classifyRevert(failed.error), gasUsed };
 
   // The clean run is a verdict on the calls even when the amounts it moved can't be read.
   const units = await resolveTokenUnits(client, assetChanges, blockNumber, {
     account,
     calls: normalizedCalls,
   }).catch(() => undefined);
-  if (!units) return { deltas: [], willRevert: false, unreadable: true };
+  if (!units) return { deltas: [], willRevert: false, unreadable: true, gasUsed };
   return {
     deltas: mapAssetChanges(units.changes, units.erc721, resolveNativeSymbol({ chainId })),
     willRevert: false,
+    gasUsed,
   };
 }

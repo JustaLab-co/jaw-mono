@@ -1,9 +1,31 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { concat, hexToString, keccak256, stringToBytes, type Hex } from 'viem';
+import {
+  concat,
+  decodeFunctionResult,
+  encodeFunctionData,
+  hexToString,
+  keccak256,
+  multicall3Abi,
+  parseAbi,
+  stringToBytes,
+  type Hex,
+} from 'viem';
+import { JAW_RPC_URL } from '@jaw.id/core';
 
-import { ACCOUNT, CHAIN, cleanup, corpusAccount, renderRequest, shownDigests, type Decision } from './harness';
+import {
+  ACCOUNT,
+  CHAIN,
+  cleanup,
+  corpusAccount,
+  renderRequest,
+  safeNode,
+  SAFE_PROXY_CODE,
+  shownDigests,
+  type Decision,
+  type SafeState,
+} from './harness';
 import { personalSignChallenge, typedDataSignChallenge } from './challenge';
 
 /**
@@ -31,7 +53,15 @@ interface Expect {
   siwe?: { domain: string; uri: string; chainId: string; nonce: string; requestId?: string };
   /** The text the screen presents as the message, when it differs from the raw param. */
   signedText?: string;
+  /** Whether Safe's logo is on screen: only a Safe 1.5.0 the chain confirms may carry it. */
+  safeLogo?: boolean;
 }
+
+/** Safe's green, in the data URI of the logo `@jaw.id/ui` embeds: no other image on screen has it. */
+const SAFE_LOGO_GREEN = '%2312FF80';
+
+/** What a Safe view says while it reads the Safe: no fixture is checked on that screen unless it says so. */
+const READING_THE_SAFE = 'Reading the Safe';
 
 interface Fixture {
   id: string;
@@ -40,6 +70,11 @@ interface Fixture {
   params?: unknown[];
   typedData?: { types: Record<string, { name: string; type: string }[]>; primaryType: string };
   message?: string;
+  /**
+   * What the chain reports, for a fixture whose screen reads it: the state of one Safe. Without
+   * it every request is offline.
+   */
+  node?: { safe: SafeState };
   expect: Expect;
   /** `fails` is the start of the assertion message the gap must fail with today. */
   gap?: { note: string; expect: Expect; fails: string };
@@ -98,7 +133,12 @@ function messageParam(f: Fixture): string {
 
 async function check(f: Fixture, e: Expect) {
   const { method, params } = request(f);
-  const screen = await renderRequest(method, params);
+  if (f.node) vi.stubGlobal('fetch', safeNode(f.node.safe));
+  // With a node the Safe is read before the screen is checked, as an owner would see it.
+  const settle = f.node
+    ? () => vi.waitFor(() => expect(document.body.textContent).not.toContain(READING_THE_SAFE))
+    : undefined;
+  const screen = await renderRequest(method, params, settle);
 
   // Every assertion is labelled so a gap can name the one it fails on.
   if (e.decision) expect(screen.decision, 'decision').toBe(e.decision);
@@ -106,6 +146,12 @@ async function check(f: Fixture, e: Expect) {
   for (const text of e.hides ?? []) expect(screen.visible, `hides ${text}`).not.toContain(text);
   for (const text of e.hovers ?? []) expect(screen.hovers, `hovers ${text}`).toContain(text);
   for (const [label, value] of e.pairs ?? []) expect(screen.pair(label, value), `pair ${label}: ${value}`).toBe(true);
+  if (e.safeLogo !== undefined) expect(screen.html.includes(SAFE_LOGO_GREEN), 'safe logo').toBe(e.safeLogo);
+  // A Safe view is checked as an owner signs from it, once the Safe is read: a fixture showing one
+  // needs a `node`, or must say it pins the loading screen.
+  if (!(e.shows ?? []).some((text) => text.includes(READING_THE_SAFE))) {
+    expect(screen.visible, 'settled').not.toContain(READING_THE_SAFE);
+  }
 
   if (e.siwe) {
     expect(screen.visible).toContain(e.siwe.uri);
@@ -234,5 +280,72 @@ describe('passkey cancellation', () => {
       await corpusAccount(new DOMException('The authenticator is busy.', 'InvalidStateError'))
     ).account;
     expect(await refused(id), 'rejection code').toBe(-32603);
+  });
+});
+
+describe('the corpus node', () => {
+  // It must answer only the state of the one Safe it was given, so a fixture can never pass on
+  // an answer the node made up for anything else.
+  const SAFE = '0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE';
+  const OTHER = '0x1111111111111111111111111111111111111111';
+  const node = safeNode({
+    address: SAFE,
+    version: '1.5.0',
+    owners: [ACCOUNT],
+    threshold: '1',
+    nonce: '3',
+    implementation: '0xEdd160fEBBD92E350D4D398fb636302fccd67C7e',
+  });
+  const READS = parseAbi(['function nonce() view returns (uint256)', 'function name() view returns (string)']);
+  const rpc = async (body: unknown, url = `${JAW_RPC_URL}?chainId=8453`) =>
+    (await node(url, { method: 'POST', body: JSON.stringify(body) })).json();
+  const call = (to: string, data: Hex, id = 1) => ({ jsonrpc: '2.0', id, method: 'eth_call', params: [{ to, data }] });
+  const nonce = encodeFunctionData({ abi: READS, functionName: 'nonce' });
+
+  it("answers the Safe's reads in a Multicall3 batch, and fails a read of anything else", async () => {
+    const batch = encodeFunctionData({
+      abi: multicall3Abi,
+      functionName: 'aggregate3',
+      args: [
+        [
+          { target: SAFE, allowFailure: true, callData: nonce },
+          { target: OTHER, allowFailure: true, callData: nonce },
+          { target: SAFE, allowFailure: true, callData: encodeFunctionData({ abi: READS, functionName: 'name' }) },
+        ],
+      ],
+    });
+    const { result } = await rpc(call('0xcA11bde05977b3631167028862bE2a173976CA11', batch));
+    const [safe, other, unknown] = decodeFunctionResult({
+      abi: multicall3Abi,
+      functionName: 'aggregate3',
+      data: result,
+    });
+    expect(safe.success).toBe(true);
+    expect(decodeFunctionResult({ abi: READS, functionName: 'nonce', data: safe.returnData })).toBe(3n);
+    expect(other).toEqual({ success: false, returnData: '0x' });
+    expect(unknown).toEqual({ success: false, returnData: '0x' });
+  });
+
+  it('answers a direct read of the Safe, reverts any other, and in a JSON-RPC batch too', async () => {
+    const [safe, other] = await rpc([call(SAFE, nonce, 1), call(OTHER, nonce, 2)]);
+    expect(safe.result).toBe(`0x${'3'.padStart(64, '0')}`);
+    expect(other.error.message).toBe('execution reverted');
+  });
+
+  it("gives the Safe's code and slot 0, and nothing for any other address or slot", async () => {
+    const get = async (method: string, params: unknown[]) =>
+      (await rpc({ jsonrpc: '2.0', id: 1, method, params })).result;
+    expect(await get('eth_getCode', [SAFE, 'latest'])).toBe(SAFE_PROXY_CODE);
+    expect(await get('eth_getCode', [OTHER, 'latest'])).toBe('0x');
+    expect(await get('eth_getStorageAt', [SAFE, '0x0', 'latest'])).toBe(
+      '0x000000000000000000000000edd160febbd92e350d4d398fb636302fccd67c7e'
+    );
+    expect(await get('eth_getStorageAt', [SAFE, '0x1', 'latest'])).toBe(`0x${'0'.repeat(64)}`);
+    expect(await get('eth_getStorageAt', [OTHER, '0x0', 'latest'])).toBe(`0x${'0'.repeat(64)}`);
+  });
+
+  it('refuses every other method, and every other URL', async () => {
+    expect((await rpc({ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber' })).error.code).toBe(-32601);
+    await expect(rpc(call(SAFE, nonce), 'https://rpc.example')).rejects.toThrow('offline');
   });
 });
