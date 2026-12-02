@@ -4,17 +4,33 @@ import type {
     ApproveCeremonyRequest,
     Ceremony,
     CeremonyApproval,
+    CeremonyGuardian,
     CeremonyListResponse,
     CreateCeremonyRequest,
     CreatedCeremony,
-    RecoveryConfigResponse,
+    ReachableRecoveryChainConfig,
+    RecoveryMethod,
     SubmitAdminBatchRequest,
+    UnreachableRecoveryChainConfig,
 } from '../../rpc/recovery.js';
 
 /**
  * Recovery API routes, served by the recovery app behind the gateway.
  */
 export const RECOVERY_ROUTE = '/recovery/v2';
+
+/** The configs read as the backend sends it: `recognized` is added by the SDK. */
+export interface RecoveryConfigWireResponse {
+    chains: Array<
+        | UnreachableRecoveryChainConfig
+        | (Omit<ReachableRecoveryChainConfig, 'recoveries'> & { recoveries: Omit<RecoveryMethod, 'recognized'>[] })
+    >;
+}
+
+/** A ceremony as the backend sends it: `recognized` is added by the SDK. */
+export type CeremonyWireResponse = Omit<Ceremony, 'guardians'> & {
+    guardians: Omit<CeremonyGuardian, 'recognized'>[] | null;
+};
 
 /**
  * Query for the ceremony list. Values travel as strings; the backend reads
@@ -44,7 +60,7 @@ export interface ListCeremoniesRequest {
 export interface RecoveryRoutes {
     GET_RECOVERY_CONFIG: {
         request: Record<string, never>;
-        response: RecoveryConfigResponse;
+        response: RecoveryConfigWireResponse;
         headers: { 'x-api-key'?: string };
         pathParams: { account: string };
     };
@@ -74,7 +90,7 @@ export interface RecoveryRoutes {
     };
     GET_CEREMONY: {
         request: Record<string, never>;
-        response: Ceremony;
+        response: CeremonyWireResponse;
         headers: { 'x-api-key'?: string };
         pathParams: { requestId: string };
     };

@@ -1,11 +1,12 @@
-import { beforeEach, describe, expect, it, test, vi } from 'vitest';
-import { hashTypedData, recoverTypedDataAddress, type Hex } from 'viem';
+import { afterEach, beforeEach, describe, expect, it, test, vi } from 'vitest';
+import { hashTypedData, keccak256, recoverTypedDataAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
     AdminOpType,
     addRecoveryOp,
     approveCeremony,
     approveRecovery,
+    assertCeremonyForRequest,
     computeRecoveryId,
     computeRequestId,
     createCeremony,
@@ -27,6 +28,8 @@ import {
     planRecoveryChanges,
     recoverTypedData,
     recoveryAdminTypedData,
+    RecoveryListIncompleteError,
+    recoveryRequestCode,
     submitAdminBatch,
     toOwnerBytes,
     type Ceremony,
@@ -247,6 +250,102 @@ describe('listAllCeremonies', () => {
         });
         expect(restCall).toHaveBeenCalledTimes(MAX_CEREMONY_LIST_PAGES);
     });
+
+    it('fails past the page cap with a RecoveryListIncompleteError naming the account, so a screen can say it could not check', async () => {
+        vi.mocked(restCall).mockResolvedValue({ ceremonies: [], nextCursor: 'the-same-again' } as never);
+
+        const error = await listAllCeremonies(ACCOUNT, { pending: true }, KEY).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(RecoveryListIncompleteError);
+        expect((error as RecoveryListIncompleteError).account).toBe(ACCOUNT);
+    });
+});
+
+describe('handleGetRecoveryRequest past the page cap', () => {
+    it('rejects with RecoveryListIncompleteError rather than answer with no pending request', async () => {
+        vi.mocked(restCall).mockReset();
+        vi.mocked(restCall).mockImplementation((async (route: string) =>
+            route === 'GET_RECOVERY_CONFIG'
+                ? { chains: [] }
+                : { ceremonies: [], nextCursor: 'the-same-again' }) as never);
+
+        await expect(
+            handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }, KEY)
+        ).rejects.toBeInstanceOf(RecoveryListIncompleteError);
+    });
+});
+
+describe('what the reads say about each method', () => {
+    beforeEach(() => {
+        vi.mocked(restCall).mockReset();
+    });
+
+    /** A method as the backend sends it: no `recognized`. */
+    function sent(provider: Hex, commitment: Hex) {
+        return { recoveryId: computeRecoveryId(ACCOUNT, provider, commitment), provider, commitment, delay: 60 };
+    }
+
+    it("marks a config's methods recognized only when the signature provider verifies them, and keeps the others", async () => {
+        const official = sent(PROVIDER, toOwnerBytes(GUARDIAN));
+        const other = sent(OTHER_PROVIDER, toOwnerBytes(GUARDIAN));
+        const unreachable = {
+            chainId: 10,
+            status: 'UNREACHABLE',
+            deployed: null,
+            enrolled: null,
+            threshold: null,
+            recoveries: null,
+        };
+        vi.mocked(restCall).mockResolvedValue({
+            chains: [
+                {
+                    chainId: 84_532,
+                    status: 'OK',
+                    deployed: true,
+                    enrolled: true,
+                    threshold: 1,
+                    recoveries: [official, other],
+                },
+                unreachable,
+            ],
+        } as never);
+
+        const { chains } = await getRecoveryConfig(ACCOUNT, KEY);
+
+        expect(chains).toEqual([
+            {
+                chainId: 84_532,
+                status: 'OK',
+                deployed: true,
+                enrolled: true,
+                threshold: 1,
+                recoveries: [
+                    { ...official, recognized: true },
+                    { ...other, recognized: false },
+                ],
+            },
+            unreachable,
+        ]);
+    });
+
+    it("marks a ceremony's guardians the same way", async () => {
+        const official = { ...sent(PROVIDER, toOwnerBytes(GUARDIAN)), approvedAt: null };
+        const other = { ...sent(OTHER_PROVIDER, toOwnerBytes(GUARDIAN)), approvedAt: null };
+        vi.mocked(restCall).mockResolvedValue({ requestId: ID, guardians: [official, other] } as never);
+
+        const { guardians } = await getCeremony(ID, KEY);
+
+        expect(guardians).toEqual([
+            { ...official, recognized: true },
+            { ...other, recognized: false },
+        ]);
+    });
+
+    it('keeps a ceremony whose guardians could not be read as null', async () => {
+        vi.mocked(restCall).mockResolvedValue({ requestId: ID, guardians: null } as never);
+
+        expect((await getCeremony(ID, KEY)).guardians).toBeNull();
+    });
 });
 
 describe('the typed data the owner and the guardians sign', () => {
@@ -340,7 +439,13 @@ const B = toOwnerBytes('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
 const C = toOwnerBytes('0xcccccccccccccccccccccccccccccccccccccccc');
 
 function registered(commitment: Hex, delay = 60) {
-    return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
+    return {
+        recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment),
+        provider: PROVIDER,
+        commitment,
+        delay,
+        recognized: true,
+    };
 }
 
 /** Three guardians, any two approve: the config the demo account carries. */
@@ -446,6 +551,47 @@ describe('planRecoveryChanges', () => {
         const same = { recoveries: [A, B, C].map((commitment) => ({ commitment, delay: 60 })), threshold: 2 };
 
         expect(planRecoveryChanges(ON_CHAIN, same)).toEqual([]);
+    });
+
+    describe('a method on chain whose provider is not the signature provider', () => {
+        const ELSEWHERE = '0x5555555555555555555555555555555555555555' as const;
+        const foreign = {
+            recoveryId: computeRecoveryId(ACCOUNT, ELSEWHERE, A),
+            provider: ELSEWHERE,
+            commitment: A,
+            delay: 60,
+            recognized: false,
+        };
+        const withForeign = { ...ON_CHAIN, recoveries: [...ON_CHAIN.recoveries, foreign] };
+
+        it('is removed by a change that leaves everything else as it is', () => {
+            const same = { recoveries: [A, B, C].map((commitment) => ({ commitment, delay: 60 })), threshold: 2 };
+
+            expect(planRecoveryChanges(withForeign, same)).toEqual([
+                { kind: 'remove', recoveryId: foreign.recoveryId },
+            ]);
+        });
+
+        it('is never added or kept: a desired method naming its provider is refused with -32602', () => {
+            const keep = {
+                recoveries: [
+                    { commitment: A, delay: 60 },
+                    { commitment: A, delay: 60, provider: ELSEWHERE },
+                ],
+                threshold: 1,
+            };
+
+            expect(() => planRecoveryChanges(withForeign, keep)).toThrow(
+                /recoveries\[1\]\.provider must be the signature recovery provider/
+            );
+            expect(() => diffRecoveryConfig(ON_CHAIN, keep)).toThrow(/signature recovery provider/);
+        });
+    });
+
+    it('refuses a desired commitment the provider could never verify, with -32602', () => {
+        const dirty = { recoveries: [{ commitment: `0x${'ff'.repeat(32)}` as Hex, delay: 60 }], threshold: 1 };
+
+        expect(() => planRecoveryChanges(ON_CHAIN, dirty)).toThrow(/recoveries\[0\]\.commitment must be an address/);
     });
 });
 
@@ -752,6 +898,9 @@ const GUARDIAN = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' as const;
 const PADDED_GUARDIAN = `0x${'00'.repeat(12)}${GUARDIAN.slice(2)}` as const;
 const PADDED_OTHER = `0x${'00'.repeat(12)}${'44'.repeat(20)}` as const;
 const OTHER_PROVIDER = '0x5555555555555555555555555555555555555555' as const;
+/** The P-256 generator point: the public key of private key 1, a key the provider can verify. */
+const PASSKEY =
+    '0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5' as const;
 
 /** A valid proposed method, with overrides for the field under test. */
 function method(overrides: Record<string, unknown> = {}) {
@@ -784,8 +933,8 @@ describe('normalizeSetupRecoveryParams', () => {
                 {
                     recoveries: [
                         { commitment: GUARDIAN, delay: 172_800 },
-                        { commitment: SUBJECT, delay: 0 },
-                        { commitment: PADDED_OTHER, delay: 60, provider: OTHER_PROVIDER },
+                        { commitment: PASSKEY, delay: 0 },
+                        { commitment: PADDED_OTHER, delay: 60, provider: PROVIDER },
                     ],
                     threshold: 2,
                     capabilities,
@@ -794,8 +943,8 @@ describe('normalizeSetupRecoveryParams', () => {
         ).toEqual({
             recoveries: [
                 { commitment: PADDED_GUARDIAN, delay: 172_800 },
-                { commitment: SUBJECT, delay: 0 },
-                { commitment: PADDED_OTHER, delay: 60, provider: OTHER_PROVIDER },
+                { commitment: PASSKEY, delay: 0 },
+                { commitment: PADDED_OTHER, delay: 60, provider: PROVIDER },
             ],
             threshold: 2,
             capabilities,
@@ -803,8 +952,13 @@ describe('normalizeSetupRecoveryParams', () => {
     });
 
     it('accepts a threshold equal to the number of methods proposed', () => {
-        const params = [{ recoveries: [method(), method({ commitment: SUBJECT })], threshold: 2 }];
+        const params = [{ recoveries: [method(), method({ commitment: PASSKEY })], threshold: 2 }];
         expect(normalizeSetupRecoveryParams(params).threshold).toBe(2);
+    });
+
+    it('accepts the signature provider named in any case', () => {
+        const params = [{ recoveries: [method({ provider: PROVIDER.toLowerCase() })], threshold: 1 }];
+        expect(normalizeSetupRecoveryParams(params).recoveries).toHaveLength(1);
     });
 
     it('does not read keys that are not part of the proposal', () => {
@@ -861,6 +1015,44 @@ describe('normalizeSetupRecoveryParams', () => {
             [{ recoveries: [method({ provider: '0xabc' })] }],
             /provider must be a 20-byte hex address/,
         ],
+        // The manager takes any contract as a provider; one that accepts any proof would let
+        // whoever proposed it recover the account.
+        [
+            'a provider other than the signature provider',
+            [{ recoveries: [method({ provider: OTHER_PROVIDER })], threshold: 1 }],
+            /recoveries\[0\]\.provider must be the signature recovery provider/,
+        ],
+        // The provider reads a 32-byte commitment as a whole word and needs it to fit an address.
+        [
+            'a 32-byte commitment whose upper 12 bytes are not zero',
+            [{ recoveries: [method({ commitment: `0x${'01'}${'00'.repeat(11)}${'ab'.repeat(20)}` })], threshold: 1 }],
+            /commitment must be an address padded with 12 zero bytes/,
+        ],
+        [
+            'the zero address as 20 bytes',
+            [{ recoveries: [method({ commitment: `0x${'00'.repeat(20)}` })], threshold: 1 }],
+            /commitment must not be the zero address/,
+        ],
+        [
+            'the zero address padded to 32 bytes',
+            [{ recoveries: [method({ commitment: `0x${'00'.repeat(32)}` })], threshold: 1 }],
+            /commitment must not be the zero address/,
+        ],
+        [
+            'an all-zero 64-byte public key',
+            [{ recoveries: [method({ commitment: `0x${'00'.repeat(64)}` })], threshold: 1 }],
+            /commitment must not be an all-zero public key/,
+        ],
+        [
+            'a 64-byte value that is not a point on P-256',
+            [{ recoveries: [method({ commitment: SUBJECT })], threshold: 1 }],
+            /commitment must be a public key on the P-256 curve/,
+        ],
+        [
+            'a commitment of an odd number of hex digits',
+            [{ recoveries: [method({ commitment: `0x${'ab'.repeat(32)}a` })], threshold: 1 }],
+            /commitment must be/,
+        ],
         ['the same method twice', [{ recoveries: [method(), method()] }], /recoveries\[1\] repeats an earlier method/],
         [
             'the same method spelled padded',
@@ -905,9 +1097,11 @@ describe('normalizeSetupRecoveryParams', () => {
         }
     });
 
-    it('accepts a method whose provider differs from an otherwise identical one', () => {
+    it('refuses a second method that differs from the first only by naming another provider', () => {
         const params = [{ recoveries: [method(), method({ provider: OTHER_PROVIDER })], threshold: 1 }];
-        expect(normalizeSetupRecoveryParams(params).recoveries).toHaveLength(2);
+        expect(() => normalizeSetupRecoveryParams(params)).toThrow(
+            /recoveries\[1\]\.provider must be the signature recovery provider/
+        );
     });
 });
 
@@ -925,11 +1119,24 @@ describe('approveRecovery', () => {
             provider,
             commitment,
             delay: 60,
+            recognized: provider === PROVIDER,
             approvedAt: null,
         };
     }
 
     let ceremony: Ceremony;
+
+    // Half a day into the ceremony below, which expires a day after it opened.
+    const NOW = new Date('2029-12-31T12:00:00.000Z');
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(NOW);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
 
     beforeEach(() => {
         ceremony = {
@@ -1036,5 +1243,173 @@ describe('approveRecovery', () => {
 
         expect(signer.signTypedData).not.toHaveBeenCalled();
         expect(posted()).toBeUndefined();
+    });
+
+    describe('with the ceremony the guardian was shown', () => {
+        it('signs that ceremony and reads nothing from the backend', async () => {
+            const shown = { ...ceremony };
+            ceremony = { ...ceremony, expiry: '2030-01-02T00:00:00.000Z' };
+
+            await approveRecovery({ requestId: REQUEST_ID, signer: GUARDIAN, apiKey: KEY, ceremony: shown });
+
+            expect(vi.mocked(restCall).mock.calls.map(([route]) => route)).toEqual(['APPROVE_CEREMONY']);
+            const signer = await recoverTypedDataAddress({
+                ...recoverTypedData({ account: ACCOUNT, subject: SUBJECT, salt: SALT, expiry: shown.expiry }),
+                signature: posted()?.body.proof ?? '0x',
+            });
+            expect(signer).toBe(GUARDIAN.address);
+        });
+
+        it.each([
+            ['a salt its id does not hash from', { salt: `0x${'33'.repeat(32)}` as Hex }],
+            ['a subject its id does not hash from', { subject: `0x${'55'.repeat(64)}` as Hex }],
+            ['an account its id does not hash from', { account: '0x2222222222222222222222222222222222222222' as Hex }],
+            ['another request id', { requestId: `0x${'ee'.repeat(32)}` as Hex }],
+        ])('refuses one with %s, before anything is signed or read', async (_, change) => {
+            const signer = spied(GUARDIAN);
+
+            await expect(
+                approveRecovery({ requestId: REQUEST_ID, signer, ceremony: { ...ceremony, ...change } })
+            ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('does not match') });
+
+            expect(signer.signTypedData).not.toHaveBeenCalled();
+            expect(restCall).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('the expiry it signs', () => {
+        const DAY = 86_400_000;
+
+        it.each<[name: string, expiry: string]>([
+            ['has passed', '2029-12-31T11:59:59.000Z'],
+            ['is now', NOW.toISOString()],
+        ])('refuses one that %s, with -32602, before anything is signed', async (_, expiry) => {
+            ceremony = { ...ceremony, expiry };
+            const signer = spied(GUARDIAN);
+
+            await expect(approveRecovery({ requestId: REQUEST_ID, signer })).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('can no longer be approved'),
+            });
+
+            expect(signer.signTypedData).not.toHaveBeenCalled();
+            expect(posted()).toBeUndefined();
+        });
+
+        it.each<[name: string, expiry: string]>([
+            ['a year ahead', new Date(NOW.getTime() + 365 * DAY).toISOString()],
+            ['a second past 31 days ahead', new Date(NOW.getTime() + 31 * DAY + 1_000).toISOString()],
+        ])('refuses one %s, with -32602, before anything is signed', async (_, expiry) => {
+            ceremony = { ...ceremony, expiry };
+            const signer = spied(GUARDIAN);
+
+            await expect(approveRecovery({ requestId: REQUEST_ID, signer })).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('more than 31 days ahead'),
+            });
+
+            expect(signer.signTypedData).not.toHaveBeenCalled();
+        });
+
+        it('refuses one a year ahead in the ceremony the guardian was shown too', async () => {
+            const signer = spied(GUARDIAN);
+            const shown = { ...ceremony, expiry: new Date(NOW.getTime() + 365 * DAY).toISOString() };
+
+            await expect(approveRecovery({ requestId: REQUEST_ID, signer, ceremony: shown })).rejects.toMatchObject({
+                code: -32602,
+            });
+
+            expect(signer.signTypedData).not.toHaveBeenCalled();
+        });
+
+        it('refuses one that is not a date', async () => {
+            ceremony = { ...ceremony, expiry: 'soon' };
+            const signer = spied(GUARDIAN);
+
+            await expect(approveRecovery({ requestId: REQUEST_ID, signer })).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('no valid expiry'),
+            });
+            expect(signer.signTypedData).not.toHaveBeenCalled();
+        });
+
+        it('signs one exactly 31 days ahead, the most a 30-day ceremony can show', async () => {
+            ceremony = { ...ceremony, expiry: new Date(NOW.getTime() + 31 * DAY).toISOString() };
+
+            await expect(approveRecovery({ requestId: REQUEST_ID, signer: GUARDIAN })).resolves.toEqual({
+                collected: 1,
+                threshold: 2,
+                queued: false,
+            });
+        });
+    });
+});
+
+/**
+ * The request code, computed apart from the implementation: the hash read as
+ * one 256-bit number, its top 30 bits taken by a shift, then five bits per
+ * symbol of Crockford base32.
+ */
+function expectedRequestCode(requestId: Hex): string {
+    const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    const top = BigInt(keccak256(requestId)) >> 226n;
+    let symbols = '';
+    for (let shift = 25n; shift >= 0n; shift -= 5n) symbols += alphabet[Number((top >> shift) & 31n)];
+    return `${symbols.slice(0, 3)}-${symbols.slice(3)}`;
+}
+
+describe('recoveryRequestCode', () => {
+    it.each<[requestId: Hex, code: string]>([
+        // keccak256 begins 0x290decd9: 00101 00100 00110 11110 11001 10110
+        [`0x${'00'.repeat(32)}`, '546-YSP'],
+        [`0x${'00'.repeat(31)}01`, 'P47-2TM'],
+        [`0x${'ab'.repeat(32)}`, 'FMX-612'],
+        [`0x${'cd'.repeat(32)}`, '3RR-PZM'],
+        [`0x${'ff'.repeat(32)}`, 'N72-R81'],
+    ])('gives %s the code %s', (requestId, code) => {
+        expect(expectedRequestCode(requestId)).toBe(code);
+        expect(recoveryRequestCode(requestId)).toBe(code);
+    });
+
+    it('gives the same code for a request id in either case', () => {
+        const id = `0x${'ab'.repeat(32)}` as Hex;
+        expect(recoveryRequestCode(id.toUpperCase().replace('0X', '0x') as Hex)).toBe(recoveryRequestCode(id));
+    });
+
+    it.each([
+        ['31 bytes', `0x${'ab'.repeat(31)}`],
+        ['33 bytes', `0x${'ab'.repeat(33)}`],
+        ['an odd number of digits', `0x${'ab'.repeat(31)}abc`],
+        ['not hex', `0x${'zz'.repeat(32)}`],
+    ])('refuses a request id of %s with -32602', (_, requestId) => {
+        expect(() => recoveryRequestCode(requestId as Hex)).toThrow(/32 bytes of hex/);
+    });
+});
+
+describe('assertCeremonyForRequest', () => {
+    const SALT = `0x${'22'.repeat(32)}` as const;
+    const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
+    const fetched = { requestId: REQUEST_ID, account: ACCOUNT, subject: SUBJECT, salt: SALT };
+
+    it('accepts a ceremony whose id hashes from its own tuple and is the request id, in any case', () => {
+        expect(() => assertCeremonyForRequest(fetched, REQUEST_ID)).not.toThrow();
+        expect(() =>
+            assertCeremonyForRequest(fetched, REQUEST_ID.toUpperCase().replace('0X', '0x') as Hex)
+        ).not.toThrow();
+    });
+
+    it.each([
+        ['another request id', { ...fetched }, `0x${'ee'.repeat(32)}` as Hex],
+        ['a salt its id does not hash from', { ...fetched, salt: `0x${'33'.repeat(32)}` as Hex }, REQUEST_ID],
+        ['a subject its id does not hash from', { ...fetched, subject: `0x${'55'.repeat(64)}` as Hex }, REQUEST_ID],
+        ['an id other than the one requested', { ...fetched, requestId: `0x${'ee'.repeat(32)}` as Hex }, REQUEST_ID],
+        ['a salt that is not 32 bytes', { ...fetched, salt: '0x1234' as Hex }, REQUEST_ID],
+    ])('refuses a ceremony with %s with -32602', (_, ceremony, requestId) => {
+        expect(() => assertCeremonyForRequest(ceremony, requestId)).toThrow(/does not match the ceremony/);
+        try {
+            assertCeremonyForRequest(ceremony, requestId);
+        } catch (err) {
+            expect((err as { code?: number }).code).toBe(-32602);
+        }
     });
 });

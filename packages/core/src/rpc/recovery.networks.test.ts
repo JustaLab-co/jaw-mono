@@ -20,7 +20,13 @@ const B = toOwnerBytes('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
 const CONNECTED = 84_532;
 
 function method(commitment: `0x${string}`, delay = 60) {
-    return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
+    return {
+        recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment),
+        provider: PROVIDER,
+        commitment,
+        delay,
+        recognized: true,
+    };
 }
 
 function chain(chainId: number, overrides: Partial<ReachableRecoveryChainConfig> = {}): ReachableRecoveryChainConfig {

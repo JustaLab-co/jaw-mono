@@ -106,7 +106,37 @@ function createRouter(env: RouterEnv = {}) {
 
 describe('CREDENTIAL_CREATING_METHODS', () => {
     it('contains exactly the methods that may create a passkey', () => {
-        expect(CREDENTIAL_CREATING_METHODS).toEqual(['eth_requestAccounts', 'wallet_connect']);
+        expect(CREDENTIAL_CREATING_METHODS).toEqual(['eth_requestAccounts', 'wallet_connect', 'wallet_startRecovery']);
+    });
+});
+
+// A recovery start creates the new passkey that the request adds as an owner.
+describe('wallet_startRecovery routing', () => {
+    it('routes to the popup on Safari, where an iframe cannot create a passkey', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: true });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('popup');
+    });
+
+    it('routes to the popup on Safari even when an account signed in before, since it creates a passkey anyway', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: true, iov2: false, trusted: true, hasAccount: true });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('popup');
+        expect(router.route({ method: 'wallet_connect' })).toBe('iframe');
+    });
+
+    it('stays on the iframe on other browsers, which create passkeys in an iframe', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: false });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('iframe');
+    });
+
+    it('acquires the popup and marks the iframe for a resync after the flow on Safari', async () => {
+        const { router, popupMock, iframeMock } = createRouter({ mode: 'iframe', safari: true });
+        await router.acquire({});
+
+        const transport = await router.acquire({ method: 'wallet_startRecovery' });
+        expect(transport).toBe(popupMock);
+
+        await router.acquire({});
+        expect(iframeMock.reload).toHaveBeenCalledTimes(1);
     });
 });
 

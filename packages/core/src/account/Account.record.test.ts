@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Hex } from 'viem';
-import { Account, RecoveryNotFinishedError } from './Account.js';
+import { Account, AccountNotOnNetworkError, RecoveryNotFinishedError } from './Account.js';
 import { createSmartAccount } from './smartAccount.js';
 import { deriveAccountRecordV1, deriveAccountRecordV2, type AccountRecord } from './accountRecord.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
@@ -40,12 +40,14 @@ vi.mock('./smartAccount.js', async (importOriginal) => ({
 
 vi.mock('../analytics/index.js', () => ({ logAccountIssuance: vi.fn() }));
 
-// The chain reads: whether a key is an owner of an account. Only the client is
-// faked; the read it is asked to make is recorded.
+// The chain reads: whether a key is an owner of an account, and the account's
+// code. Only the client is faked; the read it is asked to make is recorded.
 const { ownerReads } = vi.hoisted(() => ({
     ownerReads: {
         owner: false as boolean | Error,
         asked: [] as Array<{ chainId: number; address: string; args: unknown }>,
+        /** The account's code; undefined is an address with none */
+        code: '0x6080' as `0x${string}` | undefined | Error,
     },
 }));
 vi.mock('viem', async (importOriginal) => {
@@ -66,6 +68,10 @@ vi.mock('viem', async (importOriginal) => {
                 ownerReads.asked.push({ chainId: chain.id, address, args });
                 if (ownerReads.owner instanceof Error) throw ownerReads.owner;
                 return ownerReads.owner;
+            },
+            getCode: async () => {
+                if (ownerReads.code instanceof Error) throw ownerReads.code;
+                return ownerReads.code;
             },
         })),
     };
@@ -131,6 +137,7 @@ beforeEach(() => {
     vi.mocked(authenticateWithWebAuthnUtils).mockResolvedValue({} as never);
     ownerReads.owner = false;
     ownerReads.asked = [];
+    ownerReads.code = '0x6080';
 });
 
 describe('Account.get with a credential id', () => {
@@ -445,6 +452,39 @@ describe('signing in with a passkey a recovery added to an account', () => {
         await expect(signIn()).rejects.toMatchObject({ code: -32603 });
         expect(createSmartAccount).not.toHaveBeenCalled();
     });
+
+    // An address with no code answers the owner read with nothing: a definite
+    // answer that the key cannot sign for the account on this network.
+    it.each(entryPoints)(
+        '%s refuses with AccountNotOnNetworkError, naming the account, the key and the network, when the account has no code there',
+        async (_, signIn) => {
+            ownerReads.owner = new Error('The contract function "isOwnerBytes" returned no data ("0x").');
+            ownerReads.code = undefined;
+
+            const error = await signIn().catch((e: unknown) => e);
+
+            expect(error).toBeInstanceOf(AccountNotOnNetworkError);
+            // A screen that only knows RecoveryNotFinishedError still shows the recovery.
+            expect(error).toBeInstanceOf(RecoveryNotFinishedError);
+            expect(error).toMatchObject({ account: FOREIGN.address, publicKey: PUBLIC_KEY, chainId: 8453 });
+            expect((error as Error).message).toContain('not deployed on chain 8453');
+            expect(createSmartAccount).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(entryPoints)(
+        '%s fails with a retryable -32603, not as an absent account, when neither the owners nor the code can be read',
+        async (_, signIn) => {
+            ownerReads.owner = new Error('rpc down');
+            ownerReads.code = new Error('rpc down');
+
+            const error = await signIn().catch((e: unknown) => e);
+
+            expect(error).toMatchObject({ code: -32603 });
+            expect(error).not.toBeInstanceOf(RecoveryNotFinishedError);
+            expect(createSmartAccount).not.toHaveBeenCalled();
+        }
+    );
 
     it('import stores the record, so the next sign-in checks the chain again', async () => {
         ownerReads.owner = true;

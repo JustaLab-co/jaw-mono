@@ -26,7 +26,7 @@ import type * as WebAuthnP256 from 'ox/WebAuthnP256';
 // @public
 export class Account {
     get address(): Address_2;
-    approveRecovery(requestId: Hex): Promise<CeremonyApproval>;
+    approveRecovery(requestId: Hex, ceremony?: Ceremony): Promise<CeremonyApproval>;
     static backfillStoredAccountAddresses(config: Partial<AccountConfig>): Promise<PasskeyAccount[]>;
     calculateGasCost(calls: TransactionCall[], options?: {
         permissionId?: Hex;
@@ -99,6 +99,11 @@ export interface AccountMetadata {
     credentialId: string;
     isImported: boolean;
     username: string;
+}
+
+// @public
+export class AccountNotOnNetworkError extends RecoveryNotFinishedError {
+    constructor(account: Address_2, chainId: number, publicKey: Hex);
 }
 
 // @public
@@ -192,6 +197,7 @@ export type ApproveRecoveryParams = {
     requestId: Hex;
     signer: RecoveryGuardianSigner;
     apiKey?: string;
+    ceremony?: Ceremony;
 };
 
 // @public
@@ -205,6 +211,9 @@ export interface ApproveRecoveryUIRequest extends BaseUIRequest {
     // (undocumented)
     type: 'wallet_approveRecovery';
 }
+
+// @public
+export function assertCeremonyForRequest(ceremony: Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'salt'>, requestId: Hex): void;
 
 // @public
 export type Asset = {
@@ -828,7 +837,7 @@ export function get(obj: unknown, path: string): unknown;
 // @public (undocumented)
 export function getAdminBatch(id: Hex, apiKey?: string): Promise<AdminBatch>;
 
-// @public (undocumented)
+// @public
 export function getCeremony(requestId: Hex, apiKey?: string): Promise<Ceremony>;
 
 // @public
@@ -1128,6 +1137,9 @@ export const MAX_RECOVERY_ADMIN_CHAINS = 32;
 
 // @public
 export const MAX_RECOVERY_ADMIN_OPS = 16;
+
+// @public
+export const MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS = 2678400;
 
 // @public (undocumented)
 export interface Message {
@@ -2222,11 +2234,19 @@ export type RecoveryGuardianSigner = {
 };
 
 // @public
+export class RecoveryListIncompleteError extends Error {
+    constructor(account: Address_2);
+    readonly account: Address_2;
+    readonly code: -32603;
+}
+
+// @public
 export type RecoveryMethod = {
     recoveryId: Hex;
     provider: Address_2;
     commitment: Hex;
     delay: number;
+    recognized: boolean;
 };
 
 // @public
@@ -2257,8 +2277,29 @@ export type RecoveryNetworkStatus = 'ready' | 'not-deployed' | 'not-available' |
 export class RecoveryNotFinishedError extends Error {
     constructor(account: Address_2, chainId: number, publicKey: Hex);
     readonly account: Address_2;
+    readonly chainId: number;
     readonly publicKey: Hex;
 }
+
+// @public
+export class RecoveryPasskeyNotLinkedError extends Error {
+    constructor(started: {
+        requestId: Hex;
+        account: Address_2;
+        credentialId: string;
+        publicKey: Hex;
+    },
+    cause: unknown);
+    readonly account: Address_2;
+    readonly cause: unknown;
+    readonly code: -32603;
+    readonly credentialId: string;
+    readonly publicKey: Hex;
+    readonly requestId: Hex;
+}
+
+// @public
+export function recoveryRequestCode(requestId: Hex): string;
 
 // @public
 export type RecoverySetupResult = {

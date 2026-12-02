@@ -10,6 +10,8 @@ import {
     numberToHex,
     hashTypedData,
     maxUint256,
+    size,
+    slice,
 } from 'viem';
 import { toWebAuthnAccount, type SmartAccount, type WebAuthnAccount } from 'viem/account-abstraction';
 import {
@@ -83,7 +85,9 @@ import {
 } from '../rpc/permissions.js';
 import {
     type AdminOp,
+    type Ceremony,
     type CeremonyApproval,
+    type RecoveryChange,
     type RecoveryConfig,
     type RecoveryNetworkStatus,
     type RecoveryNetworksPlan,
@@ -92,12 +96,14 @@ import {
     type StartedRecovery,
     approveCeremonyAs,
     assertRecoveryAdminBatchLimits,
+    assertRecoveryConfig,
     cancelRequestOp,
     createCeremony,
     diffRecoveryConfig,
     getCeremony,
     getRecoveryConfig,
     listAllCeremonies,
+    planRecoveryChanges,
     planRecoveryNetworks,
     randomSalt,
     recoveryAdminExpirySeconds,
@@ -105,7 +111,14 @@ import {
     submitAdminBatch,
     toOwnerBytes,
 } from '../rpc/recovery.js';
-import { JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl, RECOVERY_MANAGER_ADDRESS } from '../constants.js';
+import {
+    EIP7702_CODE_PREFIX,
+    JAW_RPC_URL,
+    JAW_PAYMASTER_URL,
+    jawPaymasterUrl,
+    RECOVERY_MANAGER_ADDRESS,
+} from '../constants.js';
+import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
@@ -167,12 +180,68 @@ export class RecoveryNotFinishedError extends Error {
     readonly account: Address;
     /** The passkey's public key: the subject of the recovery request that adds it */
     readonly publicKey: Hex;
+    /** The chain the sign-in read the account's owners on */
+    readonly chainId: number;
 
     constructor(account: Address, chainId: number, publicKey: Hex) {
         super(`Recovery not finished yet: this passkey is not an owner of ${account} on chain ${chainId}`);
         this.name = 'RecoveryNotFinishedError';
         this.account = account;
         this.publicKey = publicKey;
+        this.chainId = chainId;
+    }
+}
+
+/**
+ * Thrown at sign-in with a passkey that a recovery added to an account, when
+ * the account has no code on the chain signed in to: the key cannot sign for
+ * it there, whatever the recovery's state, so the user signs in on a network
+ * where the account is deployed. A RecoveryNotFinishedError for that chain, so
+ * a screen that only knows that error still shows the recovery.
+ */
+export class AccountNotOnNetworkError extends RecoveryNotFinishedError {
+    constructor(account: Address, chainId: number, publicKey: Hex) {
+        super(account, chainId, publicKey);
+        this.message = `Account ${account} is not deployed on chain ${chainId}: sign in on a network where it is`;
+        this.name = 'AccountNotOnNetworkError';
+    }
+}
+
+/**
+ * Thrown by Account.startRecovery when the recovery request is open but the
+ * new passkey could not be linked to the account on the passkey server. The
+ * request stays open until it expires and the guardians can approve it, but
+ * signing in with the new passkey finds the account only once the link
+ * exists: retry it with `PasskeyManager.addPasskeyToAccount` and the
+ * credential this error carries. Carries -32603 for JSON-RPC callers.
+ */
+export class RecoveryPasskeyNotLinkedError extends Error {
+    /** -32603, the JSON-RPC internal error */
+    readonly code = standardErrorCodes.rpc.internal;
+    /** The open recovery request */
+    readonly requestId: Hex;
+    /** The account being recovered */
+    readonly account: Address;
+    /** The new passkey's credential id */
+    readonly credentialId: string;
+    /** The new passkey's public key: the subject of the request */
+    readonly publicKey: Hex;
+
+    constructor(
+        started: { requestId: Hex; account: Address; credentialId: string; publicKey: Hex },
+        /** The passkey server's refusal of the link */
+        public override readonly cause: unknown
+    ) {
+        super(
+            `Recovery request ${started.requestId} is open, but the new passkey could not be linked to ${started.account}: ${
+                cause instanceof Error ? cause.message : String(cause)
+            }. Signing in with the new passkey finds the account once the link is made again.`
+        );
+        this.name = 'RecoveryPasskeyNotLinkedError';
+        this.requestId = started.requestId;
+        this.account = started.account;
+        this.credentialId = started.credentialId;
+        this.publicKey = started.publicKey;
     }
 }
 
@@ -381,7 +450,13 @@ export class Account {
      * record is the account a recovery added this key to, accepted only once
      * the chain says the key is an owner at its address on `chainId`, so a
      * record naming someone else's account never opens it.
+     *
+     * An account with no code on `chainId` cannot answer the owner read. That
+     * is a definite answer, not a failed read: the key cannot sign for it on
+     * this network.
      * @throws RecoveryNotFinishedError when the key is not an owner there
+     * @throws AccountNotOnNetworkError when the account has no code there
+     * @throws -32603 when the chain cannot be read; trying again may help
      */
     private static async confirmedRecordOf(
         record: AccountRecord,
@@ -395,7 +470,14 @@ export class Account {
         }
 
         const address = getAddress(record.address);
-        const owned = await Account.readOwnership(address, publicKey, [chainId], apiKey);
+        let owned: Map<number, boolean>;
+        try {
+            owned = await Account.readOwnership(address, publicKey, [chainId], apiKey);
+        } catch (error) {
+            const code = await Account.readCode(address, chainId, apiKey).catch(() => null);
+            if (code === undefined) throw new AccountNotOnNetworkError(address, chainId, publicKey);
+            throw error;
+        }
         if (owned.get(chainId) !== true) throw new RecoveryNotFinishedError(address, chainId, publicKey);
         return { ...record, address, factory: getAddress(record.factory) };
     }
@@ -1620,11 +1702,14 @@ export class Account {
      * Reads `apiKey`, `storage`, `serverUrl` and the passkey options of
      * `config`; no chain is involved.
      *
+     * Every check that needs no passkey runs before the passkey prompt: the
+     * username, and whether recovery is set up for the account.
+     *
      * @param config - Account configuration
      * @param options - The account to recover and the new passkey's username
      * @returns The request to share with the guardians, and the new passkey
-     * @throws -32602 when recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
-     * @throws {PasskeyRegistrationError} when the backend refuses the link; the request stays open until it expires
+     * @throws -32602 when the username is empty or longer than 100 characters, recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
+     * @throws {RecoveryPasskeyNotLinkedError} when the request is open but the backend refused the link; it carries the request id and the new passkey
      *
      * @example
      * ```typescript
@@ -1638,6 +1723,13 @@ export class Account {
     static async startRecovery(config: AccountConfig, options: StartRecoveryOptions): Promise<StartedRecovery> {
         const { apiKey } = config;
         const { account, username } = options;
+
+        const displayName = typeof username === 'string' ? username.trim() : '';
+        if (!displayName || displayName.length > 100) {
+            throw standardErrors.rpc.invalidParams({
+                message: 'The username for the new passkey must be between 1 and 100 characters',
+            });
+        }
 
         const { chains } = await getRecoveryConfig(account, apiKey);
         const setUp = chains.some(
@@ -1667,7 +1759,14 @@ export class Account {
         );
 
         const ceremony = await createCeremony({ account, subject: publicKey, salt: randomSalt() }, apiKey);
-        await Account.passkeyManager(config).addPasskeyToAccount(account, credentialId, publicKey, username);
+        try {
+            await Account.passkeyManager(config).addPasskeyToAccount(account, credentialId, publicKey, username);
+        } catch (error) {
+            throw new RecoveryPasskeyNotLinkedError(
+                { requestId: ceremony.requestId, account, credentialId, publicKey },
+                error
+            );
+        }
 
         return { ...ceremony, credentialId, publicKey };
     }
@@ -1676,14 +1775,17 @@ export class Account {
      * Approve a recovery request as one of its guardians, with this account's
      * own key. One signature, posted to the backend.
      *
-     * What is signed is rebuilt from the ceremony the backend holds for
-     * `requestId`, never taken from the caller. Before any signing prompt, the
-     * ceremony's id must hash from its own account, subject and salt, and this
-     * account's key must be one of its guardians.
+     * What is signed is the ceremony the guardian was shown when the caller
+     * passes it, else the one the backend holds for `requestId`; never a tuple
+     * the caller assembles. Before any signing prompt, the ceremony's id must
+     * hash from its own account, subject and salt, its expiry must lie between
+     * now and `MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS` ahead, and this account's
+     * key must be one of its guardians.
      *
      * @param requestId - The ceremony's request id, from the link the recovering user shared
+     * @param ceremony - The ceremony the guardian was shown, signed without a second read; read from the backend when omitted
      * @returns The approvals collected so far, and whether this one queued the request
-     * @throws -32602 when the ceremony's id does not match it, or this key is not one of its guardians; nothing is signed
+     * @throws -32602 when the ceremony's id does not match it, its expiry has passed or is too far ahead, or this key is not one of its guardians; nothing is signed
      *
      * @example
      * ```typescript
@@ -1691,12 +1793,13 @@ export class Account {
      * console.log(`${approval.collected} of ${approval.threshold} approvals`);
      * ```
      */
-    async approveRecovery(requestId: Hex): Promise<CeremonyApproval> {
+    async approveRecovery(requestId: Hex, ceremony?: Ceremony): Promise<CeremonyApproval> {
         return await approveCeremonyAs(
             requestId,
             this.recoveryOwnerBytes(),
             async (typedData) => (await this.signRecoveryDigest(hashTypedData(typedData))).proof,
-            this._apiKey
+            this._apiKey,
+            ceremony
         );
     }
 
@@ -1715,10 +1818,17 @@ export class Account {
      * A network that did not answer the config read is not relayed to; it shows
      * as `unreachable` in `getRecoveryNetworks`.
      *
+     * Every method uses `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, which verifies
+     * an address guardian with plain ecrecover. So before the signing prompt,
+     * each address guardian being added is read on every network the change
+     * goes to, and refused when it is a contract there: a smart account can
+     * never sign for itself that way. An EIP-7702 delegated address is still
+     * a key, and is accepted.
+     *
      * @param config - The desired methods and threshold
      * @returns The status per network; a change that changes nothing sends nothing
-     * @throws -32602 when no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
-     * @throws -32603 when a network's owners cannot be read; nothing is signed
+     * @throws -32602 when a method names another provider or a commitment the provider cannot verify, an address guardian being added is a contract, no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
+     * @throws -32603 when a network's owners, or the code at a guardian's address, cannot be read; nothing is signed
      *
      * @example
      * ```typescript
@@ -1732,6 +1842,7 @@ export class Account {
      * ```
      */
     async setupRecovery(config: RecoveryConfig): Promise<RecoverySetupResult> {
+        assertRecoveryConfig(config);
         const { base, networks } = await this.getRecoveryNetworks();
         if (!base) {
             const unanswered = networks
@@ -1748,6 +1859,7 @@ export class Account {
         if (ops.length === 0) return { door: 'relay', chains: [] };
 
         const chainIds = networks.filter((network) => network.status === 'ready').map((network) => network.chainId);
+        await Account.assertAddressGuardiansAreKeys(planRecoveryChanges(base, config), chainIds, this._apiKey);
         return await this.relayRecoveryOps(ops, chainIds);
     }
 
@@ -1815,7 +1927,10 @@ export class Account {
     /**
      * The account's recovery config on every supported chain, and its
      * requests that can still complete, from every page of the list: what a
-     * veto banner needs.
+     * veto banner needs. A list that could not be read in full rejects; it is
+     * never returned in part or empty.
+     *
+     * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
      */
     async getRecovery(): Promise<RecoveryState> {
         const [{ chains }, pending] = await Promise.all([
@@ -1888,6 +2003,66 @@ export class Account {
             })
         );
         return new Map(chainIds.map((chainId, i) => [chainId, owned[i]]));
+    }
+
+    /**
+     * The code at `address` on `chainId`, or undefined when it has none.
+     * A read that fails throws: it says nothing about the code.
+     * @internal
+     */
+    private static async readCode(address: Address, chainId: number, apiKey?: string): Promise<Hex | undefined> {
+        const publicClient = createPublicClient({
+            chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
+            transport: jawHttp(Account.rpcUrl(chainId, apiKey)),
+        });
+        const code = await publicClient.getCode({ address });
+        return code === undefined || code === '0x' ? undefined : code;
+    }
+
+    /**
+     * Refuses, before anything is signed, an address guardian the change adds
+     * that is a contract on one of `chainIds`. The signature provider checks an
+     * address guardian's approval with plain ecrecover, which a contract can
+     * never produce. An EIP-7702 delegated address keeps its key, so its code
+     * is accepted.
+     * @throws -32602 naming the guardian and the network
+     * @throws -32603 when the code at a guardian's address cannot be read
+     * @internal
+     */
+    private static async assertAddressGuardiansAreKeys(
+        changes: RecoveryChange[],
+        chainIds: number[],
+        apiKey?: string
+    ): Promise<void> {
+        const guardians = [
+            ...new Set(
+                changes.flatMap((change) =>
+                    change.kind === 'add' && size(change.method.commitment) === 32
+                        ? [getAddress(slice(change.method.commitment, 12))]
+                        : []
+                )
+            ),
+        ];
+        await Promise.all(
+            guardians.flatMap((guardian) =>
+                chainIds.map(async (chainId) => {
+                    let code: Hex | undefined;
+                    try {
+                        code = await Account.readCode(guardian, chainId, apiKey);
+                    } catch (error) {
+                        throw standardErrors.rpc.internal({
+                            message: `Could not check whether guardian ${guardian} is a contract on chain ${chainId}; try again`,
+                            data: { cause: error instanceof Error ? error.message : String(error) },
+                        });
+                    }
+                    if (code !== undefined && !code.toLowerCase().startsWith(EIP7702_CODE_PREFIX)) {
+                        throw standardErrors.rpc.invalidParams({
+                            message: `Guardian ${guardian} is a contract on chain ${chainId}: a smart account cannot be a guardian by address, because an approval is checked with plain ecrecover`,
+                        });
+                    }
+                })
+            )
+        );
     }
 
     /**

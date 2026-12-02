@@ -73,8 +73,21 @@ export class AppSpecificSigner extends JAWSigner {
                 ens: params.ens,
                 theme: params.theme,
                 serverUrl: params.serverUrl,
-                recoveryApproveUrl: this.recoveryApproveUrl(),
+                recoveryApproveUrl: this.recoveryApproveUrlForHandler(),
             });
+        }
+    }
+
+    /**
+     * The guardian page handed to the UI handler at init. A preference that is
+     * not a valid URL is left out rather than failing the signer: the
+     * wallet_startRecovery that needs it refuses with -32602.
+     */
+    private recoveryApproveUrlForHandler(): string | undefined {
+        try {
+            return this.recoveryApproveUrl();
+        } catch {
+            return undefined;
         }
     }
 
@@ -506,6 +519,16 @@ export class AppSpecificSigner extends JAWSigner {
                     normalized?.method === 'wallet_startRecovery'
                         ? normalized.params
                         : normalizeStartRecoveryParams(request.params);
+
+                // A guardian's passkey here belongs to this app's domain and
+                // cannot sign on keys.jaw.id, so keys' page would be a dead end:
+                // the app names the page of its own where guardians approve.
+                // Refused before the screen opens, so no passkey is created.
+                if (this.configuredRecoveryApproveUrl() === undefined) {
+                    throw standardErrors.rpc.invalidParams(
+                        'wallet_startRecovery: in App-Specific mode, set the recoveryApproveUrl preference to the page of this app where guardians approve a recovery'
+                    );
+                }
 
                 const resolvedChain = this.resolveChain();
 

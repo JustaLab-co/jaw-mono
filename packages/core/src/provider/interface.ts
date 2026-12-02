@@ -82,9 +82,16 @@ export interface JawProviderPreference {
      */
     transportMode?: 'popup' | 'iframe' | 'auto';
     /**
-     * The page guardians open to approve a recovery started from this app
-     * (default: https://keys.jaw.id/recover/approve). The request id is appended
-     * as a path segment.
+     * The page guardians open to approve a recovery started from this app. The
+     * request id is appended as a path segment. It must be an absolute https
+     * URL; http is accepted only on localhost and 127.0.0.1, for development.
+     * Any other value makes wallet_startRecovery fail with -32602.
+     *
+     * - CrossPlatform: optional, default https://keys.jaw.id/recover/approve.
+     * - AppSpecific: required for wallet_startRecovery, which fails with
+     *   -32602 without it. A guardian's passkey belongs to this app's own
+     *   domain and cannot sign on keys.jaw.id, so the page must be one of
+     *   this app's that approves with `Account.approveRecovery`.
      */
     recoveryApproveUrl?: string;
 }

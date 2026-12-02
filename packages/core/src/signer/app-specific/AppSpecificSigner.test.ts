@@ -764,6 +764,12 @@ describe('AppSpecificSigner', () => {
         // The account being recovered is the one the app names, not the one
         // signed in on this device: a session does not stand in for it.
         it('should not name the connected account in wallet_startRecovery', async () => {
+            vi.spyOn(store.config, 'get').mockReturnValue({
+                metadata: mockMetadata,
+                version: '1.0.0',
+                apiKey: 'test-api-key',
+                preference: { recoveryApproveUrl: 'https://wallet.example/recover' },
+            });
             (mockUIHandler.request as Mock).mockResolvedValue({ id: 'r', approved: true, data: {} });
 
             await signer.request({ method: 'wallet_startRecovery', params: [{}] });
@@ -771,7 +777,7 @@ describe('AppSpecificSigner', () => {
             expect(mockUIHandler.request).toHaveBeenCalledWith(
                 expect.objectContaining({
                     type: 'wallet_startRecovery',
-                    data: { account: undefined, chainId: 1, approveUrl: 'https://keys.jaw.id/recover/approve' },
+                    data: { account: undefined, chainId: 1, approveUrl: 'https://wallet.example/recover' },
                 })
             );
         });
@@ -1177,6 +1183,12 @@ describe('AppSpecificSigner', () => {
                 salt: `0x${'01'.repeat(32)}`,
                 expiry: '2030-01-01T00:00:00.000Z',
             };
+            vi.spyOn(store.config, 'get').mockReturnValue({
+                metadata: mockMetadata,
+                version: '1.0.0',
+                apiKey: 'test-api-key',
+                preference: { recoveryApproveUrl: 'https://wallet.example/recover' },
+            });
             (mockUIHandler.request as Mock).mockResolvedValue({ id: 'r', approved: true, data: created });
 
             const result = await signer.request({
@@ -1192,7 +1204,7 @@ describe('AppSpecificSigner', () => {
                     data: {
                         account: '0xABcdEFABcdEFabcdEfAbCdefabcdeFABcDEFabCD',
                         chainId: 1,
-                        approveUrl: 'https://keys.jaw.id/recover/approve',
+                        approveUrl: 'https://wallet.example/recover',
                     },
                 })
             );
@@ -1215,6 +1227,75 @@ describe('AppSpecificSigner', () => {
                     data: { account: undefined, chainId: 1, approveUrl: 'https://wallet.example/recover' },
                 })
             );
+        });
+
+        /** The store as it is when the app set `recoveryApproveUrl` to this value. */
+        function withApproveUrl(recoveryApproveUrl: unknown) {
+            vi.spyOn(store.config, 'get').mockReturnValue({
+                metadata: mockMetadata,
+                version: '1.0.0',
+                apiKey: 'test-api-key',
+                preference: { recoveryApproveUrl } as never,
+            });
+        }
+
+        // A guardian's passkey belongs to this app's domain, so keys' page cannot approve with it.
+        it('refuses wallet_startRecovery with -32602 and opens no screen when the app names no guardian page', async () => {
+            await expect(signer.request({ method: 'wallet_startRecovery', params: [{}] })).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('set the recoveryApproveUrl preference'),
+            });
+
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['a relative path', '/recover'],
+            ['plain http on a public host', 'http://wallet.example/recover'],
+            ['a javascript: URL', 'javascript:alert(1)'],
+            ['an ftp URL', 'ftp://wallet.example/recover'],
+            ['an empty string', ''],
+            ['not a string', 42],
+        ])(
+            'refuses wallet_startRecovery with -32602 and opens no screen when recoveryApproveUrl is %s',
+            async (_, url) => {
+                withApproveUrl(url);
+
+                await expect(signer.request({ method: 'wallet_startRecovery' })).rejects.toMatchObject({
+                    code: -32602,
+                    message: expect.stringContaining('absolute https URL'),
+                });
+
+                expect(mockUIHandler.request).not.toHaveBeenCalled();
+            }
+        );
+
+        it.each(['http://localhost:3000/recover', 'http://127.0.0.1:5173/recover'])(
+            'accepts %s as a development guardian page',
+            async (url) => {
+                withApproveUrl(url);
+                (mockUIHandler.request as Mock).mockResolvedValue({ id: 'r', approved: true, data: {} });
+
+                await signer.request({ method: 'wallet_startRecovery' });
+
+                expect(mockUIHandler.request).toHaveBeenCalledWith(
+                    expect.objectContaining({ data: expect.objectContaining({ approveUrl: url }) })
+                );
+            }
+        );
+
+        it('still builds, handing the UI handler no guardian page, when recoveryApproveUrl is not a valid URL', () => {
+            withApproveUrl('javascript:alert(1)');
+            const handler: UIHandler = { request: vi.fn(), init: vi.fn() };
+
+            new AppSpecificSigner({
+                metadata: mockMetadata,
+                uiHandler: handler,
+                callback: mockCallback,
+                apiKey: 'test-api-key',
+            });
+
+            expect(handler.init).toHaveBeenCalledWith(expect.objectContaining({ recoveryApproveUrl: undefined }));
         });
 
         it('should throw unauthorized error for unknown methods when unauthenticated', async () => {

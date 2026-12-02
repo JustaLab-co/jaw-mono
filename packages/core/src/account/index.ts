@@ -5,6 +5,8 @@ export {
     type CreateAccountOptions,
     type StartRecoveryOptions,
     RecoveryNotFinishedError,
+    AccountNotOnNetworkError,
+    RecoveryPasskeyNotLinkedError,
     type TransactionCall,
     type SendCallsOptions,
     type AccountMetadata,

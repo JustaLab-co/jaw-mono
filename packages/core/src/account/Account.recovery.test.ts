@@ -5,10 +5,18 @@
  * prompt are faked, so the proof inside a relayed batch or an approval is a
  * signature this test recovers.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { decodeAbiParameters, parseAbiParameters, recoverTypedDataAddress, size, type Address, type Hex } from 'viem';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+    decodeAbiParameters,
+    getAddress,
+    parseAbiParameters,
+    recoverTypedDataAddress,
+    size,
+    type Address,
+    type Hex,
+} from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { Account } from './Account.js';
+import { Account, RecoveryPasskeyNotLinkedError } from './Account.js';
 import { sendTransaction } from './smartAccount.js';
 import { restCall } from '../api/index.js';
 import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
@@ -19,6 +27,8 @@ import {
     AdminOpType,
     computeRecoveryId,
     computeRequestId,
+    MAX_CEREMONY_LIST_PAGES,
+    RecoveryListIncompleteError,
     recoverTypedData,
     recoveryAdminTypedData,
     toOwnerBytes,
@@ -64,10 +74,16 @@ vi.mock('../passkey-manager/utils.js', async (importOriginal) => ({
     createPasskeyUtils: vi.fn(),
 }));
 
-// The chain reads: whether the signing key owns the account on each network.
-// Only the client is faked; the request it is asked to make is checked below.
-const { ownerReads } = vi.hoisted(() => ({
+// The chain reads: whether the signing key owns the account on each network,
+// and the code at a guardian's address. Only the client is faked; the requests
+// it is asked to make are checked below.
+const { ownerReads, codeReads } = vi.hoisted(() => ({
     ownerReads: { owned: new Map<number, boolean | Error>(), asked: [] as Array<{ chainId: number; args: unknown }> },
+    codeReads: {
+        /** By `${chainId}:${address}`, lowercase; no entry is an address with no code */
+        code: new Map<string, `0x${string}` | Error>(),
+        asked: [] as Array<{ chainId: number; address: string }>,
+    },
 }));
 vi.mock('viem', async (importOriginal) => {
     const actual = await importOriginal<typeof import('viem')>();
@@ -80,6 +96,12 @@ vi.mock('viem', async (importOriginal) => {
                 const owned = ownerReads.owned.get(chain.id) ?? false;
                 if (owned instanceof Error) throw owned;
                 return owned;
+            },
+            getCode: async ({ address }: { address: string }) => {
+                codeReads.asked.push({ chainId: chain.id, address });
+                const code = codeReads.code.get(`${chain.id}:${address.toLowerCase()}`);
+                if (code instanceof Error) throw code;
+                return code;
             },
         })),
     };
@@ -103,7 +125,13 @@ const BATCH_ID = `0x${'11'.repeat(32)}` as const;
 const CONNECTED = 84_532;
 
 function method(commitment: Hex, delay = 60) {
-    return { recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment), provider: PROVIDER, commitment, delay };
+    return {
+        recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment),
+        provider: PROVIDER,
+        commitment,
+        delay,
+        recognized: true,
+    };
 }
 
 function chain(chainId: number, overrides: Partial<ReachableRecoveryChainConfig> = {}): ReachableRecoveryChainConfig {
@@ -175,6 +203,8 @@ beforeEach(() => {
         [10, true],
     ]);
     ownerReads.asked = [];
+    codeReads.code = new Map();
+    codeReads.asked = [];
     vi.mocked(sendTransaction).mockClear();
     vi.mocked(restCall).mockReset();
     vi.mocked(restCall).mockImplementation((async (route: string, _method: string, request: unknown) => {
@@ -482,6 +512,119 @@ describe('setupRecovery', () => {
 
         expect(backend.submitted).toEqual([]);
     });
+
+    it('refuses a method with another provider before anything is read, signed or sent', async () => {
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(
+            opened.setupRecovery({
+                recoveries: [{ commitment: G2, delay: 60, provider: '0x5555555555555555555555555555555555555555' }],
+                threshold: 1,
+            })
+        ).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('recoveries[0].provider must be the signature recovery provider'),
+        });
+
+        expect(restCall).not.toHaveBeenCalled();
+        expect(sign).not.toHaveBeenCalled();
+        sign.mockRestore();
+    });
+
+    it('refuses a commitment with dirty upper bytes before anything is read, signed or sent', async () => {
+        const dirty = `0x${'ff'.repeat(12)}${'bb'.repeat(20)}` as Hex;
+
+        await expect(
+            (await account()).setupRecovery({ recoveries: [{ commitment: dirty, delay: 60 }], threshold: 1 })
+        ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('recoveries[0].commitment') });
+
+        expect(restCall).not.toHaveBeenCalled();
+    });
+
+    // The provider verifies an address guardian with plain ecrecover, which a contract never passes.
+    describe('a guardian added by address', () => {
+        const G2_ADDRESS = getAddress('0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+        const where = (chainId: number) => `${chainId}:${G2_ADDRESS.toLowerCase()}`;
+
+        it('is read for code on every network the change goes to, and only the ones it adds', async () => {
+            await (await account()).setupRecovery(TWO_OF_TWO);
+
+            expect(codeReads.asked).toEqual([
+                { chainId: CONNECTED, address: G2_ADDRESS },
+                { chainId: 10, address: G2_ADDRESS },
+            ]);
+            expect(backend.submitted).toHaveLength(1);
+        });
+
+        it('is refused, naming it and the network, when it is a contract on one of them; nothing is signed or sent', async () => {
+            codeReads.code.set(where(10), '0x6080604052');
+            const opened = await account();
+            const sign = vi.spyOn(OWNER, 'sign');
+
+            await expect(opened.setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringMatching(
+                    new RegExp(
+                        `${G2_ADDRESS} is a contract on chain 10: a smart account cannot be a guardian by address`
+                    )
+                ),
+            });
+
+            expect(sign).not.toHaveBeenCalled();
+            expect(backend.submitted).toEqual([]);
+            sign.mockRestore();
+        });
+
+        it('is accepted when it is an EIP-7702 delegated key, whose code is a delegation', async () => {
+            codeReads.code.set(where(CONNECTED), `0xef0100${'12'.repeat(20)}`);
+            codeReads.code.set(where(10), `0xEF0100${'34'.repeat(20)}`);
+
+            await (await account()).setupRecovery(TWO_OF_TWO);
+
+            expect(backend.submitted).toHaveLength(1);
+        });
+
+        it('is refused with a retryable error when its code cannot be read, rather than taken as a key', async () => {
+            codeReads.code.set(where(10), new Error('rpc down'));
+
+            await expect((await account()).setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+                code: -32603,
+                message: expect.stringContaining(
+                    `Could not check whether guardian ${G2_ADDRESS} is a contract on chain 10; try again`
+                ),
+            });
+
+            expect(backend.submitted).toEqual([]);
+        });
+
+        it('is not read when the change only removes guardians or changes the threshold', async () => {
+            backend.chains = [chain(CONNECTED, { recoveries: [method(G1), method(G2)], threshold: 2 })];
+
+            await (await account()).setupRecovery({ recoveries: [{ commitment: G1, delay: 60 }], threshold: 1 });
+
+            expect(codeReads.asked).toEqual([]);
+            expect(backend.submitted).toHaveLength(1);
+        });
+
+        it('is not read for a passkey guardian', async () => {
+            const passkey =
+                '0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5' as Hex;
+
+            await (
+                await account()
+            ).setupRecovery({
+                recoveries: [
+                    { commitment: G1, delay: 60 },
+                    { commitment: passkey, delay: 60 },
+                ],
+                threshold: 1,
+            });
+
+            expect(codeReads.asked).toEqual([]);
+            expect(backend.submitted).toHaveLength(1);
+        });
+    });
 });
 
 describe('getRecoveryNetworks', () => {
@@ -651,6 +794,15 @@ describe('getRecovery', () => {
             { account: ACCOUNT, pending: 'true', before: '2' },
         ]);
     });
+
+    it('rejects with RecoveryListIncompleteError when the list runs past the page cap, rather than answer with part of it', async () => {
+        backend.pages = Array.from({ length: MAX_CEREMONY_LIST_PAGES + 1 }, () => []);
+
+        const error = await (await account()).getRecovery().catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(RecoveryListIncompleteError);
+        expect((error as RecoveryListIncompleteError).account).toBe(ACCOUNT);
+    });
 });
 
 describe('Account.startRecovery', () => {
@@ -770,13 +922,41 @@ describe('Account.startRecovery', () => {
         expect(storage.getItem('authState')).toBeFalsy();
     });
 
-    it('fails when the backend refuses the link, after the request was opened', async () => {
+    it('fails, saying the request is open and carrying its id and the new passkey, when the backend refuses the link after the request was opened', async () => {
         backend.linkError = new Error('404');
 
-        await expect(start()).rejects.toBeInstanceOf(PasskeyRegistrationError);
+        const error = await start().catch((e: unknown) => e);
 
-        expect(sent('CREATE_CEREMONY')).toHaveLength(1);
+        expect(error).toBeInstanceOf(RecoveryPasskeyNotLinkedError);
+        const [[, , request]] = sent('CREATE_CEREMONY');
+        const { subject, salt } = request as CreateCeremonyRequest;
+        const requestId = computeRequestId(ACCOUNT, subject, salt);
+        expect(error).toMatchObject({
+            code: -32603,
+            requestId,
+            account: ACCOUNT,
+            credentialId: NEW_CREDENTIAL,
+            publicKey: NEW_PUBLIC_KEY,
+            message: expect.stringContaining(`Recovery request ${requestId} is open`),
+        });
+        expect((error as RecoveryPasskeyNotLinkedError).cause).toBeInstanceOf(PasskeyRegistrationError);
         expect(storage.getItem('accounts') ?? []).toEqual([]);
+    });
+
+    it.each([
+        ['empty', ''],
+        ['only spaces', '   '],
+        ['longer than 100 characters', 'a'.repeat(101)],
+    ])('refuses a username that is %s with -32602 before any passkey prompt or request', async (_, username) => {
+        await expect(
+            Account.startRecovery(
+                { chainId: CONNECTED, apiKey: 'api-key', rpId: 'example.com', storage },
+                { account: ACCOUNT, username }
+            )
+        ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('username') });
+
+        expect(createPasskeyUtils).not.toHaveBeenCalled();
+        expect(restCall).not.toHaveBeenCalled();
     });
 });
 
@@ -793,6 +973,7 @@ describe('account.approveRecovery', () => {
             provider: PROVIDER,
             commitment,
             delay: 60,
+            recognized: true,
             approvedAt: null,
         };
     }
@@ -808,6 +989,13 @@ describe('account.approveRecovery', () => {
             collected: 0,
             guardians: [guardian(OTHER_GUARDIAN), guardian(toOwnerBytes(OWNER.address))],
         };
+        // Half a day into the ceremony, which opened 2026-10-31 and expires a day later.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-10-31T12:00:00.000Z'));
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
     function posted() {
@@ -850,6 +1038,48 @@ describe('account.approveRecovery', () => {
 
         expect(sign).not.toHaveBeenCalled();
         expect(posted()).toBeUndefined();
+        sign.mockRestore();
+    });
+
+    it('signs the ceremony the guardian was shown, with no second read', async () => {
+        const shown = { ...backend.ceremony };
+        const opened = await account();
+        vi.mocked(restCall).mockClear();
+
+        await opened.approveRecovery(REQUEST, shown);
+
+        expect(vi.mocked(restCall).mock.calls.map(([route]) => route)).toEqual(['APPROVE_CEREMONY']);
+        const signer = await recoverTypedDataAddress({
+            ...recoverTypedData({ account: RECOVERED, subject: G2, salt: SALT, expiry: shown.expiry }),
+            signature: posted()?.body.proof ?? '0x',
+        });
+        expect(signer).toBe(OWNER.address);
+    });
+
+    it('refuses a shown ceremony that is not the one the request id names, before anything is signed', async () => {
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(
+            opened.approveRecovery(REQUEST, { ...backend.ceremony, subject: `0x${'55'.repeat(64)}` })
+        ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('does not match') });
+
+        expect(sign).not.toHaveBeenCalled();
+        expect(posted()).toBeUndefined();
+        sign.mockRestore();
+    });
+
+    it('refuses a ceremony whose expiry has passed, before anything is signed', async () => {
+        vi.setSystemTime(new Date('2026-11-01T00:00:01.000Z'));
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        await expect(opened.approveRecovery(REQUEST)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('can no longer be approved'),
+        });
+
+        expect(sign).not.toHaveBeenCalled();
         sign.mockRestore();
     });
 });

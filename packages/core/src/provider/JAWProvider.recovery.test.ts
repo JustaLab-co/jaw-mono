@@ -61,7 +61,7 @@ describe('the recovery ceremony in AppSpecific mode', () => {
     // The user recovering has no account on this device. The silent connect
     // would show them onboarding for an account they cannot sign in to.
     it('starts a recovery with no session, signing no one in first', async () => {
-        const provider = newProvider();
+        const provider = newProvider({ recoveryApproveUrl: 'https://wallet.example/recover' });
 
         await expect(provider.request({ method: 'wallet_startRecovery', params: [{}] })).resolves.toEqual({
             answered: 'wallet_startRecovery',
@@ -69,9 +69,21 @@ describe('the recovery ceremony in AppSpecific mode', () => {
 
         expect(screens().map((screen) => screen.type)).toEqual(['wallet_startRecovery']);
         expect(screens()[0]).toMatchObject({
-            data: { account: undefined, chainId: 1, approveUrl: 'https://keys.jaw.id/recover/approve' },
+            data: { account: undefined, chainId: 1, approveUrl: 'https://wallet.example/recover' },
         });
         await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+    });
+
+    // A guardian's passkey belongs to this app's domain and cannot sign on keys.jaw.id.
+    it('refuses a recovery start with -32602 before any screen when the app names no guardian page', async () => {
+        const provider = newProvider();
+
+        await expect(provider.request({ method: 'wallet_startRecovery', params: [{}] })).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('recoveryApproveUrl'),
+        });
+
+        expect(screens()).toEqual([]);
     });
 
     it("gives the start screen the account the app names and the app's guardian page", async () => {

@@ -2,18 +2,22 @@ import {
     encodeAbiParameters,
     encodeFunctionData,
     getAddress,
+    hexToBigInt,
     isHex,
     keccak256,
     pad,
     size,
+    slice,
     toHex,
     type Address,
     type Hex,
     type TypedDataDefinition,
 } from 'viem';
+import * as P256 from 'ox/P256';
 import { RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 import { abi as justanAccountAbi } from '../account/toJustanAccount.js';
 import { restCall } from '../api/index.js';
+import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
 import type { RequestArguments } from '../provider/index.js';
 import type { RequestCapabilities } from './permissions.js';
@@ -48,6 +52,13 @@ export const MAX_RECOVERY_ADMIN_CHAINS = 32;
 export const MAX_CEREMONY_LIST_PAGES = 20;
 
 /**
+ * The furthest ahead, in seconds, the expiry of an approval a guardian signs
+ * may be: 31 days. The backend gives a ceremony 30 days from its creation, so
+ * an expiry beyond this did not come from a ceremony it opened.
+ */
+export const MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS = 2_678_400;
+
+/**
  * `IRecoveryManager.AdminOpType`, in the Solidity enum order
  */
 export const AdminOpType = {
@@ -80,6 +91,12 @@ export type RecoveryMethod = {
     commitment: Hex;
     /** Seconds between a recovery request and its execution */
     delay: number;
+    /**
+     * Whether `provider` is `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, the only
+     * verifier this SDK adds or approves for. A method with any other provider
+     * is shown and can be removed, but a change never adds or keeps one.
+     */
+    recognized: boolean;
 };
 
 /**
@@ -132,7 +149,10 @@ export type RecoveryMethodInput = {
     commitment: Hex;
     /** Seconds between a recovery request and its execution */
     delay: number;
-    /** The provider that verifies this method; defaults to SignatureRecoveryProvider */
+    /**
+     * The provider that verifies this method. Only
+     * `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` is accepted, and it is the default.
+     */
     provider?: Address;
 };
 
@@ -366,6 +386,12 @@ export type ApproveRecoveryParams = {
     signer: RecoveryGuardianSigner;
     /** API key for the recovery backend, if the caller has one */
     apiKey?: string;
+    /**
+     * The ceremony the guardian was shown. When given, it is checked against
+     * `requestId` and signed as it is, with no second read; when omitted, the
+     * ceremony is read from the backend.
+     */
+    ceremony?: Ceremony;
 };
 
 /**
@@ -518,6 +544,28 @@ export interface NormalizedRecoveryRequestParams {
 }
 
 /**
+ * Thrown when the account's recovery requests could not be read in full: the
+ * backend was still paging after `MAX_CEREMONY_LIST_PAGES` pages. Nothing is
+ * known about the requests past that point, so a screen says it could not
+ * check rather than that nothing is pending. Carries -32603 for JSON-RPC
+ * callers.
+ */
+export class RecoveryListIncompleteError extends Error {
+    /** -32603, the JSON-RPC internal error */
+    readonly code = standardErrorCodes.rpc.internal;
+    /** The account whose requests were being read */
+    readonly account: Address;
+
+    constructor(account: Address) {
+        super(
+            `Could not read every recovery request of ${account}: the backend was still paging after ${MAX_CEREMONY_LIST_PAGES} pages`
+        );
+        this.name = 'RecoveryListIncompleteError';
+        this.account = account;
+    }
+}
+
+/**
  * The canonical MultiOwnable owner bytes: a 20-byte address padded to 32 bytes,
  * or a 64-byte passkey public key as it is. Commitments, subjects and
  * `ownerBytes` all take this form.
@@ -550,6 +598,55 @@ export function computeRequestId(account: Address, subject: Hex, salt: Hex): Hex
     return keccak256(
         encodeAbiParameters([{ type: 'address' }, { type: 'bytes' }, { type: 'bytes32' }], [account, subject, salt])
     );
+}
+
+/** Crockford's base32 alphabet: the digits and the letters without I, L, O and U. */
+const CROCKFORD_BASE32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/**
+ * A short code for a recovery request, the same on every screen that shows
+ * it: the first 30 bits of `keccak256(requestId)` in Crockford base32, as
+ * `XXX-XXX`.
+ *
+ * It lets two people, such as the recovering user and a guardian on a call,
+ * confirm they are looking at the same request. It is derived from the
+ * request id alone, so it proves nothing about who opened the request.
+ *
+ * @throws -32602 when `requestId` is not 32 bytes of hex
+ */
+export function recoveryRequestCode(requestId: Hex): string {
+    if (typeof requestId !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(requestId)) {
+        throw standardErrors.rpc.invalidParams({ message: 'A recovery request id is 32 bytes of hex' });
+    }
+    const bits = hexToBigInt(slice(keccak256(requestId), 0, 4)) >> 2n;
+    const symbols = Array.from({ length: 6 }, (_, i) => CROCKFORD_BASE32[Number((bits >> BigInt(25 - 5 * i)) & 31n)]);
+    return `${symbols.slice(0, 3).join('')}-${symbols.slice(3).join('')}`;
+}
+
+/**
+ * Refuses a ceremony that is not the one `requestId` names: its id must hash
+ * from its own account, subject and salt, and both must be `requestId`. A
+ * screen calls this on a ceremony it fetched before showing it, so what the
+ * guardian reads is what `requestId` commits to.
+ *
+ * @throws -32602 when the ceremony does not match `requestId`
+ */
+export function assertCeremonyForRequest(
+    ceremony: Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'salt'>,
+    requestId: Hex
+): void {
+    let id: string | undefined;
+    try {
+        id = computeRequestId(ceremony.account, ceremony.subject, ceremony.salt).toLowerCase();
+    } catch {
+        // A tuple that cannot be encoded hashes to nothing: refused below.
+    }
+    const named = typeof ceremony.requestId === 'string' ? ceremony.requestId.toLowerCase() : undefined;
+    if (id === undefined || id !== requestId.toLowerCase() || id !== named) {
+        throw standardErrors.rpc.invalidParams({
+            message: `Recovery request ${requestId} does not match the ceremony returned for it`,
+        });
+    }
 }
 
 /**
@@ -728,12 +825,72 @@ function withProvider(method: RecoveryMethodInput): Required<RecoveryMethodInput
     return { ...method, provider: method.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS };
 }
 
-function assertThreshold(config: RecoveryConfig): void {
+/** Whether a provider is `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, in any case. */
+function isSignatureRecoveryProvider(provider: string): boolean {
+    return provider.toLowerCase() === SIGNATURE_RECOVERY_PROVIDER_ADDRESS.toLowerCase();
+}
+
+/** A method as the backend sends it, marked with whether this SDK recognizes its provider. */
+function withRecognition<M extends Omit<RecoveryMethod, 'recognized'>>(method: M): M & { recognized: boolean } {
+    return { ...method, recognized: isSignatureRecoveryProvider(method.provider) };
+}
+
+/**
+ * Why the signature provider could never verify an approval from this
+ * commitment, or undefined when it can. The provider takes 32 bytes holding a
+ * non-zero address with zero upper bytes, verified with ecrecover, or a 64-byte
+ * P-256 public key, verified as a WebAuthn assertion.
+ * @internal
+ */
+export function recoveryCommitmentProblem(commitment: Hex): string | undefined {
+    if (!isHexString(commitment) || (commitment.length - 2) % 2 !== 0) {
+        return 'must be a 32-byte padded address or a 64-byte public key';
+    }
+    const length = size(commitment);
+    if (length === 32) {
+        if (hexToBigInt(slice(commitment, 0, 12)) !== 0n) {
+            return 'must be an address padded with 12 zero bytes; its upper 12 bytes are not zero';
+        }
+        if (hexToBigInt(commitment) === 0n) return 'must not be the zero address';
+        return undefined;
+    }
+    if (length === 64) {
+        if (hexToBigInt(commitment) === 0n) return 'must not be an all-zero public key';
+        try {
+            P256.noble.ProjectivePoint.fromHex(`04${commitment.slice(2)}`);
+        } catch {
+            return 'must be a public key on the P-256 curve';
+        }
+        return undefined;
+    }
+    return 'must be a 32-byte padded address or a 64-byte public key';
+}
+
+/**
+ * Refuses a desired config this SDK will not plan: a threshold outside 1 to
+ * the number of methods, a method whose provider is not
+ * `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, or a commitment the provider could
+ * never verify an approval from.
+ * @throws -32602 naming the field
+ * @internal
+ */
+export function assertRecoveryConfig(config: RecoveryConfig): void {
     if (config.threshold < 1 || config.threshold > config.recoveries.length) {
         throw standardErrors.rpc.invalidParams({
             message: `Recovery threshold must be between 1 and ${config.recoveries.length}, got ${config.threshold}`,
         });
     }
+    config.recoveries.forEach((method, index) => {
+        if (method.provider !== undefined && !isSignatureRecoveryProvider(method.provider)) {
+            throw standardErrors.rpc.invalidParams({
+                message: `recoveries[${index}].provider must be the signature recovery provider ${SIGNATURE_RECOVERY_PROVIDER_ADDRESS}`,
+            });
+        }
+        const problem = recoveryCommitmentProblem(method.commitment);
+        if (problem) {
+            throw standardErrors.rpc.invalidParams({ message: `recoveries[${index}].commitment ${problem}` });
+        }
+    });
 }
 
 /**
@@ -753,9 +910,14 @@ export type RecoveryChange =
  * threshold drops to 1 for the swap so the removal never falls below it, and is
  * set before the removals for the same reason. Both doors apply the list
  * atomically, so no intermediate state ever exists on chain.
+ *
+ * The desired methods all use `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, so an
+ * on-chain method with another provider is never kept: every change removes it.
+ *
+ * @throws -32602 for a desired config `assertRecoveryConfig` refuses
  */
 export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[] {
-    assertThreshold(desired);
+    assertRecoveryConfig(desired);
 
     const registered = new Map(
         current.recoveries.map((method) => [methodKey(method.provider, method.commitment), method])
@@ -994,10 +1156,21 @@ function apiKeyHeaders(apiKey?: string): { 'x-api-key'?: string } {
 }
 
 /**
- * The account's recovery state on every recovery-supported chain, read from the chain
+ * The account's recovery state on every recovery-supported chain, read from
+ * the chain. Each method is marked `recognized` or not; one with another
+ * provider is returned like any other, so a screen can show it and offer to
+ * remove it.
  */
 export async function getRecoveryConfig(account: Address, apiKey?: string): Promise<RecoveryConfigResponse> {
-    return await restCall('GET_RECOVERY_CONFIG', 'GET', {}, apiKeyHeaders(apiKey), { account });
+    const response = await restCall('GET_RECOVERY_CONFIG', 'GET', {}, apiKeyHeaders(apiKey), { account });
+    return {
+        ...response,
+        chains: (response.chains ?? []).map((chain) =>
+            chain.status === 'OK' && Array.isArray(chain.recoveries)
+                ? { ...chain, recoveries: chain.recoveries.map(withRecognition) }
+                : chain
+        ),
+    } as RecoveryConfigResponse;
 }
 
 /**
@@ -1031,8 +1204,14 @@ export async function approveCeremony(
     return await restCall('APPROVE_CEREMONY', 'POST', request, apiKeyHeaders(apiKey), { requestId });
 }
 
+/**
+ * A ceremony as the backend holds it, each guardian marked `recognized` or not
+ */
 export async function getCeremony(requestId: Hex, apiKey?: string): Promise<Ceremony> {
-    return await restCall('GET_CEREMONY', 'GET', {}, apiKeyHeaders(apiKey), { requestId });
+    const ceremony = await restCall('GET_CEREMONY', 'GET', {}, apiKeyHeaders(apiKey), { requestId });
+    return Array.isArray(ceremony.guardians)
+        ? { ...ceremony, guardians: ceremony.guardians.map(withRecognition) }
+        : (ceremony as Ceremony);
 }
 
 /**
@@ -1066,9 +1245,10 @@ export async function listCeremonies(
 
 /**
  * Every ceremony of the account that passes the filters, newest first: each
- * page `listCeremonies` returns, following `nextCursor` until the last.
+ * page `listCeremonies` returns, following `nextCursor` until the last. A
+ * list that could not be read in full is never returned in part.
  *
- * @throws -32603 when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+ * @throws {RecoveryListIncompleteError} (-32603) when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
  */
 export async function listAllCeremonies(
     account: Address,
@@ -1087,24 +1267,25 @@ export async function listAllCeremonies(
         if (!response.nextCursor) return ceremonies;
         before = response.nextCursor;
     }
-    throw standardErrors.rpc.internal({
-        message: `Could not read the account's recovery requests: the backend was still paging after ${MAX_CEREMONY_LIST_PAGES} pages`,
-    });
+    throw new RecoveryListIncompleteError(account);
 }
 
 /**
  * Approve a ceremony as a guardian that signs with a wallet or a server key.
  *
- * What is signed is rebuilt from the ceremony the backend holds for
- * `requestId`, never taken from the caller. Before any signing prompt, the
- * ceremony's id must hash from its own account, subject and salt, and the
- * signer must be one of its guardians.
+ * What is signed is the ceremony the guardian was shown when the caller
+ * passes it, else the one the backend holds for `requestId`; never a tuple
+ * the caller assembles. Before any signing prompt, the ceremony's id must hash
+ * from its own account, subject and salt, its expiry must lie between now and
+ * `MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS` ahead, and the signer must be one of
+ * its guardians.
  *
  * @param params.requestId - The ceremony's request id
  * @param params.signer - The guardian's address and typed-data signer
  * @param params.apiKey - API key for the recovery backend, if the caller has one
+ * @param params.ceremony - The ceremony the guardian was shown; read from the backend when omitted
  * @returns The approvals collected so far, and whether this one queued the request
- * @throws -32602 when the ceremony's id does not match it, the signer is not one of its guardians, or the network its guardians are read from did not answer; nothing is signed
+ * @throws -32602 when the ceremony's id does not match it, its expiry has passed or is too far ahead, the signer is not one of its guardians, or the network its guardians are read from did not answer; nothing is signed
  *
  * @example
  * ```typescript
@@ -1116,43 +1297,70 @@ export async function listAllCeremonies(
  * });
  * ```
  */
-export async function approveRecovery({ requestId, signer, apiKey }: ApproveRecoveryParams): Promise<CeremonyApproval> {
+export async function approveRecovery({
+    requestId,
+    signer,
+    apiKey,
+    ceremony,
+}: ApproveRecoveryParams): Promise<CeremonyApproval> {
     return await approveCeremonyAs(
         requestId,
         toOwnerBytes(signer.address),
         (typedData) => signer.signTypedData(typedData),
-        apiKey
+        apiKey,
+        ceremony
     );
 }
 
 /**
+ * Refuses an approval whose signed expiry has passed, or lies further ahead
+ * than any ceremony the backend opens.
+ * @throws -32602 naming the request and the expiry
+ */
+function assertApprovableExpiry(requestId: Hex, expiry: string | number): void {
+    const seconds = typeof expiry === 'number' ? expiry : Math.floor(Date.parse(expiry) / 1000);
+    if (!Number.isSafeInteger(seconds)) {
+        throw standardErrors.rpc.invalidParams({ message: `Recovery request ${requestId} has no valid expiry` });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (seconds <= now) {
+        throw standardErrors.rpc.invalidParams({
+            message: `Recovery request ${requestId} expired at ${expiry}; it can no longer be approved`,
+        });
+    }
+    if (seconds > now + MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS) {
+        throw standardErrors.rpc.invalidParams({
+            message: `Recovery request ${requestId} expires at ${expiry}, more than 31 days ahead, while a recovery request lasts 30 days; it is not approved`,
+        });
+    }
+}
+
+/**
  * One guardian's approval, shared by `approveRecovery` and
- * `Account.approveRecovery`: fetch the ceremony, check its id and find the
- * guardian known by `ownerBytes`, then sign its typed data and post the proof.
+ * `Account.approveRecovery`: take the ceremony shown, or fetch it, check its
+ * id and expiry and find the guardian known by `ownerBytes`, then sign its
+ * typed data and post the proof.
  * @internal
  */
 export async function approveCeremonyAs(
     requestId: Hex,
     ownerBytes: Hex,
     sign: (typedData: TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'>) => Promise<Hex>,
-    apiKey?: string
+    apiKey?: string,
+    shown?: Ceremony
 ): Promise<CeremonyApproval> {
-    const ceremony = await getCeremony(requestId, apiKey);
-    const id = computeRequestId(ceremony.account, ceremony.subject, ceremony.salt).toLowerCase();
-    if (id !== requestId.toLowerCase() || id !== ceremony.requestId.toLowerCase()) {
-        throw standardErrors.rpc.invalidParams({
-            message: `Recovery request ${requestId} does not match the ceremony returned for it`,
-        });
-    }
+    const ceremony = shown ?? (await getCeremony(requestId, apiKey));
+    assertCeremonyForRequest(ceremony, requestId);
+    assertApprovableExpiry(requestId, ceremony.expiry);
 
-    if (ceremony.guardians === null) {
+    if (!Array.isArray(ceremony.guardians)) {
         throw standardErrors.rpc.invalidParams({
             message: `The guardians of recovery request ${requestId} could not be read: chain ${ceremony.configChainId} did not answer; try again`,
         });
     }
     const guardian = ceremony.guardians.find(
         (candidate) =>
-            candidate.provider.toLowerCase() === SIGNATURE_RECOVERY_PROVIDER_ADDRESS.toLowerCase() &&
+            isSignatureRecoveryProvider(candidate.provider) &&
             candidate.commitment.toLowerCase() === ownerBytes.toLowerCase()
     );
     if (!guardian) {
@@ -1178,17 +1386,38 @@ const MAX_RECOVERY_DELAY = 0xffffffff;
 /**
  * A commitment as a dApp may send it: a 20-byte address, padded here to the
  * 32 bytes the signature provider compares against, or a 32-byte or 64-byte
- * value kept as it is. Refused here rather than inside an open dialog.
+ * value kept as it is. A value the provider could never verify an approval
+ * from (dirty upper bytes, the zero address, a key off the P-256 curve) is
+ * refused too. Refused here rather than inside an open dialog.
  */
 function requireCommitment(value: unknown, method: string, field: string): Hex {
-    if (isHexString(value)) {
+    if (isHexString(value) && value.length % 2 === 0) {
         const length = size(value);
-        if (length === 20) return pad(value, { size: 32 });
-        if (length === 32 || length === 64) return value;
+        const commitment = length === 20 ? pad(value, { size: 32 }) : value;
+        if (length === 20 || length === 32 || length === 64) {
+            const problem = recoveryCommitmentProblem(commitment);
+            if (problem) throw standardErrors.rpc.invalidParams(`${method}: ${field} ${problem}`);
+            return commitment;
+        }
     }
     throw standardErrors.rpc.invalidParams(
         `${method}: ${field} must be a 20-byte address, a 32-byte padded address or a 64-byte public key`
     );
+}
+
+/**
+ * The provider a dApp may name: only `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`.
+ * The manager accepts any contract as a provider, and a provider that accepts
+ * any proof would let whoever proposed it recover the account.
+ */
+function optionalRecoveryProvider(value: unknown, method: string, field: string): Address | undefined {
+    const provider = optionalHexAddress(value, method, field);
+    if (provider !== undefined && !isSignatureRecoveryProvider(provider)) {
+        throw standardErrors.rpc.invalidParams(
+            `${method}: ${field} must be the signature recovery provider ${SIGNATURE_RECOVERY_PROVIDER_ADDRESS}`
+        );
+    }
+    return provider;
 }
 
 function requireDelay(value: unknown, method: string, field: string): number {
@@ -1236,7 +1465,7 @@ function requireRecoveries(value: unknown, method: string): RecoveryMethodInput[
         }
         const commitment = requireCommitment(entry.commitment, method, `${field}.commitment`);
         const delay = requireDelay(entry.delay, method, `${field}.delay`);
-        const provider = optionalHexAddress(entry.provider, method, `${field}.provider`);
+        const provider = optionalRecoveryProvider(entry.provider, method, `${field}.provider`);
 
         const key = methodKey(provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS, commitment);
         if (seen.has(key)) {

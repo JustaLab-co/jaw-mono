@@ -2109,6 +2109,28 @@ describe('CrossPlatformSigner', () => {
                 );
             });
 
+            it.each([
+                ['a relative path', '/recover'],
+                ['plain http on a public host', 'http://wallet.example/recover'],
+                ['a javascript: URL', 'javascript:alert(1)'],
+            ])(
+                'refuses a recovery start with -32602 before keys is asked when recoveryApproveUrl is %s',
+                async (_, recoveryApproveUrl) => {
+                    vi.spyOn(store.config, 'get').mockReturnValue({
+                        metadata: mockMetadata,
+                        version: '1.0.0',
+                        preference: { recoveryApproveUrl },
+                    });
+                    const unauthenticatedSigner = accountlessSigner({});
+
+                    await expect(
+                        unauthenticatedSigner.request({ method: 'wallet_startRecovery' })
+                    ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('absolute https URL') });
+
+                    expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                }
+            );
+
             it('sends keys a guardian approval naming the request id alone', async () => {
                 const requestId = `0x${'cd'.repeat(32)}`;
                 const approval = { collected: 1, threshold: 2, queued: false };

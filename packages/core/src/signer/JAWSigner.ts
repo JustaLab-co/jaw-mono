@@ -58,6 +58,22 @@ type ConstructorOptions = {
 };
 
 /**
+ * Whether a guardian page URL is one a shared link may point at: absolute
+ * https, or http on localhost or 127.0.0.1 for development.
+ */
+function isRecoveryApproveUrl(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        return false;
+    }
+    if (url.protocol === 'https:') return true;
+    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+}
+
+/**
  * Params already validated and normalized by `dispatchSigningRequest`, tagged
  * with the method they came from so a signer narrows without casting.
  *
@@ -284,11 +300,30 @@ export abstract class JAWSigner implements Signer {
     }
 
     /**
+     * The page guardians open to approve a recovery this app starts, as the
+     * app set it in the `recoveryApproveUrl` preference; undefined when it set
+     * none. The page ends up in a link people share and open, so it must be an
+     * absolute https URL, or http on localhost or 127.0.0.1 for development.
+     * @throws -32602 when the preference is set to anything else
+     */
+    protected configuredRecoveryApproveUrl(): string | undefined {
+        const configured: unknown = store.config.get().preference?.recoveryApproveUrl;
+        if (configured === undefined) return undefined;
+        if (!isRecoveryApproveUrl(configured)) {
+            throw standardErrors.rpc.invalidParams(
+                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1)'
+            );
+        }
+        return configured;
+    }
+
+    /**
      * The page guardians open to approve a recovery this app starts: the
      * `recoveryApproveUrl` preference, or keys' own page.
+     * @throws -32602 when the preference is set to something other than an absolute https URL
      */
     protected recoveryApproveUrl(): string {
-        return store.config.get().preference?.recoveryApproveUrl ?? DEFAULT_RECOVERY_APPROVE_URL;
+        return this.configuredRecoveryApproveUrl() ?? DEFAULT_RECOVERY_APPROVE_URL;
     }
 
     private static readonly TRACKED_SIGN_METHODS: ReadonlySet<string> = new Set([

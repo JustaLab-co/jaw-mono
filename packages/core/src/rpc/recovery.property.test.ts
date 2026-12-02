@@ -24,7 +24,19 @@
  * (RecoveryAlreadyAdded) and removed only if registered (RecoveryNotRegistered).
  */
 import fc from 'fast-check';
-import { decodeAbiParameters, getAddress, parseAbiParameters, type Address, type Hex } from 'viem';
+import {
+    concat,
+    decodeAbiParameters,
+    getAddress,
+    hexToBytes,
+    keccak256,
+    numberToHex,
+    parseAbiParameters,
+    toHex,
+    type Address,
+    type Hex,
+} from 'viem';
+import * as P256 from 'ox/P256';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 
 import { restCall } from '../api/index.js';
@@ -38,8 +50,11 @@ import {
     diffRecoveryConfig,
     listAllCeremonies,
     MAX_CEREMONY_LIST_PAGES,
+    normalizeSetupRecoveryParams,
     planRecoveryNetworks,
     recoveryAdminExpirySeconds,
+    recoveryCommitmentProblem,
+    recoveryRequestCode,
     removeRecoveryOp,
     setThresholdOp,
     toOwnerBytes,
@@ -191,6 +206,7 @@ function apply(manager: Manager, op: AdminOp): void {
                 provider,
                 commitment: c,
                 delay,
+                recognized: provider === PROVIDER,
             });
             return;
         }
@@ -235,6 +251,7 @@ const current: fc.Arbitrary<ReachableRecoveryChainConfig> = methods.chain((ms) =
                 ...m,
                 provider: PROVIDER,
                 recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, m.commitment),
+                recognized: true,
             }))
         ),
     })
@@ -459,6 +476,143 @@ describe('reading every page of the ceremony list', () => {
                 }
             ),
             { numRuns: 20 }
+        );
+    });
+});
+
+/**
+ * The commitments `SignatureRecoveryProvider.verify` can ever accept an
+ * approval from, written from the Solidity rather than from the validator:
+ *
+ *     if (commitment.length == 32) {
+ *         uint256 word = uint256(abi.decode(commitment, (bytes32)));
+ *         if (word == 0 || word > type(uint160).max) revert InvalidCommitment();
+ *     } else if (commitment.length == 64) {
+ *         // WebAuthn.verify against the P-256 point (x, y)
+ *     } else revert InvalidCommitment();
+ *
+ * A 64-byte value verifies only when it is a point on P-256, checked here with
+ * the curve equation y² = x³ − 3x + b (mod p).
+ */
+const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const P256_B = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604bn;
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+
+function providerCanVerify(commitment: Hex): boolean {
+    const length = (commitment.length - 2) / 2;
+    const value = BigInt(commitment);
+    if (length === 32) return value !== 0n && value < 2n ** 160n;
+    if (length === 64) {
+        const x = value >> 256n;
+        const y = value & (2n ** 256n - 1n);
+        if (x >= P256_P || y >= P256_P) return false;
+        return (y * y - (x * x * x - 3n * x + P256_B)) % P256_P === 0n;
+    }
+    return false;
+}
+
+const word = (bytes: number) => hexBytes(bytes, bytes);
+/** Real P-256 public keys, as `abi.encode(x, y)`. */
+const p256Key = fc.bigInt({ min: 1n, max: P256_N - 1n }).map((privateKey) => {
+    const { x, y } = P256.getPublicKey({ privateKey: numberToHex(privateKey, { size: 32 }) });
+    return concat([numberToHex(x, { size: 32 }), numberToHex(y, { size: 32 })]);
+});
+/** A 32-byte value with one dirty byte in its upper 12, or none. */
+const dirtyPadded = fc
+    .tuple(paddedAddress, fc.integer({ min: 0, max: 11 }), fc.integer({ min: 1, max: 255 }))
+    .map(
+        ([padded, at, byte]) =>
+            `0x${padded.slice(2, 2 + at * 2)}${byte.toString(16).padStart(2, '0')}${padded.slice(4 + at * 2)}` as Hex
+    );
+const zeroWord = fc.constantFrom(`0x${'00'.repeat(32)}` as Hex, `0x${'00'.repeat(64)}` as Hex);
+/** A real key with one byte changed: almost never still on the curve. */
+const nudgedKey = fc
+    .tuple(p256Key, fc.integer({ min: 0, max: 63 }), fc.integer({ min: 1, max: 255 }))
+    .map(([key, at, delta]) => {
+        const bytes = [...hexToBytes(key)];
+        bytes[at] = (bytes[at] + delta) % 256;
+        return toHex(new Uint8Array(bytes));
+    });
+
+describe('the commitments a recovery may name', () => {
+    const anyCommitment = fc.oneof(paddedAddress, word(32), dirtyPadded, zeroWord, p256Key, word(64), nudgedKey);
+
+    it('are exactly those the signature provider can verify an approval from', () => {
+        fc.assert(
+            fc.property(anyCommitment, (c) => {
+                expect(recoveryCommitmentProblem(c) === undefined).toBe(providerCanVerify(c));
+            })
+        );
+    });
+
+    it('include every padded non-zero address and every real P-256 key, as wallet_setupRecovery reads them', () => {
+        fc.assert(
+            fc.property(fc.oneof(paddedAddress, p256Key), (c) => {
+                fc.pre(BigInt(c) !== 0n);
+                const [method] = normalizeSetupRecoveryParams([
+                    { recoveries: [{ commitment: c, delay: 60 }], threshold: 1 },
+                ]).recoveries;
+                expect(method.commitment).toBe(c);
+            })
+        );
+    });
+
+    it('never include a 32-byte value with a dirty upper byte, nor a 64-byte value off the curve, in wallet_setupRecovery', () => {
+        fc.assert(
+            fc.property(fc.oneof(dirtyPadded, word(64), nudgedKey, zeroWord), (c) => {
+                fc.pre(!providerCanVerify(c));
+                expect(() =>
+                    normalizeSetupRecoveryParams([{ recoveries: [{ commitment: c, delay: 60 }], threshold: 1 }])
+                ).toThrow(/commitment must/);
+            })
+        );
+    });
+
+    it('are padded from a 20-byte address the same way toOwnerBytes pads it', () => {
+        fc.assert(
+            fc.property(address, (a) => {
+                fc.pre(BigInt(a) !== 0n);
+                const [method] = normalizeSetupRecoveryParams([
+                    { recoveries: [{ commitment: a, delay: 60 }], threshold: 1 },
+                ]).recoveries;
+                expect(method.commitment).toBe(toOwnerBytes(a));
+            })
+        );
+    });
+});
+
+describe('the short code of a recovery request', () => {
+    const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+    /** The top 30 bits of the hash, as one number, by a shift of the whole 256-bit value. */
+    const top30 = (requestId: Hex) => BigInt(keccak256(requestId)) >> 226n;
+
+    it('is six Crockford symbols in two groups of three, with no I, L, O or U', () => {
+        fc.assert(
+            fc.property(bytes32, (id) => {
+                expect(recoveryRequestCode(id)).toMatch(/^[0-9A-HJKMNP-TV-Z]{3}-[0-9A-HJKMNP-TV-Z]{3}$/);
+            })
+        );
+    });
+
+    it('encodes the top 30 bits of keccak256(requestId), five bits per symbol, most significant first', () => {
+        fc.assert(
+            fc.property(bytes32, (id) => {
+                const symbols = recoveryRequestCode(id).replace('-', '');
+                const decoded = [...symbols].reduce(
+                    (value, symbol) => value * 32n + BigInt(CROCKFORD.indexOf(symbol)),
+                    0n
+                );
+                expect(decoded).toBe(top30(id));
+            })
+        );
+    });
+
+    it('is the same for the request id written in either case', () => {
+        fc.assert(
+            fc.property(bytes32, (id) => {
+                expect(recoveryRequestCode(id.toUpperCase().replace('0X', '0x') as Hex)).toBe(recoveryRequestCode(id));
+            })
         );
     });
 });
