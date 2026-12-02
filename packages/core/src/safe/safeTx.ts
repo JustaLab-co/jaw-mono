@@ -1,8 +1,6 @@
 import {
     decodeFunctionData,
     getAddress,
-    getTypesForEIP712Domain,
-    hashDomain,
     hashTypedData,
     hexToBigInt,
     isAddress,
@@ -12,7 +10,6 @@ import {
     slice,
     type Address,
     type Hex,
-    type TypedDataDomain,
 } from 'viem';
 
 /**
@@ -206,31 +203,19 @@ export function readSafeTxTypedData(typedData: unknown): SafeTxRequest | null {
 }
 
 /**
- * Whether signing the typed data exactly as received approves this Safe transaction. Two
- * hashes must match what the Safe checks:
- * - the typed data's own hash, as `hashTypedData` gives it;
- * - the domain separator the account's ERC-7739 wrapper uses, which it derives from the domain's
- *   values (`getTypesForEIP712Domain`) whatever `EIP712Domain` is declared, and which leaves out a
- *   `chainId` given as a string.
- * Either differing means the signature would not approve the Safe transaction read from it.
+ * Whether signing the typed data exactly as received approves this Safe transaction. The
+ * signer hashes the typed data as `hashTypedData` does: with the declared `EIP712Domain` when
+ * there is one, and otherwise with types derived from the domain's values, which leave out a
+ * `chainId` given as a string. So a request can read as a SafeTx on one chain while its
+ * signature covers another domain. Comparing the two hashes catches that, and any other way
+ * the reading and the signing could part.
  */
 function signsAs(typedData: unknown, request: SafeTxRequest): boolean {
     try {
-        const { domain } = typedData as { domain: TypedDataDomain };
-        return (
-            hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request) &&
-            wrapperDomainSeparator(domain) ===
-                wrapperDomainSeparator({ chainId: request.chainId, verifyingContract: request.safe })
-        );
+        return hashTypedData(typedData as Parameters<typeof hashTypedData>[0]) === hashSafeTx(request);
     } catch {
         return false;
     }
-}
-
-/** The domain separator the ERC-7739 wrapper uses: the domain's types derived from its values. */
-function wrapperDomainSeparator(domain: TypedDataDomain): Hex {
-    const types = { EIP712Domain: getTypesForEIP712Domain({ domain }) };
-    return hashDomain({ domain, types } as Parameters<typeof hashDomain>[0]);
 }
 
 /** The hash the Safe's owners approve: Safe's `getTransactionHash` for these fields. */
@@ -463,10 +448,12 @@ export type SafeTxWarning =
     /** The Safe pays for running the transaction. */
     | { kind: 'refund'; refund: SafeRefund }
     /**
-     * `safeTxGas` is 0 while `gasPrice` is above 0, so Safe gives the call no gas: a call with
-     * data fails, while the nonce is still used up and the refund still paid.
+     * `safeTxGas` is 0 while `gasPrice` is above 0, so Safe gives the call no gas, while the nonce
+     * is still used up and the refund still paid. A call with data fails. A call that only sends
+     * value (`valueOnly`) gets just the 2300 gas every value transfer carries, so it fails when
+     * the receiver is a contract that needs more, such as another Safe or a smart account.
      */
-    | { kind: 'callGetsNoGas' };
+    | { kind: 'callGetsNoGas'; valueOnly: boolean };
 
 /**
  * What a Safe transaction does: the calls the Safe makes (each call of a MultiSendCallOnly
@@ -511,8 +498,11 @@ export function analyzeSafeTx(
     const refund = getSafeRefund(tx);
     if (refund) warnings.push({ kind: 'refund', refund });
     // Safe 1.5.0 forwards `safeTxGas` to the call whenever `gasPrice` is above 0 (and all the gas
-    // left when it is 0), so with both at their extremes the call gets none.
-    if (tx.gasPrice > 0n && tx.safeTxGas === 0n && tx.data !== '0x') warnings.push({ kind: 'callGetsNoGas' });
+    // left when it is 0), so with both at their extremes the call gets none. A call with neither
+    // data nor value does nothing either way.
+    if (tx.gasPrice > 0n && tx.safeTxGas === 0n && (tx.data !== '0x' || tx.value > 0n)) {
+        warnings.push({ kind: 'callGetsNoGas', valueOnly: tx.data === '0x' });
+    }
 
     return { calls, batch, warnings };
 }
