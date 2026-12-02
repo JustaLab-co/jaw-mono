@@ -180,6 +180,25 @@ function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeToke
   });
 }
 
+/**
+ * A token the paymaster refused as short after the calls, in place of whatever this round says of
+ * it: used by the transaction when its balance covered the fee before the calls, else short.
+ */
+function withRefusals(tokens: FeeTokenOption[], refused: ReadonlyMap<string, boolean>): FeeTokenOption[] {
+  return tokens.map((token) => {
+    const usedByCalls = refused.get(token.address.toLowerCase());
+    if (usedByCalls === undefined) return token;
+    return usedByCalls
+      ? { ...unpriced(token), usedByTransaction: true }
+      : { ...unpriced(token), gasCostFormatted: 'Insufficient' };
+  });
+}
+
+/** The estimate failed for a reason other than a shortfall or a call revert, so it may pay. */
+function failedToEstimate(token: FeeTokenOption): boolean {
+  return !!token.estimationFailure && !token.estimationReverted;
+}
+
 // ============================================================================
 // Hook Implementation
 // ============================================================================
@@ -479,16 +498,10 @@ export function useGasEstimation({
         setTokenEstimates(erc20Estimates);
 
         // Update feeTokens with the estimated costs and selectability
-        updatedFeeTokens = currentFeeTokens.map((token) => {
-          if (token.isNative) return token;
+        updatedFeeTokens = withRefusals(currentFeeTokens, refused).map((token) => {
+          if (token.isNative || refused.has(token.address.toLowerCase())) return token;
 
           const estimate = erc20Estimates.find((e) => e.tokenAddress.toLowerCase() === token.address.toLowerCase());
-          const usedByCalls = refused.get(token.address.toLowerCase());
-          if (usedByCalls !== undefined) {
-            return usedByCalls
-              ? { ...unpriced(token), usedByTransaction: true }
-              : { ...unpriced(token), gasCostFormatted: 'Insufficient' };
-          }
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
           if (token.balance === 0n || !estimate) return unpriced(token);
 
@@ -542,7 +555,7 @@ export function useGasEstimation({
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
-          updatedFeeTokens = markEstimationFailed(currentFeeTokens, erc20Result.reason);
+          updatedFeeTokens = withRefusals(markEstimationFailed(currentFeeTokens, erc20Result.reason), refused);
         }
         onFeeTokensUpdateRef.current?.(updatedFeeTokens);
       }
@@ -572,7 +585,7 @@ export function useGasEstimation({
       }
       ethEstimatedForRef.current = '';
       // Nothing was estimated, so no earlier quote or failure still holds.
-      onFeeTokensUpdateRef.current?.(markEstimationFailed(feeTokensRef.current, error));
+      onFeeTokensUpdateRef.current?.(withRefusals(markEstimationFailed(feeTokensRef.current, error), refused));
       handleEstimationError(error);
     } finally {
       // Only update loading states if this is still the current estimation
@@ -637,10 +650,11 @@ export function useGasEstimation({
     setSelectedFeeToken((prev) => {
       const owner = ownerPickRef.current;
       if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
-      // The owner's pick stays while it can pay; otherwise the dialog moves to the preselection,
-      // so the owner sees the new token and fee before Confirm.
+      // The owner's pick stays while it can pay, or while its estimate failed for a reason a retry
+      // can fix. Otherwise the dialog moves to the preselection, so the owner sees the new token
+      // and fee before Confirm.
       const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
-      return ownerToken?.isSelectable ? prev : pick;
+      return ownerToken && (ownerToken.isSelectable || failedToEstimate(ownerToken)) ? ownerToken : pick;
     });
   }, []);
 

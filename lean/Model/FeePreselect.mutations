@@ -19,8 +19,12 @@ mutation let the preselection replace the owner's pick
 +     { sel := pick
 
 mutation keep the owner's pick after the new list says it cannot pay
--   ownerHolds s && ownerNow.any (·.selectable)
+-   ownerHolds s && ownerNow.any fun o => o.tok.selectable || o.failed
 +   ownerHolds s
+
+mutation hand back an owner's pick whose estimate failed for a transient reason
+-   ownerHolds s && ownerNow.any fun o => o.tok.selectable || o.failed
++   ownerHolds s && ownerNow.any (·.tok.selectable)
 
 mutation report no error while the coin falls short
 -         | some p => !p.isNative

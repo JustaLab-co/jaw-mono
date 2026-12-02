@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import { RpcRequestError, type Address } from 'viem';
+import { HttpRequestError, RpcRequestError, TimeoutError, type Address } from 'viem';
 import { getUserOperationError } from 'viem/account-abstraction';
 import fc from 'fast-check';
 
@@ -93,6 +93,8 @@ const usdtEstimate = { ...usdcEstimate, tokenAddress: USDT };
 
 let hook: UseGasEstimationResult;
 let tokensNow: FeeTokenOption[];
+/** Each render's selection next to the list it rendered with. */
+let renders: Array<{ selected: FeeTokenOption | null; tokens: FeeTokenOption[] }> = [];
 
 // What the dialog's fee row would report for the hook's current output.
 const blockNow = () =>
@@ -147,6 +149,7 @@ function Probe({
     onFeeTokensUpdate: setTokens,
     ...probeOptions,
   });
+  renders.push({ selected: hook.selectedFeeToken, tokens });
   return null;
 }
 
@@ -1906,6 +1909,133 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));
       await act(async () => setTokensExternally([nativeEth(10n ** 18n)]));
+      await flush();
+
+      expect(hook.selectedFeeToken?.isNative).toBe(true);
+    });
+  });
+
+  // An estimate that fails for a reason a retry can fix says nothing about whether the token pays.
+  describe('a USDC the owner picked whose estimate then fails for a transient reason', () => {
+    const transient: Array<[string, () => unknown]> = [
+      [
+        'a quote that times out',
+        () => new Erc20EstimationError('quote', new TimeoutError({ body: {}, url: 'https://paymaster.test' })),
+      ],
+      [
+        'a 503 from the paymaster',
+        () => new Erc20EstimationError('userOp', new HttpRequestError({ status: 503, url: 'https://paymaster.test' })),
+      ],
+      [
+        'a fee check that could not run',
+        () =>
+          new Erc20EstimationError(
+            'userOp',
+            new RpcRequestError({
+              body: {},
+              error: { code: -32000, message: 'the fee balance check could not run: try again' },
+              url: 'https://paymaster.test',
+            })
+          ),
+      ],
+      ['a bare network error', () => new Error('fetch failed')],
+    ];
+
+    it.each(transient)('stays selected and unpriced through %s, and pays once it estimates again', async (_, error) => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+
+      erc20Mock.mockRejectedValueOnce(error());
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(hook.selectedFeeToken?.symbol).toBe('USDC');
+      expect(usdc()).toMatchObject({ isSelectable: false, gasCostFormatted: 'Estimation failed' });
+      expect(usdc().usedByTransaction).toBeUndefined();
+      expect(hook.selectedFeeToken?.isSelectable).toBe(false);
+
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(hook.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostFormatted: '0.02' });
+      expect(hook.isPayingWithErc20).toBe(true);
+    });
+
+    it('never renders the old priced quote once the list reads the failure', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+
+      erc20Mock.mockRejectedValueOnce(new Error('fetch failed'));
+      renders = [];
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      const failedRenders = renders.filter((r) => r.tokens.some((t) => t.gasCostFormatted === 'Estimation failed'));
+      expect(failedRenders.length).toBeGreaterThan(0);
+      for (const r of failedRenders) expect(r.selected?.isSelectable).toBe(false);
+    });
+
+    it('hands back a token the paymaster refused when the retry without it fails', async () => {
+      erc20Mock.mockResolvedValue([covered, usdtEstimate]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({}), token({ symbol: 'USDT', address: USDT })]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+
+      erc20Mock.mockRejectedValueOnce(feeRefusal(USDC)).mockRejectedValueOnce(new Error('fetch failed'));
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(usdc()).toMatchObject({ isSelectable: false, estimationFailure: undefined });
+      expect(usdt().gasCostFormatted).toBe('Estimation failed');
+      expect(hook.selectedFeeToken?.isNative).toBe(true);
+    });
+
+    it('keeps a refused token used by the transaction when the next estimate fails outright', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      const account = passingEth();
+      account.getSmartAccountFor = vi.fn(account.getSmartAccountFor);
+      await mount(account, [nativeEth(10n ** 18n), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      vi.mocked(account.getSmartAccountFor).mockRejectedValueOnce(new Error('lookup timed out'));
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(usdc()).toMatchObject({ isSelectable: false, usedByTransaction: true, estimationFailure: undefined });
+    });
+
+    it.each([
+      [
+        'a balance revert, which is a shortfall',
+        () => new Error('execution reverted: ERC20: transfer amount exceeds balance'),
+      ],
+      [
+        'a call revert, which a retry cannot fix',
+        () => bundlerError(-32521, 'execution reverted: Across quote expired'),
+      ],
+    ])('still moves to the preselection on %s', async (_, error) => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+
+      erc20Mock.mockRejectedValueOnce(error());
+      await act(async () => {
+        hook.refetch();
+      });
       await flush();
 
       expect(hook.selectedFeeToken?.isNative).toBe(true);

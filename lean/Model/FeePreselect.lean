@@ -13,7 +13,8 @@ Assumptions:
   `parseEther` of the fee string is taken as exact, since the string comes from `formatUnits`.
 - React state updates are applied in order; the owner's pick is a ref read inside the updater.
 - `ownerNow` is the owner's token as the new list has it, which production finds by address
-  in `updatedFeeTokens`; `none` when the list no longer offers it.
+  in `updatedFeeTokens`; `none` when the list no longer offers it. Its `failed` is
+  `failedToEstimate`: the estimate failed for a reason other than a shortfall or a call revert.
 - A token is identified by its whole record; production compares lowercased addresses, which
   name one option each within a list.
 - The AA21 and error handlers are modelled only as `fallback`, a step that may select any
@@ -65,12 +66,19 @@ def fallback (s : State) (t : Option Tok) : State :=
 def ownerHolds (s : State) : Bool :=
   s.sel.isSome && s.sel == s.ownerPick
 
-/-- The owner's pick is still selected and the new list says it can pay. -/
-def ownerKeeps (s : State) (ownerNow : Option Tok) : Bool :=
-  ownerHolds s && ownerNow.any (·.selectable)
+/-- The owner's token as the new list has it, and whether its estimate failed for a reason a
+retry can fix, which says nothing about whether it pays. -/
+structure OwnerNow where
+  tok : Tok
+  failed : Bool
+deriving DecidableEq, Repr
+
+/-- The owner's pick is still selected, and the new list says it can pay or could not tell. -/
+def ownerKeeps (s : State) (ownerNow : Option OwnerNow) : Bool :=
+  ownerHolds s && ownerNow.any fun o => o.tok.selectable || o.failed
 
 /-- useGasEstimation.ts `handleEthSuccess`. -/
-def handleEthSuccess (s : State) (ts : List Tok) (need : Nat) (ownerNow : Option Tok) : State :=
+def handleEthSuccess (s : State) (ts : List Tok) (need : Nat) (ownerNow : Option OwnerNow) : State :=
   if ts.isEmpty then { s with err := false }
   else
     let pick := preselectFeeToken ts need
@@ -184,7 +192,7 @@ theorem preselect_none_iff (ts : List Tok) (need : Nat) :
     · simp [hn, List.find?_eq_none]
 
 /-- The step reports the funds error exactly when the coin cannot cover its need. -/
-theorem step_err_iff (s : State) (ts : List Tok) (need : Nat) (o : Option Tok) (hne : ts ≠ []) :
+theorem step_err_iff (s : State) (ts : List Tok) (need : Nat) (o : Option OwnerNow) (hne : ts ≠ []) :
     (handleEthSuccess s ts need o).err = true ↔ coinCovers ts need = false := by
   have hempty : ts.isEmpty = false := by cases ts <;> simp_all
   simp only [handleEthSuccess, hempty, preselectFeeToken, coinCovers]
@@ -201,15 +209,15 @@ theorem step_err_iff (s : State) (ts : List Tok) (need : Nat) (o : Option Tok) (
     | some p => simp [proven_not_coin (find_holds hp)]
 
 /-- The owner's pick, while still selected and able to pay, is never replaced by the preselection. -/
-theorem step_keeps_owner_pick (s : State) (ts : List Tok) (need : Nat) (o : Option Tok)
+theorem step_keeps_owner_pick (s : State) (ts : List Tok) (need : Nat) (o : Option OwnerNow)
     (h : ownerKeeps s o = true) :
     (handleEthSuccess s ts need o).sel = s.sel := by
   unfold handleEthSuccess
   split <;> simp_all
 
-/-- Unless the owner's pick is still selected and can pay, a non-empty list leaves the
-preselection selected: a pick that can no longer pay is handed back before Confirm. -/
-theorem step_takes_preselect (s : State) (ts : List Tok) (need : Nat) (o : Option Tok)
+/-- Unless the owner's pick is still selected and can pay or could not tell, a non-empty list
+leaves the preselection selected: a pick that can no longer pay is handed back before Confirm. -/
+theorem step_takes_preselect (s : State) (ts : List Tok) (need : Nat) (o : Option OwnerNow)
     (h : ownerKeeps s o = false) (hne : ts ≠ []) :
     (handleEthSuccess s ts need o).sel = preselectFeeToken ts need := by
   have hempty : ts.isEmpty = false := by cases ts <;> simp_all
@@ -217,10 +225,16 @@ theorem step_takes_preselect (s : State) (ts : List Tok) (need : Nat) (o : Optio
   simp [hempty, h]
 
 /-- An owner pick the new list says cannot pay is handed back to the preselection. -/
-theorem step_hands_back_unpayable (s : State) (ts : List Tok) (need : Nat) (t : Tok)
-    (hs : t.selectable = false) (hne : ts ≠ []) :
+theorem step_hands_back_unpayable (s : State) (ts : List Tok) (need : Nat) (t : OwnerNow)
+    (hs : t.tok.selectable = false) (hf : t.failed = false) (hne : ts ≠ []) :
     (handleEthSuccess s ts need (some t)).sel = preselectFeeToken ts need :=
-  step_takes_preselect s ts need (some t) (by simp [ownerKeeps, hs]) hne
+  step_takes_preselect s ts need (some t) (by simp [ownerKeeps, hs, hf]) hne
+
+/-- An owner pick still selected whose estimate failed for a reason a retry can fix stays. -/
+theorem step_keeps_failed_estimate (s : State) (ts : List Tok) (need : Nat) (t : OwnerNow)
+    (hh : ownerHolds s = true) (hf : t.failed = true) :
+    (handleEthSuccess s ts need (some t)).sel = s.sel :=
+  step_keeps_owner_pick s ts need (some t) (by simp [ownerKeeps, hh, hf])
 
 /-- A reset to nothing hands the choice back to the preselection. -/
 theorem reset_hands_back (s : State) : ownerHolds (pickFeeToken s none) = false := rfl

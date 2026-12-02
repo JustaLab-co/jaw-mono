@@ -4,6 +4,104 @@
   "module": "Model.FeePreselect",
   "declarations": [
     {
+      "name": "FeePreselect.OwnerNow",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.casesOn",
+      "kind": "definition",
+      "type": "{motive : FeePreselect.OwnerNow → Sort u} → (t : FeePreselect.OwnerNow) → ((tok : FeePreselect.Tok) → (failed : Bool) → motive { tok := tok, failed := failed }) → motive t",
+      "typeHash": "144a02e3ae26a9813db89921d0a3979f08b9001551c140f8f95fff0fde0b21f6",
+      "valueHash": "6730a3e1c62341a1137d20234fe559f78ea63f9976d640326bed3ac3a7d4a6fe"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.ctorIdx",
+      "kind": "definition",
+      "type": "FeePreselect.OwnerNow → Nat",
+      "typeHash": "3b71b2dc29a5e011d2ae5977fce71d1f91446726125a99ba76eb984103768028",
+      "valueHash": "095b6cfd5d92965210e0a0142daee9db303107d35e56865f82e8514ba9b1a819"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.failed",
+      "kind": "definition",
+      "type": "FeePreselect.OwnerNow → Bool",
+      "typeHash": "ec5ca28dca87673316e1417528d830a04c4d6fc5ff798812b8480809c9997670",
+      "valueHash": "e294066c85f503bd8627cf30d8ba61f17d80e0bad13d29b4f4e5a4877e74342a"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.mk",
+      "kind": "constructor",
+      "type": "FeePreselect.Tok → Bool → FeePreselect.OwnerNow",
+      "typeHash": "da18bd391e6c7460686f65566c92e5a6575d241ab281892829ec022b965cda95",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {tok : FeePreselect.Tok} {failed : Bool} {tok_1 : FeePreselect.Tok} {failed_1 : Bool}, { tok := tok, failed := failed } = { tok := tok_1, failed := failed_1 } → tok = tok_1 ∧ failed = failed_1",
+      "typeHash": "435c0d6fe5f1b27015ef7c1820c754d16446d363274267388683b8177f4e3e13",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (tok : FeePreselect.Tok) (failed : Bool) (tok_1 : FeePreselect.Tok) (failed_1 : Bool), ({ tok := tok, failed := failed } = { tok := tok_1, failed := failed_1 }) = (tok = tok_1 ∧ failed = failed_1)",
+      "typeHash": "9785cc75c28c181cb58eee35050588ac3008606aea53fa934ff36a1595ae7842",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {tok : FeePreselect.Tok} → {failed : Bool} → {tok' : FeePreselect.Tok} → {failed' : Bool} → { tok := tok, failed := failed } = { tok := tok', failed := failed' } → (tok = tok' → failed = failed' → P) → P",
+      "typeHash": "14f002d96680599136fab6ee169d51e33c0325674f776a9b71e4c2c8abd9d6f6",
+      "valueHash": "67ad4c1dd97f32464b91a951d267bdb25df3a79b927085be4f37ab7025604dbc"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (tok : FeePreselect.Tok) (failed : Bool), sizeOf { tok := tok, failed := failed } = 1 + sizeOf tok + sizeOf failed",
+      "typeHash": "6ff8b60705a1695f0babaf8cc8a3ccc16751e4740da61f4013fe377991b2e5ac",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : FeePreselect.OwnerNow} → t = t' → FeePreselect.OwnerNow.noConfusionType P t t'",
+      "typeHash": "38b478437ac578e6f3b41ac3d0bae6c1725671fbd805f4c505cf20e7a9f2761b",
+      "valueHash": "31d84fe81097022e680123bcc5207f35c42c67b7f42b5e814de3a02eb2682bd6"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → FeePreselect.OwnerNow → FeePreselect.OwnerNow → Sort u",
+      "typeHash": "b97c04dcfad78259938c93afcbb8e04e48dc4940193f6d3d4c2890f9d172dccd",
+      "valueHash": "9526a71f476d2209ec361f8f66bb2f7b577347ca1765c4be57bb0c540e74e58d"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.rec",
+      "kind": "recursor",
+      "type": "{motive : FeePreselect.OwnerNow → Sort u} → ((tok : FeePreselect.Tok) → (failed : Bool) → motive { tok := tok, failed := failed }) → (t : FeePreselect.OwnerNow) → motive t",
+      "typeHash": "73bd4b6938b67a1ef2362cb7769f63ae420c94f74311d9c27845f3806317d91b",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.OwnerNow.recOn",
+      "kind": "definition",
+      "type": "{motive : FeePreselect.OwnerNow → Sort u} → (t : FeePreselect.OwnerNow) → ((tok : FeePreselect.Tok) → (failed : Bool) → motive { tok := tok, failed := failed }) → motive t",
+      "typeHash": "144a02e3ae26a9813db89921d0a3979f08b9001551c140f8f95fff0fde0b21f6",
+      "valueHash": "20dff6193ba52166d124806b8ea9a7a8006b2675b0362052b5841be9d8307343"
+    },
+    {
+      "name": "FeePreselect.OwnerNow.tok",
+      "kind": "definition",
+      "type": "FeePreselect.OwnerNow → FeePreselect.Tok",
+      "typeHash": "c1212bdf51b4a849e6d6715146dc7a481194bc4039d326022726ddc0d0a8648e",
+      "valueHash": "169ec3cddeb5139aa3da478bc492eeb1ad04cd21730549fee6ea48b5d315b259"
+    },
+    {
       "name": "FeePreselect.State",
       "kind": "inductive",
       "type": "Type",
@@ -253,7 +351,7 @@
       "kind": "definition",
       "type": "List FeePreselect.Tok → Nat → Bool",
       "typeHash": "384f218465ddc54ee9c657d3613c8d005a12a8848e057063522fa183013e88f2",
-      "valueHash": "98d8848bee99c16cb0b959249b3853edb8077d1d924181f5255fab2c03e15b3c"
+      "valueHash": "3bd7076b319941f6a7fd9c94646f63d9e7c5305ac44032157c6a302a8d902003"
     },
     {
       "name": "FeePreselect.fallback",
@@ -286,16 +384,37 @@
     {
       "name": "FeePreselect.handleEthSuccess",
       "kind": "definition",
-      "type": "FeePreselect.State → List FeePreselect.Tok → Nat → Option FeePreselect.Tok → FeePreselect.State",
-      "typeHash": "10ddc401f61c794e9fb0ddb6e76257e48cd81db554ca6c9940c51c8801ce1dbd",
-      "valueHash": "328ddc5237730932f5c042f8b656aaa399ff91e25df43b22ff864db88e140073"
+      "type": "FeePreselect.State → List FeePreselect.Tok → Nat → Option FeePreselect.OwnerNow → FeePreselect.State",
+      "typeHash": "89860818daa768780cbe31e1886fdb182b3131f99c605c3844c12c8f6491cfb4",
+      "valueHash": "87ee7aee8b2fe895be4253e09abbe7e6079cfc86d4618c3fb82760be57ad8809"
     },
     {
       "name": "FeePreselect.handleEthSuccess.eq_1",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (ownerNow : Option FeePreselect.Tok), FeePreselect.handleEthSuccess s ts need ownerNow = if ts.isEmpty = true then { sel := s.sel, ownerPick := s.ownerPick, err := false } else have pick := FeePreselect.preselectFeeToken ts need; { sel := if FeePreselect.ownerKeeps s ownerNow = true then s.sel else pick, ownerPick := s.ownerPick, err := match pick with | some p => !p.isNative | none => true }",
-      "typeHash": "aed922d5a8e60c299f1969962369665a265e7e36e681b27165eb36754ecc91f8",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (ownerNow : Option FeePreselect.OwnerNow), FeePreselect.handleEthSuccess s ts need ownerNow = if ts.isEmpty = true then { sel := s.sel, ownerPick := s.ownerPick, err := false } else have pick := FeePreselect.preselectFeeToken ts need; { sel := if FeePreselect.ownerKeeps s ownerNow = true then s.sel else pick, ownerPick := s.ownerPick, err := match pick with | some p => !p.isNative | none => true }",
+      "typeHash": "30b10cbc9d10f38bb25a93a1317382b50b8b90376da904699c7a59d709680ec8",
       "valueHash": null
+    },
+    {
+      "name": "FeePreselect.instDecidableEqOwnerNow",
+      "kind": "definition",
+      "type": "DecidableEq FeePreselect.OwnerNow",
+      "typeHash": "fe5365f20568d2746b0f4e44c639c471b5c7375938837f23ae2e07dd87df6af6",
+      "valueHash": "08814427b6950ff21055279aa0008d5bba9a2260414a1c2f50681ff596dac228"
+    },
+    {
+      "name": "FeePreselect.instDecidableEqOwnerNow.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : FeePreselect.OwnerNow) → Decidable (x = x_1)",
+      "typeHash": "7ac5dc8b3c42642b203c1bab99a9a3bf45a48212d62c1ff63935423504344058",
+      "valueHash": "503553da2aa2450525e2aeff7aa0250e1de65d219e535f5112134989c5876327"
+    },
+    {
+      "name": "FeePreselect.instDecidableEqOwnerNow.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : FeePreselect.OwnerNow → FeePreselect.OwnerNow → Sort u_1) → (x x_1 : FeePreselect.OwnerNow) → ((a : FeePreselect.Tok) → (a_1 : Bool) → (b : FeePreselect.Tok) → (b_1 : Bool) → motive { tok := a, failed := a_1 } { tok := b, failed := b_1 }) → motive x x_1",
+      "typeHash": "8f990a52308a671d0752128e20921d3e98be5fe279f19be1797a79e614d2d191",
+      "valueHash": "4393ba843a64913ef1e9ebc75b73a0408775063eeda85c01aad3b8eddbceefe0"
     },
     {
       "name": "FeePreselect.instDecidableEqState",
@@ -338,6 +457,20 @@
       "type": "(motive : FeePreselect.Tok → FeePreselect.Tok → Sort u_1) → (x x_1 : FeePreselect.Tok) → ((a : Bool) → (a_1 : Nat) → (a_2 a_3 b : Bool) → (b_1 : Nat) → (b_2 b_3 : Bool) → motive { isNative := a, balance := a_1, selectable := a_2, priced := a_3 } { isNative := b, balance := b_1, selectable := b_2, priced := b_3 }) → motive x x_1",
       "typeHash": "7db85fe5e781d0640623c686534ba513c1b2dddacd2a5960a8851f4f4e1675f7",
       "valueHash": "2d3cc4836ec565be01261a80455068d9f1d4cfe30f399e6bb0e0126202849349"
+    },
+    {
+      "name": "FeePreselect.instReprOwnerNow",
+      "kind": "definition",
+      "type": "Repr FeePreselect.OwnerNow",
+      "typeHash": "2d81a2c65ed1ad0a8a584751d274551ee993d02a61871332db0a65b8529b523b",
+      "valueHash": "9b5921e4b48234d186ba1899c0fc9698fa65b9d6744306922b59a1c01066f160"
+    },
+    {
+      "name": "FeePreselect.instReprOwnerNow.repr",
+      "kind": "definition",
+      "type": "FeePreselect.OwnerNow → Nat → Format",
+      "typeHash": "eb193c99c4a7c0849118b831de06eab52d9f8c4472ae100bcd36af9a4897056a",
+      "valueHash": "9d24de103021ddd7b16c8c9eb4a75caa9c199c2b72801bf7c2fe86b404926057"
     },
     {
       "name": "FeePreselect.instReprState",
@@ -405,15 +538,15 @@
     {
       "name": "FeePreselect.ownerKeeps",
       "kind": "definition",
-      "type": "FeePreselect.State → Option FeePreselect.Tok → Bool",
-      "typeHash": "5fb29b094184e7e008f8d70bd8c2b1fdbcce1e6f1f260bfd21857c8d461af68c",
-      "valueHash": "9c11006ba26e1b2c141d2259fd02b825612b096c0e5f713f4a78c20be28459f5"
+      "type": "FeePreselect.State → Option FeePreselect.OwnerNow → Bool",
+      "typeHash": "f15b34b7658f143ad35ef63a8318643eec4d2c1a7a2600dbb988f2993ff80f4d",
+      "valueHash": "d6b90749279a21083bc9fec80bf88290db27e8bfbf022a666ee708a02649ce66"
     },
     {
       "name": "FeePreselect.ownerKeeps.eq_1",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ownerNow : Option FeePreselect.Tok), FeePreselect.ownerKeeps s ownerNow = (FeePreselect.ownerHolds s && Option.any (fun x => x.selectable) ownerNow)",
-      "typeHash": "0bde90e768556d0ac3799ce80471d01b21ff04335f6922b948482803234fdd34",
+      "type": "∀ (s : FeePreselect.State) (ownerNow : Option FeePreselect.OwnerNow), FeePreselect.ownerKeeps s ownerNow = (FeePreselect.ownerHolds s && Option.any (fun o => o.tok.selectable || o.failed) ownerNow)",
+      "typeHash": "553c77a4a57b220905bf8b7e28cd296963a53afd23a1e0cd64dc49b4c4ba55f5",
       "valueHash": null
     },
     {
@@ -545,29 +678,36 @@
     {
       "name": "FeePreselect.step_err_iff",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.Tok), ts ≠ [] → ((FeePreselect.handleEthSuccess s ts need o).err = true ↔ FeePreselect.coinCovers ts need = false)",
-      "typeHash": "c47c4496126dfcd0417676720d6e5d2c6d9d8d1aa0e6da90e0869f7ed966e587",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.OwnerNow), ts ≠ [] → ((FeePreselect.handleEthSuccess s ts need o).err = true ↔ FeePreselect.coinCovers ts need = false)",
+      "typeHash": "4940b5b7fcda5f9ead7acb36a5d00467b432c5385d99d7f0c0bfe5f53b50a4b7",
       "valueHash": null
     },
     {
       "name": "FeePreselect.step_hands_back_unpayable",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (t : FeePreselect.Tok), t.selectable = false → ts ≠ [] → (FeePreselect.handleEthSuccess s ts need (some t)).sel = FeePreselect.preselectFeeToken ts need",
-      "typeHash": "0b2834d7473177e4c5738c5338be89a2802a140325163b5ed209220e4fc5f9d6",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (t : FeePreselect.OwnerNow), t.tok.selectable = false → t.failed = false → ts ≠ [] → (FeePreselect.handleEthSuccess s ts need (some t)).sel = FeePreselect.preselectFeeToken ts need",
+      "typeHash": "4d02f2534e01946e96102bf4fd4072c49313605144de6a740db6f8870819fdc2",
+      "valueHash": null
+    },
+    {
+      "name": "FeePreselect.step_keeps_failed_estimate",
+      "kind": "theorem",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (t : FeePreselect.OwnerNow), FeePreselect.ownerHolds s = true → t.failed = true → (FeePreselect.handleEthSuccess s ts need (some t)).sel = s.sel",
+      "typeHash": "b2bfea5b3aaaeca61a9de2a8566c0112ba9e3a0e35ad40cf422a8b45bc94bf2b",
       "valueHash": null
     },
     {
       "name": "FeePreselect.step_keeps_owner_pick",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.Tok), FeePreselect.ownerKeeps s o = true → (FeePreselect.handleEthSuccess s ts need o).sel = s.sel",
-      "typeHash": "7348dd6d7ac61a018b6bfb6305b72b07b4dc18d0765ba4a8b965eceb7b549eae",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.OwnerNow), FeePreselect.ownerKeeps s o = true → (FeePreselect.handleEthSuccess s ts need o).sel = s.sel",
+      "typeHash": "f84a3cf4c06ee25abd9e40f78605f1dec0663cdfa52fa0649abcbfea2ca75f08",
       "valueHash": null
     },
     {
       "name": "FeePreselect.step_takes_preselect",
       "kind": "theorem",
-      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.Tok), FeePreselect.ownerKeeps s o = false → ts ≠ [] → (FeePreselect.handleEthSuccess s ts need o).sel = FeePreselect.preselectFeeToken ts need",
-      "typeHash": "dbce7f9ec118e4085196058c75e262aaa365ac291f56f32091b1b864959a33e8",
+      "type": "∀ (s : FeePreselect.State) (ts : List FeePreselect.Tok) (need : Nat) (o : Option FeePreselect.OwnerNow), FeePreselect.ownerKeeps s o = false → ts ≠ [] → (FeePreselect.handleEthSuccess s ts need o).sel = FeePreselect.preselectFeeToken ts need",
+      "typeHash": "546696aaa74ed084b42cd71b0702d14189cf3025baead984a515b0e213a028f4",
       "valueHash": null
     },
     {
@@ -585,7 +725,7 @@
       "valueHash": "6fd4d005f7e3fb1af486a90e41ddc7522c7b646780e933c2adb8ebc44a67a2ea"
     },
     {
-      "name": "match_78",
+      "name": "match_90",
       "kind": "definition",
       "type": "(motive : List FeePreselect.Tok × Nat → Sort u_1) → (x : List FeePreselect.Tok × Nat) → ((ts : List FeePreselect.Tok) → (n : Nat) → motive (ts, n)) → motive x",
       "typeHash": "40f859006a873f88be34e8f5243538108b147c7f32e803bb4b505ac7b85989cb",
