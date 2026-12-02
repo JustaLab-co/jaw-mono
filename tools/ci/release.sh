@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Versions the packages, then publishes only the ones that step released: a
-# release adds a commit with a {projectName}@{version} tag per bumped package.
-# Publish runs in its own process because within one, Nx hashes files once and
-# restores the build from before the version bump.
+# Versions the packages, then builds and publishes every package whose version
+# is not on npm yet: the ones this release bumped, and any an earlier release
+# tagged but failed to publish.
+# Build and publish run in their own processes because within one, Nx hashes
+# files once and restores the build from before the version bump. The build is
+# explicit because publish --projects skips task dependencies.
 # Usage: tools/ci/release.sh
 set -euo pipefail
 before=$(git rev-parse HEAD)
@@ -11,9 +13,20 @@ if [ "$(git rev-parse HEAD)" = "$before" ]; then
   echo "No new versions, skipping publish"
   exit 0
 fi
-projects=$(git tag --points-at HEAD --list '@jaw.id/*@*' | sed 's/@[^@]*$//' | paste -sd, -)
-if [ -z "$projects" ]; then
-  echo "No release tags at HEAD, skipping publish"
+missing=()
+for manifest in packages/*/package.json; do
+  name=$(node -p "require('./$manifest').name")
+  version=$(node -p "require('./$manifest').version")
+  published=$(npm view "$name" versions --json)
+  # npm prints a bare string instead of an array when there is one version.
+  if ! node -e 'process.exit([].concat(JSON.parse(process.argv[1])).includes(process.argv[2]) ? 0 : 1)' "$published" "$version"; then
+    missing+=("$name")
+  fi
+done
+if [ ${#missing[@]} -eq 0 ]; then
+  echo "Every package version is already on npm, skipping publish"
   exit 0
 fi
+projects=$(IFS=,; echo "${missing[*]}")
+bunx nx run-many -t build --projects="$projects"
 bunx nx release publish --projects="$projects"
