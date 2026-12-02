@@ -1,6 +1,6 @@
 'use client';
 
-import { SignatureDialog, useChainIconURI } from '@jaw.id/ui';
+import { SignatureDialog, isPasskeyCancel, useChainIconURI } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useSessionAccount } from '../../hooks';
 import { useCallback, useMemo, useState } from 'react';
@@ -77,11 +77,9 @@ export const SignatureModal = ({
       console.error('Error signing message:', error);
       setSignatureStatus(`Error: ${error instanceof Error ? error.message : 'Signature failed'}`);
       const errorObj = error instanceof Error ? error : new Error(String(error));
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      const errorCode =
-        error instanceof Error && error.name === 'NotAllowedError'
-          ? standardErrorCodes.provider.userRejectedRequest
-          : standardErrorCodes.rpc.internal;
+      const errorCode = isPasskeyCancel(error)
+        ? standardErrorCodes.provider.userRejectedRequest
+        : standardErrorCodes.rpc.internal;
       onError(errorObj, errorCode);
       setIsProcessing(false);
     }

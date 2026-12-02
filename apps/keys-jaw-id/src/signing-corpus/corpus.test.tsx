@@ -211,16 +211,28 @@ describe('hex message decoding used by the corpus', () => {
 });
 
 describe('passkey cancellation', () => {
-  // The modals map a cancelled prompt to 4001 by checking error.name, but ox wraps
-  // whatever the credential request throws in Authentication.SignFailedError and the
-  // NotAllowedError ends up in `cause`. The dapp receives -32603 instead.
-  it('[gap] reaches the dapp as 4001, not -32603', async () => {
-    const screen = await renderRequest('personal_sign', ['hello', ACCOUNT]);
+  // ox wraps whatever the credential request throws in Authentication.SignFailedError,
+  // so the NotAllowedError of a dismissed prompt arrives as the `cause`.
+  // One fixture per screen: SignatureModal, SiweModal and Eip712Modal.
+  const screens = ['personal-hello-anchor', 'siwe-same-origin', 'eip712-permit-anchor'];
+  const refused = async (id: string) => {
+    const f = [...eip712Fixtures, ...messageFixtures].find((x) => x.id === id);
+    if (!f) throw new Error(`no fixture ${id}`);
+    const { method, params } = request(f);
+    const screen = await renderRequest(method, params);
     await screen.sign();
     await vi.waitFor(() => expect(screen.rejection()).toBeDefined());
-    // Flip to `.toBe(4001)` without the wrapper when the modals unwrap the cause.
-    expect(() => expect(screen.rejection()?.code, 'rejection code').toBe(4001)).toThrow(
-      'rejection code: expected -32603 to be 4001'
-    );
+    return screen.rejection()?.code;
+  };
+
+  it.each(screens)('reaches the dapp as 4001 from %s, not -32603', async (id) => {
+    expect(await refused(id), 'rejection code').toBe(4001);
+  });
+
+  it.each(screens)('keeps any other passkey failure on %s as -32603', async (id) => {
+    session.account = (
+      await corpusAccount(new DOMException('The authenticator is busy.', 'InvalidStateError'))
+    ).account;
+    expect(await refused(id), 'rejection code').toBe(-32603);
   });
 });

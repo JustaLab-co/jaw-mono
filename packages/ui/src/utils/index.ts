@@ -29,3 +29,4 @@ export * from './qrPath';
 export * from './resolvePaymaster';
 export * from './feeTokens';
 export * from './signsFor';
+export * from './passkeyCancel';
