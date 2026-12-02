@@ -144,19 +144,28 @@ describe('wagmi conformance against a real core', () => {
       await expectDisconnected(page);
     });
 
-    // Known gap in the connector. Its catch means to rethrow a refusal as
-    // viem's UserRejectedRequestError, as wagmi's own connectors do, but it
-    // matches on the message and core says "User rejected the request", which
-    // none of its patterns cover. The dapp gets core's plain serialized error:
-    // `code` survives, `name` and `instanceof` checks do not. Turn this into a
-    // plain `it` once the connector matches on the code.
-    it.fails('reaches the dapp as the UserRejectedRequestError wagmi dapps check for', async () => {
+    // As wagmi's own connectors do, a refusal is rethrown as viem's
+    // UserRejectedRequestError, so `name` and `instanceof` checks work and not
+    // only `code`.
+    it('reaches the dapp as the UserRejectedRequestError wagmi dapps check for', async () => {
       user.answer = refuse;
       const page = await openPage();
 
       await expect(page.wagmi.connect(page.config, { connector: page.connector })).rejects.toBeInstanceOf(
         UserRejectedRequestError
       );
+    });
+
+    it('keeps a failure that is not a refusal as it was', async () => {
+      user.answer = () => {
+        throw new Error('dialog crashed');
+      };
+      const page = await openPage();
+
+      const failure = await page.wagmi.connect(page.config, { connector: page.connector }).catch((e: unknown) => e);
+      expect(failure).not.toBeInstanceOf(UserRejectedRequestError);
+      expect(failure).not.toMatchObject({ code: 4001 });
+      await expectDisconnected(page);
     });
   });
 
