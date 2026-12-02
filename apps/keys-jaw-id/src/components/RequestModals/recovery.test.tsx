@@ -1,21 +1,44 @@
 // @vitest-environment jsdom
 // The recovery requests, through the component that answers them: each answers its request exactly
 // once, with what the dApp's method returns, signs what its screen shows, keeps its outcome on
-// screen until Done, and a cancelled passkey prompt is the user's no (4001). The dialogs are
-// stubbed and driven through their props; the signing account is a stub whose calls are counted.
+// screen until Done, keeps a failure on screen until it closes, and a cancelled passkey prompt
+// goes back to the screen and is the user's no (4001) once it closes. The dialogs are stubbed and
+// driven through their props; the signing account is a stub whose calls are counted.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import {
   Account,
+  RecoveryBackendError,
   RecoveryPasskeyNotLinkedError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  computeRequestId,
+  decryptContent,
+  deriveSharedSecret,
+  describeRecoveryError,
+  exportKeyToHexString,
+  generateKeyPair,
+  importKeyFromHexString,
+  serializeError,
   standardErrorCodes,
   standardErrors,
   type Ceremony,
+  type MessageID,
+  type RPCRequestMessage,
+  type RPCResponse,
+  type RPCResponseMessage,
   type RecoveryCancelResult,
 } from '@jaw.id/core';
+import { RecoveryErrorNotice, recoveryAppError, type RecoveryFailureView } from '@jaw.id/ui';
 import type { Address, Hex } from 'viem';
+import type { PendingRequest } from '../../utils/types';
+
+/** The request as the backend answers a read of it, when a screen looks whether something went through. */
+const getCeremony = vi.fn();
+vi.mock('@jaw.id/core', async (importActual) => ({
+  ...(await importActual<typeof import('@jaw.id/core')>()),
+  getCeremony: (...args: unknown[]) => getCeremony(...args),
+}));
 
 type Props = Record<string, unknown> & { [key: string]: unknown };
 const dialogs: Record<'setup' | 'start' | 'approve' | 'cancel', Props | null> = {
@@ -95,15 +118,22 @@ vi.mock('../../hooks', () => ({
 
 const { RequestModals } = await import('./index');
 const { SDKRequestType } = await import('../../lib/sdk-types');
+const { CryptoHandler } = await import('../../lib/crypto-handler');
+const { sessionManager } = await import('../../lib/session-manager');
+const { buildHandshakeFailure } = await import('../../lib/handshake-route');
+const { startRecoveryHandshake } = await import('../../lib/start-recovery-handshake');
 
 const ACCOUNT = '0x2222222222222222222222222222222222222222' as Address;
-const REQUEST_ID = `0x${'ab'.repeat(32)}` as Hex;
+const SUBJECT = `0x${'55'.repeat(64)}` as Hex;
+const SALT = `0x${'22'.repeat(32)}` as Hex;
+// The id the request's tuple hashes to: what a read of it is checked against.
+const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
 const GUARDIAN_KEY = `0x${'44'.repeat(64)}` as Hex;
 const CREATED = {
   requestId: REQUEST_ID,
   account: ACCOUNT,
-  subject: `0x${'55'.repeat(64)}` as Hex,
-  salt: `0x${'22'.repeat(32)}` as Hex,
+  subject: SUBJECT,
+  salt: SALT,
   expiry: '2030-01-01T00:00:00.000Z',
 };
 const COLLECTING: Ceremony = {
@@ -135,8 +165,31 @@ let container: HTMLDivElement;
 let onApprove: ReturnType<typeof vi.fn>;
 let onReject: ReturnType<typeof vi.fn>;
 let scheduleClose: ReturnType<typeof vi.fn>;
+let requestClose: ReturnType<typeof vi.fn>;
 
-async function open(type: (typeof SDKRequestType)[keyof typeof SDKRequestType], method: string, params: unknown[]) {
+/**
+ * What the user reads in the failure a screen holds: the notice rendered as the dialog renders it,
+ * with Details closed.
+ */
+async function failureText(dialog: Props | null): Promise<string> {
+  const view = dialog?.failure as RecoveryFailureView | null | undefined;
+  if (!view) return '';
+  const host = document.createElement('div');
+  const notice = createRoot(host);
+  await act(async () => notice.render(<RecoveryErrorNotice failure={view} />));
+  // The code sits under a closed Details disclosure, for support: not what the user reads.
+  host.querySelector('details')?.remove();
+  const text = host.textContent ?? '';
+  act(() => notice.unmount());
+  return text;
+}
+
+async function open(
+  type: (typeof SDKRequestType)[keyof typeof SDKRequestType],
+  method: string,
+  params: unknown[],
+  answers: Partial<Pick<PendingRequest, 'onApprove' | 'onReject'>> = {}
+) {
   await act(async () => {
     root.render(
       <RequestModals
@@ -151,8 +204,9 @@ async function open(type: (typeof SDKRequestType)[keyof typeof SDKRequestType], 
           chain: { id: 84532, rpcUrl: 'https://rpc.example?api-key=test-key' },
           onApprove,
           onReject,
+          ...answers,
         }}
-        communicator={{ requestClose: vi.fn() } as never}
+        communicator={{ requestClose } as never}
         apiKey="test-key"
         currentOrigin="https://dapp.example"
         txData={null}
@@ -187,6 +241,9 @@ beforeEach(() => {
   onApprove = vi.fn(async () => undefined);
   onReject = vi.fn(async () => undefined);
   scheduleClose = vi.fn();
+  requestClose = vi.fn();
+  getCeremony.mockReset();
+  getCeremony.mockImplementation(async () => ceremony ?? COLLECTING);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -244,11 +301,16 @@ describe('wallet_startRecovery', () => {
     expect(dialogs.start?.showApproveHost).toBe(true);
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled', async () => {
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
     vi.spyOn(Account, 'startRecovery').mockRejectedValue(notAllowed());
     await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
 
     await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    // A dismissed prompt is no failure: nothing is said, and nothing is answered yet.
+    expect(dialogs.start?.failure).toBeFalsy();
+    expect(onReject).not.toHaveBeenCalled();
+    await act(async () => (dialogs.start?.onClose as () => void)());
 
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
@@ -263,7 +325,9 @@ describe('wallet_startRecovery', () => {
 
     await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
 
-    expect(dialogs.start?.error).toBe('Error: Recovery is not set up for this account');
+    expect(await failureText(dialogs.start)).toBe(
+      'This account can’t be recovered from hereRecovery isn’t set up for it on a network that answered. Nothing was started.'
+    );
     expect(onReject).not.toHaveBeenCalled();
 
     await act(async () => (dialogs.start?.onClose as () => void)());
@@ -274,6 +338,44 @@ describe('wallet_startRecovery', () => {
       standardErrorCodes.rpc.invalidParams,
     ]);
     expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('keeps a start the recovery service refused on screen in plain words, and answers it once on close', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'chain_unreachable',
+        status: 502,
+        detail: '8453',
+        route: 'GET_RECOVERY_CONFIG',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: false,
+      })
+    );
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    expect(await failureText(dialogs.start)).toBe('Base didn’t answerBase didn’t answer. Nothing was sent.');
+    // A network that did not answer passes soon: the start screen's retry counts down this long.
+    expect((dialogs.start?.failure as RecoveryFailureView).copy.action).toEqual({
+      kind: 'retry-after',
+      afterMs: 2_000,
+    });
+    expect(onReject).not.toHaveBeenCalled();
+    expect(requestClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onClose as () => void)());
+    await act(async () => (dialogs.start?.onClose as () => void)());
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.resourceUnavailable);
+    expect(onReject.mock.calls[0][2]).toEqual({
+      code: 'chain_unreachable',
+      status: 502,
+      detail: '8453',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: false,
+    });
   });
 
   it('follows a request that opened although its passkey could not be linked, and says what that means', async () => {
@@ -288,12 +390,17 @@ describe('wallet_startRecovery', () => {
     await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
 
     expect(dialogs.start?.requestId).toBe(REQUEST_ID);
-    expect(dialogs.start?.error).toBe(
-      'Your request is open and your guardians can approve it, but your new passkey couldn’t be linked to the account. Signing in with it won’t find the account until it is linked.'
+    expect(await failureText(dialogs.start)).toBe(
+      'Your request is openYour guardians can approve it, but your new passkey couldn’t be linked to the account yet. Signing in with it won’t find the account until it is linked.'
     );
     await act(async () => (dialogs.start?.onDone as () => void)());
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.internal);
+    // The request it names travels too, so the app can follow it.
+    expect(describeRecoveryError({ code: onReject.mock.calls[0][1], data: onReject.mock.calls[0][2] })).toMatchObject({
+      kind: 'passkey-not-linked',
+      requestId: REQUEST_ID,
+    });
   });
 
   it('offers to remove the old passkey once the recovered passkey signs in, and Continue only closes', async () => {
@@ -337,7 +444,10 @@ describe('wallet_startRecovery', () => {
 
     await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
 
-    expect(dialogs.start?.error).toBe('Couldn’t sign in with this passkey. Check your connection and try again.');
+    // In plain words, never the error's own message.
+    expect(await failureText(dialogs.start)).toBe(
+      'Something went wrongSomething went wrong on our side. Nothing was changed. Try again in a moment.'
+    );
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onReject).not.toHaveBeenCalled();
   });
@@ -411,11 +521,16 @@ describe('wallet_approveRecovery', () => {
     expect(scheduleClose).toHaveBeenCalled();
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled', async () => {
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
     approveRecovery.mockRejectedValue(notAllowed());
     await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
 
     await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+
+    // A dismissed prompt is no failure: nothing is said, and nothing is answered yet.
+    expect(dialogs.approve?.failure).toBeFalsy();
+    expect(onReject).not.toHaveBeenCalled();
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
 
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
@@ -464,18 +579,90 @@ describe('wallet_approveRecovery', () => {
     expect(onReject).not.toHaveBeenCalled();
   });
 
-  it('keeps a failed approval on screen in plain words, and Approve tries again', async () => {
+  it('keeps a failed approval on screen in plain words, looks for it on the request, and sends it again', async () => {
     approveRecovery.mockRejectedValueOnce(Object.assign(new Error('CEREMONY_STORE_FAILED'), { status: 500 }));
     approveRecovery.mockResolvedValueOnce(APPROVAL);
     await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
 
     await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
-    expect(dialogs.approve?.error).toBe('Something went wrong on our side. Try again in a moment.');
+    // Whether it went out is not known: the request was read again, and the approval is not on it.
+    expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
+    expect(await failureText(dialogs.approve)).toBe(
+      'Your approval didn’t go throughIt isn’t on the request, so nothing was saved. Try again and confirm it once more.Try again'
+    );
     expect(onReject).not.toHaveBeenCalled();
 
-    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+    await act(async () => ((dialogs.approve?.failure as RecoveryFailureView).onRetry as () => void)());
+    expect(approveRecovery).toHaveBeenCalledTimes(2);
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onApprove).toHaveBeenCalledWith(APPROVAL);
+  });
+
+  it('shows an approval whose answer never arrived as approved when the request read again holds it', async () => {
+    approveRecovery.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'APPROVE_CEREMONY',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    getCeremony.mockResolvedValue({
+      ...COLLECTING,
+      collected: 1,
+      guardians: COLLECTING.guardians?.map((guardian) => ({ ...guardian, approvedAt: '2029-12-02T00:00:00.000Z' })),
+    });
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+
+    // Found on the request: approved, with no second signature asked for.
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith({ collected: 1, threshold: 2, queued: false });
+    expect(dialogs.approve?.approval).toEqual({ collected: 1, threshold: 2, queued: false });
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('keeps an approval saved and held by a daily limit on screen as saved, and answers it once on close', async () => {
+    approveRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'quota_exceeded',
+        status: 429,
+        detail: 'account',
+        route: 'APPROVE_CEREMONY',
+        retry: { kind: 'later' },
+        stored: true,
+      })
+    );
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+
+    expect(await failureText(dialogs.approve)).toBe(
+      'Your approval was savedYour approval was saved. The request is on hold because a daily limit was reached. It moves again when a guardian approves again tomorrow.'
+    );
+    expect((dialogs.approve?.failure as RecoveryFailureView).copy.failed).toBe(false);
+    expect(onReject).not.toHaveBeenCalled();
+    expect(requestClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+    const [message, code, data] = onReject.mock.calls[0];
+    expect(typeof message).toBe('string');
+    expect(code).toBe(standardErrorCodes.rpc.limitExceeded);
+    expect(data).toEqual({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      retry: { kind: 'later' },
+      stored: true,
+    });
+    expect(describeRecoveryError({ code, message, data })).toMatchObject({ kind: 'already-approved-held' });
   });
 
   it('says a request the backend no longer has does not exist', async () => {
@@ -538,14 +725,58 @@ describe('wallet_cancelRecovery', () => {
     expect(cancelRecovery).toHaveBeenCalledTimes(2);
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onReject).not.toHaveBeenCalled();
-    expect(dialogs.cancel?.error).toBe('Error: relay down');
+    // In plain words, never the error's own message: whether it went out is not known, and the
+    // request read again shows it still open.
+    expect(await failureText(dialogs.cancel)).toBe(
+      'The cancel isn’t there yetA cancel can take a few minutes to reach the networks. If the request still isn’t cancelled after that, try again.Try again'
+    );
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled', async () => {
+  it('keeps a cancel the recovery service refused on screen in plain words, and answers it once on close', async () => {
+    cancelRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'chain_disabled',
+        status: 409,
+        detail: '8453',
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'after-fix' },
+        stored: false,
+      })
+    );
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+
+    expect(await failureText(dialogs.cancel)).toBe(
+      'Recovery is paused on BaseRecovery is paused on Base. Nothing was cancelled. A cancel still goes to the networks where recovery is on, so review it again and send it there.Try again'
+    );
+    expect(onReject).not.toHaveBeenCalled();
+    expect(requestClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.cancel?.onCancel as () => void)());
+    await act(async () => (dialogs.cancel?.onCancel as () => void)());
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidInput);
+    expect(onReject.mock.calls[0][2]).toEqual({
+      code: 'chain_disabled',
+      status: 409,
+      detail: '8453',
+      retry: { kind: 'after-fix' },
+      stored: false,
+    });
+  });
+
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
     cancelRecovery.mockRejectedValue(notAllowed());
     await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
 
     await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+
+    // A dismissed prompt is no failure: nothing is said, and nothing is answered yet.
+    expect(dialogs.cancel?.failure).toBeFalsy();
+    expect(onReject).not.toHaveBeenCalled();
+    await act(async () => (dialogs.cancel?.onCancel as () => void)());
 
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
@@ -589,6 +820,43 @@ describe('wallet_setupRecovery', () => {
     expect(onReject).not.toHaveBeenCalled();
   });
 
+  it('keeps a change the recovery service refused on screen, and answers it once on close with its data', async () => {
+    getRecoveryNetworks.mockResolvedValue(PLAN);
+    setupRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'quota_exceeded',
+        status: 429,
+        detail: 'workspace',
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'later' },
+        stored: false,
+      })
+    );
+    await open(SDKRequestType.SETUP_RECOVERY, 'wallet_setupRecovery', PARAMS);
+
+    await act(async () => (dialogs.setup?.onConfirm as () => void)());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(await failureText(dialogs.setup)).toBe(
+      'Today’s limit was reachedThis app has reached today’s limit for recovery requests. Nothing was changed. Try again tomorrow.Try again later'
+    );
+    expect(onReject).not.toHaveBeenCalled();
+    expect(requestClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.setup?.onCancel as () => void)());
+    await act(async () => (dialogs.setup?.onCancel as () => void)());
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.limitExceeded);
+    expect(onReject.mock.calls[0][2]).toEqual({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'workspace',
+      retry: { kind: 'later' },
+      stored: false,
+    });
+  });
+
   it('answers closing before anything is signed as a rejection, once', async () => {
     getRecoveryNetworks.mockResolvedValue(PLAN);
     await open(SDKRequestType.SETUP_RECOVERY, 'wallet_setupRecovery', PARAMS);
@@ -612,5 +880,166 @@ describe('wallet_cancelRecovery closed before anything is signed', () => {
     expect(cancelRecovery).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
+});
+
+describe('the failure the app reads', () => {
+  const ORIGIN = 'https://dapp.example';
+
+  /** What the app reads in App-Specific mode: the dialog's error, serialized as JAWProvider rejects with it. */
+  const appSpecific = (error: unknown) => serializeError(recoveryAppError(error));
+
+  /**
+   * An approval that fails inside the keys screen with `error`, closed, answered as page.tsx
+   * answers an encrypted request (`createEncryptedErrorResponse` with the error's data), then read
+   * by the SDK: decrypted, `result.error` thrown, and serialized as JAWProvider rejects with it.
+   */
+  async function fromKeysApproval(error: unknown) {
+    const sdk = await generateKeyPair();
+    await sessionManager.createSession({
+      origin: ORIGIN,
+      peerPublicKey: await exportKeyToHexString('public', sdk.publicKey),
+    });
+    const handler = new CryptoHandler();
+    handler.setOrigin(ORIGIN);
+    const sent: RPCResponseMessage[] = [];
+    approveRecovery.mockRejectedValue(error);
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', [{ requestId: REQUEST_ID }], {
+      onReject: async (message, code, data) => {
+        sent.push(
+          await handler.createEncryptedErrorResponse(
+            'req-1' as MessageID,
+            'corr-1',
+            code ?? standardErrorCodes.provider.userRejectedRequest,
+            message,
+            data
+          )
+        );
+      },
+    });
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+
+    expect(sent).toHaveLength(1);
+    const content = sent[0].content as { encrypted: Parameters<typeof decryptContent>[0] };
+    const secret = await deriveSharedSecret(sdk.privateKey, await importKeyFromHexString('public', sent[0].sender));
+    const { result } = (await decryptContent(content.encrypted, secret)) as RPCResponse;
+    expect('error' in result).toBe(true);
+    return serializeError((result as { error: unknown }).error);
+  }
+
+  /**
+   * A start that fails inside the keys screen with `error`, closed, answered as a start sent as its
+   * own handshake is (`buildHandshakeFailure` with the error's data), then read by the SDK: the
+   * unencrypted `content.failure` thrown, and serialized as JAWProvider rejects with it.
+   */
+  async function fromKeysStart(error: unknown) {
+    const sdk = await generateKeyPair();
+    const request: RPCRequestMessage = {
+      id: 'start-1-1-1-1' as MessageID,
+      correlationId: 'corr-start',
+      sender: await exportKeyToHexString('public', sdk.publicKey),
+      content: {
+        handshake: { method: 'wallet_startRecovery', params: [{ account: ACCOUNT }] },
+        chain: { id: 84532, rpcUrl: 'https://rpc.example?api-key=test-key' },
+      },
+      timestamp: new Date(),
+    };
+    const sent: RPCResponseMessage[] = [];
+    const pending = await startRecoveryHandshake({
+      request,
+      origin: ORIGIN,
+      metadata: null,
+      chain: { id: 84532, rpcUrl: 'https://rpc.example?api-key=test-key' },
+      send: (message) => sent.push(message),
+      refuse: (code, message, data) => sent.push(buildHandshakeFailure(request, code, message, data)),
+      release: () => undefined,
+    });
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(error);
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', [{ account: ACCOUNT }], {
+      onReject: pending.onReject,
+    });
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+    await act(async () => (dialogs.start?.onClose as () => void)());
+
+    expect(sent).toHaveLength(1);
+    expect('failure' in sent[0].content).toBe(true);
+    return serializeError((sent[0].content as { failure: unknown }).failure);
+  }
+
+  const held = new RecoveryBackendError({
+    code: 'quota_exceeded',
+    status: 429,
+    detail: 'account',
+    route: 'APPROVE_CEREMONY',
+    retry: { kind: 'later' },
+    stored: true,
+  });
+  const paused = new RecoveryBackendError({
+    code: 'chain_disabled',
+    status: 409,
+    detail: '8453',
+    route: 'APPROVE_CEREMONY',
+    retry: { kind: 'later' },
+    stored: false,
+  });
+  const unanswered = new RecoveryBackendError({
+    code: 'network',
+    status: null,
+    detail: null,
+    route: 'APPROVE_CEREMONY',
+    retry: { kind: 'soon', afterMs: 1_000 },
+    stored: null,
+  });
+
+  it.each([
+    ['an approval saved and held by a daily limit', held, 'already-approved-held'],
+    ['recovery switched off on a network', paused, 'network-off'],
+    ['an approval that got no answer', unanswered, 'no-connection'],
+  ])('describes %s from the keys popup as the App-Specific dialog does', async (_, error, kind) => {
+    const fromKeys = await fromKeysApproval(error);
+
+    expect(describeRecoveryError(fromKeys)).toEqual(describeRecoveryError(appSpecific(error)));
+    expect(describeRecoveryError(fromKeys).kind).toBe(kind);
+    expect(fromKeys.code).toBe(appSpecific(error).code);
+  });
+
+  it('describes a start whose request opened without its passkey linked, from the keys popup as the dialog does', async () => {
+    const error = new RecoveryPasskeyNotLinkedError(
+      { requestId: REQUEST_ID, account: ACCOUNT, credentialId: 'cred-new', publicKey: SUBJECT },
+      new RecoveryBackendError({
+        code: 'gateway',
+        status: 503,
+        detail: null,
+        route: 'ADD_ACCOUNT_PASSKEY',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+
+    const fromKeys = await fromKeysStart(error);
+
+    expect(describeRecoveryError(fromKeys)).toEqual(describeRecoveryError(appSpecific(error)));
+    expect(describeRecoveryError(fromKeys)).toMatchObject({
+      kind: 'passkey-not-linked',
+      requestId: REQUEST_ID,
+      retry: { kind: 'soon', afterMs: 2_000 },
+    });
+  });
+
+  it('describes a start refused because a network did not answer, from the keys popup as the dialog does', async () => {
+    const error = new RecoveryBackendError({
+      code: 'chain_unreachable',
+      status: 502,
+      detail: '8453,1',
+      route: 'GET_RECOVERY_CONFIG',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: false,
+    });
+
+    const fromKeys = await fromKeysStart(error);
+
+    expect(describeRecoveryError(fromKeys)).toEqual(describeRecoveryError(appSpecific(error)));
+    expect(describeRecoveryError(fromKeys)).toMatchObject({ kind: 'network-down', chainIds: [8453, 1] });
   });
 });

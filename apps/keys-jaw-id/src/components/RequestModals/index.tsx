@@ -20,6 +20,7 @@ import { debugLog } from '../../lib/debug-log';
 import type { Phase } from '../../lib/select-screen';
 import type { PendingRequest } from '../../utils/types';
 import type { PopupCommunicator } from '../../lib/popup-communicator';
+import { recoveryAnswer } from '../../lib/recovery-error';
 import { AccountGate, type ConnectedAccount } from './AccountGate';
 import { requestedAccount } from './requestedAccount';
 
@@ -443,10 +444,15 @@ function RequestModal({
     setPhase('done');
     scheduleClose(closeDelayMs);
   };
-  const rejectRecovery = async (error: Error, errorCode?: number) => {
+  // A recovery screen hands the error it ends on, once, when it closes. The app gets it as the
+  // App-Specific dialog would answer it: the numeric code, the message and the `data` core's
+  // serializer gives it, so `describeRecoveryError` reads the same on the app's side.
+  const rejectRecovery = async (error: unknown) => {
+    const { code, message, data } = recoveryAnswer(error);
     try {
-      // Forward error and code directly from modal
-      await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
+      await (data === undefined
+        ? pendingRequest.onReject(message, code)
+        : pendingRequest.onReject(message, code, data));
       communicator.requestClose();
     } catch (err) {
       console.error('❌ Failed to reject:', err);

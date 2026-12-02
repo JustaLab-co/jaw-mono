@@ -9,8 +9,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
+  describeRecoveryError,
   diffRecoveryConfig,
   planRecoverySync,
   standardErrorCodes,
@@ -23,11 +25,14 @@ import {
   type RecoverySetupResult,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
+import { RecoveryErrorNotice, type RecoveryFailureView } from '@jaw.id/ui';
+import { recoveryAnswer } from '../../lib/recovery-error';
 
 type DialogProps = Record<string, unknown> & {
   plan: RecoveryNetworksPlan | null;
   config: RecoveryConfig;
   status?: string;
+  failure?: RecoveryFailureView | null;
   result?: RecoverySetupResult | null;
   onConfirm: () => void;
   onRetry: () => void;
@@ -175,6 +180,26 @@ async function open(params: unknown = [DESIRED]) {
 
 const shown = () => dialog as DialogProps;
 
+/**
+ * What the user reads in the failure the screen holds: the notice rendered as the dialog renders it,
+ * with Details closed.
+ */
+async function failureText(): Promise<string> {
+  const host = document.createElement('div');
+  const view = shown().failure;
+  if (!view) return '';
+  const notice = createRoot(host);
+  await act(async () => notice.render(<RecoveryErrorNotice failure={view} />));
+  // The code sits under a closed Details disclosure, for support: not what the user reads.
+  host.querySelector('details')?.remove();
+  const text = host.textContent ?? '';
+  act(() => notice.unmount());
+  return text;
+}
+
+/** The code the app is answered with for the error the screen handed on. */
+const answeredCode = (call = 0) => recoveryAnswer(onError.mock.calls[call][0]).code;
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
@@ -278,30 +303,96 @@ describe('answering the app', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it("answers a cancelled passkey prompt as the user's no, once", async () => {
+  it("goes back to the review on a cancelled passkey prompt, and answers the user's no once on close", async () => {
     account.setupRecovery.mockRejectedValueOnce(
       Object.assign(new Error('The operation either timed out or was not allowed.'), { name: 'NotAllowedError' })
     );
     await open();
 
     await act(async () => shown().onConfirm());
+    // A dismissed prompt is no failure: nothing is said, and the review is there to confirm again.
+    expect(onError).not.toHaveBeenCalled();
+    expect(shown().failure).toBeFalsy();
     await act(async () => shown().onCancel());
 
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+    expect(answeredCode()).toBe(standardErrorCodes.provider.userRejectedRequest);
     expect(onSetUp).not.toHaveBeenCalled();
   });
 
-  it("keeps core's -32602 when it refuses the change before any prompt", async () => {
+  it("keeps core's -32602 on screen when it refuses the change before any prompt, and answers it once on close", async () => {
     account.setupRecovery.mockRejectedValueOnce(
       Object.assign(new Error('Guardian is a contract'), { code: standardErrorCodes.rpc.invalidParams })
     );
     await open();
 
     await act(async () => shown().onConfirm());
+    expect(onError).not.toHaveBeenCalled();
+    expect(await failureText()).toContain('This change can’t be sent as it is');
 
+    await act(async () => shown().onCancel());
+    await act(async () => shown().onCancel());
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+    expect(answeredCode()).toBe(standardErrorCodes.rpc.invalidParams);
+  });
+
+  it('keeps a change the recovery service refused on screen in plain words, and answers it once on close', async () => {
+    const refused = new RecoveryBackendError({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      route: 'SUBMIT_ADMIN_BATCH',
+      retry: { kind: 'later' },
+      stored: false,
+    });
+    account.setupRecovery.mockRejectedValueOnce(refused);
+    await open();
+
+    await act(async () => shown().onConfirm());
+
+    const text = await failureText();
+    expect(text).toContain('Today’s limit was reached');
+    expect(text).toContain(
+      'This account has reached today’s limit for recovery requests. Nothing was changed. Try again tomorrow.'
+    );
+    // A daily limit offers no retry now: the only button stays off.
+    expect(shown().failure?.copy.action).toEqual({ kind: 'try-later' });
+    expect(text).not.toContain('quota_exceeded: account');
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSetUp).not.toHaveBeenCalled();
+
+    await act(async () => shown().onCancel());
+    await act(async () => shown().onCancel());
+    expect(onError).toHaveBeenCalledTimes(1);
+    const answer = recoveryAnswer(onError.mock.calls[0][0]);
+    expect(answer).toMatchObject({
+      code: standardErrorCodes.rpc.limitExceeded,
+      data: { code: 'quota_exceeded', status: 429, detail: 'account', retry: { kind: 'later' }, stored: false },
+    });
+    expect(describeRecoveryError(answer)).toMatchObject({ kind: 'daily-limit', bucket: 'account' });
+  });
+
+  it('looks for a change whose answer never arrived on the networks before it offers to sign again', async () => {
+    account.setupRecovery.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    await open();
+    const reads = account.getRecoveryNetworks.mock.calls.length;
+
+    await act(async () => shown().onConfirm());
+    await settle();
+
+    // The networks were read again, and the change is not on them yet: sending again is offered.
+    expect(account.getRecoveryNetworks.mock.calls.length).toBeGreaterThan(reads + 1);
+    expect(shown().failure?.copy.title).toBe('The change isn’t there yet');
+    expect(account.setupRecovery).toHaveBeenCalledTimes(1);
   });
 
   it('answers closing before anything is signed as a rejection, once', async () => {
@@ -313,7 +404,7 @@ describe('answering the app', () => {
     });
 
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+    expect(answeredCode()).toBe(standardErrorCodes.provider.userRejectedRequest);
   });
 
   it('refuses a config that is not one with -32602, before anything shows', async () => {
@@ -321,7 +412,7 @@ describe('answering the app', () => {
 
     expect(dialog).toBeNull();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+    expect(answeredCode()).toBe(standardErrorCodes.rpc.invalidParams);
   });
 });
 

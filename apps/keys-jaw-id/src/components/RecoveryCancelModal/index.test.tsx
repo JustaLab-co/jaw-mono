@@ -8,13 +8,16 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, type ReactNode } from 'react';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
+  standardErrorCodes,
   type Ceremony,
   type CeremonyChain,
   type RecoveryChainConfig,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
+import { recoveryAnswer } from '../../lib/recovery-error';
 
 const getCeremony = vi.fn();
 const readRecoveryRequestNetworks = vi.fn();
@@ -187,6 +190,40 @@ describe('the cancel review in keys', () => {
     expect(onCancelled).toHaveBeenCalledTimes(1);
     expect(onCancelled).toHaveBeenCalledWith(result);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps a cancel the recovery service refused on screen in plain words, and answers it once on close', async () => {
+    cancelRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'cancel_already_queued',
+        status: 409,
+        detail: `0x${'bb'.repeat(32)}`,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'no' },
+        stored: false,
+      })
+    );
+    await open();
+
+    await act(async () => button('Cancel recovery')?.click());
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('A cancel is already on its way');
+    expect(text).toContain('Nothing new was sent. The earlier cancel is still going out to the networks.');
+    // The batch id and the code stay out of the words.
+    expect(text).not.toContain('bbbb');
+    // Nothing is offered that would send a second one.
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+    expect(button('Try again')).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => button('Not now')?.click());
+    await act(async () => button('Not now')?.click());
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(recoveryAnswer(onError.mock.calls[0][0])).toMatchObject({
+      code: standardErrorCodes.rpc.internal,
+      data: { code: 'cancel_already_queued', status: 409, retry: { kind: 'no' }, stored: false },
+    });
   });
 
   it('shows a request that is not the one its id names as unverified, with nothing to cancel', async () => {

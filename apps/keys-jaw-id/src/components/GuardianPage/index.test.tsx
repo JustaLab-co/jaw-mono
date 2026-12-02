@@ -537,41 +537,88 @@ describe('guardian page', () => {
     expect(text()).not.toContain('isn’t a guardian');
   });
 
-  it('says a failure the backend gives no words for in plain words, never as a raw error, and Approve tries again', async () => {
+  it('says a failure the backend gives no words for in plain words, looks for the approval, and sends it again', async () => {
     const { approveRecovery } = storedGuardian();
     approveRecovery.mockRejectedValueOnce(Object.assign(new Error('CEREMONY_STORE_FAILED'), { status: 500 }));
     await show();
     await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
     await checkAll();
     await act(async () => button('Approve with passkey')?.click());
+    const before = reads();
 
     await act(async () => button('Approve')?.click());
 
-    await vi.waitFor(() => expect(text()).toContain('Something went wrong on our side. Try again in a moment.'));
+    // Whether it went out is not known: the request is read again, and the approval is not on it.
+    await vi.waitFor(() => expect(text()).toContain('Your approval didn’t go through'));
+    expect(reads()).toBeGreaterThan(before);
+    expect(text()).toContain('It isn’t on the request, so nothing was saved. Try again and confirm it once more.');
     expect(text()).not.toContain('CEREMONY_STORE_FAILED');
     expect(text()).not.toContain('Error:');
+    // The notice's button is the way to send it again; Approve waits.
+    expect(button('Approve')?.disabled).toBe(true);
 
-    await act(async () => button('Approve')?.click());
+    await act(async () => button('Try again')?.click());
     await vi.waitFor(() => expect(text()).toContain('You approved.'));
+    expect(approveRecovery).toHaveBeenCalledTimes(2);
   });
 
-  it('says an approval that never reached the backend is a connection problem', async () => {
+  it('looks for a wallet approval that never reached the backend, and sends the same signature again', async () => {
     installWallet(WALLET_GUARDIAN);
-    approvalFailure = null;
     await show();
     await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
     await checkAll();
-    // The post never reaches the backend.
+    // The post never reaches the backend, until it does.
     const previous = axios.defaults.adapter as AxiosAdapter;
+    let reachable = false;
     axios.defaults.adapter = async (request) => {
-      if (request.method === 'post') throw new AxiosError('Network Error', 'ERR_NETWORK', request);
+      if (request.method === 'post' && !reachable) throw new AxiosError('Network Error', 'ERR_NETWORK', request);
       return previous(request);
     };
 
     await act(async () => button('Approve with a wallet')?.click());
 
+    // The approval is not on the request read again: sending it again is offered, with no second
+    // signature to give.
+    await vi.waitFor(() => expect(text()).toContain('Your approval didn’t go through'), { timeout: 10_000 });
+    expect(text()).toContain('It isn’t on the request, so nothing was saved. Try again.');
+    expect(walletRequests.filter((method) => method === 'eth_signTypedData_v4')).toHaveLength(1);
+
+    reachable = true;
+    await act(async () => button('Try again')?.click());
+    await vi.waitFor(() => expect(text()).toContain('You approved.'));
+    expect(walletRequests.filter((method) => method === 'eth_signTypedData_v4')).toHaveLength(1);
+    // The same proof both times.
+    const proofs = posts().map((request) => JSON.parse(request.data as string).proof);
+    expect(new Set(proofs).size).toBe(1);
+  }, 15_000);
+
+  it('keeps an approval saved and held by a daily limit on the page as saved, not as a failure', async () => {
+    installWallet(WALLET_GUARDIAN);
+    approvalFailure = { status: 429, error: 'quota_exceeded: account' };
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+
+    await act(async () => button('Approve with a wallet')?.click());
+
     await vi.waitFor(() =>
-      expect(text()).toContain('Your approval couldn’t be sent. Check your connection and try again.')
+      expect(text()).toContain(
+        'Your approval was saved. The request is on hold because a daily limit was reached. It moves again when a guardian approves again tomorrow.'
+      )
     );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(text()).not.toContain('Try again');
+  });
+
+  it('says why when the request cannot be read for good, and the app’s key is refused, and tells the developer', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    ceremonyFailure = { status: 403, error: 'Forbidden' };
+    await show();
+
+    await vi.waitFor(() =>
+      expect(text()).toContain('This app isn’t allowed to use recovery right now. Contact the app.')
+    );
+    expect(text()).not.toContain('tries again on its own');
+    expect(warn.mock.calls.filter(([line]) => String(line).includes('access_refused'))).toHaveLength(1);
   });
 });

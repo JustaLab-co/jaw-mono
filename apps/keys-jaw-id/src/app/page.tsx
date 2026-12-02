@@ -536,9 +536,9 @@ function KeysJawIdAppContent({
       ? { id: chain.id, rpcUrl: chain.rpcUrl ?? '', ...(chain.paymaster && { paymaster: chain.paymaster }) }
       : undefined;
 
-  const rejectHandshake = (request: RPCRequestMessage, code: number, message: string) => {
+  const rejectHandshake = (request: RPCRequestMessage, code: number, message: string, data?: unknown) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    communicator.sendMessage(buildHandshakeFailure(request, code, message) as any);
+    communicator.sendMessage(buildHandshakeFailure(request, code, message, data) as any);
   };
 
   // Handle handshake request (unencrypted)
@@ -605,9 +605,9 @@ function KeysJawIdAppContent({
             chain: toRequestChain(chain),
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             send: (response) => communicator.sendMessage(response as any),
-            refuse: (code, message) => {
+            refuse: (code, message, data) => {
               setPendingRequest(null);
-              rejectHandshake(request, code, message);
+              rejectHandshake(request, code, message, data);
               // 'completed', not 'cancelled': a response is on its way, and
               // 'cancelled' would have the SDK reject the same promise again.
               communicator.requestClose();
@@ -927,15 +927,17 @@ function KeysJawIdAppContent({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           communicator.sendMessage(response as any);
         },
-        onReject: async (error: string, errorCode?: number) => {
+        onReject: async (error: string, errorCode?: number, data?: unknown) => {
           flowLock.release();
-          // Send standard error response (default: EIP-1193 code 4001)
+          // Send standard error response (default: EIP-1193 code 4001), with the error's `data`
+          // when it has one: what a recovery failure carries for the app to read.
           try {
             const errorResponse = await cryptoHandler.createEncryptedErrorResponse(
               request.id || '',
               request.correlationId || '',
               errorCode ?? standardErrorCodes.provider.userRejectedRequest, // Default to user rejected request (EIP-1193 standard)
-              error || 'User rejected the request'
+              error || 'User rejected the request',
+              data
             );
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             communicator.sendMessage(errorResponse as any);

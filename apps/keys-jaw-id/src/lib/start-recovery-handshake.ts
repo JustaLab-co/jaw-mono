@@ -21,8 +21,8 @@ export interface StartRecoveryHandshakeOptions {
   chain: PendingRequest['chain'];
   /** Posts a message to the SDK. */
   send: (message: RPCResponseMessage) => void;
-  /** Answers the handshake with an unencrypted failure, as every handshake refusal does. */
-  refuse: (code: number, message: string) => void;
+  /** Answers the handshake with an unencrypted failure, as every handshake refusal does, with its `data` when it has one. */
+  refuse: (code: number, message: string, data?: unknown) => void;
   /** The request is answered: the flow lets go of the screen. */
   release: () => void;
 }
@@ -76,9 +76,12 @@ export async function startRecoveryHandshake({
         timestamp: new Date(),
       });
     },
-    onReject: async (error: string, errorCode?: number) => {
+    onReject: async (error: string, errorCode?: number, data?: unknown) => {
       release();
-      refuse(errorCode ?? standardErrorCodes.provider.userRejectedRequest, error || 'User rejected the request');
+      const code = errorCode ?? standardErrorCodes.provider.userRejectedRequest;
+      const message = error || 'User rejected the request';
+      if (data === undefined) refuse(code, message);
+      else refuse(code, message, data);
     },
   };
 }

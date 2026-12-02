@@ -9,12 +9,14 @@ import {
   type CreatedAccountData,
   toLocalStorageAccount,
   getLastAuthenticatedCredentialId,
+  isPasskeyCancel,
+  recoveryFailure,
   selectDefaultAccount,
   usePendingRecoveries,
+  type RecoveryFailure,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { getChainNameFromId } from '../../lib/chain-handlers';
-import { recoverySignInFailureText } from '../../lib/recovery-error';
 import { useLogin, usePasskeyLogin, usePasskeys, useCreatePasskey, useAuth } from '../../hooks';
 import { useState, useMemo } from 'react';
 import {
@@ -120,7 +122,10 @@ export function SignInScreen({
   // The recovered account, signed in with the new passkey from the completion screen: it can
   // remove the old passkey before the request goes on (`onComplete` on Continue).
   const [recovered, setRecovered] = useState<{ account: Account; signedIn: AuthenticatedAccount } | null>(null);
-  const [recoveryError, setRecoveryError] = useState('');
+  // Why signing in with the new passkey failed, on the status screen.
+  const [recoveryFailed, setRecoveryFailed] = useState<RecoveryFailure | null>(null);
+  // Why a passkey a recovery added could not show where its request stands, on the sign-in screen.
+  const [signInError, setSignInError] = useState<string | null>(null);
 
   // The owner's warning: someone is recovering the account the welcome view offers. "Review and
   // cancel" opens the cancel for the most pressing request. A request is not warned about again
@@ -175,11 +180,20 @@ export function SignInScreen({
   // stands instead of the sign-in screen. Any other failure stays on the sign-in screen, as before.
   const showRecoveryOf = async (error: unknown) => {
     if (!(error instanceof RecoveryNotFinishedError)) return;
+    setSignInError(null);
+    // Where the request stands could not be shown: the sign-in screen says why the passkey can't
+    // sign in yet, rather than nothing.
+    const notShown = () => {
+      const { copy } = recoveryFailure(error, { viewer: 'recovering', step: 'status' });
+      setSignInError(`${copy.title}. ${copy.body} Its request couldn’t be loaded just now, so try again in a moment.`);
+    };
     try {
       const requestId = await recoveryRequestOf(error, apiKey);
       if (requestId) setRecovery({ account: error.account, requestId });
+      else notShown();
     } catch (lookupError) {
       console.error('❌ Recovery request lookup failed:', lookupError);
+      notShown();
     }
   };
 
@@ -188,6 +202,7 @@ export function SignInScreen({
       if (!account.credentialId) {
         throw new Error('Credential ID is required');
       }
+      setSignInError(null);
       setLoggingInAccount(account.username);
 
       const targetChain = resolveTargetChain();
@@ -283,6 +298,7 @@ export function SignInScreen({
   };
 
   const handleImportAccount = async () => {
+    setSignInError(null);
     try {
       const authenticatedAccount = await importAccount(chainId);
       if (!authenticatedAccount) return;
@@ -300,16 +316,27 @@ export function SignInScreen({
   // request goes on (Continue); signed in to any other, it goes on at once. A sign-in that fails
   // says why on the screen.
   const handleOpenRecoveredAccount = async () => {
-    setRecoveryError('');
+    setRecoveryFailed(null);
     let authenticatedAccount: AuthenticatedAccount | null;
     try {
       authenticatedAccount = await importAccount(recoveryChainId);
     } catch (error) {
       console.error('❌ Sign-in with the recovered passkey failed:', error);
-      setRecoveryError(recoverySignInFailureText(error) ?? '');
+      // Said on the status screen; a dismissed prompt leaves it as it was.
+      if (!isPasskeyCancel(error)) setRecoveryFailed(recoveryFailure(error, { viewer: 'recovering', step: 'status' }));
       return;
     }
-    if (!authenticatedAccount) return;
+    if (!authenticatedAccount) {
+      // Signed in, but the passkey isn't among the accounts read back on this device: said on the
+      // status screen rather than left as if nothing happened.
+      setRecoveryFailed(
+        recoveryFailure(new Error('The signed-in passkey is not stored on this device'), {
+          viewer: 'recovering',
+          step: 'status',
+        })
+      );
+      return;
+    }
     if (recovery?.account?.toLowerCase() === authenticatedAccount.address.toLowerCase()) {
       try {
         const account = await restoreAccount(
@@ -375,20 +402,20 @@ export function SignInScreen({
         onRequestOpen={(requestId) => setRecovery((current) => ({ ...current, requestId }))}
         onBack={() => {
           setRecovery(null);
-          setRecoveryError('');
+          setRecoveryFailed(null);
         }}
         onClose={decline}
         onDone={decline}
         onStartAgain={
           onCreateNewAccount ??
           (() => {
-            setRecoveryError('');
+            setRecoveryFailed(null);
             setRecovery((current) => ({ account: current?.account }));
           })
         }
         onOpenAccount={handleOpenRecoveredAccount}
         isOpeningAccount={isImportingPasskey}
-        openAccountError={recoveryError}
+        openAccountFailure={recoveryFailed}
         oldPasskey={
           recovered ? (
             <RemoveOldPasskey
@@ -417,6 +444,7 @@ export function SignInScreen({
       <RecoveryWarning
         requests={openRequests}
         onReview={(requestId) => setCancelling({ requestId, account: warnedAccount })}
+        stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
       />
     ) : warnedAccount && pendingRecoveries.status === 'failed' ? (
       <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
@@ -444,6 +472,7 @@ export function SignInScreen({
       lastAuthenticatedCredentialId={lastAuthenticatedCredentialId}
       supportedChains={SUPPORTED_CHAINS.map((chain) => ({ id: chain.id }))}
       subnameTextRecords={subnameTextRecords}
+      signInError={signInError ?? undefined}
     />
   );
 }

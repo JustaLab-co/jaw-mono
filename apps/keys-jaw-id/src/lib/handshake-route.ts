@@ -29,15 +29,21 @@ export function routeOwnsScreen(route: HandshakeRoute): boolean {
 
 /**
  * A handshake failure, unencrypted — there is no shared secret with this peer
- * yet. The SDK throws on `content.failure` before it reads `sender`.
+ * yet. The SDK throws on `content.failure` before it reads `sender`. `data`,
+ * when given, travels as the failure's `data` (what a recovery screen reads).
  */
-export function buildHandshakeFailure(request: RPCRequestMessage, code: number, message: string): RPCResponseMessage {
+export function buildHandshakeFailure(
+  request: RPCRequestMessage,
+  code: number,
+  message: string,
+  data?: unknown
+): RPCResponseMessage {
   return {
     requestId: request.id,
     id: crypto.randomUUID() as MessageID,
     sender: '',
     correlationId: request.correlationId,
-    content: { failure: { code, message } },
+    content: { failure: data === undefined ? { code, message } : { code, message, data } },
     timestamp: new Date(),
   };
 }

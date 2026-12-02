@@ -6,6 +6,8 @@ import {
   isPasskeyCancel,
   loadFeeTokenOptions,
   recoveryActivationCalls,
+  recoveryFailure,
+  recoveryNotThereCopy,
   recoveryPlanStillHolds,
   recoverySyncOffer,
   recoverySyncStillHolds,
@@ -14,6 +16,7 @@ import {
   useGasEstimation,
   useRecoveryNetworks,
   type FeeTokenOption,
+  type RecoveryFailure,
   type RecoverySyncOutcome,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -25,17 +28,17 @@ import {
   type RecoveryConfig,
   type RecoveryNetworksPlan,
   type RecoverySetupResult,
+  UIError,
   buildErc20PaymasterContext,
   normalizeSetupRecoveryParams,
   isFirstRecoverySetup,
-  standardErrorCodes,
+  planRecoveryChanges,
   jawPaymasterUrl,
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
-import { recoveryErrorCode } from '../../lib/recovery-error';
 
 // After the activation transaction lands, the networks are read again until one can take the
 // change: the read is live, and a node a block behind can still answer with the old state.
@@ -80,7 +83,8 @@ export interface RecoveryModalProps {
   onSetUp: (result: RecoverySetupResult) => void;
   /** Done on the last screen, after the dApp has its answer: closes the screen. */
   onDone: () => void;
-  onError: (error: Error, errorCode?: number) => void;
+  /** The request ends in an error: answered once, with the error the screen closed on. */
+  onError: (error: unknown) => void;
 }
 
 /**
@@ -100,6 +104,10 @@ export interface RecoveryModalProps {
  * network can take a change yet, the screen offers one transaction on the connected network, then
  * reads the networks again; a network that is behind or holds other guardians can be brought
  * into line as its own action, which only the user starts.
+ *
+ * A change or a repair that fails stays on screen in `recoveryErrorCopy`'s words, with the one
+ * action they allow, and the app is answered with that failure when the screen closes. One whose
+ * answer never arrived is looked for on the networks first, so it is not signed twice.
  */
 export const RecoveryModal = ({
   params,
@@ -133,6 +141,13 @@ export const RecoveryModal = ({
   const [feeTokensLoading, setFeeTokensLoading] = useState<boolean>(true);
   const [result, setResult] = useState<RecoverySetupResult | null>(null);
   const [syncOutcome, setSyncOutcome] = useState<RecoverySyncOutcome | null>(null);
+  // Why the last change or repair failed, until the next one is sent.
+  const [failure, setFailure] = useState<{
+    failed: RecoveryFailure;
+    retry: () => void;
+    step: 'setup' | 'repair';
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   // The networks as a read made at Confirm found them, shown in place of the first read when they
   // no longer plan the change the screen showed. Any later read replaces it.
   const [refreshed, setRefreshed] = useState<RecoveryNetworksPlan | null>(null);
@@ -183,7 +198,12 @@ export const RecoveryModal = ({
   const accountAddress = (walletAddress ?? undefined) as Address | undefined;
 
   const networks = useRecoveryNetworks({ account });
-  const { loading: isLoadingConfig, problem, reload: readNetworks } = networks;
+  const { loading: isLoadingConfig, problem, error: readError, reload: readNetworks } = networks;
+  // The networks could not be read: why, in `recoveryErrorCopy`'s words.
+  const readFailure = useMemo(
+    () => (readError ? recoveryFailure(readError, { viewer: 'owner', step: 'setup' }) : null),
+    [readError]
+  );
   // The plan on screen, and so the one that is signed.
   const plan = refreshed ?? networks.plan;
   const reload = useCallback(async () => {
@@ -307,15 +327,51 @@ export const RecoveryModal = ({
     };
   }, [chain?.rpcUrl, chainId, extractedApiKey, viemChain, accountAddress, effectivePaymasterUrl]);
 
+  // A change whose answer never arrived: the networks are read again before anything is signed
+  // again. Holding the change already, the screen shows it as in place; otherwise it says the
+  // change isn't there yet, and offers to send it again.
+  const check = useCallback(
+    async (failed: RecoveryFailure, retry: () => void, step: 'setup' | 'repair') => {
+      setChecking(true);
+      try {
+        const fresh = await reload();
+        if (!fresh || !desired) return;
+        const inPlace =
+          step === 'setup'
+            ? !!fresh.base && planRecoveryChanges(fresh.base, desired).length === 0
+            : !recoverySyncOffer(fresh);
+        if (inPlace) setFailure(null);
+        else setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step });
+      } finally {
+        setChecking(false);
+      }
+    },
+    [reload, desired]
+  );
+
+  // A failure of a change or a repair, kept on screen with the one action its words allow. One
+  // whose outcome is not known is looked up first.
+  const fail = useCallback(
+    async (error: unknown, step: 'setup' | 'repair', retry: () => void) => {
+      const failed = recoveryFailure(error, { viewer: 'owner', step });
+      setFailure({ failed, retry, step });
+      if (failed.copy.check) await check(failed, retry, step);
+    },
+    [check]
+  );
+
   // Sign and relay the config the screen shows, for the networks the screen shows. `retry` is the
-  // outcome's "Try again": the dApp already has its answer, so it is not answered again.
+  // outcome's "Try again": the dApp already has its answer, so it is not answered again. A failure
+  // stays on screen; the app is answered with it only when the screen closes.
   const submit = useCallback(
-    async (retry: boolean) => {
+    async (retry: boolean): Promise<void> => {
       if (submittingRef.current || !account || !desired || !plan) return;
       if (answeredRef.current && !retry) return;
       submittingRef.current = true;
       setIsProcessing(true);
+      setFailure(null);
       setStatus(isFirstSetup ? 'Setting up recovery...' : 'Updating recovery...');
+      let failedWith: unknown = undefined;
       try {
         // Account plans again from its own read when it signs. Sign only when a read made now
         // plans the change and the networks this screen showed; otherwise show what the networks
@@ -340,37 +396,37 @@ export const RecoveryModal = ({
         setResult(setup);
       } catch (error) {
         console.error('Recovery setup failed:', error);
-        const errorObj = error instanceof Error ? error : new Error(String(error));
-        setStatus(`Error: ${errorObj.message}`);
-        if (retry || answeredRef.current) return;
-        answeredRef.current = true;
-        // A cancelled passkey prompt is the user's no (4001); core's refusal before any prompt
-        // keeps its -32602.
-        onError(errorObj, recoveryErrorCode(error));
+        setStatus('');
+        // A dismissed passkey prompt goes back to the screen it came from: nothing failed.
+        if (!isPasskeyCancel(error)) failedWith = error;
       } finally {
         submittingRef.current = false;
         setIsProcessing(false);
       }
+      if (failedWith !== undefined) await fail(failedWith, 'setup', () => void submit(retry));
     },
-    [account, desired, plan, isFirstSetup, onSetUp, onError]
+    [account, desired, plan, isFirstSetup, onSetUp, fail]
   );
 
   // The repair the screen showed, signed only when the user confirms it: one confirmation per
   // group of networks, in turn, so a refusal or a failure part-way leaves the groups before it
   // sent and says which networks were not.
   const handleSync = useCallback(
-    async (chainIds?: number[]) => {
+    async (chainIds?: number[]): Promise<void> => {
       if (submittingRef.current || !account || !plan) return;
       const shown = recoverySyncOffer(plan, chainIds);
       if (!shown) return;
 
       submittingRef.current = true;
       setIsSyncing(true);
+      setFailure(null);
       setStatus('');
+      let failedWith: unknown = undefined;
       try {
         const fresh = await account.getRecoveryNetworks();
         if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
-          throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
+          setStatus('Error: Recovery settings changed since this screen opened. Close this and try again.');
+          return;
         }
         const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
         for (const [index, group] of shown.groups.entries()) {
@@ -389,17 +445,15 @@ export const RecoveryModal = ({
         setSyncOutcome(outcome);
       } catch (error) {
         console.error('Recovery repair failed:', error);
-        setStatus(
-          isPasskeyCancel(error)
-            ? 'Error: The confirmation was refused. Nothing was changed.'
-            : `Error: ${error instanceof Error ? error.message : String(error)}`
-        );
+        if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
+        else failedWith = error;
       } finally {
         submittingRef.current = false;
         setIsSyncing(false);
       }
+      if (failedWith !== undefined) await fail(failedWith, 'repair', () => void handleSync(chainIds));
     },
-    [account, plan]
+    [account, plan, fail]
   );
 
   // Read the networks until one can take a change, or the reads run out. Each read is live.
@@ -482,7 +536,7 @@ export const RecoveryModal = ({
   useEffect(() => {
     if (!invalid || answeredRef.current) return;
     answeredRef.current = true;
-    onError(invalid, standardErrorCodes.rpc.invalidParams);
+    onError(invalid);
   }, [invalid, onError]);
 
   const handleCancel = useCallback(() => {
@@ -493,10 +547,12 @@ export const RecoveryModal = ({
     if (result) return handleDone(result);
     if (answeredRef.current) return onDone();
     answeredRef.current = true;
-    // User rejected request (EIP-1193 code 4001)
-    onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+    // The last change failed, or the networks could not be read, and nothing went through since:
+    // the app gets that failure. Otherwise the user declined (EIP-1193 code 4001).
+    const failed = failure?.failed ?? readFailure;
+    onError(failed ? failed.error : UIError.userRejected());
     setStatus('');
-  }, [result, handleDone, onDone, onError]);
+  }, [result, failure, readFailure, handleDone, onDone, onError]);
 
   if (!desired) return null;
 
@@ -541,6 +597,21 @@ export const RecoveryModal = ({
       isActivating={isActivating}
       isCheckingActivation={isCheckingActivation}
       status={status}
+      failure={
+        failure
+          ? {
+              copy: failure.failed.copy,
+              details: failure.failed.details,
+              onRetry: failure.retry,
+              onCheck: () => void check(failure.failed, failure.retry, failure.step),
+              checking,
+            }
+          : readFailure && {
+              copy: readFailure.copy,
+              details: readFailure.details,
+              onRetry: () => void reload(),
+            }
+      }
       result={result}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}

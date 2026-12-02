@@ -1,12 +1,18 @@
 'use client';
 
-import { RecoveryStartDialog, RemoveOldPasskey } from '@jaw.id/ui';
+import {
+  RecoveryStartDialog,
+  RemoveOldPasskey,
+  isPasskeyCancel,
+  recoveryFailure,
+  type RecoveryFailure,
+} from '@jaw.id/ui';
 import {
   Account,
   JAW_RPC_URL,
   RecoveryPasskeyNotLinkedError,
+  UIError,
   normalizeStartRecoveryParams,
-  standardErrorCodes,
   standardErrors,
   type Chain,
   type CreatedCeremony,
@@ -17,7 +23,6 @@ import { usePasskeyLogin, usePasskeys } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
 import { getChainNameFromId } from '../../lib/chain-handlers';
 import { debugLog } from '../../lib/debug-log';
-import { recoveryErrorCode, recoverySignInFailureText, recoveryStartFailureText } from '../../lib/recovery-error';
 
 /** The guardian page on this keys deployment; the request id is appended as a path segment. */
 export const RECOVERY_APPROVE_PATH = '/recover/approve';
@@ -73,10 +78,11 @@ export interface RecoveryStartFlowProps {
   /** The request exists: answer now. The status stays on screen until Done. */
   onStarted: (ceremony: CreatedCeremony) => void;
   /**
-   * The start failed, with the code its answer carries. The screen says why either way; a request
-   * that opened although the start failed is followed on screen (`onRequestOpen`).
+   * The start failed (a dismissed passkey prompt is no failure). The screen says why in
+   * `recoveryErrorCopy`'s words; a request that opened although the start failed is followed on
+   * screen (`onRequestOpen`).
    */
-  onFailed?: (error: Error, errorCode: number) => void;
+  onFailed?: (error: unknown) => void;
   /** A start failed after its request opened: the screen follows that request. */
   onRequestOpen: (requestId: Hex) => void;
   /** Back to the sign-in screen. Absent, the first screen has no Back. */
@@ -91,7 +97,7 @@ export interface RecoveryStartFlowProps {
   onOpenAccount: () => void;
   isOpeningAccount?: boolean;
   /** Why signing in with the new passkey failed, shown on the status screen. */
-  openAccountError?: string;
+  openAccountFailure?: RecoveryFailure | null;
   /** The offer to remove the old passkey, once the new passkey signed in to the recovered account. */
   oldPasskey?: ReactNode;
   /** "Continue" on the completion screen once the new passkey signed in here. */
@@ -126,12 +132,13 @@ export function RecoveryStartFlow({
   onStartAgain,
   onOpenAccount,
   isOpeningAccount,
-  openAccountError,
+  openAccountFailure,
   oldPasskey,
   onContinue,
 }: RecoveryStartFlowProps) {
   const [isStarting, setIsStarting] = useState(false);
-  const [error, setError] = useState('');
+  // Why the last start failed, until the next one.
+  const [failure, setFailure] = useState<RecoveryFailure | null>(null);
   // Synchronous re-entry guard: one tap, one passkey and one request.
   const submittingRef = useRef(false);
 
@@ -145,7 +152,7 @@ export function RecoveryStartFlow({
       if (submittingRef.current) return;
       submittingRef.current = true;
       setIsStarting(true);
-      setError('');
+      setFailure(null);
       try {
         const started = await Account.startRecovery(
           { chainId, apiKey, rpId: window.location.hostname, rpName: 'JAW' },
@@ -161,12 +168,11 @@ export function RecoveryStartFlow({
         });
       } catch (startError) {
         console.error('Recovery start failed:', startError);
-        const errorObj = startError instanceof Error ? startError : new Error(String(startError));
-        const code = recoveryErrorCode(startError);
-        // A dismissed passkey prompt leaves the screen as it was.
-        if (code !== standardErrorCodes.provider.userRejectedRequest) setError(recoveryStartFailureText(startError));
+        // A dismissed passkey prompt leaves the screen as it was: nothing failed.
+        if (isPasskeyCancel(startError)) return;
+        setFailure(recoveryFailure(startError, { viewer: 'recovering', step: 'start' }));
         if (startError instanceof RecoveryPasskeyNotLinkedError) onRequestOpen(startError.requestId);
-        onFailed?.(errorObj, code);
+        onFailed?.(startError);
       } finally {
         submittingRef.current = false;
         setIsStarting(false);
@@ -183,6 +189,7 @@ export function RecoveryStartFlow({
     else onClose();
   }, [requestId, onDone, onClose]);
 
+  const shown = openAccountFailure ?? failure;
   return (
     <RecoveryStartDialog
       open={true}
@@ -199,7 +206,7 @@ export function RecoveryStartFlow({
       mainnetRpcUrl={mainnetRpcUrl}
       onStart={handleStart}
       isStarting={isStarting}
-      error={error || openAccountError}
+      failure={shown && { copy: shown.copy, details: shown.details }}
       requestId={requestId}
       onBack={onBack}
       onClose={handleClose}
@@ -207,7 +214,7 @@ export function RecoveryStartFlow({
       onStartAgain={
         onStartAgain &&
         (() => {
-          setError('');
+          setFailure(null);
           onStartAgain();
         })
       }
@@ -233,7 +240,8 @@ export interface RecoveryStartModalProps {
   onStarted: (ceremony: CreatedCeremony) => void;
   /** Done on the status screen, after the dApp already has its answer. */
   onDone: () => void;
-  onError: (error: Error, errorCode?: number) => void;
+  /** The request ends in an error: answered once, with the error the screen closed on. */
+  onError: (error: unknown) => void;
 }
 
 /**
@@ -243,7 +251,8 @@ export interface RecoveryStartModalProps {
  * The user recovering has no account on this device, so nothing here needs one (select-screen
  * never sends this request to onboarding). The dApp gets the request the moment it exists; the
  * status stays on screen until Done. A start that fails stays on screen with why, and closing it
- * answers with that failure; a dismissed passkey prompt is the user's no at once.
+ * answers with that failure; a dismissed passkey prompt leaves the screen as it was, and closing
+ * then is the user's no.
  */
 export const RecoveryStartModal = ({
   params,
@@ -261,11 +270,11 @@ export const RecoveryStartModal = ({
   const [created, setCreated] = useState<CreatedCeremony | null>(null);
   // A request that opened although the start failed: followed on screen, answered on close.
   const [following, setFollowing] = useState<Hex | null>(null);
-  const [failure, setFailure] = useState<{ error: Error; code: number } | null>(null);
+  const [failure, setFailure] = useState<{ error: unknown } | null>(null);
   // The recovered account, signed in here with the new passkey: it can remove the old one.
   const [opened, setOpened] = useState<Account | null>(null);
   const [isOpening, setIsOpening] = useState(false);
-  const [openAccountError, setOpenAccountError] = useState('');
+  const [openAccountFailure, setOpenAccountFailure] = useState<RecoveryFailure | null>(null);
   // The request is answered once: the status screen stays up after the answer.
   const settledRef = useRef(false);
 
@@ -290,7 +299,7 @@ export const RecoveryStartModal = ({
   useEffect(() => {
     if (!invalid || settledRef.current) return;
     settledRef.current = true;
-    onError(invalid, standardErrorCodes.rpc.invalidParams);
+    onError(invalid);
   }, [invalid, onError]);
 
   const handleStarted = useCallback(
@@ -305,27 +314,20 @@ export const RecoveryStartModal = ({
     [onStarted]
   );
 
-  const handleFailed = useCallback(
-    (error: Error, errorCode: number) => {
-      if (settledRef.current) return;
-      if (errorCode === standardErrorCodes.provider.userRejectedRequest) {
-        settledRef.current = true;
-        onError(error, errorCode);
-        return;
-      }
-      setFailure({ error, code: errorCode });
-    },
-    [onError]
-  );
+  // Held, not answered: the failure stays on screen, and the app hears of it when it closes.
+  const handleFailed = useCallback((error: unknown) => {
+    if (settledRef.current) return;
+    setFailure({ error });
+  }, []);
 
   const handleClose = useCallback(() => {
     if (created) return onDone();
     if (settledRef.current) return;
     settledRef.current = true;
     // The last start failed and nothing went through since: say so, not that the user declined.
-    if (failure) return onError(failure.error, failure.code);
+    if (failure) return onError(failure.error);
     // User rejected request (EIP-1193 code 4001)
-    onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+    onError(UIError.userRejected());
   }, [created, failure, onDone, onError]);
 
   // The recovery executed while the screen was open: sign in with the new passkey here, so the
@@ -334,7 +336,7 @@ export const RecoveryStartModal = ({
   // it closes. A sign-in that fails says why on the screen.
   const handleOpenAccount = useCallback(async () => {
     setIsOpening(true);
-    setOpenAccountError('');
+    setOpenAccountFailure(null);
     try {
       const signedIn = await passkeyLogin({ apiKey: extractedApiKey, defaultChainId: chainId });
       debugLog('✅ Signed in with the recovered passkey');
@@ -356,7 +358,10 @@ export const RecoveryStartModal = ({
       handleClose();
     } catch (error) {
       console.error('Sign-in with the recovered passkey failed:', error);
-      setOpenAccountError(recoverySignInFailureText(error) ?? '');
+      // Said on the status screen; a dismissed prompt leaves it as it was.
+      if (!isPasskeyCancel(error)) {
+        setOpenAccountFailure(recoveryFailure(error, { viewer: 'recovering', step: 'status' }));
+      }
     } finally {
       setIsOpening(false);
     }
@@ -381,7 +386,7 @@ export const RecoveryStartModal = ({
       onDone={handleClose}
       onOpenAccount={handleOpenAccount}
       isOpeningAccount={isOpening || isLoggingIn}
-      openAccountError={openAccountError}
+      openAccountFailure={openAccountFailure}
       oldPasskey={
         opened ? (
           <RemoveOldPasskey

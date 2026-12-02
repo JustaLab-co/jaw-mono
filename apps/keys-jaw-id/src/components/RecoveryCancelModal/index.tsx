@@ -1,10 +1,21 @@
 'use client';
 
-import { RecoveryCancelDialog, useRecoveryRequest } from '@jaw.id/ui';
+import {
+  RECOVERY_CANCEL_FOUND_COPY,
+  RecoveryCancelDialog,
+  isPasskeyCancel,
+  recoveryFailure,
+  recoveryNotThereCopy,
+  useRecoveryReadFailure,
+  useRecoveryRequest,
+  type RecoveryFailure,
+} from '@jaw.id/ui';
 import {
   JAW_RPC_URL,
+  UIError,
+  assertCeremonyForRequest,
+  getCeremony,
   normalizeCancelRecoveryParams,
-  standardErrorCodes,
   type Account,
   type Chain,
   type RecoveryCancelResult,
@@ -13,7 +24,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Hex } from 'viem';
 import { useAuth, useSessionAccount } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
-import { recoveryErrorCode } from '../../lib/recovery-error';
 
 export interface RecoveryCancelFlowProps {
   requestId: Hex;
@@ -31,10 +41,11 @@ export interface RecoveryCancelFlowProps {
   appLogoUrl?: string | null;
   /** The first cancel was relayed: answer now, while the outcome stays on screen. */
   onCancelled?: (result: RecoveryCancelResult) => void;
-  /** The first cancel failed. Absent, the error stays on screen for another try. */
-  onFailed?: (error: Error) => void;
-  /** Not now, or the close button, before anything is signed. */
-  onClose: () => void;
+  /**
+   * Not now, or the close button, before any cancel was relayed: with the error the last cancel
+   * failed with, when one did, so the caller answers with it.
+   */
+  onClose: (failed?: unknown) => void;
   /** Done on the outcome screen, with the latest status per network and whether it cancelled everywhere. */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
 }
@@ -46,8 +57,9 @@ export interface RecoveryCancelFlowProps {
  * Reads the request (checked against its id before it shows), lists every network as the cancel
  * will treat it, signs the cancel of exactly the request id it shows with the account
  * `openAccount` gives, and shows the outcome per network until Done, with "Cancel again" where it
- * did not go through. Where the account comes from, and what a cancel, a failure and Done
- * answer, is the caller's.
+ * did not go through. A cancel that fails stays on screen in `recoveryErrorCopy`'s words; one
+ * whose answer never arrived is looked up first, so it is not signed twice. Where the account
+ * comes from, and what a cancel, a failure and Done answer, is the caller's.
  */
 export function RecoveryCancelFlow({
   requestId,
@@ -58,30 +70,56 @@ export function RecoveryCancelFlow({
   appName,
   appLogoUrl,
   onCancelled,
-  onFailed,
   onClose,
   onDone,
 }: RecoveryCancelFlowProps) {
   const [isCancelling, setIsCancelling] = useState(false);
   const [result, setResult] = useState<RecoveryCancelResult | null>(null);
-  const [error, setError] = useState('');
+  // Why the last cancel failed, until another one is sent.
+  const [failure, setFailure] = useState<RecoveryFailure | null>(null);
+  const [checking, setChecking] = useState(false);
   // Synchronous re-entry guard: one tap, one signature.
   const submittingRef = useRef(false);
   // Set once a cancel was relayed: the caller has its answer, so a later "Cancel again" that fails
   // stays on screen instead of answering again.
   const answeredRef = useRef(false);
-  const { ceremony, failed, problem } = useRecoveryRequest(requestId, apiKey);
+  const read = useRecoveryRequest(requestId, apiKey);
+  const { ceremony, failed, problem } = read;
+  const readFailure = useRecoveryReadFailure(read, { viewer: 'owner', step: 'cancel' });
 
   // Compute mainnet RPC URL for JustaName SDK (ENS resolution)
   const mainnetRpcUrl = useMemo(() => {
     return apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`;
   }, [apiKey]);
 
+  // A cancel whose answer never arrived: the request is read again before another is signed.
+  // Cancelled on every network that had it, the cancel went through; otherwise the screen says it
+  // isn't there yet and offers to cancel again.
+  const check = useCallback(
+    async (current: RecoveryFailure) => {
+      setChecking(true);
+      try {
+        const fresh = await getCeremony(requestId, apiKey);
+        assertCeremonyForRequest(fresh, requestId);
+        const reached = fresh.chains.filter((chain) => chain.status !== 'NOT_INCLUDED');
+        const cancelled = reached.length > 0 && reached.every((chain) => chain.status === 'CANCELLED');
+        setFailure({ ...current, copy: cancelled ? RECOVERY_CANCEL_FOUND_COPY : recoveryNotThereCopy('cancel') });
+      } catch (readError) {
+        // The look itself failed: the failure stays, with its offer to look again.
+        console.error('Checking the recovery cancel failed:', readError);
+      } finally {
+        setChecking(false);
+      }
+    },
+    [requestId, apiKey]
+  );
+
   const handleConfirm = useCallback(async () => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsCancelling(true);
-    setError('');
+    setFailure(null);
+    let failedWith: RecoveryFailure | null = null;
     try {
       const account = await openAccount();
       // The id of the request this screen shows, signed as is: core builds the cancel from it.
@@ -93,14 +131,17 @@ export function RecoveryCancelFlow({
       setResult(cancelled);
     } catch (cancelError) {
       console.error('Recovery cancel failed:', cancelError);
-      const errorObj = cancelError instanceof Error ? cancelError : new Error(String(cancelError));
-      if (onFailed && !answeredRef.current) onFailed(errorObj);
-      else setError(`Error: ${errorObj.message}`);
+      // A dismissed passkey prompt goes back to where it was: nothing failed.
+      if (!isPasskeyCancel(cancelError)) {
+        failedWith = recoveryFailure(cancelError, { viewer: 'owner', step: 'cancel' });
+        setFailure(failedWith);
+      }
     } finally {
       submittingRef.current = false;
       setIsCancelling(false);
     }
-  }, [openAccount, requestId, onCancelled, onFailed]);
+    if (failedWith?.copy.check) await check(failedWith);
+  }, [openAccount, requestId, onCancelled, check]);
 
   const handleClose = useCallback(() => {
     // isCancelling commits a render late: a same-tick close must not report "rejected" while the
@@ -109,8 +150,8 @@ export function RecoveryCancelFlow({
     // Closing the outcome screen is Done: the cancel already happened. The dialog reports how it
     // stands itself; reached here, nothing says it went through everywhere.
     if (result) return onDone(result, { cancelledEverywhere: false });
-    onClose();
-  }, [result, onDone, onClose]);
+    onClose(failure?.error);
+  }, [result, failure, onDone, onClose]);
 
   return (
     <RecoveryCancelDialog
@@ -125,12 +166,21 @@ export function RecoveryCancelFlow({
       mainnetRpcUrl={mainnetRpcUrl}
       ceremony={ceremony}
       failed={failed}
+      readFailure={readFailure}
       problem={problem}
       ownerKey={ownerKey}
       onConfirm={handleConfirm}
       isCancelling={isCancelling}
       result={result}
-      error={error}
+      failure={
+        failure && {
+          copy: failure.copy,
+          details: failure.details,
+          onRetry: () => void handleConfirm(),
+          onCheck: () => void check(failure),
+          checking,
+        }
+      }
       onCancel={handleClose}
       onDone={onDone}
     />
@@ -149,7 +199,8 @@ export interface RecoveryCancelModalProps {
   onCancelled: (result: RecoveryCancelResult) => void;
   /** Done on the outcome screen, after the dApp already has its answer. */
   onDone: () => void;
-  onError: (error: Error, errorCode?: number) => void;
+  /** The request ends in an error: answered once, with the error the screen closed on. */
+  onError: (error: unknown) => void;
 }
 
 /**
@@ -193,7 +244,7 @@ export const RecoveryCancelModal = ({
   useEffect(() => {
     if (!invalid || settledRef.current) return;
     settledRef.current = true;
-    onError(invalid, standardErrorCodes.rpc.invalidParams);
+    onError(invalid);
   }, [invalid, onError]);
 
   const openAccount = useCallback(async () => {
@@ -216,16 +267,12 @@ export const RecoveryCancelModal = ({
         settledRef.current = true;
         onCancelled(result);
       }}
-      onFailed={(error) => {
+      onClose={(failed) => {
         if (settledRef.current) return;
         settledRef.current = true;
-        onError(error, recoveryErrorCode(error));
-      }}
-      onClose={() => {
-        if (settledRef.current) return;
-        settledRef.current = true;
-        // User rejected request (EIP-1193 code 4001)
-        onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+        // The last cancel failed and nothing went through since: the app gets that failure.
+        // Otherwise the user declined (EIP-1193 code 4001).
+        onError(failed === undefined ? UIError.userRejected() : failed);
       }}
       // The app already has its answer: this only closes the screen.
       onDone={() => onDone()}

@@ -10,18 +10,24 @@ import {
   GuardianRequestFacts,
   OpenRequestsNotice,
   ProcessingScreen,
+  RecoveryErrorNotice,
   RecoveryNotice,
   SectionHeading,
   ceremonyNetworkIds,
+  checkRecoveryApproval,
   guardianApprovalBlock,
   guardianApprovalRefusal,
   isNotFound,
   isPasskeyCancel,
+  recoveryApprovalFrom,
+  recoveryFailure,
+  recoveryNotThereCopy,
   usePendingRecoveries,
   useRecoveryName,
   useRecoveryRequest,
   useReverseIdentity,
   type GuardianApprovalBlock,
+  type RecoveryFailure,
 } from '@jaw.id/ui';
 import {
   Account,
@@ -35,6 +41,7 @@ import {
   createWalletClient,
   custom,
   getAddress,
+  hashTypedData,
   isHex,
   size,
   type Address,
@@ -42,7 +49,6 @@ import {
   type Hex,
 } from 'viem';
 import { getChainNameFromId } from '../../lib/chain-handlers';
-import { RECOVERY_BACKEND_FAILURE_TEXT, backendAnswered } from '../../lib/recovery-error';
 
 /**
  * Who approves: a keys passkey signed in on this page, or a browser wallet. A passkey's key is
@@ -55,8 +61,16 @@ type Guardian =
 /** What the page is waiting on: the passkey sign-in, the wallet's account, or the approval itself. */
 type Busy = 'signing-in' | 'connecting' | 'approving';
 
-/** A step that did not go through for a reason that is not a refusal: what the page says about it. */
-type Notice = { kind: 'no-passkey' } | { kind: 'no-wallet' } | { kind: 'failed'; text: string };
+/**
+ * A step that did not go through for a reason that is not a refusal: what the page says about it.
+ * `failure` is an approval the recovery service did not take, in `recoveryErrorCopy`'s words, with
+ * sending it again and looking whether it went through.
+ */
+type Notice =
+  | { kind: 'no-passkey' }
+  | { kind: 'no-wallet' }
+  | { kind: 'failed'; text: string }
+  | { kind: 'failure'; failure: RecoveryFailure; retry: () => void; check: () => void };
 
 export interface GuardianPageProps {
   /** The request id from the link, as typed: checked here before anything is read. */
@@ -131,25 +145,35 @@ function walletDeclined(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === standardErrorCodes.provider.userRejectedRequest;
 }
 
-/** Copies this page's link, so it can be opened in a wallet's browser or on another device. */
+/**
+ * Copies this page's link, so it can be opened in a wallet's browser or on another device. A copy
+ * the browser refuses says so, so the link is taken from the address bar instead.
+ */
 function CopyLinkButton({ className }: { className: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'copied' | 'failed' | null>(null);
   return (
     <button
       type="button"
       onClick={() => {
-        if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+        if (typeof navigator === 'undefined' || !navigator.clipboard) return setCopied('failed');
         navigator.clipboard.writeText(window.location.href).then(
-          () => setCopied(true),
-          () => undefined
+          () => setCopied('copied'),
+          () => setCopied('failed')
         );
       }}
       className={className}
     >
-      {copied ? 'Link copied' : 'Copy link'}
+      {copied === 'copied'
+        ? 'Link copied'
+        : copied === 'failed'
+          ? 'Couldn’t copy. Copy it from the address bar.'
+          : 'Copy link'}
     </button>
   );
 }
+
+/** What the page says when signing in with a passkey fails for a reason that is not a refusal. */
+const SIGN_IN_FAILED_TEXT = 'Couldn’t sign in with this passkey. Check your connection and try again.';
 
 function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: string }) {
   const mainnetRpcUrl = `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}`;
@@ -173,8 +197,12 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
   // The backend no longer has the request.
   const [gone, setGone] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [checking, setChecking] = useState(false);
   // Synchronous re-entry guard: one tap, one prompt.
   const busyRef = useRef(false);
+  // The wallet's signatures, by signer and typed data: sending the same approval again posts the
+  // signature it already gave instead of asking it again.
+  const walletSignatures = useRef(new Map<string, Hex>());
 
   const problem = gone ? 'not-found' : request.problem;
   const shown = problem ? null : ceremony;
@@ -193,9 +221,9 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
   /**
    * Runs one step. A refusal from core becomes the request's block, a request the backend no
    * longer has says so, a declined prompt leaves the page as it was, and anything else is said on
-   * the page with `failedText`, or the backend's own failure line when it answered with an error.
+   * the page as `failed` words it.
    */
-  const run = async (step: Busy, failedText: string | (() => string), work: () => Promise<void>) => {
+  const run = async (step: Busy, failed: (failure: unknown) => Notice, work: () => Promise<void>) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(step);
@@ -209,45 +237,110 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
       else if (isNotFound(failure)) setGone(true);
       else if (step === 'signing-in' && isPasskeyCancel(failure)) setNotice({ kind: 'no-passkey' });
       else if (isPasskeyCancel(failure) || walletDeclined(failure)) return;
-      else
-        setNotice({
-          kind: 'failed',
-          text: backendAnswered(failure)
-            ? RECOVERY_BACKEND_FAILURE_TEXT
-            : typeof failedText === 'string'
-              ? failedText
-              : failedText(),
-        });
+      else setNotice(failed(failure));
     } finally {
       busyRef.current = false;
       setBusy(null);
     }
   };
 
+  /**
+   * An approval whose answer never arrived: the request is read again before anything is sent
+   * again. Found there, the page shows it approved; not there, it offers to send it again, saying
+   * whether that asks the guardian to confirm once more.
+   */
+  const check = async (
+    onScreen: Ceremony,
+    guardianKey: Address | Hex | undefined,
+    current: RecoveryFailure,
+    retry: () => void,
+    promptsAgain: boolean
+  ) => {
+    setChecking(true);
+    try {
+      const { recorded, ceremony: fresh } = await checkRecoveryApproval({
+        requestId,
+        shown: onScreen,
+        guardian: guardianKey,
+        apiKey,
+      });
+      if (recorded) {
+        setNotice(null);
+        setApproved(onScreen);
+        setApproval(recoveryApprovalFrom(fresh));
+        return;
+      }
+      if (recorded === false) {
+        const failure = { ...current, copy: recoveryNotThereCopy('approve', promptsAgain) };
+        setNotice({
+          kind: 'failure',
+          failure,
+          retry,
+          check: () => void check(onScreen, guardianKey, failure, retry, promptsAgain),
+        });
+      }
+    } catch (readError) {
+      // The look itself failed: the failure stays, with its offer to look again.
+      console.error('Checking the recovery approval failed:', readError);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  /**
+   * An approval the recovery service did not take, in `recoveryErrorCopy`'s words. One whose
+   * answer never arrived is looked for on the request at once, before anything is sent again.
+   */
+  const approvalFailed = (
+    failure: unknown,
+    onScreen: Ceremony,
+    guardianKey: Address | Hex | undefined,
+    retry: () => void,
+    promptsAgain: boolean
+  ): Notice => {
+    const failed = recoveryFailure(failure, { viewer: 'guardian', step: 'approve', ownerName: owner });
+    const look = () => void check(onScreen, guardianKey, failed, retry, promptsAgain);
+    if (failed.copy.check) look();
+    return { kind: 'failure', failure: failed, retry, check: look };
+  };
+
   // A keys passkey stored on this device that is one of the request's guardians signs in with no
   // prompt; otherwise the browser's passkey picker, once. The page then shows "Approving as"
   // before the approve prompt. It signs in on the network the request reads its guardians from.
   const signInWithPasskey = (onScreen: Ceremony) =>
-    run('signing-in', 'Couldn’t sign in with this passkey. Check your connection and try again.', async () => {
-      const config = { chainId: onScreen.configChainId, apiKey };
-      const stored = Account.getStoredAccounts(apiKey).find(
-        (entry) => guardianApprovalBlock(onScreen, entry.publicKey) !== 'not-guardian'
-      );
-      const account = stored
-        ? await Account.restore(config, stored.credentialId, stored.publicKey)
-        : await Account.import(config);
-      const credentialId = stored?.credentialId ?? account.getMetadata()?.credentialId;
-      const publicKey =
-        stored?.publicKey ??
-        Account.getStoredAccounts(apiKey).find((entry) => entry.credentialId === credentialId)?.publicKey;
-      setGuardian({ kind: 'passkey', address: account.address, publicKey, account });
-    });
+    run(
+      'signing-in',
+      () => ({ kind: 'failed', text: SIGN_IN_FAILED_TEXT }),
+      async () => {
+        const config = { chainId: onScreen.configChainId, apiKey };
+        const stored = Account.getStoredAccounts(apiKey).find(
+          (entry) => guardianApprovalBlock(onScreen, entry.publicKey) !== 'not-guardian'
+        );
+        const account = stored
+          ? await Account.restore(config, stored.credentialId, stored.publicKey)
+          : await Account.import(config);
+        const credentialId = stored?.credentialId ?? account.getMetadata()?.credentialId;
+        const publicKey =
+          stored?.publicKey ??
+          Account.getStoredAccounts(apiKey).find((entry) => entry.credentialId === credentialId)?.publicKey;
+        setGuardian({ kind: 'passkey', address: account.address, publicKey, account });
+      }
+    );
 
-  // `onScreen` is the request the page shows when Approve is pressed: it is what gets signed.
-  const approveWithPasskey = (onScreen: Ceremony) =>
+  // `onScreen` is the request the page shows when Approve is pressed: it is what gets signed. A
+  // passkey's approval sent again is signed again: the guardian confirms it once more.
+  const approveWithPasskey = (onScreen: Ceremony): Promise<void> =>
     run(
       'approving',
-      'Your approval couldn’t be sent. Check your connection and press Approve to try again.',
+      (failure) =>
+        approvalFailed(
+          failure,
+          onScreen,
+          // The passkey's key is its commitment; without it, the look counts approvals instead.
+          guardian?.kind === 'passkey' ? guardian.publicKey : undefined,
+          () => void approveWithPasskey(onScreen),
+          true
+        ),
       async () => {
         if (guardian?.kind !== 'passkey') return;
         const result = await guardian.account.approveRecovery(requestId, onScreen);
@@ -258,20 +351,22 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
 
   // Browser wallets only: the one `window.ethereum` injects. Its account is asked for, then core
   // checks it is a guardian and has the wallet sign the typed data of the request on screen
-  // (eth_signTypedData_v4).
-  const approveWithWallet = (onScreen: Ceremony) => {
+  // (eth_signTypedData_v4). Sent again for the same request, the signature the wallet already gave
+  // is posted again: the wallet is not asked twice for one approval.
+  const approveWithWallet = (onScreen: Ceremony): Promise<void> | undefined => {
     const ethereum = (window as Window & { ethereum?: EIP1193Provider }).ethereum;
     if (!ethereum) {
       setNotice({ kind: 'no-wallet' });
       return;
     }
-    // Whether the wallet signed: a failure after it is the approval not reaching the backend.
-    let signed = false;
-    const failedText = () =>
-      signed
-        ? 'Your approval couldn’t be sent. Check your connection and try again.'
-        : 'Your wallet couldn’t sign the approval. Try again.';
-    return run('connecting', failedText, async () => {
+    // Whether the wallet signed, and as whom: a failure after it is the approval not reaching the
+    // recovery service.
+    let signedAs: Address | null = null;
+    const failed = (failure: unknown): Notice =>
+      signedAs
+        ? approvalFailed(failure, onScreen, signedAs, () => void approveWithWallet(onScreen), false)
+        : { kind: 'failed', text: 'Your wallet couldn’t sign the approval. Try again.' };
+    return run('connecting', failed, async () => {
       const [connected] = await ethereum.request({ method: 'eth_requestAccounts' });
       if (!connected) {
         setNotice({ kind: 'failed', text: 'Your wallet didn’t share an account. Try again.' });
@@ -288,8 +383,10 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
         signer: {
           address,
           signTypedData: async (typedData) => {
-            const signature = await wallet.signTypedData(typedData);
-            signed = true;
+            const key = `${address}:${hashTypedData(typedData)}`;
+            const signature = walletSignatures.current.get(key) ?? (await wallet.signTypedData(typedData));
+            walletSignatures.current.set(key, signature);
+            signedAs = address;
             return signature;
           },
         },
@@ -304,6 +401,11 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
     setRefusal(null);
     setNotice(null);
   };
+
+  // The request's reads stopped on a failure that will not pass: said on the page.
+  const readFailure = request.stopped ? recoveryFailure(request.error, { viewer: 'guardian', step: 'status' }) : null;
+  // An approval the service did not take offers its own next step: the ways to approve wait.
+  const held = notice?.kind === 'failure';
 
   if (approval && approved) {
     return (
@@ -362,7 +464,7 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
         <button
           type="button"
           onClick={() => void approveWithPasskey(shown)}
-          disabled={!checked || !!busy}
+          disabled={!checked || !!busy || held}
           className={`${primary} flex-[56]`}
         >
           Approve
@@ -375,7 +477,7 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
       <button
         type="button"
         onClick={() => void signInWithPasskey(shown)}
-        disabled={!checked || !!busy}
+        disabled={!checked || !!busy || held}
         className={primary}
       >
         <KeyIcon />
@@ -384,7 +486,7 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
       <button
         type="button"
         onClick={() => void approveWithWallet(shown)}
-        disabled={!checked || !!busy}
+        disabled={!checked || !!busy || held}
         className={secondary}
       >
         <WalletIcon />
@@ -414,7 +516,9 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
             What came back for it isn’t the request its link names. Don’t approve it.
           </RecoveryNotice>
         ) : !shown ? (
-          failed ? (
+          readFailure ? (
+            <RecoveryErrorNotice failure={{ copy: readFailure.copy, details: readFailure.details }} />
+          ) : failed ? (
             <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
               Check your connection. This screen tries again on its own.
             </RecoveryNotice>
@@ -485,6 +589,18 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
                 <p className="text-destructive text-body">{notice.text}</p>
               </div>
             )}
+            {notice?.kind === 'failure' && (
+              <RecoveryErrorNotice
+                failure={{
+                  copy: notice.failure.copy,
+                  details: notice.failure.details,
+                  onRetry: notice.retry,
+                  onCheck: notice.check,
+                  checking,
+                }}
+              />
+            )}
+            {readFailure && <RecoveryErrorNotice failure={{ copy: readFailure.copy, details: readFailure.details }} />}
           </>
         )}
       </div>

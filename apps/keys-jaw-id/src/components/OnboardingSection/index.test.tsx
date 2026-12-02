@@ -11,12 +11,14 @@ import { act, type ReactNode } from 'react';
 import axios, { type AxiosAdapter } from 'axios';
 import {
   Account,
+  RecoveryBackendError,
   RecoveryNotFinishedError,
   RecoveryPasskeyNotLinkedError,
+  standardErrors,
   type PasskeyAccount,
   type RecoveryCancelResult,
 } from '@jaw.id/core';
-import type { PendingRecovery } from '@jaw.id/ui';
+import { RecoveryErrorNotice, type PendingRecovery, type RecoveryFailureView } from '@jaw.id/ui';
 import type { Address, Hex } from 'viem';
 
 type Props = Record<string, unknown>;
@@ -134,6 +136,23 @@ async function render(extra: Record<string, unknown> = {}) {
   });
 }
 
+/**
+ * What the user reads in the failure the start screen shows: the notice rendered as the dialog renders it,
+ * with Details closed.
+ */
+async function failureText(): Promise<string> {
+  const view = dialogs.start?.failure as RecoveryFailureView | null | undefined;
+  if (!view) return '';
+  const host = document.createElement('div');
+  const notice = createRoot(host);
+  await act(async () => notice.render(<RecoveryErrorNotice failure={view} />));
+  // The code sits under a closed Details disclosure, for support: not what the user reads.
+  host.querySelector('details')?.remove();
+  const text = host.textContent ?? '';
+  act(() => notice.unmount());
+  return text;
+}
+
 // The recovery backend, at the network edge.
 const original = axios.defaults.adapter;
 let listed: string[];
@@ -212,7 +231,10 @@ describe('"Lost your passkey?"', () => {
 
 describe('a start that fails on the connect screen', () => {
   it('says why on the screen, and Back returns to the sign-in screen without it', async () => {
-    vi.spyOn(Account, 'startRecovery').mockRejectedValue(new Error('Recovery is not set up for this account'));
+    // What core refuses a start with when recovery is not set up for the account: -32602.
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      standardErrors.rpc.invalidParams({ message: 'Recovery is not set up for this account' })
+    );
     await render();
     await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
 
@@ -220,10 +242,42 @@ describe('a start that fails on the connect screen', () => {
       (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
     );
 
-    expect(dialogs.start?.error).toBe('Error: Recovery is not set up for this account');
+    const text = await failureText();
+    expect(text).toContain('This account can’t be recovered from here');
+    expect(text).toContain('Recovery isn’t set up for it on a network that answered. Nothing was started.');
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => (dialogs.start?.onBack as () => void)());
     expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps a start the recovery service refused on screen in plain words, and Done declines the request', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'quota_exceeded',
+        status: 429,
+        detail: 'ceremonies',
+        route: 'CREATE_CEREMONY',
+        retry: { kind: 'later' },
+        stored: false,
+      })
+    );
+    await render();
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+
+    const text = await failureText();
+    expect(text).toContain(
+      'This app or connection has reached today’s limit for new recovery requests. Nothing was started. Try again tomorrow.'
+    );
+    expect(text).not.toContain('quota_exceeded');
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onDone as () => void)());
+    expect(onClose).toHaveBeenCalledTimes(1);
     vi.restoreAllMocks();
   });
 });
@@ -271,7 +325,9 @@ describe('a start on the connect screen', () => {
     );
 
     expect(dialogs.start?.requestId).toBe(REQUEST_ID);
-    expect(dialogs.start?.error).toContain('Your request is open and your guardians can approve it');
+    expect(await failureText()).toContain(
+      'Your guardians can approve it, but your new passkey couldn’t be linked to the account yet.'
+    );
     vi.restoreAllMocks();
   });
 });
@@ -318,6 +374,29 @@ describe('a passkey a recovery added, signing in before it finished', () => {
 
     expect(pages).toEqual(['first', 'page-2']);
     expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+  });
+
+  it('says why on the sign-in screen when that request cannot be loaded', async () => {
+    axios.defaults.adapter = async (request) => {
+      throw Object.assign(
+        new axios.AxiosError('Internal', 'ERR_BAD_RESPONSE', request, null, {
+          data: { result: { data: null, error: 'internal_error' } },
+          status: 500,
+          statusText: '',
+          headers: {},
+          config: request,
+        })
+      );
+    };
+    passkeyLogin.mockRejectedValue(new RecoveryNotFinishedError(ACCOUNT, 84532, NEW_KEY));
+    await render();
+
+    await act(async () => (dialogs.onboarding?.onImportAccount as () => Promise<void>)());
+
+    expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    expect(dialogs.onboarding?.signInError).toBe(
+      'Recovery hasn’t finished on Base Sepolia. Your new passkey can’t sign for the account there yet. It can once your guardians approve and the wait passes. Its request couldn’t be loaded just now, so try again in a moment.'
+    );
   });
 
   it('leaves any other sign-in failure on the sign-in screen', async () => {
@@ -388,7 +467,10 @@ describe('the recovered passkey signing in from the completion screen', () => {
 
     await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
 
-    expect(dialogs.start?.error).toBe('Couldn’t sign in with this passkey. Check your connection and try again.');
+    // In plain words, never the error's own message.
+    const text = await failureText();
+    expect(text).toContain('Something went wrong on our side. Nothing was changed. Try again in a moment.');
+    expect(text).not.toContain('fetch failed');
     expect(onComplete).not.toHaveBeenCalled();
   });
 });
