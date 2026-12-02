@@ -7,9 +7,13 @@ out="$root/tools/verify/evidence/$(date +%Y%m%d-%H%M%S)-fee-token"
 mkdir -p "$out"
 git -C "$root" rev-parse HEAD > "$out/commit.txt"
 
-(cd "$root/packages/ui" && bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts src/react/ReactUIHandler.feeOutflow.test.tsx \
-  src/react/ReactUIHandler.feeRefusal.test.tsx) \
-  2>&1 | tee "$out/vitest.txt" | grep -E "Test Files|Tests "
+# The tests import @jaw.id/core from source, which needs its generated sdk-info.ts.
+(cd "$root" && NX_DAEMON=false bunx nx run @jaw.id/core:generate-sdk-info) > "$out/sdk-info.txt" 2>&1 \
+  || { echo "sdk-info  FAILED, see $out/sdk-info.txt"; exit 1; }
+(cd "$root/packages/ui" && bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts \
+  src/react/ReactUIHandler.feeOutflow.test.tsx src/react/ReactUIHandler.feeRefusal.test.tsx) > "$out/vitest.txt" 2>&1 \
+  || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
+grep -E "Test Files|Tests " "$out/vitest.txt"
 
 if command -v lake >/dev/null 2>&1 || [ -x "$HOME/.elan/bin/lake" ]; then
   export PATH="$HOME/.elan/bin:$PATH"

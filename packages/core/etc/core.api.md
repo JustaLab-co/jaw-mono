@@ -438,6 +438,7 @@ export class Erc20EstimationError extends Error {
     constructor(phase: Erc20EstimationPhase, cause: unknown, feeToken?: Address_2);
     // (undocumented)
     readonly cause: unknown;
+    readonly code?: number;
     // (undocumented)
     readonly phase: Erc20EstimationPhase;
     readonly reason: Erc20EstimationReason;
@@ -582,8 +583,11 @@ export function exportKeyToHexString(type: 'private' | 'public', key: CryptoKey)
 
 // @public
 export type FeeAfterCalls = {
-    status: 'covered' | 'short';
+    status: 'covered';
     balanceAfter: bigint;
+} | {
+    status: 'short';
+    balanceAfter?: bigint;
 } | {
     status: 'unchecked';
 };

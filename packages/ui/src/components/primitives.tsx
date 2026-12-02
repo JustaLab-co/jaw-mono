@@ -54,6 +54,7 @@ export function PartyRow({
   address,
   avatarUrl,
   badge,
+  detail,
 }: {
   label: string;
   value: string;
@@ -61,6 +62,8 @@ export function PartyRow({
   avatarUrl?: string;
   /** Pinned to the avatar's corner — marks this party as acting under a delegation. */
   badge?: React.ReactNode;
+  /** A line under the value, such as what kind of account the party is. */
+  detail?: React.ReactNode;
 }) {
   return (
     <div className="flex min-w-0 items-center gap-3">
@@ -77,6 +80,7 @@ export function PartyRow({
           {/* Nothing to copy while the address is still resolving, or never resolved. */}
           {address && <CopyButton value={address} size={13} label="Copy address" />}
         </div>
+        {detail && <p className="text-muted-foreground text-body-sm mt-0.5">{detail}</p>}
       </div>
     </div>
   );

@@ -17,6 +17,7 @@ import {
   storedPermissionNote,
   useGrantNote,
   grantOptions,
+  isPasskeyCancel,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { erc20Abi, getAddress, isAddress, type Address } from 'viem';
@@ -769,11 +770,9 @@ export const PermissionModal = ({
       const errorMessage = error instanceof Error ? error.message : String(error);
       setStatus(`Error: ${errorMessage}`);
       const errorObj = error instanceof Error ? error : new Error(errorMessage);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      const errorCode =
-        error instanceof Error && error.name === 'NotAllowedError'
-          ? standardErrorCodes.provider.userRejectedRequest
-          : standardErrorCodes.rpc.internal;
+      const errorCode = isPasskeyCancel(error)
+        ? standardErrorCodes.provider.userRejectedRequest
+        : standardErrorCodes.rpc.internal;
       onError?.(errorObj, errorCode);
       submittingRef.current = false;
       setIsProcessing(false);

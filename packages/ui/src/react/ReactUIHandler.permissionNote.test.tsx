@@ -140,6 +140,27 @@ describe('ReactUIHandler and the note of a grant', () => {
     expect(dialogProps.note).toBeUndefined();
     expect(grantPermissions).not.toHaveBeenCalled();
   });
+
+  it('reports a dismissed passkey prompt to the dapp as a rejection (4001)', async () => {
+    grantPermissions.mockRejectedValue(
+      Object.assign(new Error('Failed to request credential.'), {
+        name: 'Authentication.SignFailedError',
+        cause: new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'),
+      })
+    );
+    const { response } = await openGrant();
+    await act(async () => dialogProps.onConfirm?.());
+
+    await expect(response).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
+  });
+
+  it('reports any other failure to the dapp as an internal error (-32603)', async () => {
+    grantPermissions.mockRejectedValue(new Error('relay unreachable'));
+    const { response } = await openGrant();
+    await act(async () => dialogProps.onConfirm?.());
+
+    await expect(response).resolves.toMatchObject({ approved: false, error: { code: -32603 } });
+  });
 });
 
 describe('ReactUIHandler and the note of a revoke', () => {

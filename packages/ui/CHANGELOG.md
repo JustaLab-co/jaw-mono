@@ -1,3 +1,38 @@
+## 1.21.0 (2026-12-02)
+
+### 🚀 Features
+
+- **core:** read Safe 1.5.0 transactions and creations (ENGR-1541) ([#704](https://github.com/JustaLab-co/jaw-mono/pull/704))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.16.0
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.20.2 (2026-12-02)
+
+### 🩹 Fixes
+
+- **keys:** report a dismissed passkey prompt as 4001 ([#714](https://github.com/JustaLab-co/jaw-mono/pull/714))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.20.1 (2026-12-01)
+
+### 🩹 Fixes
+
+- **ui:** refuse a relative across periphery quote timestamp ([0518b373](https://github.com/JustaLab-co/jaw-mono/commit/0518b373))
+- **ui:** refuse across fill deadline under the quote buffer ([fb730c9f](https://github.com/JustaLab-co/jaw-mono/commit/fb730c9f))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.20.0 (2026-12-01)
 
 ### 🚀 Features

@@ -19,6 +19,9 @@ import { Eip712VerificationDigests } from '../VerificationDigest';
 import { AppAvatar } from '../AppAvatar';
 import { formatAddress } from '../../utils/formatAddress';
 import { normalizeChainId } from '../../utils/clearSigning';
+import { readSafeTxTypedData } from '@jaw.id/core/internal';
+import { SafeTxView } from '../SafeTxView';
+import { resolveNativeSymbol } from '../../utils/nativeSymbol';
 import { useEffect, useMemo, useRef } from 'react';
 
 // EIP-712 TypedData structure
@@ -119,6 +122,10 @@ export const Eip712Dialog = ({
   // Only a signature from `from` can move those funds: one from any other account is
   // useless, so Sign is turned off. That rule is scoped to ERC-3009 alone.
   const payment = useMemo(() => readErc3009(typedData), [typedData]);
+
+  // A Safe transaction approval: shown from the Safe's point of view, since the
+  // fields alone (a token contract, raw calldata) don't say what the Safe will do.
+  const safeTx = useMemo(() => readSafeTxTypedData(typedData), [typedData]);
   const paymentFromOther = !!payment && !!accountAddress && payment.from.toLowerCase() !== accountAddress.toLowerCase();
 
   const appAvatar = <AppAvatar appName={appName} appLogoUrl={appLogoUrl} />;
@@ -179,6 +186,19 @@ export const Eip712Dialog = ({
               <div className="bg-destructive/10 border-destructive/20 rounded-box border p-4">
                 <p className="text-destructive text-sm">Failed to parse typed data</p>
               </div>
+            ) : safeTx ? (
+              <>
+                <SafeTxView
+                  chainId={safeTx.chainId}
+                  safe={safeTx.safe}
+                  tx={safeTx.tx}
+                  nonce={safeTx.tx.nonce}
+                  apiKey={apiKey}
+                  mainnetRpcUrl={mainnetRpcUrl}
+                  nativeSymbol={resolveNativeSymbol({ chainId: safeTx.chainId }) ?? ''}
+                />
+                {rawDetails}
+              </>
             ) : payment ? (
               <>
                 <Erc3009PaymentView

@@ -5,7 +5,8 @@ import { Accordion } from '../ui/accordion';
 import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
 import { useEffect, useRef } from 'react';
-import { ethAddress } from 'viem';
+import { ethAddress, type Hex } from 'viem';
+import { decodeExecTransaction } from '@jaw.id/core/internal';
 import { ArrowDown, LogIn } from 'lucide-react';
 import { TransactionDialogProps } from './types';
 import { useChainIconURI, useFeeTokenPrice } from '../../hooks';
@@ -29,6 +30,11 @@ import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
 import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
 import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, SingleCallData } from './CallSections';
+import { SafeRequestCall, safeCallTarget } from '../SafeTxView';
+import { isKnownSafe, useSafeRead } from '../../hooks/useSafeRead';
+import { safeSummaryText } from '../../utils/safeTxText';
+import { formatAddress } from '../../utils/formatAddress';
+import { SAFE_LOGO_URL, safeFactoryAvatar } from '../../utils/safeLogo';
 import { InlineWarning, PartyRow, Row, ValueAmount } from '../primitives';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 
@@ -114,6 +120,13 @@ export const TransactionDialog = ({
     include: NAME_SOURCES,
   });
   const displayWalletAddress = getDisplayAddress(wallet.name, walletAddress);
+  // A single call whose calldata is a Safe call names the Safe in its "To" row. The address is
+  // read only then, and shown as a Safe only when it runs Safe 1.5.0, the only version supported.
+  const safeTarget = isSingleTransaction ? safeCallTarget(currentTransaction?.to, currentTransaction?.data) : undefined;
+  const targetRead = useSafeRead(safeTarget, dialogChainId ?? 1, apiKey);
+  const toIsSafe = !!safeTarget && isKnownSafe(targetRead);
+  const isSafeExecution =
+    !!safeTarget && !!currentTransaction?.data && !!decodeExecTransaction(currentTransaction.data as Hex);
 
   // A permissioned execution is still "permissioned" while the granter is in flight, and after a
   // lookup that failed — the extra row and the delegation badge must not flicker in and out.
@@ -328,9 +341,17 @@ export const TransactionDialog = ({
                   )}
                   <PartyRow
                     label="To"
-                    value={recipient?.label ?? ''}
+                    value={
+                      toIsSafe && !recipient?.ensName
+                        ? `Safe · ${formatAddress(currentTransaction.to)}`
+                        : (recipient?.label ?? '')
+                    }
                     address={currentTransaction.to}
-                    avatarUrl={recipient?.ensAvatar ?? undefined}
+                    avatarUrl={
+                      recipient?.ensAvatar ?? (toIsSafe ? SAFE_LOGO_URL : safeFactoryAvatar(currentTransaction.to))
+                    }
+                    // An approval says how many owners must approve; an execution has its approvals already.
+                    detail={safeTarget && !isSafeExecution ? safeSummaryText(targetRead) : undefined}
                   />
                 </>
               )}
@@ -356,6 +377,23 @@ export const TransactionDialog = ({
                 />
               </div>
             )}
+
+            {/* A call to a Safe, or one that creates a Safe: what the Safe will do or be. The wallet's own asset
+                changes below stay as they are, since the Safe's funds are not the wallet's. */}
+            {transactions.map((transaction, index) => (
+              <SafeRequestCall
+                key={`safe-${index}`}
+                to={transaction.to}
+                data={transaction.data}
+                chainId={transaction.chainId}
+                apiKey={apiKey}
+                mainnetRpcUrl={mainnetRpcUrl}
+                nativeSymbol={nativeSymbol}
+                account={walletAddress}
+                // The single call's Safe is already named in the "To" row above.
+                safeInfo={safeTarget ? targetRead : undefined}
+              />
+            ))}
 
             {/* Asset changes — a native send shows the same information in its hero. */}
             {!isNativeSend && (

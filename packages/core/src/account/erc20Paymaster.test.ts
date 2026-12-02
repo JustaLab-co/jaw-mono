@@ -768,6 +768,8 @@ describe('the fee balance after the calls', () => {
         /** Hold the quotes until the balance simulation has been asked for, or fail them after a second. */
         quotesAfterSimulation?: boolean;
         paymasterData?: { code: number; message: string; data?: unknown };
+        /** Tokens pm_getPaymasterData refuses as short after the calls. */
+        refuse?: string[];
         quotes?: unknown;
     }
 
@@ -857,8 +859,18 @@ describe('the fee balance after the calls', () => {
                                 isFinal: false,
                             },
                         });
-                    case 'pm_getPaymasterData':
+                    case 'pm_getPaymasterData': {
                         if (net.paymasterData) return reply({ error: net.paymasterData });
+                        const token = String((params[3] as { token?: string })?.token).toLowerCase();
+                        if (net.refuse?.some((t) => t.toLowerCase() === token)) {
+                            return reply({
+                                error: {
+                                    code: -32602,
+                                    message: `insufficient fee balance: the paymaster may take 10 of ${token}`,
+                                    data: { reason: 'FEE_BALANCE_AFTER_CALLS', token },
+                                },
+                            });
+                        }
                         return reply({
                             result: {
                                 paymaster: PAYMASTER,
@@ -867,6 +879,7 @@ describe('the fee balance after the calls', () => {
                                 paymasterPostOpGasLimit: '0x10000',
                             },
                         });
+                    }
                     case 'eth_estimateUserOperationGas':
                         return reply({
                             result: {
@@ -1272,6 +1285,87 @@ describe('the fee balance after the calls', () => {
                 reason: 'fee-not-payable-after-calls',
                 token: USDC,
             });
+        });
+
+        it('estimates with the next quote when the paymaster refuses an unread first one, as on an undelegated 7702 account', async () => {
+            stubNetwork({ after: {}, refuse: [USDC] });
+
+            const estimates = await estimate();
+
+            expect(tokensAskedOf('pm_getPaymasterData')).toContain(DAI.toLowerCase());
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, USDC).hasSufficientBalance).toBe(false);
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'unchecked' });
+            expect(byToken(estimates, DAI).hasSufficientBalance).toBe(true);
+        });
+
+        it('falls back to the first quote when a token read after the calls is refused over it', async () => {
+            // USDC's read fails, DAI reads 1 and is picked, and the paymaster refuses DAI.
+            stubNetwork({ after: { [DAI]: 1n }, refuse: [DAI] });
+
+            const estimates = await estimate();
+
+            expect(tokensAskedOf('pm_getPaymasterData').at(-1)).toBe(USDC.toLowerCase());
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'short', balanceAfter: 1n });
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'unchecked' });
+            expect(byToken(estimates, USDC).hasSufficientBalance).toBe(true);
+        });
+
+        it('reports a refused token short even when its balance after the calls read covered', async () => {
+            // A batch that resets the paymaster allowance reads covered and is still refused.
+            stubNetwork({ after: { [USDC]: 10n ** 12n, [DAI]: 10n ** 12n }, refuse: [USDC] });
+
+            const estimates = await estimate();
+
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'short', balanceAfter: 10n ** 12n });
+            expect(byToken(estimates, USDC).hasSufficientBalance).toBe(false);
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'covered', balanceAfter: 10n ** 12n });
+        });
+
+        it('throws the first refusal when the next quote is refused too', async () => {
+            stubNetwork({ after: {}, refuse: [USDC, DAI] });
+
+            const error = await estimate().then(
+                () => undefined,
+                (e: unknown) => e
+            );
+
+            expect(error).toBeInstanceOf(Erc20EstimationError);
+            expect((error as Erc20EstimationError).reason).toBe('fee-not-payable-after-calls');
+            expect((error as Erc20EstimationError).token).toBe(USDC);
+        });
+
+        it('keeps trying the other quotes until one is accepted', async () => {
+            const USDT = '0x3333333333333333333333333333333333333333' as const;
+            stubNetwork({
+                after: {},
+                refuse: [USDC, DAI],
+                quotes: { quotes: [...QUOTES.quotes, { ...QUOTES.quotes[0], token: USDT }] },
+            });
+
+            const estimates = await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, [
+                ...tokens,
+                { address: USDT, symbol: 'USDT', decimals: 6, balance: 10n ** 12n },
+            ]);
+
+            expect(tokensAskedOf('pm_getPaymasterData').at(-1)).toBe(USDT.toLowerCase());
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, USDT).hasSufficientBalance).toBe(true);
+        });
+
+        it('does not retry a refusal when there is no other quote', async () => {
+            stubNetwork({ after: {}, refuse: [USDC], quotes: { quotes: [QUOTES.quotes[0]] } });
+
+            await expect(estimate()).rejects.toMatchObject({ reason: 'fee-not-payable-after-calls', token: USDC });
+            expect(new Set(tokensAskedOf('pm_getPaymasterData'))).toEqual(new Set([USDC.toLowerCase()]));
+        });
+
+        it('does not retry an error that is not a fee refusal', async () => {
+            const error = await failure(refusal('sender is not deployed'));
+
+            expect(error.reason).toBe('unknown');
+            expect(new Set(tokensAskedOf('pm_getPaymasterStubData'))).toEqual(new Set([USDC.toLowerCase()]));
         });
 
         it('gives no reason for another -32602 refusal', async () => {

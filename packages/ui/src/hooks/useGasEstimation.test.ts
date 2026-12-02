@@ -1444,6 +1444,21 @@ describe('useGasEstimation offers a fee token only if what the batch leaves of i
     expect(hook.selectedFeeToken?.isNative).toBe(true);
   });
 
+  it('a batch that spends all the USDC, read short after the calls by core: USDC is used by the transaction', async () => {
+    // What core returns for a token the calls drain: short after the calls, so not sufficient.
+    const estimate = {
+      ...usdcEstimate,
+      hasSufficientBalance: false,
+      feeAfterCalls: { status: 'short' as const, balanceAfter: 0n },
+    };
+    erc20Mock.mockResolvedValue([estimate]);
+    await mount(passingEth(), [nativeEth(10n ** 18n), token({})], undefined, [spends(USDC, 10_000_000n)]);
+
+    expect(usdc().isSelectable).toBe(false);
+    expect(usdc().usedByTransaction).toBe(true);
+    expect(hook.selectedFeeToken?.isNative).toBe(true);
+  });
+
   it('a batch that spends all the USDC and a dust coin: nothing is preselected and funds block the send', async () => {
     erc20Mock.mockResolvedValue([usdcEstimate]);
     await mount(passingEth(), [nativeEth(1n), token({})], undefined, [spends(USDC, 10_000_000n)]);
