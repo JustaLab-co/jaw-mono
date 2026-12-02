@@ -55,6 +55,7 @@ type StartDialogProps = {
   onSignIn?: () => Promise<void>;
   oldPasskey?: ReactElement<{ account?: unknown; networkName?: string }>;
   onContinue?: () => void;
+  onStartAgain?: () => void;
 };
 /** Props the wrapper hands the start dialog on the last render; null while it is not shown. */
 let startDialog: StartDialogProps | null = null;
@@ -317,6 +318,23 @@ describe('ReactUIHandler runs the recovery from the connect screen', () => {
     // In plain words, never the error's own message.
     expect(startDialog?.failure?.copy.body).toMatch(/^Something went wrong on our side\./);
     expect(startDialog?.failure?.copy.body).not.toMatch(/backend down/);
+    expect(isSettled()).toBe(false);
+  });
+
+  it('starts again from an ending for the same account, with the last request and failure gone', async () => {
+    startRecovery.mockRejectedValueOnce(new Error('backend down')).mockResolvedValue(STARTED);
+    const { isSettled } = await openConnect();
+    await act(async () => onboarding?.onLostPasskey?.());
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    expect(startDialog?.failure).toBeTruthy();
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    expect(startDialog?.requestId).toBe(REQUEST_ID);
+
+    await act(async () => startDialog?.onStartAgain?.());
+
+    expect(startDialog?.requestId).toBeUndefined();
+    expect(startDialog?.failure).toBeFalsy();
+    expect(startDialog?.account).toBe(ACCOUNT);
     expect(isSettled()).toBe(false);
   });
 

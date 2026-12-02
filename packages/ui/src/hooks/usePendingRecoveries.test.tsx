@@ -260,3 +260,62 @@ describe('when the read fails', () => {
     expect(latest?.status).toBe('pending');
   });
 });
+
+describe('a request the backend lists as failed', () => {
+  // The backend's `pending` filter, as the list route documents it: a request with one of these
+  // statuses on a network is pending, any other is not.
+  const LISTED_PENDING: readonly CeremonyChain['status'][] = [
+    'COLLECTING',
+    'QUEUE_BLOCKED',
+    'PENDING',
+    'REQUESTED',
+    'DISABLED',
+    'CANCEL_NOT_DELIVERED',
+  ];
+  /** Every request of the account: the list route serves them filtered as the backend does. */
+  let ceremonies: CeremonyListEntry[];
+  const filtering: AxiosAdapter = async (request) => {
+    if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
+      const { pending } = request.params as { pending?: string };
+      const listed = (item: CeremonyListEntry) => item.chains.some((c) => LISTED_PENDING.includes(c.status));
+      pages = {
+        first: {
+          ceremonies: ceremonies.filter((item) => pending === undefined || listed(item) === (pending === 'true')),
+          nextCursor: null,
+        },
+      };
+    }
+    return backend(request);
+  };
+  /** Whether each network's manager still holds the request. */
+  const managerHolds = (holds: boolean) =>
+    readRecoveryRequestNetworks.mockImplementation(async (request: CeremonyListEntry) =>
+      request.chains.map((entryChain) => ({
+        chainId: entryChain.chainId,
+        pending: holds,
+        executeAt: holds ? '2030-01-03T00:00:00.000Z' : null,
+      }))
+    );
+
+  beforeEach(() => {
+    ceremonies = [entry(['FAILED'])];
+    axios.defaults.adapter = filtering;
+  });
+
+  it('says nothing is pending when no network holds the request', async () => {
+    managerHolds(false);
+    await render();
+
+    expect(latest?.status).toBe('none');
+  });
+
+  // The backend lists a request as failed when a job died, but the manager may still hold the
+  // request, and then anyone can execute it once its delay passes.
+  it.fails('warns about a request the backend lists as failed while a network still holds it', async () => {
+    managerHolds(true);
+    await render();
+
+    expect(latest?.status).toBe('pending');
+    expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+  });
+});

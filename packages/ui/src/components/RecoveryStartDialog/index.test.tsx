@@ -1,22 +1,29 @@
 // @vitest-environment jsdom
 // The start screens: a name or an address finds the account, the backend's live read says whether
 // it can be recovered, a lookup that failed says so and offers a retry, and "Create new passkey"
-// hands on exactly the account the review screen showed. The name lookup and the configs read are
-// the network, stubbed here.
+// hands on exactly the account the review screen showed. Back leads where the person came from, a
+// failed start keeps Create off until its own notice starts again, and once the request exists its
+// status replaces the start screens. The name lookup, the configs read and the request read are the
+// network, stubbed here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  computeRequestId,
+  type Ceremony,
   type ReachableRecoveryChainConfig,
   type UnreachableRecoveryChainConfig,
 } from '@jaw.id/core';
 import { getAddress, type Address, type Hex } from 'viem';
 
 const getRecoveryConfig = vi.fn();
+const getCeremony = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
+  getCeremony: (...args: unknown[]) => getCeremony(...args),
 }));
 const resolveEnsToAddress = vi.fn();
 vi.mock('../../utils/ensResolve', () => ({
@@ -29,6 +36,7 @@ vi.mock('../../hooks/useReverseIdentity', () => ({
 }));
 
 const { RecoveryStartDialog } = await import('./index');
+const { recoveryFailure } = await import('../../utils/recoveryErrorCopy');
 
 const ACCOUNT: Address = getAddress('0x2fa8a6b6c0e3c1d6c2d3cb4c1f0d0b6b0e61c41d');
 const method = (n: number, delay: number) => ({
@@ -67,14 +75,19 @@ let root: Root;
 const onStart = vi.fn();
 const onSignIn = vi.fn();
 
-async function open(props: { account?: Address; withSignIn?: boolean; origin?: string } = {}) {
+type DialogProps = Parameters<typeof RecoveryStartDialog>[0];
+
+async function open(
+  props: { account?: Address; withSignIn?: boolean; origin?: string } & Partial<
+    Pick<DialogProps, 'isStarting' | 'failure' | 'requestId' | 'onBack' | 'onClose'>
+  > = {}
+) {
+  const { withSignIn, ...rest } = props;
   await act(async () =>
     root.render(
       <RecoveryStartDialog
         open
         onOpenChange={() => undefined}
-        account={props.account}
-        origin={props.origin}
         appName="Example App"
         approveUrl="https://keys.jaw.id/recover/approve"
         apiKey="test-key"
@@ -84,7 +97,8 @@ async function open(props: { account?: Address; withSignIn?: boolean; origin?: s
         onClose={() => undefined}
         onDone={() => undefined}
         onOpenAccount={() => undefined}
-        onSignIn={props.withSignIn ? onSignIn : undefined}
+        onSignIn={withSignIn ? onSignIn : undefined}
+        {...rest}
       />
     )
   );
@@ -120,6 +134,7 @@ beforeEach(() => {
   onSignIn.mockReset();
   getRecoveryConfig.mockReset();
   getRecoveryConfig.mockResolvedValue(RECOVERY_ON);
+  getCeremony.mockReset();
   resolveEnsToAddress.mockReset();
   resolveEnsToAddress.mockResolvedValue(ACCOUNT.toLowerCase());
 });
@@ -335,5 +350,150 @@ describe('creating the new passkey', () => {
     expect(button('Create new passkey')?.disabled).toBe(true);
     await act(async () => button('Create new passkey')?.click());
     expect(onStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('moving between the start screens', () => {
+  it('goes back from the review to the field when the person typed the account', async () => {
+    await open();
+    await type(ACCOUNT.toLowerCase());
+    await act(async () => button('Continue')?.click());
+    expect(container.textContent).toContain('New key, same account.');
+
+    await act(async () => button('Back')?.click());
+
+    expect(container.textContent).not.toContain('New key, same account.');
+    expect(container.querySelector('input')).not.toBeNull();
+  });
+
+  it('goes back to where the person came from when the app named the account', async () => {
+    const onBack = vi.fn();
+    await open({ account: ACCOUNT, onBack });
+
+    await act(async () => button('Back')?.click());
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers no Back on the review of an account the app named when there is nowhere to go back to, and Cancel closes', async () => {
+    const onClose = vi.fn();
+    await open({ account: ACCOUNT, onClose });
+
+    expect(button('Back')).toBeUndefined();
+    await act(async () => button('Cancel')?.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the account could not be checked on the review when the app named it, and checks again on Try again', async () => {
+    getRecoveryConfig.mockRejectedValueOnce(new Error('Network Error'));
+    await open({ account: ACCOUNT });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(container.textContent).toContain('This account couldn’t be checked');
+    expect(button('Create new passkey')?.disabled).toBe(true);
+    await act(async () => button('Try again')?.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getRecoveryConfig).toHaveBeenCalledTimes(2);
+    expect(button('Create new passkey')?.disabled).toBe(false);
+  });
+});
+
+describe('after a start that failed', () => {
+  const failure = {
+    copy: {
+      title: 'Something went wrong',
+      body: 'Something went wrong on our side. Nothing was changed. Try again in a moment.',
+      action: { kind: 'retry-now' as const },
+      check: false,
+      failed: true,
+    },
+  };
+
+  it('keeps Create new passkey off while the failure is on screen, and its Try again starts for the account shown', async () => {
+    await open({ account: ACCOUNT, failure });
+
+    expect(container.textContent).toContain('Something went wrong on our side.');
+    expect(button('Create new passkey')?.disabled).toBe(true);
+    await act(async () => button('Try again')?.click());
+
+    expect(onStart).toHaveBeenCalledTimes(1);
+    expect(onStart).toHaveBeenCalledWith(ACCOUNT, '0x2FA8...C41d');
+  });
+
+  it('sends the failure’s own retry when it has one, and starts nothing itself', async () => {
+    const onRetry = vi.fn();
+    await open({ account: ACCOUNT, failure: { ...failure, onRetry } });
+
+    await act(async () => button('Try again')?.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('while the passkey is created, and once the request exists', () => {
+  const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
+  const SALT = `0x${'01'.repeat(32)}` as Hex;
+  const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
+  const ceremony: Ceremony = {
+    requestId: REQUEST_ID,
+    account: ACCOUNT,
+    subject: SUBJECT,
+    salt: SALT,
+    expiry: '2030-12-04T12:00:00.000Z',
+    createdAt: '2030-11-04T12:00:00.000Z',
+    configChainId: 8453,
+    threshold: 2,
+    collected: 0,
+    guardians: [],
+    chains: [
+      { chainId: 8453, status: 'COLLECTING', executeAt: null, requestTxHash: null, executeTxHash: null, reason: null },
+    ],
+  };
+
+  it('follows the device’s prompt while the passkey is created, with nothing to press', async () => {
+    await open({ account: ACCOUNT, isStarting: true });
+
+    expect(container.textContent).toContain('Creating your new passkey');
+    expect(container.textContent).toContain('Follow your device’s prompt');
+    expect(button('Create new passkey')).toBeUndefined();
+  });
+
+  it('shows where the request stands, read by its id, in place of the start screens', async () => {
+    getCeremony.mockResolvedValue(ceremony);
+    await open({ account: ACCOUNT, requestId: REQUEST_ID });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
+    expect(container.textContent).toContain('Ask your guardians.');
+    expect(container.textContent).not.toContain('New key, same account.');
+  });
+
+  it('says why when the request’s reads stopped for good', async () => {
+    const refused = new RecoveryBackendError({
+      code: 'unknown',
+      status: 403,
+      detail: null,
+      route: 'GET_CEREMONY',
+      retry: { kind: 'no' },
+      stored: false,
+    });
+    getCeremony.mockRejectedValue(refused);
+    await open({ account: ACCOUNT, requestId: REQUEST_ID });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const { copy } = recoveryFailure(refused, { viewer: 'recovering', step: 'status' });
+    expect(container.textContent).toContain(copy.title);
+    expect(container.textContent).toContain(copy.body);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+    });
+    expect(getCeremony).toHaveBeenCalledTimes(1);
   });
 });

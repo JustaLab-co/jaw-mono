@@ -17,6 +17,7 @@ import {
   type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
 const getAdminBatch = vi.fn();
 const readRecoveryRequestNetworks = vi.fn();
@@ -116,11 +117,14 @@ const callbacks = { onConfirm: vi.fn(), onCancel: vi.fn(), onDone: vi.fn(), onAw
 
 async function show(
   props: {
-    ceremony?: Ceremony;
+    ceremony?: Ceremony | null;
     result?: RecoveryCancelResult;
     error?: string;
     ownerKey?: Hex | null;
     problem?: 'not-found' | 'unverified';
+    failed?: boolean;
+    readFailure?: RecoveryFailureView | null;
+    isCancelling?: boolean;
   } = {}
 ) {
   await act(async () =>
@@ -131,11 +135,13 @@ async function show(
         origin="https://playground.jaw.id"
         appName="JAW Playground"
         mainnetRpcUrl="https://rpc"
-        ceremony={props.ceremony ?? ceremony()}
+        ceremony={props.ceremony === undefined ? ceremony() : props.ceremony}
         problem={props.problem}
+        failed={props.failed}
+        readFailure={props.readFailure}
         ownerKey={props.ownerKey === null ? undefined : (props.ownerKey ?? OWNER_KEY)}
         onConfirm={callbacks.onConfirm}
-        isCancelling={false}
+        isCancelling={props.isCancelling ?? false}
         result={props.result}
         error={props.error}
         onCancel={callbacks.onCancel}
@@ -428,6 +434,90 @@ describe('reviewing the request', () => {
     expect(text).toContain(title);
     expect(text).not.toContain('Approvals');
     expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+});
+
+describe('before the request is on screen', () => {
+  it('waits on a spinner until the request is read, with no cancel', async () => {
+    const text = await show({ ceremony: null });
+
+    expect(text).not.toContain('Approvals');
+    expect(container.querySelector('svg')).not.toBeNull();
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('says the request could not be loaded, and that it tries again, while a read failed', async () => {
+    const text = await show({ ceremony: null, failed: true });
+
+    expect(text).toContain('This request couldn’t be loaded');
+    expect(text).toContain('Check your connection. This screen tries again on its own.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('says why once the reads stopped for good, instead of promising to try again', async () => {
+    const text = await show({
+      ceremony: null,
+      failed: true,
+      readFailure: {
+        copy: {
+          title: 'This app can’t use recovery',
+          body: 'This app isn’t allowed to use recovery right now. Contact the app.',
+          action: { kind: 'close' },
+          check: false,
+          failed: true,
+        },
+      },
+    });
+
+    expect(text).toContain('This app isn’t allowed to use recovery right now. Contact the app.');
+    expect(text).not.toContain('tries again on its own');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('says a request no network lists could not be loaded, and offers no cancel', async () => {
+    manager = {};
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED')] }) });
+
+    expect(text).toContain('This request couldn’t be loaded');
+    expect(text).toContain('No network is listed for it. This screen tries again on its own.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  // The manager on Base holds the request although the backend lists it on no network: the cancel
+  // would go to Base, so the screen that offers it names Base.
+  it.fails('names every network a cancel goes to before it offers one', async () => {
+    manager = { 8453: 'held' };
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'NOT_INCLUDED')] }) });
+
+    const offered = button('Cancel recovery')?.disabled === false;
+    expect(offered && !text.includes('BaseIncluded')).toBe(false);
+  });
+});
+
+describe('the review, around the cancel', () => {
+  it('says there is nothing to cancel yet, with a wait it can’t name, while the guardians could not be read', async () => {
+    manager = {};
+    const text = await show({
+      ceremony: ceremony({ threshold: null, collected: null, guardians: null, chains: [chain(8453, 'COLLECTING')] }),
+    });
+
+    expect(text).toContain('Nothing to cancel yet');
+    expect(text).toContain('Then it waits before it can complete, and you can cancel it during that wait.');
+    expect(text).not.toMatch(/NaN|null|waits 0/);
+  });
+
+  it('shows the error it is given under the review', async () => {
+    const text = await show({ error: 'The cancel couldn’t be sent. Try again.' });
+
+    expect(text).toContain('The cancel couldn’t be sent. Try again.');
+  });
+
+  it('says the passkey is asked, in place of the review, while the cancel is signed', async () => {
+    const text = await show({ isCancelling: true });
+
+    expect(text).toContain('Cancelling recovery');
+    expect(text).toContain('Confirm with your passkey');
+    expect(button('Cancel recovery')).toBeUndefined();
   });
 });
 

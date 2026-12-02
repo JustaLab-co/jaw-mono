@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
 // A recovery failure on screen: its words, the one button its action allows (a retry, a countdown,
 // a button that stays off for a limit that resets with time, a look first when the outcome is not
-// known), and the code only under Details.
+// known), and the code only under Details. Also which actions allow sending again, and the words a
+// screen shows once a request's reads stopped for good.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { RecoveryErrorNotice, type RecoveryFailureView } from './index';
-import type { RecoveryErrorCopy } from '../../utils/recoveryErrorCopy';
+import { RecoveryBackendError } from '@jaw.id/core';
+import {
+  RecoveryErrorNotice,
+  recoveryActionAllowsRetry,
+  useRecoveryReadFailure,
+  type RecoveryFailureView,
+} from './index';
+import { recoveryFailure, type RecoveryErrorAction, type RecoveryErrorCopy } from '../../utils/recoveryErrorCopy';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -77,5 +84,123 @@ describe('a recovery failure on screen', () => {
 
     expect(container.querySelector('details summary')?.textContent).toBe('Details');
     expect(container.querySelector('details')?.textContent).toContain('internal_error');
+  });
+});
+
+describe('a recovery failure on screen, by its action', () => {
+  it('counts a wait down before Try again turns on, then sends again', async () => {
+    vi.useFakeTimers();
+    try {
+      const onRetry = vi.fn();
+      await show({ copy: copy({ action: { kind: 'retry-after', afterMs: 3_000 } }), onRetry });
+      expect(buttons()).toEqual([['Try again in 3s', true]]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      expect(buttons()).toEqual([['Try again in 2s', true]]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(buttons()).toEqual([['Try again', false]]);
+      await act(async () => container.querySelector('button')?.click());
+      expect(onRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends again from Try again for a failure that needs a change first', async () => {
+    const onRetry = vi.fn();
+    await show({ copy: copy({ action: { kind: 'fix-and-retry' } }), onRetry });
+
+    expect(buttons()).toEqual([['Try again', false]]);
+    await act(async () => container.querySelector('button')?.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it.each<RecoveryErrorAction>([
+    { kind: 'retry-now' },
+    { kind: 'fix-and-retry' },
+    { kind: 'retry-after', afterMs: 1_000 },
+  ])('offers no Try again ($kind) when the screen has no way to send the request again', async (action) => {
+    await show({ copy: copy({ action }) });
+
+    expect(buttons()).toEqual([]);
+  });
+
+  it('offers no button once nothing is left to do', async () => {
+    await show({ copy: copy({ action: { kind: 'none' }, failed: false }), onRetry: vi.fn() });
+
+    expect(buttons()).toEqual([]);
+  });
+
+  it('offers the action itself when the outcome is not known but the screen has no way to look', async () => {
+    const onRetry = vi.fn();
+    await show({ copy: copy({ check: true }), onRetry });
+
+    expect(buttons()).toEqual([['Try again', false]]);
+  });
+
+  it('keeps the look off while it is on its way', async () => {
+    const onCheck = vi.fn();
+    await show({ copy: copy({ check: true }), onCheck, checking: true });
+
+    expect(buttons()).toEqual([['Check where it stands', true]]);
+    await act(async () => container.querySelector('button')?.click());
+    expect(onCheck).not.toHaveBeenCalled();
+  });
+
+  it('is an alert when something failed, and a status when nothing did', async () => {
+    await show({ copy: copy({}) });
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+
+    await show({ copy: copy({ title: 'Your approval was saved', failed: false, action: { kind: 'none' } }) });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Your approval was saved');
+  });
+});
+
+describe('recoveryActionAllowsRetry', () => {
+  it.each<[RecoveryErrorAction, boolean]>([
+    [{ kind: 'retry-now' }, true],
+    [{ kind: 'retry-after', afterMs: 2_000 }, true],
+    [{ kind: 'fix-and-retry' }, true],
+    [{ kind: 'try-later' }, false],
+    [{ kind: 'close' }, false],
+    [{ kind: 'none' }, false],
+  ])('says whether %j lets the person send the same request again now', (action, allowed) => {
+    expect(recoveryActionAllowsRetry(action)).toBe(allowed);
+  });
+});
+
+describe('useRecoveryReadFailure', () => {
+  let latest: RecoveryFailureView | null = null;
+  function Probe({ stopped, error }: { stopped: boolean; error: unknown }) {
+    latest = useRecoveryReadFailure({ stopped, error }, { viewer: 'guardian', step: 'approve' });
+    return null;
+  }
+  const refused = new RecoveryBackendError({
+    code: 'unknown',
+    status: 403,
+    detail: null,
+    route: 'GET_CEREMONY',
+    retry: { kind: 'no' },
+    stored: false,
+  });
+
+  it('says nothing while the reads go on', async () => {
+    await act(async () => root.render(<Probe stopped={false} error={new Error('Network Error')} />));
+
+    expect(latest).toBeNull();
+  });
+
+  it('says why the reads stopped, in the words for the viewer, with the code under Details', async () => {
+    await act(async () => root.render(<Probe stopped error={refused} />));
+
+    const expected = recoveryFailure(refused, { viewer: 'guardian', step: 'approve' });
+    expect(latest).toEqual({ copy: expected.copy, details: expected.details });
+    expect(latest?.copy.failed).toBe(true);
   });
 });

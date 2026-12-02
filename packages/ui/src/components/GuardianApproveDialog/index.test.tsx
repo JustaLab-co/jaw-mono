@@ -86,6 +86,7 @@ async function show(
     failure?: RecoveryFailureView | null;
     failed?: boolean;
     readFailure?: RecoveryFailureView | null;
+    isApproving?: boolean;
   } = {}
 ) {
   await act(async () =>
@@ -106,7 +107,7 @@ async function show(
         guardian={GUARDIAN}
         block={props.block}
         onApprove={callbacks.onApprove}
-        isApproving={false}
+        isApproving={props.isApproving ?? false}
         approval={props.approval}
         onCancel={callbacks.onCancel}
         onDone={callbacks.onDone}
@@ -230,6 +231,8 @@ describe('when this guardian can’t approve', () => {
     ['recovered', [chain(8453, 'EXECUTED')], 'The recovery already went through.'],
     ['cancelled', [chain(8453, 'CANCELLED')], 'An owner of this account cancelled the request.'],
     ['expired', [chain(8453, 'EXPIRED')], 'It closed before it could finish.'],
+    ['that failed', [chain(8453, 'FAILED')], 'Something went wrong on the network. Nothing in the account changed.'],
+    ['no network holds any more', [chain(8453, 'SKIPPED'), chain(1, 'SKIPPED')], 'This request is no longer open.'],
   ] as const)('says a request %s no longer takes approvals', async (_, chains, detail) => {
     const text = await show({ ceremony: ceremony({ chains: [...chains] }), block: 'closed' });
 
@@ -298,6 +301,20 @@ describe('when this guardian can’t approve', () => {
     expect(button('Approve')).toBeDefined();
   });
 
+  it('says the request could not be loaded and that it tries again, while a read failed', async () => {
+    const text = await show({ ceremony: null, failed: true });
+
+    expect(text).toContain('This request couldn’t be loaded');
+    expect(text).toContain('Check your connection. This screen tries again on its own.');
+    expect(button('Approve')?.disabled ?? true).toBe(true);
+  });
+
+  it('says the waiting period is not set when the request needs more approvals than it has guardians', async () => {
+    const text = await show({ ceremony: ceremony({ threshold: 4 }) });
+
+    expect(text).toContain('Waiting periodNot set');
+  });
+
   it('waits on a spinner until the request is read, with Approve off', async () => {
     const text = await show({ ceremony: null });
 
@@ -348,6 +365,16 @@ describe('once approved', () => {
       'Enough guardians approved, so the request waits on the networks listed before it can complete.'
     );
     expect(text).not.toMatch(/waits 0h|waits no wait|NaN|null/);
+  });
+
+  it('says the request can complete with no wait, and that the owner has no time to cancel, for guardians with no wait', async () => {
+    const instant = ceremony();
+    instant.guardians = (instant.guardians ?? []).map((guardian) => ({ ...guardian, delay: 0 }));
+    const text = await show({ ceremony: instant, approval: { collected: 1, threshold: 2, queued: false } });
+
+    expect(text).toContain('Once 2 guardians approve, the request can complete on the networks listed with no wait.');
+    expect(text).toContain('angelo.justan.id has no time to cancel it.');
+    expect(text).not.toContain('during that wait');
   });
 
   it('says the wait starts when this approval was the last one needed', async () => {
@@ -455,5 +482,16 @@ describe('the guardian’s screen when the request can’t be read', () => {
 
     expect(text).toContain('This app isn’t allowed to use recovery right now. Contact the app.');
     expect(text).not.toContain('tries again on its own');
+  });
+});
+
+describe('while the approval is signed', () => {
+  it('says the passkey is asked, in place of the review, with nothing to press', async () => {
+    const text = await show({ isApproving: true });
+
+    expect(text).toContain('Approving recovery');
+    expect(text).toContain('Confirm with your passkey');
+    expect(button('Approve')).toBeUndefined();
+    expect(button('Cancel')).toBeUndefined();
   });
 });

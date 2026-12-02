@@ -574,6 +574,53 @@ describe('ReactUIHandler after an approval the recovery service refused or never
     await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
   });
 
+  // `Account.approveRecovery` asks for the guardian's passkey each time it is called, so its calls
+  // count the prompts. An approval already signed is the same approval: the backend takes it again
+  // as it is, as the guardian page does for a wallet's signature.
+  it.fails('sends an approval again without asking for the guardian’s passkey a second time', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockRejectedValueOnce(backendError({})).mockResolvedValue(APPROVAL);
+    const { answer } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    expect(approveDialog?.failure?.copy.action).toEqual({ kind: 'retry-now' });
+
+    await act(async () => approveDialog?.failure?.onRetry?.());
+
+    await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the failure, with its offer to look, when the look itself fails, and shows the approval a later look finds', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockRejectedValue(backendError({}));
+    const { answer, isSettled } = await openApprove();
+    getCeremony.mockClear();
+    getCeremony.mockRejectedValueOnce(new Error('Network Error'));
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+    expect(isSettled()).toBe(false);
+    expect(approveDialog?.failure?.copy).toMatchObject({
+      title: 'You’re offline or the service can’t be reached',
+      check: true,
+    });
+
+    const recorded = ceremony();
+    recorded.collected = 1;
+    recorded.guardians = (recorded.guardians ?? []).map((guardian) =>
+      guardian.commitment === GUARDIAN_KEY ? { ...guardian, approvedAt: '2026-11-04T13:00:00.000Z' } : guardian
+    );
+    getCeremony.mockResolvedValueOnce(recorded);
+    await act(async () => approveDialog?.failure?.onCheck?.());
+
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    expect(approveDialog?.failure).toBeFalsy();
+    await expect(answer).resolves.toMatchObject({
+      approved: true,
+      data: { collected: 1, threshold: 2, queued: false },
+    });
+  });
+
   it('shows an approval saved and on hold as no failure, and answers the app with what happened when closed', async () => {
     signedInAs(GUARDIAN_KEY);
     const held = backendError({
@@ -638,6 +685,63 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
     expect(cancelDialog?.failure?.copy.title).toBe('The cancel isn’t there yet');
     expect(JSON.stringify(cancelDialog?.failure?.copy)).not.toMatch(/relayer down/);
     expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
+  });
+
+  it('reads the request again when a cancel’s answer never arrived, and says it went through once every network that had it reads cancelled', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(10, 'NOT_INCLUDED')]));
+    cancelRecovery.mockRejectedValue(new Error('Network Error'));
+    const { isSettled } = await openCancel();
+    getCeremony.mockClear();
+    getCeremony.mockResolvedValueOnce(ceremony(REQUEST_ID, [chain(84_532, 'CANCELLED'), chain(10, 'NOT_INCLUDED')]));
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
+    expect(cancelRecovery).toHaveBeenCalledTimes(1);
+    expect(cancelDialog?.failure?.copy).toEqual({
+      title: 'Your cancel went through',
+      body: 'Every network that had the request reads it as cancelled. Nothing more to do.',
+      action: { kind: 'none' },
+      check: false,
+      failed: false,
+    });
+    expect(isSettled()).toBe(false);
+  });
+
+  it('keeps the failure, with its offer to look, when the look itself fails, and looks again from the notice', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    cancelRecovery.mockRejectedValue(new Error('Network Error'));
+    await openCancel();
+    getCeremony.mockClear();
+    getCeremony.mockRejectedValueOnce(new Error('Network Error'));
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    expect(cancelDialog?.failure?.copy).toMatchObject({ title: 'Something went wrong', check: true });
+
+    getCeremony.mockResolvedValueOnce(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    await act(async () => cancelDialog?.failure?.onCheck?.());
+
+    expect(cancelRecovery).toHaveBeenCalledTimes(1);
+    expect(cancelDialog?.failure?.copy).toMatchObject({
+      title: 'The cancel isn’t there yet',
+      action: { kind: 'retry-now' },
+    });
+  });
+
+  it('signs the cancel again from the notice and answers the app with the outcome', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    cancelRecovery.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue(RESULT);
+    const { answer, isSettled } = await openCancel();
+    await act(async () => cancelDialog?.onConfirm?.());
+    expect(cancelDialog?.failure?.copy.title).toBe('The cancel isn’t there yet');
+    expect(isSettled()).toBe(false);
+
+    await act(async () => cancelDialog?.failure?.onRetry?.());
+
+    expect(cancelRecovery).toHaveBeenCalledTimes(2);
+    expect(cancelRecovery).toHaveBeenLastCalledWith(REQUEST_ID);
+    await expect(answer).resolves.toEqual({ id: 'req-wallet_cancelRecovery', approved: true, data: RESULT });
+    expect(cancelDialog?.failure).toBeFalsy();
+    expect(cancelDialog?.result).toEqual(RESULT);
   });
 
   it('asks for the account’s own passkey when the one signed in is another account’s, and cancels nothing as it', async () => {
@@ -852,6 +956,22 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     await act(async () => cancelDialog?.onDone?.(result, { cancelledEverywhere: true }));
     expect(onboarding).not.toBeNull();
     expect(document.body.textContent).not.toContain('Someone is recovering this account');
+  });
+
+  it('goes back to the connect, still warning and still open, on Not now with nothing signed', async () => {
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    const { isSettled } = await openConnect();
+    await act(async () => reviewButton()?.click());
+    expect(cancelDialog?.ceremony?.requestId).toBe(REQUEST_ID);
+
+    onboarding = null;
+    await act(async () => cancelDialog?.onCancel?.());
+
+    expect(cancelRecovery).not.toHaveBeenCalled();
+    expect(onboarding).not.toBeNull();
+    expect(document.body.textContent).toContain('Someone is recovering this account');
+    expect(isSettled()).toBe(false);
   });
 
   it('keeps warning about a request its cancel did not reach everywhere, after the outcome closes', async () => {

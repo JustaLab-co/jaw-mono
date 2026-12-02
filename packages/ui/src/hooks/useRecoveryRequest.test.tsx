@@ -4,7 +4,8 @@
 // still move, so it is read again; one that ended everywhere is not. A read that fails waits twice
 // as long each time, or what core's retry rule gives a recovery error, and keeps the last request
 // on screen; one the backend refused for good stops the reads and says why. A request the backend
-// does not have, or that is not the one its id names, is not read again.
+// does not have, or that is not the one its id names, is not read again. Also how a failed read is
+// judged: nothing by that id, final, and how long to wait before the next.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -25,7 +26,8 @@ vi.mock('@jaw.id/core', async (importActual) => ({
   readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
 }));
 
-const { RECOVERY_REQUEST_POLL_MS, useRecoveryRequest } = await import('./useRecoveryRequest');
+const { RECOVERY_REQUEST_POLL_MS, isFinalRecoveryReadError, isNotFound, recoveryReadBackoff, useRecoveryRequest } =
+  await import('./useRecoveryRequest');
 
 const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
 const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
@@ -252,5 +254,68 @@ describe('a read of the request that fails', () => {
     expect(latest?.failed).toBe(false);
     expect(latest?.error).toBeNull();
     vi.mocked(Math.random).mockRestore();
+  });
+});
+
+describe('how a failed read is judged', () => {
+  const refusal = (init: Partial<ConstructorParameters<typeof RecoveryBackendError>[0]>) =>
+    new RecoveryBackendError({
+      code: 'unknown',
+      status: 500,
+      detail: null,
+      route: 'GET_CEREMONY',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: false,
+      ...init,
+    });
+
+  it('takes a 404 as nothing by that id, from the error or its response', () => {
+    expect(isNotFound({ status: 404 })).toBe(true);
+    expect(isNotFound({ response: { status: 404 } })).toBe(true);
+    expect(isNotFound({ status: 500 })).toBe(false);
+    expect(isNotFound(new Error('Network Error'))).toBe(false);
+    expect(isNotFound(null)).toBe(false);
+  });
+
+  it('calls a read final only when the backend answered and the same read gets the same answer', () => {
+    expect(isFinalRecoveryReadError(refusal({ status: 403, retry: { kind: 'no' } }))).toBe(true);
+    expect(isFinalRecoveryReadError(refusal({ status: 400, retry: { kind: 'after-fix' } }))).toBe(true);
+    expect(isFinalRecoveryReadError(refusal({ status: 503, retry: { kind: 'soon', afterMs: 1_000 } }))).toBe(false);
+    expect(isFinalRecoveryReadError(refusal({ status: 429, retry: { kind: 'later' } }))).toBe(false);
+    // No answer arrived: never final, whatever rule it carries.
+    expect(isFinalRecoveryReadError(refusal({ code: 'network', status: null, retry: { kind: 'no' } }))).toBe(false);
+    expect(isFinalRecoveryReadError(new Error('Network Error'))).toBe(false);
+  });
+
+  it('waits nothing more for a read that will not pass', () => {
+    expect(recoveryReadBackoff(refusal({ status: 403, retry: { kind: 'no' } }), 1, 5_000, 60_000)).toBeNull();
+  });
+
+  it('waits the longest for a failure that passes later', () => {
+    expect(recoveryReadBackoff(refusal({ status: 429, retry: { kind: 'later' } }), 1, 5_000, 60_000)).toBe(60_000);
+  });
+
+  it('waits what core’s retry rule gives a failure that passes soon, with its jitter', () => {
+    const wait = recoveryReadBackoff(
+      refusal({ status: 503, retry: { kind: 'soon', afterMs: 4_000 } }),
+      1,
+      5_000,
+      60_000
+    );
+
+    expect(wait).toBeGreaterThanOrEqual(2_000);
+    expect(wait).toBeLessThanOrEqual(4_000);
+  });
+
+  it('waits twice the last wait, up to the longest, for anything else', () => {
+    expect(recoveryReadBackoff(new Error('Network Error'), 1, 5_000, 60_000)).toBe(10_000);
+    expect(recoveryReadBackoff(new Error('Network Error'), 5, 40_000, 60_000)).toBe(60_000);
+  });
+
+  it('doubles the wait once core’s rule stops resending', () => {
+    // Past its attempts, core's rule gives no wait of its own.
+    expect(
+      recoveryReadBackoff(refusal({ status: 503, retry: { kind: 'soon', afterMs: 4_000 } }), 3, 5_000, 60_000)
+    ).toBe(10_000);
   });
 });

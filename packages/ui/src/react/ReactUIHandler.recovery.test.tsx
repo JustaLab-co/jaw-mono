@@ -395,6 +395,28 @@ describe('ReactUIHandler after a setup the recovery service refused or never ans
     expect(isSettled()).toBe(false);
   });
 
+  it('keeps the failure, with its offer to look, when the look at the networks fails too, and finds the change from the notice', async () => {
+    setupRecovery.mockRejectedValue(backendError({}));
+    const { isSettled } = await openSetup();
+    getRecoveryNetworks.mockClear();
+    getRecoveryNetworks.mockResolvedValueOnce(FIRST_SETUP).mockRejectedValueOnce(new Error('Network Error'));
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(getRecoveryNetworks).toHaveBeenCalledTimes(2);
+    expect(dialogProps.failure?.copy).toMatchObject({
+      title: 'You’re offline or the service can’t be reached',
+      check: true,
+    });
+
+    getRecoveryNetworks.mockResolvedValue(EDIT);
+    await act(async () => dialogProps.failure?.onCheck?.());
+
+    expect(setupRecovery).toHaveBeenCalledTimes(1);
+    expect(dialogProps.failure).toBeFalsy();
+    expect(dialogProps.plan).toEqual(EDIT);
+    expect(isSettled()).toBe(false);
+  });
+
   it('says a change not there yet may still be on its way, and only then offers to sign it again', async () => {
     setupRecovery.mockRejectedValueOnce(backendError({})).mockResolvedValue(LANDED);
     const { answer } = await openSetup();

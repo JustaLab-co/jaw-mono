@@ -2,7 +2,8 @@
 // The setup screen: the guardians as the account will hold them, every network and why it does or
 // doesn't take the change, the repair for networks that are behind or hold other guardians (only
 // ever started by the user), the outcome that says recovery is on only once a network took it,
-// and the activation when the account is deployed nowhere.
+// and the activation when the account is deployed nowhere. The review signs nothing until its
+// button is pressed, and for a guardian with no wait only once the person says they understand.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -368,5 +369,234 @@ describe('the outcome of a setup', () => {
     expect(text).toContain('Ethereum couldn’t be reached.');
     await click('Set up on Base');
     expect(onRefreshNetworks).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the review before anything is signed', () => {
+  const EMPTY = config(84_532, []);
+  const FIRST: RecoveryNetworksPlan = { base: EMPTY, networks: [network('ready', EMPTY)] };
+  const EDIT: RecoveryNetworksPlan = { base: BASE, networks: [network('ready', BASE)] };
+  const checkbox = () => container.querySelector('[role="checkbox"]') as HTMLButtonElement | null;
+
+  it('asks for the signature only when Set up recovery is pressed, once per press', async () => {
+    const onConfirm = vi.fn();
+    await show({ plan: FIRST, onConfirm });
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    expect(button('Set up recovery')?.disabled).toBe(false);
+    await click('Set up recovery');
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads Confirm changes for an account that already has guardians', async () => {
+    const onConfirm = vi.fn();
+    const text = await show({
+      plan: EDIT,
+      onConfirm,
+      config: { recoveries: [{ commitment: BOB, delay: 2 * DAY }], threshold: 1 },
+    });
+
+    expect(text).toContain('Update recovery');
+    expect(button('Set up recovery')).toBeUndefined();
+    await click('Confirm changes');
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the signature off while the settings load', async () => {
+    await show({ plan: FIRST, isLoadingConfig: true });
+
+    expect(button('Set up recovery')?.disabled).toBe(true);
+  });
+
+  it('says the settings could not be loaded, and keeps the signature off', async () => {
+    const text = await show({ plan: null, problem: 'lookup-failed' });
+
+    expect(text).toContain('Recovery settings couldn’t be loaded');
+    expect(text).toContain(
+      'The account’s current recovery settings couldn’t be read, so a change can’t be built against them. Close this and try again.'
+    );
+    expect(button('Set up recovery')?.disabled).toBe(true);
+  });
+
+  it('keeps the signature off while a failure is on screen, which offers its own next step', async () => {
+    const onRetry = vi.fn();
+    const text = await show({
+      plan: FIRST,
+      failure: {
+        copy: {
+          title: 'The change isn’t there yet',
+          body: 'A change can take a few minutes to reach the networks. If it still isn’t there after that, try again.',
+          action: { kind: 'retry-now' },
+          check: false,
+          failed: true,
+        },
+        onRetry,
+      },
+    });
+
+    expect(text).toContain('The change isn’t there yet');
+    expect(button('Set up recovery')?.disabled).toBe(true);
+    await click('Try again');
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the signature off for a guardian with no wait until the person says they understand', async () => {
+    const onConfirm = vi.fn();
+    const text = await show({
+      plan: FIRST,
+      onConfirm,
+      config: { recoveries: [{ commitment: ALICE, delay: 0 }], threshold: 1 },
+    });
+
+    expect(text).toContain('I understand recovery can complete instantly, with no chance to cancel.');
+    expect(button('Set up recovery')?.disabled).toBe(true);
+
+    await act(async () => checkbox()?.click());
+    expect(checkbox()?.getAttribute('aria-checked')).toBe('true');
+    await click('Set up recovery');
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+
+    await act(async () => checkbox()?.click());
+    expect(button('Set up recovery')?.disabled).toBe(true);
+  });
+
+  it('asks nothing of the kind when every guardian has a wait', async () => {
+    await show({ plan: FIRST });
+
+    expect(checkbox()).toBeNull();
+    expect(container.textContent).not.toContain('complete instantly, with no chance to cancel');
+  });
+
+  it('offers Done, and no signature, when the account already holds what the app asks for', async () => {
+    const onDone = vi.fn();
+    const onConfirm = vi.fn();
+    const text = await show({ plan: EDIT, onDone, onConfirm });
+
+    expect(text).toContain('Already set up. Recovery on this account matches what this app asks for.');
+    expect(button('Set up recovery')).toBeUndefined();
+    expect(button('Confirm changes')).toBeUndefined();
+    await click('Done');
+    expect(onDone).toHaveBeenCalledWith({ door: 'relay', chains: [] });
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('cancels from the review', async () => {
+    const onCancel = vi.fn();
+    await show({ plan: FIRST, onCancel });
+
+    await click('Cancel');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the passkey being asked, in place of the review, while the change is signed', async () => {
+    await show({ plan: FIRST, isProcessing: true });
+
+    expect(container.textContent).toContain('Setting up recovery');
+    expect(container.textContent).toContain('Confirm with your passkey');
+    expect(button('Set up recovery')).toBeUndefined();
+    expect(button('Cancel')).toBeUndefined();
+  });
+
+  it('shows an error the status reports under the review', async () => {
+    const text = await show({ plan: FIRST, status: 'Error: the activation was refused' });
+
+    expect(text).toContain('Error: the activation was refused');
+  });
+});
+
+describe('the repair and its outcome', () => {
+  const behind = config(8453, []);
+  const plan: RecoveryNetworksPlan = { base: BASE, networks: [network('ready', BASE), network('behind', behind)] };
+
+  it('goes back to the review from the repair without starting it', async () => {
+    const onSync = vi.fn();
+    await show({ plan, onSync });
+    await click('Set up on Base');
+    expect(container.textContent).toContain('1 confirmation');
+
+    await click('Back');
+
+    expect(onSync).not.toHaveBeenCalled();
+    expect(button('Set up on Base')).toBeDefined();
+    expect(container.textContent).toContain('Not set up on Base yet.');
+  });
+
+  it('keeps the repair’s Confirm off while a failure is on screen', async () => {
+    await show({
+      plan,
+      onSync: vi.fn(),
+      failure: {
+        copy: {
+          title: 'Something went wrong',
+          body: 'Try again.',
+          action: { kind: 'close' },
+          check: false,
+          failed: true,
+        },
+      },
+    });
+    await click('Set up on Base');
+
+    expect(button('Confirm')?.disabled).toBe(true);
+  });
+
+  it('closes the repair’s outcome on Done', async () => {
+    const onSyncDone = vi.fn();
+    await show({
+      plan,
+      onSync: vi.fn(),
+      onSyncDone,
+      syncOutcome: {
+        batches: [
+          {
+            batchId: `0x${'ab'.repeat(32)}`,
+            chainIds: [8453],
+            chains: [{ chainId: 8453, status: 'COMPLETED', txHash: null }],
+          },
+        ],
+        notSent: [],
+        skipped: [],
+      },
+    });
+    expect(container.textContent).toContain('Networks brought in line');
+
+    await click('Done');
+    expect(onSyncDone).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('closing the outcome of a setup', () => {
+  const plan: RecoveryNetworksPlan = { base: config(84_532, []), networks: [network('ready', config(84_532, []))] };
+
+  it('hands Done the latest status of each network, not the one the submit answered with', async () => {
+    vi.useFakeTimers();
+    try {
+      const batchId = `0x${'cd'.repeat(32)}` as const;
+      getAdminBatch.mockReset();
+      getAdminBatch.mockResolvedValue({
+        id: batchId,
+        expiry: '2030-01-01T00:00:00.000Z',
+        chains: [{ chainId: 84_532, status: 'COMPLETED', txHash: `0x${'ef'.repeat(32)}` }],
+      });
+      const onDone = vi.fn();
+      await show({
+        plan,
+        onDone,
+        result: { door: 'relay', batchId, chains: [{ chainId: 84_532, status: 'PENDING', txHash: null }] },
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(container.textContent).toContain('Recovery is on');
+
+      await click('Done');
+      expect(onDone).toHaveBeenCalledWith({
+        door: 'relay',
+        batchId,
+        chains: [{ chainId: 84_532, status: 'COMPLETED', txHash: `0x${'ef'.repeat(32)}` }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

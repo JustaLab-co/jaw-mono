@@ -154,6 +154,48 @@ describe('the offer to remove the old passkey', () => {
     expect(container.textContent).not.toContain('Cannot remove the last owner of this account');
   });
 
+  it('reads the owners again on Done after a removal, and offers nothing once no old passkey is left', async () => {
+    listOwners.mockResolvedValueOnce(owners(OLD)).mockResolvedValue(owners());
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+    expect(container.textContent).toContain('Old passkey removed on Base');
+
+    await click('Done');
+
+    expect(listOwners).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('');
+  });
+
+  it('offers the next old passkey on Done when another is left', async () => {
+    listOwners.mockResolvedValueOnce(owners(OLD, OLDER)).mockResolvedValue(owners(OLDER));
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+    await click('Done');
+
+    expect(button('Remove old passkey')).toBeDefined();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+    expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLDER]);
+  });
+
+  it('goes back to the confirm step for the same passkey from a failed removal, and removes it on a second confirm', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValueOnce(new Error('bundler down')).mockResolvedValue(TX);
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+    expect(container.textContent).toContain('The passkey wasn’t removed');
+
+    await click('Back');
+    expect(button('Remove passkey')).toBeDefined();
+    await click('Remove passkey');
+
+    expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLD]);
+    expect(container.textContent).toContain('Old passkey removed on Base');
+  });
+
   it('tells the host it waits on the user while the confirm step is open', async () => {
     const onBusyChange = vi.fn();
     await show({ onBusyChange });
