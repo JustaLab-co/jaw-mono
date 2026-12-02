@@ -109,7 +109,7 @@ let setCallsExternally: (calls: TransactionCall[]) => void;
 let setApiKeyExternally: (apiKey: string) => void;
 let setAssetsOutExternally: (assetsOut: AssetDelta[] | undefined) => void;
 /** Hook options a test sets before mounting; reset before each test. */
-let probeOptions: { previewFailed?: boolean; handBackUnpayableOwnerPick?: boolean } = {};
+let probeOptions: { previewFailed?: boolean; handBackUnpayableOwnerPick?: boolean; permissionId?: `0x${string}` } = {};
 
 function Probe({
   account,
@@ -1587,6 +1587,13 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
     expect(usdc().usedByTransaction).toBe(false);
   });
 
+  it('a token short after the calls whose balance is exactly the approved fee reads as used by the transaction', async () => {
+    erc20Mock.mockResolvedValue([short]);
+    await mount(passingEth(), [nativeEth(10n ** 18n), token({ balance: usdcEstimate.tokenCostApproved })]);
+
+    expect(usdc().usedByTransaction).toBe(true);
+  });
+
   it('a token covered after the calls is offered', async () => {
     erc20Mock.mockResolvedValue([covered]);
     await mount(passingEth(), [nativeEth(1n), token({})]);
@@ -1646,6 +1653,8 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       erc20Mock.mockRejectedValueOnce(feeRefusal(USDC)).mockResolvedValue([]);
       await mount(passingEth(), [nativeEth(1n), token({})]);
 
+      // Nothing is left to estimate, so the paymaster is not asked again.
+      expect(erc20Mock).toHaveBeenCalledTimes(1);
       expect(usdc().isSelectable).toBe(false);
       expect(usdc().estimationFailure).toBeUndefined();
       expect(usdc().gasCostFormatted).toBe('Insufficient');
@@ -1663,6 +1672,15 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(usdt().isSelectable).toBe(true);
       expect(hook.selectedFeeToken?.symbol).toBe('USDT');
       expect(blockNow()).toBeNull();
+    });
+
+    it('asks again under the same permission', async () => {
+      const permissionId = `0x${'1'.repeat(64)}` as const;
+      probeOptions = { permissionId };
+      erc20Mock.mockRejectedValueOnce(feeRefusal(USDC)).mockResolvedValue([{ ...usdtEstimate, symbol: 'USDT' }]);
+      await mount(passingEth(), [nativeEth(1n), token({}), token({ symbol: 'USDT', address: USDT })]);
+
+      expect(erc20Mock.mock.calls[1][5]).toEqual({ permissionId, apiKey: 'test-key' });
     });
 
     it.each([
@@ -1711,6 +1729,75 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(blockNow()).toBe('funds');
     });
 
+    it('keeps the token out of the offer across a later estimate of the same calls', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(usdc().isSelectable).toBe(false);
+    });
+
+    it('compares the balance with the refused token’s own fee', async () => {
+      // USDT is quoted first, with a fee the USDC balance would not cover.
+      const pricey = { ...usdtEstimate, symbol: 'USDT', tokenCostApproved: 20_000_000n };
+      erc20Mock.mockResolvedValue([pricey, covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({ symbol: 'USDT', address: USDT }), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      expect(usdc().usedByTransaction).toBe(true);
+    });
+
+    it.each([
+      ['exactly the approved fee', usdcEstimate.tokenCostApproved, true],
+      ['one unit under the approved fee', usdcEstimate.tokenCostApproved - 1n, false],
+    ])('a balance of %s reads as used by the transaction (%s)', async (_name, balance, used) => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({ balance })]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      expect(!!usdc().usedByTransaction).toBe(used);
+      expect(usdc().gasCostFormatted).toBe(used ? undefined : 'Insufficient');
+    });
+
+    it('reads Insufficient when no estimate had priced the token yet', async () => {
+      erc20Mock.mockResolvedValue([]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      expect(usdc().usedByTransaction).toBeFalsy();
+      expect(usdc().gasCostFormatted).toBe('Insufficient');
+    });
+
+    it('estimates the calls on screen when they changed before the refusal', async () => {
+      erc20Mock.mockResolvedValue([covered, { ...usdtEstimate, symbol: 'USDT' }]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({}), token({ symbol: 'USDT', address: USDT })]);
+      await act(async () => setCallsExternally(OTHER_CALLS));
+      await flush();
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+
+      expect(erc20Mock.mock.calls.at(-1)![1]).toEqual([{ to: RECIPIENT, value: 0n, data: '0x' }]);
+      expect(usdc().isSelectable).toBe(false);
+    });
+
     it('ignores any other error', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(1n), token({})]);
@@ -1719,10 +1806,11 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       const marked = [
         new Erc20EstimationError('userOp', bundlerError(-32602, 'invalid params')),
         new Error('insufficient fee balance: 0 < 50000'),
+        feeRefusal('0x9999999999999999999999999999999999999999'),
       ].map((error) => hook.markFeeRefused(error));
       await flush();
 
-      expect(marked).toEqual([false, false]);
+      expect(marked).toEqual([false, false, false]);
       expect(erc20Mock.mock.calls.length).toBe(asked);
       expect(usdc().isSelectable).toBe(true);
     });
@@ -1768,6 +1856,30 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
     it('goes back to the preselection with the hand-back switch on', async () => {
       probeOptions = { handBackUnpayableOwnerPick: true };
       await pickThenShort();
+
+      expect(hook.selectedFeeToken?.isNative).toBe(true);
+    });
+
+    it('stays selected with the hand-back switch on while it can still pay', async () => {
+      probeOptions = { handBackUnpayableOwnerPick: true };
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(hook.selectedFeeToken?.symbol).toBe('USDC');
+    });
+
+    it('goes back to the preselection with the hand-back switch on once it leaves the list', async () => {
+      probeOptions = { handBackUnpayableOwnerPick: true };
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+      await act(async () => setTokensExternally([nativeEth(10n ** 18n)]));
+      await flush();
 
       expect(hook.selectedFeeToken?.isNative).toBe(true);
     });

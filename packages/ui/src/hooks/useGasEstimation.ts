@@ -138,10 +138,12 @@ function describeFailure(error: unknown): string {
   return chars.length > MAX_FAILURE_LENGTH ? `${chars.slice(0, MAX_FAILURE_LENGTH - 1).join('')}…` : line;
 }
 
-/** The fee token the paymaster refused because the calls would leave it short, if `error` is that. */
+/**
+ * The fee token the paymaster refused because the calls would leave it short, if `error` is that.
+ * Core names a token only on that refusal.
+ */
 function refusedFeeToken(error: unknown): string | undefined {
-  if (!(error instanceof Erc20EstimationError) || error.reason !== 'fee-not-payable-after-calls') return undefined;
-  return error.token?.toLowerCase();
+  return error instanceof Erc20EstimationError ? error.token?.toLowerCase() : undefined;
 }
 
 /** A fee token with no estimate behind it: nothing to show, and not selectable. */
@@ -285,8 +287,6 @@ export function useGasEstimation({
   // before the calls, so the batch is what leaves it short. Kept until the calls change.
   const refusedRef = useRef<{ key: string; tokens: Map<string, boolean> }>({ key: ethInputsKey, tokens: new Map() });
   if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
-  const tokenEstimatesRef = useRef<TokenEstimate[]>([]);
-  tokenEstimatesRef.current = tokenEstimates;
   const handBackRef = useRef(handBackUnpayableOwnerPick);
   handBackRef.current = handBackUnpayableOwnerPick;
 
@@ -614,12 +614,12 @@ export function useGasEstimation({
       const token = refusedFeeToken(error);
       const offered = feeTokensRef.current.find((t) => !t.isNative && t.address.toLowerCase() === token);
       if (!token || !offered) return false;
-      const estimate = tokenEstimatesRef.current.find((e) => e.tokenAddress.toLowerCase() === token);
+      const estimate = tokenEstimates.find((e) => e.tokenAddress.toLowerCase() === token);
       refusedRef.current.tokens.set(token, !!estimate && offered.balance >= estimate.tokenCostApproved);
       void estimateGas();
       return true;
     },
-    [estimateGas]
+    [estimateGas, tokenEstimates]
   );
 
   // -------------------------------------------------------------------------
@@ -645,9 +645,7 @@ export function useGasEstimation({
       const owner = ownerPickRef.current;
       if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
       const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
-      if (!handBackRef.current || ownerToken?.isSelectable) return prev;
-      if (ownerPickRef.current === owner) ownerPickRef.current = null;
-      return pick;
+      return !handBackRef.current || ownerToken?.isSelectable ? prev : pick;
     });
   }, []);
 
