@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ScanFace } from 'lucide-react';
 import { getAddress, isAddress, type Address } from 'viem';
 import { getRecoveryConfig, minimumRecoveryDelay, type ReachableRecoveryChainConfig } from '@jaw.id/core';
@@ -24,12 +24,14 @@ import {
 import { cn } from '../../lib/utils';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
-import { useRecoveryRequest } from '../../hooks/useRecoveryRequest';
+import { isFinalRecoveryReadError, useRecoveryRequest } from '../../hooks/useRecoveryRequest';
 import { formatAddress } from '../../utils/formatAddress';
 import { resolveEnsToAddress } from '../../utils/ensResolve';
 import { formatRecoveryDelay } from '../../utils/recoverySetup';
 import { recoveryOnNetworks } from '../../utils/recoveryRequest';
+import { recoveryFailure } from '../../utils/recoveryErrorCopy';
 import { RecoveryStatus } from './RecoveryStatus';
+import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
 import { RecoveryBackButton, RecoveryScreen, RecoveryScreenTitle } from './RecoveryScreen';
 import type { RecoveryStartDialogProps } from './types';
 
@@ -48,7 +50,7 @@ type AccountLookup =
   | { state: 'looking' }
   | { state: 'not-found' }
   | { state: 'name-failed' }
-  | { state: 'failed' }
+  | { state: 'failed'; error: unknown }
   | {
       state: 'found';
       address: Address;
@@ -127,8 +129,8 @@ function useRecoveryAccount(
           networks: recoveryOnNetworks(chains),
           unreachable: chains.filter((chain) => chain.status !== 'OK').map((chain) => chain.chainId),
         });
-      } catch {
-        if (!cancelled) setLookup({ state: 'failed' });
+      } catch (error) {
+        if (!cancelled) setLookup({ state: 'failed', error });
       }
     })();
     return () => {
@@ -164,6 +166,7 @@ export const RecoveryStartDialog = ({
   onStart,
   isStarting,
   error,
+  failure,
   requestId,
   onBack,
   onClose,
@@ -188,6 +191,12 @@ export const RecoveryStartDialog = ({
 
   const request = useRecoveryRequest(requestId, apiKey, { onChain: true });
   const busy = isStarting || isOpeningAccount;
+  // The request's reads stopped on a failure that will not pass: said on the status screen.
+  const readFailure = useMemo(() => {
+    if (!request.stopped) return null;
+    const failed = recoveryFailure(request.error, { viewer: 'recovering', step: 'status' });
+    return { copy: failed.copy, details: failed.details };
+  }, [request.stopped, request.error]);
 
   const retryButton = (
     <Button
@@ -197,6 +206,21 @@ export const RecoveryStartDialog = ({
     >
       Try again
     </Button>
+  );
+
+  // The account's recovery could not be read: why, in `recoveryErrorCopy`'s words, and a read again.
+  const lookupFailed = useMemo(() => {
+    if (lookup.state !== 'failed') return null;
+    const failed = recoveryFailure(lookup.error, { viewer: 'recovering', step: 'status' });
+    // A read that got no answer may pass on the next one: it is offered again, whatever its code.
+    const action =
+      failed.copy.action.kind === 'close' && !isFinalRecoveryReadError(lookup.error)
+        ? ({ kind: 'retry-now' } as const)
+        : failed.copy.action;
+    return { ...failed, copy: { ...failed.copy, title: 'This account couldn’t be checked', action } };
+  }, [lookup]);
+  const lookupFailure = lookupFailed && (
+    <RecoveryErrorNotice failure={{ copy: lookupFailed.copy, details: lookupFailed.details, onRetry: retry }} />
   );
 
   const accountCard = found && (
@@ -311,13 +335,11 @@ export const RecoveryStartDialog = ({
           The name service or the network didn’t answer. Try again.
         </RecoveryNotice>
       )}
-      {lookup.state === 'failed' && (
-        <RecoveryNotice tone="warning" title="This account couldn’t be checked" action={retryButton}>
-          The network didn’t answer. Try again.
-        </RecoveryNotice>
-      )}
+      {lookupFailure}
     </RecoveryScreen>
   );
+
+  const start = () => found && onStart(found.address, name ?? formatAddress(found.address));
 
   const renderReview = () => {
     const back = account ? onBack : () => setStep('find');
@@ -333,8 +355,9 @@ export const RecoveryStartDialog = ({
               Cancel
             </Button>
             <Button
-              onClick={() => found && onStart(found.address, name ?? formatAddress(found.address))}
-              disabled={!recoveryOn || busy}
+              onClick={start}
+              // A failure on screen offers its own next step: Create waits until it is cleared.
+              disabled={!recoveryOn || busy || !!failure}
               className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
             >
               <ScanFace className="!h-4 !w-4" />
@@ -355,9 +378,7 @@ export const RecoveryStartDialog = ({
               <Spinner className="size-5" />
             </div>
           ) : (
-            <RecoveryNotice tone="warning" title="This account couldn’t be checked" action={retryButton}>
-              The network didn’t answer. Try again.
-            </RecoveryNotice>
+            lookupFailure
           )
         ) : (
           <>
@@ -381,7 +402,8 @@ export const RecoveryStartDialog = ({
           this.
         </RecoveryNotice>
 
-        {error && (
+        {failure && <RecoveryErrorNotice failure={{ ...failure, onRetry: failure.onRetry ?? start }} />}
+        {error && !failure && (
           <div className="bg-destructive/10 rounded-box p-3">
             <p className="text-destructive dark:text-negative text-body">{error}</p>
           </div>
@@ -408,6 +430,8 @@ export const RecoveryStartDialog = ({
       onContinue={onContinue}
       chainId={chainId}
       error={error}
+      failure={failure}
+      readFailure={readFailure}
     />
   ) : isStarting ? (
     <ProcessingScreen

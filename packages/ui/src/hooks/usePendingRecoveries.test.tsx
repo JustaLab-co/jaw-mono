@@ -61,9 +61,18 @@ let served: Ceremony;
 let down: boolean;
 let sent: InternalAxiosRequestConfig[];
 const original = axios.defaults.adapter;
+/** A refusal the backend answers every read with, in its envelope; null while it answers. */
+let refusal: { status: number; error: string } | null;
 const backend: AxiosAdapter = async (request) => {
   sent.push(request);
   if (down) throw new Error('Network Error');
+  if (refusal) {
+    const { status, error } = refusal;
+    throw Object.assign(new Error(`Request failed with status code ${status}`), {
+      isAxiosError: true,
+      response: { status, data: { statusCode: status, result: { data: null, error } }, headers: {} },
+    });
+  }
   const answer = (data: unknown) => ({
     data: { result: { data, error: null } },
     status: 200,
@@ -106,6 +115,7 @@ beforeEach(() => {
   pages = { first: { ceremonies: [], nextCursor: null } };
   served = ceremony();
   down = false;
+  refusal = null;
   sent = [];
   axios.defaults.adapter = backend;
   readRecoveryRequestNetworks.mockReset();
@@ -215,6 +225,28 @@ describe('when the read fails', () => {
     await act(async () => latest?.retry());
     await wait(0);
     expect(latest?.status).toBe('none');
+  });
+
+  it('keeps the requests it found on screen, marked stale, when a read again fails', async () => {
+    pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
+    await render();
+    expect(latest?.status).toBe('pending');
+
+    down = true;
+    await act(async () => latest?.retry());
+    await wait(0);
+    expect(latest?.status).toBe('pending');
+    expect(latest?.status === 'pending' && latest.stale).toBe(true);
+    expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+  });
+
+  it('stops trying on its own when the backend refused the read for good', async () => {
+    refusal = { status: 403, error: 'ApiKeyInvalidException: the key is not valid' };
+    await render();
+    expect(latest?.status).toBe('failed');
+
+    await wait(60_000);
+    expect(listReads()).toHaveLength(1);
   });
 
   it('shows the requests once a try of its own gets through', async () => {

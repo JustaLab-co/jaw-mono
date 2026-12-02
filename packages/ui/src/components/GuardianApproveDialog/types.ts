@@ -1,6 +1,7 @@
 import type { Ceremony, CeremonyApproval, CeremonyListEntry } from '@jaw.id/core';
 import type { Address } from 'viem';
 import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 import type { GuardianApprovalBlock } from '../../utils/recoveryRequest';
 
 export interface GuardianApproveDialogProps {
@@ -21,6 +22,11 @@ export interface GuardianApproveDialogProps {
   ceremony: Ceremony | null;
   /** The last read failed. */
   failed?: boolean;
+  /**
+   * The reads stopped on a failure that will not pass (`useRecoveryReadFailure`): said in place of
+   * the promise to try again.
+   */
+  readFailure?: RecoveryFailureView | null;
   /** The request can't be shown: the backend has none by this id, or what came back is not it. */
   problem?: RecoveryRequestProblem | null;
   /**
@@ -47,6 +53,11 @@ export interface GuardianApproveDialogProps {
   approval?: CeremonyApproval | null;
   /** Why the last approval failed, shown on the review screen; Approve stays to try again. */
   error?: string;
+  /**
+   * The last approval's failure, in `recoveryErrorCopy`'s words, with the one action it allows.
+   * While it is shown, Approve is off: the notice's own button is the way to send again.
+   */
+  failure?: RecoveryFailureView | null;
   /** Cancel, the close button, and Close on a request this guardian can't approve. */
   onCancel: () => void;
   /** Done on the approved screen. */

@@ -36,6 +36,7 @@ import {
   recoveryRequestStage,
 } from '../../utils/recoveryRequest';
 import { RecoveryScreen, RecoveryScreenTitle } from './RecoveryScreen';
+import { RecoveryErrorNotice, type RecoveryFailureView } from '../RecoveryErrorNotice';
 
 /** Names on these screens are read on mainnet: a recovery is account-level, on every network. */
 const NAME_CHAIN_ID = 1;
@@ -63,6 +64,13 @@ export interface RecoveryStatusProps {
   mainnetRpcUrl: string;
   /** Why the last action on this screen failed (signing in with the new passkey, say). */
   error?: string;
+  /** The last action's failure, in `recoveryErrorCopy`'s words, with the one action it allows. */
+  failure?: RecoveryFailureView | null;
+  /**
+   * The last read of the request failed for good (the read is not tried again): in
+   * `recoveryErrorCopy`'s words. The last request read stays on screen above it.
+   */
+  readFailure?: RecoveryFailureView | null;
   /** Done (or "Done for now") while the request is open. */
   onDone: () => void;
   /** "Start again" after an ending. Absent, an ending offers Done. */
@@ -103,6 +111,8 @@ export function RecoveryStatus({
   apiKey,
   mainnetRpcUrl,
   error,
+  failure,
+  readFailure,
   onDone,
   onStartAgain,
   onOpenAccount,
@@ -113,10 +123,22 @@ export function RecoveryStatus({
 }: RecoveryStatusProps) {
   const identity = useReverseIdentity(ceremony?.account, NAME_CHAIN_ID, mainnetRpcUrl);
 
-  const errorLine = error && (
-    <div className="bg-destructive/10 rounded-box p-3">
-      <p className="text-destructive dark:text-negative text-body">{error}</p>
-    </div>
+  const errorLine = (
+    <>
+      {/* The last read failed: what is on screen is where the request stood at the read before. */}
+      {ceremony && failed && !readFailure && (
+        <p className="text-muted-foreground text-body-sm">
+          Couldn’t refresh. This is where it stood at the last check. This screen tries again on its own.
+        </p>
+      )}
+      {readFailure && <RecoveryErrorNotice failure={readFailure} />}
+      {failure && <RecoveryErrorNotice failure={failure} />}
+      {error && !failure && (
+        <div className="bg-destructive/10 rounded-box p-3">
+          <p className="text-destructive dark:text-negative text-body">{error}</p>
+        </div>
+      )}
+    </>
   );
 
   const doneButton = (label: string) => (
@@ -141,7 +163,7 @@ export function RecoveryStatus({
           <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
             No network is listed for it yet. This screen tries again on its own.
           </RecoveryNotice>
-        ) : failed ? (
+        ) : readFailure ? null : failed ? (
           <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
             Check your connection. This screen tries again on its own.
           </RecoveryNotice>

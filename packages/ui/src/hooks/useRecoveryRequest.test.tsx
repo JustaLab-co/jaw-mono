@@ -2,12 +2,19 @@
 // A request on screen is read again every five seconds until no network can move, checked against
 // its id before it is shown. A request held back, paused, or with a cancel that did not land can
 // still move, so it is read again; one that ended everywhere is not. A read that fails waits twice
-// as long each time; a request the backend does not have, or that is not the one its id names, is
-// not read again.
+// as long each time, or what core's retry rule gives a recovery error, and keeps the last request
+// on screen; one the backend refused for good stops the reads and says why. A request the backend
+// does not have, or that is not the one its id names, is not read again.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { computeRequestId, type Ceremony, type CeremonyChain, type RecoveryRequestOnChain } from '@jaw.id/core';
+import {
+  RecoveryBackendError,
+  computeRequestId,
+  type Ceremony,
+  type CeremonyChain,
+  type RecoveryRequestOnChain,
+} from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 
 const getCeremony = vi.fn();
@@ -190,5 +197,60 @@ describe('the request on each network’s chain', () => {
     getCeremony.mockResolvedValue(ceremony(['REQUESTED']));
     await follow();
     expect(readRecoveryRequestNetworks).not.toHaveBeenCalled();
+  });
+});
+
+describe('a read of the request that fails', () => {
+  const refused = (init: Partial<ConstructorParameters<typeof RecoveryBackendError>[0]>) =>
+    new RecoveryBackendError({
+      code: 'access_refused',
+      status: 403,
+      detail: null,
+      route: 'GET_CEREMONY',
+      retry: { kind: 'no' },
+      stored: false,
+      ...init,
+    });
+
+  it('keeps the last request on screen and says the read failed, with what it failed with', async () => {
+    const busy = refused({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs: 2_000 } });
+    getCeremony.mockResolvedValueOnce(ceremony(['COLLECTING'])).mockRejectedValueOnce(busy);
+    await follow();
+    await wait(RECOVERY_REQUEST_POLL_MS);
+
+    expect(latest?.ceremony?.requestId).toBe(REQUEST_ID);
+    expect(latest?.failed).toBe(true);
+    expect(latest?.error).toBe(busy);
+    expect(latest?.stopped).toBe(false);
+  });
+
+  it('stops reading, and says why, when the backend refused the read for good', async () => {
+    const final = refused({});
+    getCeremony.mockRejectedValue(final);
+    await follow();
+    await wait(10 * 60_000);
+
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+    expect(latest?.stopped).toBe(true);
+    expect(latest?.error).toBe(final);
+  });
+
+  it('reads again after the wait core’s retry rule gives a failure that passes soon', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    getCeremony.mockRejectedValueOnce(
+      refused({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs: 2_000 } })
+    );
+    getCeremony.mockResolvedValue(ceremony(['COLLECTING']));
+    await follow();
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+
+    // The first retry of an error that passes after 2 s waits 2 s, its jitter at its top.
+    await wait(1_999);
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+    await wait(1);
+    expect(getCeremony).toHaveBeenCalledTimes(2);
+    expect(latest?.failed).toBe(false);
+    expect(latest?.error).toBeNull();
+    vi.mocked(Math.random).mockRestore();
   });
 });

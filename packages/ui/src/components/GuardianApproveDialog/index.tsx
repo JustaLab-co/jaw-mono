@@ -9,6 +9,7 @@ import { DialogAppHeader } from '../DialogAppHeader';
 import { AppAvatar } from '../AppAvatar';
 import { RecoveryNotice } from '../RecoveryDialog/Sections';
 import { RecoveryScreen } from '../RecoveryStartDialog/RecoveryScreen';
+import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import {
   GuardianApproved,
@@ -40,6 +41,7 @@ export const GuardianApproveDialog = ({
   mainnetRpcUrl,
   ceremony,
   failed,
+  readFailure,
   problem,
   openRequests,
   guardian,
@@ -48,6 +50,7 @@ export const GuardianApproveDialog = ({
   isApproving,
   approval,
   error,
+  failure,
   onCancel,
   onDone,
 }: GuardianApproveDialogProps) => {
@@ -57,7 +60,8 @@ export const GuardianApproveDialog = ({
   const shown = problem ? null : ceremony;
   const { name: owner } = useRecoveryName(shown?.account, mainnetRpcUrl);
   const guardianIdentity = useReverseIdentity(guardian, 1, mainnetRpcUrl);
-  const canApprove = !!shown && !block && contacted && calm && !isApproving;
+  // A failure on screen offers its own next step; Approve waits until it is cleared.
+  const canApprove = !!shown && !block && contacted && calm && !isApproving && !failure;
 
   const renderLoad = () => {
     if (problem === 'not-found') {
@@ -74,6 +78,8 @@ export const GuardianApproveDialog = ({
         </RecoveryNotice>
       );
     }
+    // The reads stopped for good: why, in place of a promise to try again.
+    if (readFailure) return <RecoveryErrorNotice failure={readFailure} />;
     if (failed) {
       return (
         <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
@@ -167,7 +173,8 @@ export const GuardianApproveDialog = ({
               </>
             )}
 
-            {error && (
+            {failure && <RecoveryErrorNotice failure={failure} />}
+            {error && !failure && (
               <div className="bg-destructive/10 rounded-box p-3">
                 <p className="text-destructive dark:text-negative text-body">{error}</p>
               </div>

@@ -47,17 +47,21 @@ type Step =
  * removes one only after a confirm step that names it by fingerprint and says what the removal
  * is. Nothing is ever removed without that confirm.
  *
- * Renders nothing while the owners are read, when they could not be read, or when the account has
- * no passkey but the one in use.
+ * Renders nothing while the owners are read, or when the account has no passkey but the one in
+ * use. When the owners could not be read it says so, with a retry.
  */
 export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onBusyChange }: RemoveOldPasskeyProps) {
   const [candidates, setCandidates] = useState<AccountOwner[] | null>(null);
+  // The owners could not be read: whether an old passkey is left is not known, and the screen
+  // says so with a retry rather than offering nothing.
+  const [unread, setUnread] = useState(false);
   const [step, setStep] = useState<Step>({ kind: 'offer' });
   const [round, setRound] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setCandidates(null);
+    setUnread(false);
     account
       .listOwners()
       .then((owners) => {
@@ -65,7 +69,7 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
       })
       .catch((error) => {
         console.error('Could not read the account’s owners:', error);
-        if (!cancelled) setCandidates([]);
+        if (!cancelled) setUnread(true);
       });
     return () => {
       cancelled = true;
@@ -90,11 +94,31 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
           return;
         }
         console.error('Removing the old passkey failed:', error);
-        setStep({ kind: 'failed', ownerBytes, message: error instanceof Error ? error.message : String(error) });
+        setStep({ kind: 'failed', ownerBytes, message: `It couldn’t be removed on ${networkName}. Try again.` });
       }
     },
-    [account]
+    [account, networkName]
   );
+
+  if (unread) {
+    return (
+      <RecoveryNotice
+        tone="warning"
+        title="Your other passkeys couldn’t be checked"
+        action={
+          <Button
+            variant="secondary"
+            onClick={() => setRound((value) => value + 1)}
+            className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+          >
+            Try again
+          </Button>
+        }
+      >
+        {`${networkName} didn’t answer, so it isn’t known whether an old passkey still works there. Nothing was changed.`}
+      </RecoveryNotice>
+    );
+  }
 
   if (!candidates || (candidates.length === 0 && step.kind === 'offer')) return null;
 

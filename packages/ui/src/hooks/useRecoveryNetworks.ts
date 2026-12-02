@@ -16,6 +16,8 @@ export interface UseRecoveryNetworksResult {
   loading: boolean;
   /** A named reason the read can't be used, or null. */
   problem: RecoverySetupProblem | null;
+  /** What the read failed with, while `problem` is `lookup-failed`: a screen says why in its words. */
+  error: unknown;
   /** Read again, after a transaction changed what the networks hold. Resolves to the fresh plan. */
   reload: () => Promise<RecoveryNetworksPlan | null>;
 }
@@ -34,10 +36,12 @@ export function useRecoveryNetworks({
 }: UseRecoveryNetworksOptions): UseRecoveryNetworksResult {
   const [plan, setPlan] = useState<RecoveryNetworksPlan | null>(null);
   const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
     setPlan(null);
     setFailed(false);
+    setError(null);
     if (!enabled || !account) return;
 
     let cancelled = false;
@@ -46,8 +50,10 @@ export function useRecoveryNetworks({
       .then((fresh) => {
         if (!cancelled) setPlan(fresh);
       })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
+      .catch((readError) => {
+        if (cancelled) return;
+        setFailed(true);
+        setError(readError);
       });
 
     return () => {
@@ -61,17 +67,19 @@ export function useRecoveryNetworks({
       const fresh = await account.getRecoveryNetworks();
       setPlan(fresh);
       setFailed(false);
+      setError(null);
       return fresh;
-    } catch {
+    } catch (readError) {
       setFailed(true);
+      setError(readError);
       return null;
     }
   }, [account]);
 
-  if (!enabled) return { plan: null, loading: false, problem: null, reload };
-  if (failed) return { plan: null, loading: false, problem: 'lookup-failed', reload };
+  if (!enabled) return { plan: null, loading: false, problem: null, error: null, reload };
+  if (failed) return { plan: null, loading: false, problem: 'lookup-failed', error, reload };
   // Derived, not stored: a `loading` initialised to false would report "no problem" for the first
   // render, briefly enabling Continue on an account nothing is known about yet.
-  if (!plan) return { plan: null, loading: true, problem: null, reload };
-  return { plan, loading: false, problem: null, reload };
+  if (!plan) return { plan: null, loading: true, problem: null, error: null, reload };
+  return { plan, loading: false, problem: null, error: null, reload };
 }

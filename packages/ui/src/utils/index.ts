@@ -33,3 +33,4 @@ export * from './resolvePaymaster';
 export * from './feeTokens';
 export * from './signsFor';
 export * from './passkeyCancel';
+export * from './recoveryErrorCopy';

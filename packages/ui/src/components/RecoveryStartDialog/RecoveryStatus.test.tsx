@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   deriveAccountRecordV1,
   deriveAccountRecordV2,
@@ -16,6 +17,8 @@ import {
   type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
+import { recoveryFailure } from '../../utils/recoveryErrorCopy';
 
 /** ENS names by lowercased address, as the identity cache would answer them. */
 const names: Record<string, string> = {};
@@ -99,6 +102,7 @@ async function show(
     onContinue?: () => void;
     showApproveHost?: boolean;
     error?: string;
+    readFailure?: RecoveryFailureView | null;
   } = {}
 ) {
   await act(async () =>
@@ -118,6 +122,7 @@ async function show(
         chainId={props.chainId}
         showApproveHost={props.showApproveHost}
         error={props.error}
+        readFailure={props.readFailure}
       />
     )
   );
@@ -543,5 +548,33 @@ describe('before the request is read', () => {
 
     expect(text).toContain(title);
     expect(button('Done')).toBeDefined();
+  });
+});
+
+describe('the status when a read of the request fails', () => {
+  it('keeps where the request stood on screen and says it couldn’t refresh', async () => {
+    const text = await show(ceremony(), { failed: true });
+
+    expect(text).toContain('Couldn’t refresh. This is where it stood at the last check.');
+    expect(text).toContain('Ask your guardians.');
+  });
+
+  it('says why in plain words once the reads stopped for good, and never the code', async () => {
+    const refused = recoveryFailure(
+      new RecoveryBackendError({
+        code: 'api_key_invalid',
+        status: 401,
+        detail: null,
+        route: 'GET_CEREMONY',
+        retry: { kind: 'after-fix' },
+        stored: false,
+      }),
+      { viewer: 'recovering', step: 'status' }
+    );
+    const text = await show(null, { failed: true, readFailure: { copy: refused.copy } });
+
+    expect(text).toContain('This app isn’t allowed to use recovery right now. Contact the app.');
+    expect(text).not.toContain('tries again on its own');
+    expect(text).not.toContain('api_key_invalid');
   });
 });

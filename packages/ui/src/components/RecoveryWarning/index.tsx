@@ -11,6 +11,8 @@ export interface RecoveryWarningProps {
   requests: PendingRecovery[];
   /** "Review and cancel": the cancel screen for the request shown, the most pressing one. */
   onReview: (requestId: Hex) => void;
+  /** The last check failed: these are what the check before it found. */
+  stale?: boolean;
 }
 
 /**
@@ -19,7 +21,7 @@ export interface RecoveryWarningProps {
  * alert. With several requests, the one that can complete soonest is the one described and opened,
  * and the title counts them all.
  */
-export function RecoveryWarning({ requests, onReview }: RecoveryWarningProps) {
+export function RecoveryWarning({ requests, onReview, stale = false }: RecoveryWarningProps) {
   const [first] = sortRecoveryWarnings(requests);
   if (!first) return null;
 
@@ -44,6 +46,7 @@ export function RecoveryWarning({ requests, onReview }: RecoveryWarningProps) {
       >
         {requests.length > 1 && 'The most urgent one: '}
         {recoveryWarningText(first, chainNames)} If this wasn’t you, cancel it now.
+        {stale && ' We couldn’t check again just now, so this is what the last check found.'}
       </RecoveryNotice>
     </div>
   );

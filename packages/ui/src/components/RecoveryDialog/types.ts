@@ -9,6 +9,7 @@ import type {
 import type { Hex } from 'viem';
 import { FeeTokenOption } from '../FeeTokenSelector';
 import type { RecoverySetupProblem } from '../../utils/recoverySetup';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
 /**
  * What a repair did: the batches relayed, one per confirmation given, and the networks it did not
@@ -95,6 +96,12 @@ export interface RecoveryDialogProps {
   /** The networks are being read again around an activation: whether one is still needed, or whether it took. */
   isCheckingActivation?: boolean;
   status?: string;
+  /**
+   * The last setup's or repair's failure, in `recoveryErrorCopy`'s words, with the one action it
+   * allows, shown on the screen it was started from. While it is shown, the buttons that sign are
+   * off: the notice's own button is the way to send again.
+   */
+  failure?: RecoveryFailureView | null;
   /** What the setup returned; shows the done screen. */
   result?: RecoverySetupResult | null;
 

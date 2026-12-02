@@ -22,11 +22,13 @@ import {
   NetworkIcon,
   RecoveryFact,
   RecoveryNotice,
+  RecoveryRefreshNote,
   SectionHeading,
   chainName,
   chainNames,
 } from '../RecoveryDialog/Sections';
 import { RecoveryScreen } from '../RecoveryStartDialog/RecoveryScreen';
+import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
 import { useRecoveryName } from '../GuardianApproveDialog/GuardianApproval';
 import { cn } from '../../lib/utils';
 import { getDisplayAddress } from '../../utils';
@@ -114,12 +116,14 @@ export const RecoveryCancelDialog = ({
   mainnetRpcUrl,
   ceremony,
   failed,
+  readFailure,
   problem,
   ownerKey,
   onConfirm,
   isCancelling,
   result,
   error,
+  failure,
   onCancel,
   onDone,
   onAwaitingUserChange,
@@ -131,7 +135,8 @@ export const RecoveryCancelDialog = ({
   const relay = useRecoveryRelayStatus(result?.batchId, result?.chains ?? [], apiKey);
 
   const included = review.state === 'ready' ? review.networks.filter((n) => n.status === 'cancel-requested') : [];
-  const canConfirm = included.length > 0 && !isCancelling;
+  // A failure on screen offers its own next step: the cancel button waits until it is cleared.
+  const canConfirm = included.length > 0 && !isCancelling && !failure;
   // An earlier cancel ended there without landing: the request is still live, and a new cancel
   // goes there too.
   const undelivered = ceremony
@@ -142,7 +147,7 @@ export const RecoveryCancelDialog = ({
   const headline = recoveryCancelHeadline(outcomes);
   // The outcome offers "Cancel again", or says the last one failed: it waits on the user.
   const offersCancelAgain = !!result && recoveryCancelAgainChainIds(outcomes).length > 0;
-  const awaitingUser = offersCancelAgain || (!!result && !!error);
+  const awaitingUser = offersCancelAgain || (!!result && (!!error || !!failure));
   useEffect(() => {
     onAwaitingUserChange?.(awaitingUser);
   }, [awaitingUser, onAwaitingUserChange]);
@@ -157,10 +162,14 @@ export const RecoveryCancelDialog = ({
     </div>
   );
 
-  const errorLine = error && (
-    <div className="bg-destructive/10 rounded-box p-3">
-      <p className="text-destructive dark:text-negative text-body">{error}</p>
-    </div>
+  const errorLine = failure ? (
+    <RecoveryErrorNotice failure={failure} />
+  ) : (
+    error && (
+      <div className="bg-destructive/10 rounded-box p-3">
+        <p className="text-destructive dark:text-negative text-body">{error}</p>
+      </div>
+    )
   );
 
   const renderLoad = () => {
@@ -178,6 +187,8 @@ export const RecoveryCancelDialog = ({
         </RecoveryNotice>
       );
     }
+    // The reads stopped for good: why, in place of a promise to try again.
+    if (readFailure) return <RecoveryErrorNotice failure={readFailure} />;
     if (failed) {
       return (
         <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
@@ -469,6 +480,7 @@ export const RecoveryCancelDialog = ({
           headline={headline}
           timedOut={relay.timedOut}
           missing={relay.missing}
+          refresh={{ failed: relay.failed, stopped: !!relay.error }}
           header={header}
           apiKey={apiKey}
           error={errorLine}
@@ -492,6 +504,7 @@ function RecoveryCancelled({
   headline,
   timedOut,
   missing,
+  refresh,
   header,
   apiKey,
   error,
@@ -503,6 +516,8 @@ function RecoveryCancelled({
   timedOut: boolean;
   /** The relayed cancel can no longer be looked up: its last statuses stay on screen. */
   missing: boolean;
+  /** The last poll of the relayed cancel failed, and whether polling stopped for good. */
+  refresh: { failed: boolean; stopped: boolean };
   header: (title: string) => ReactNode;
   apiKey?: string;
   error?: ReactNode;
@@ -627,6 +642,7 @@ function RecoveryCancelled({
             This cancel can no longer be looked up. The statuses above are the last ones read.
           </p>
         )}
+        <RecoveryRefreshNote failed={refresh.failed} stopped={refresh.stopped} />
         {error}
       </RecoveryScreen>
     </div>

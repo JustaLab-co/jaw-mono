@@ -1,6 +1,7 @@
 import type { Ceremony, RecoveryCancelResult } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
 export interface RecoveryCancelDialogProps {
   open: boolean;
@@ -18,6 +19,11 @@ export interface RecoveryCancelDialogProps {
   ceremony: Ceremony | null;
   /** The last read failed. */
   failed?: boolean;
+  /**
+   * The reads stopped on a failure that will not pass (`useRecoveryReadFailure`): said in place of
+   * the promise to try again.
+   */
+  readFailure?: RecoveryFailureView | null;
   /** The request can't be shown: the backend has none by this id, or what came back is not it. */
   problem?: RecoveryRequestProblem | null;
   /**
@@ -36,6 +42,12 @@ export interface RecoveryCancelDialogProps {
   result?: RecoveryCancelResult | null;
   /** Why the last cancel failed, shown on the screen it was started from. */
   error?: string;
+  /**
+   * The last cancel's failure, in `recoveryErrorCopy`'s words, with the one action it allows,
+   * shown on the screen it was started from. While it is shown, the cancel button is off: the
+   * notice's own button is the way to send again.
+   */
+  failure?: RecoveryFailureView | null;
   /** Not now, and the close button before anything is signed. */
   onCancel: () => void;
   /**

@@ -10,7 +10,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  describeRecoveryError,
   type ReachableRecoveryChainConfig,
   type RecoveryConfig,
   type RecoveryNetworksPlan,
@@ -18,6 +20,7 @@ import {
   type TransactionCall,
 } from '@jaw.id/core';
 import type { RecoverySyncOutcome } from '../components/RecoveryDialog/types';
+import type { RecoveryFailureView } from '../components/RecoveryErrorNotice';
 
 const setupRecovery = vi.fn();
 const syncRecovery = vi.fn();
@@ -103,6 +106,7 @@ type DialogProps = {
   isCheckingActivation?: boolean;
   isActivating?: boolean;
   ownersSection?: ReactElement<{ account?: unknown }> | null;
+  failure?: RecoveryFailureView | null;
 };
 /** Props the wrapper hands the dialog on the last render; `rendered` is false until it renders. */
 let dialogProps: DialogProps = {};
@@ -290,11 +294,15 @@ describe('ReactUIHandler signs and settles the recovery the user reviewed', () =
   // The confirm screen showed a plan from the networks read when the dialog opened; Account plans
   // again from a fresh read when it signs. Nothing is signed that the screen did not show.
   it('refuses to sign when the config changed since the screen showed it', async () => {
-    const { answer } = await openSetup();
+    const { answer, isSettled } = await openSetup();
     getRecoveryNetworks.mockResolvedValue(EDIT);
     await act(async () => dialogProps.onConfirm?.());
 
     expect(setupRecovery).not.toHaveBeenCalled();
+    // The screen stays up and says so; the app hears of it when the screen closes.
+    expect(dialogProps.status).toMatch(/changed since/);
+    expect(isSettled()).toBe(false);
+    await act(async () => dialogProps.onCancel?.());
     await expect(answer).resolves.toMatchObject({
       approved: false,
       error: { code: -32603, message: expect.stringMatching(/changed since/) },
@@ -311,11 +319,16 @@ describe('ReactUIHandler signs and settles the recovery the user reviewed', () =
     await expect(answer).resolves.toMatchObject({ approved: true, data: { door: 'relay', chains: [] } });
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled', async () => {
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
     setupRecovery.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }));
-    const { answer } = await openSetup();
+    const { answer, isSettled } = await openSetup();
     await act(async () => dialogProps.onConfirm?.());
 
+    // A dismissed prompt is no failure: nothing is said, and the review is there to confirm again.
+    expect(isSettled()).toBe(false);
+    expect(dialogProps.failure).toBeFalsy();
+    expect(dialogProps.status).toBe('');
+    await act(async () => dialogProps.onCancel?.());
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
   });
 
@@ -325,6 +338,76 @@ describe('ReactUIHandler signs and settles the recovery the user reviewed', () =
 
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
     expect(setupRecovery).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReactUIHandler after a setup the recovery service refused or never answered', () => {
+  const backendError = (init: Partial<ConstructorParameters<typeof RecoveryBackendError>[0]>) =>
+    new RecoveryBackendError({
+      code: 'timeout',
+      status: null,
+      detail: null,
+      route: 'SUBMIT_ADMIN_BATCH',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: null,
+      ...init,
+    });
+
+  it('keeps a refusal on screen in plain words with the action it allows, and answers the app once with it on close', async () => {
+    const refused = backendError({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      retry: { kind: 'later' },
+      stored: false,
+    });
+    setupRecovery.mockRejectedValue(refused);
+    const { answer, isSettled } = await openSetup();
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(isSettled()).toBe(false);
+    expect(dialogProps.failure?.copy).toMatchObject({
+      title: 'Today’s limit was reached',
+      body: 'This account has reached today’s limit for recovery requests. Nothing was changed. Try again tomorrow.',
+      action: { kind: 'try-later' },
+    });
+    expect(dialogProps.failure?.details).toBe('quota_exceeded');
+    await act(async () => dialogProps.onCancel?.());
+    const response = (await answer) as { approved: boolean; error: unknown };
+    expect(response.approved).toBe(false);
+    expect(response.error).toBe(refused);
+    expect(describeRecoveryError(response.error)).toMatchObject({ kind: 'daily-limit', bucket: 'account' });
+  });
+
+  it('looks at the networks again before offering to sign again when no answer arrived, and shows a change already in place', async () => {
+    setupRecovery.mockRejectedValue(backendError({}));
+    const { isSettled } = await openSetup();
+    getRecoveryNetworks.mockClear();
+    // The read before signing still plans the change shown; the look after finds it in place.
+    getRecoveryNetworks.mockResolvedValueOnce(FIRST_SETUP).mockResolvedValue(EDIT);
+    await act(async () => dialogProps.onConfirm?.());
+
+    // One read to check the plan before signing, one to look after the answer never came.
+    expect(getRecoveryNetworks).toHaveBeenCalledTimes(2);
+    expect(setupRecovery).toHaveBeenCalledTimes(1);
+    expect(dialogProps.failure).toBeFalsy();
+    expect(dialogProps.plan).toEqual(EDIT);
+    expect(isSettled()).toBe(false);
+  });
+
+  it('says a change not there yet may still be on its way, and only then offers to sign it again', async () => {
+    setupRecovery.mockRejectedValueOnce(backendError({})).mockResolvedValue(LANDED);
+    const { answer } = await openSetup();
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(setupRecovery).toHaveBeenCalledTimes(1);
+    expect(dialogProps.failure?.copy).toMatchObject({
+      title: 'The change isn’t there yet',
+      action: { kind: 'retry-now' },
+    });
+    await act(async () => dialogProps.failure?.onRetry?.());
+    expect(setupRecovery).toHaveBeenCalledTimes(2);
+    await expect(answer).resolves.toMatchObject({ approved: true, data: LANDED });
   });
 });
 
@@ -536,6 +619,28 @@ describe('ReactUIHandler brings networks into line only when the user confirms',
 
     await expect(answer).resolves.toMatchObject({ approved: true, data: LANDED });
     expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  it('keeps a repair the recovery service refused on screen, and answers the app with it on close', async () => {
+    const refused = new RecoveryBackendError({
+      code: 'chain_disabled',
+      status: 409,
+      detail: '10',
+      route: 'SUBMIT_ADMIN_BATCH',
+      retry: { kind: 'after-fix' },
+      stored: false,
+    });
+    syncRecovery.mockRejectedValue(refused);
+    const { answer, isSettled } = await openSetup();
+    await act(async () => dialogProps.onSync?.());
+
+    expect(isSettled()).toBe(false);
+    expect(dialogProps.failure?.copy).toMatchObject({
+      title: 'Recovery is paused on OP Mainnet',
+      action: { kind: 'fix-and-retry' },
+    });
+    await act(async () => dialogProps.onCancel?.());
+    await expect(answer).resolves.toMatchObject({ approved: false, error: refused });
   });
 
   it('says which networks were not sent when a later confirmation is refused', async () => {

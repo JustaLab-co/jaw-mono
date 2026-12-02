@@ -18,6 +18,7 @@ import { ProcessingScreen } from '../ProcessingScreen';
 import { DialogAppHeader } from '../DialogAppHeader';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 import { AppAvatar } from '../AppAvatar';
+import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
 import { useChainIconURI, useFeeTokenPrice } from '../../hooks';
 import { useRecoveryRelayBatches, useRecoveryRelayStatus } from '../../hooks/useRecoveryRelayStatus';
 import { useChainIcons } from '../../hooks/useChainIcons';
@@ -49,6 +50,7 @@ import {
   NetworkStatusList,
   RecoveryNetworks,
   RecoveryNotice,
+  RecoveryRefreshNote,
   RecoveryTerms,
   SectionHeading,
   UnrecognizedMethodIdentity,
@@ -102,6 +104,7 @@ export const RecoveryDialog = ({
   isActivating = false,
   isCheckingActivation = false,
   status,
+  failure,
   result,
   gasFee,
   gasFeeLoading = false,
@@ -193,13 +196,20 @@ export const RecoveryDialog = ({
 
   const busy = isProcessing || isActivating || isCheckingActivation || isSyncing;
   const canActivateNow = canActivate && !busy && !gasFeeLoading && !blockReason && !erc20CannotPay;
-  const canConfirm = !isLoadingConfig && !problem && !!base && !busy && (minimumDelay !== 0 || zeroDelayConfirmed);
+  // A failure on screen offers its own next step: the buttons that sign wait until it is cleared.
+  const canConfirm =
+    !isLoadingConfig && !problem && !!base && !busy && !failure && (minimumDelay !== 0 || zeroDelayConfirmed);
 
   const hasError = !!status && status.includes('Error');
-  const errorLine = hasError && (
-    <div className="bg-destructive/10 rounded-box p-3">
-      <p className="text-destructive text-body">{status}</p>
-    </div>
+  const errorLine = (failure || hasError) && (
+    <>
+      {failure && <RecoveryErrorNotice failure={failure} />}
+      {hasError && (
+        <div className="bg-destructive/10 rounded-box p-3">
+          <p className="text-destructive text-body">{status}</p>
+        </div>
+      )}
+    </>
   );
 
   const header = (title: string) => (
@@ -254,7 +264,7 @@ export const RecoveryDialog = ({
       {header(isFirstSetup ? 'Set up recovery' : 'Update recovery')}
 
       <div ref={scrollRef} className="jaw-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pb-3 pt-6">
-        {problem && (
+        {problem && !failure && (
           <RecoveryNotice tone="destructive" title={RECOVERY_SETUP_PROBLEM_TEXT[problem].text}>
             {RECOVERY_SETUP_PROBLEM_TEXT[problem].detail}
           </RecoveryNotice>
@@ -442,6 +452,7 @@ export const RecoveryDialog = ({
           onBack={() => setRepair(null)}
           onConfirm={() => onSync?.(repair?.chainIds)}
           disabled={busy}
+          confirmDisabled={!!failure}
         />
       ) : result ? (
         <RecoveryDone
@@ -451,6 +462,7 @@ export const RecoveryDialog = ({
           apiKey={apiKey}
           error={errorLine}
           busy={busy || refreshing}
+          retryDisabled={!!failure}
           onRetry={onRetry}
           onRepair={onSync ? openRepair : undefined}
           onDone={onDone}
@@ -487,6 +499,7 @@ function RecoveryDone({
   apiKey,
   error,
   busy,
+  retryDisabled = false,
   onRetry,
   onRepair,
   onDone,
@@ -497,11 +510,19 @@ function RecoveryDone({
   apiKey?: string;
   error?: ReactNode;
   busy: boolean;
+  /** A failure on screen offers its own next step: Try again waits until it is cleared. */
+  retryDisabled?: boolean;
   onRetry?: () => void;
   onRepair?: (chainIds: number[]) => void;
   onDone: (result: RecoverySetupResult) => void;
 }) {
-  const { chains, timedOut, missing } = useRecoveryRelayStatus(result.batchId, result.chains, apiKey);
+  const {
+    chains,
+    timedOut,
+    missing,
+    failed,
+    error: stoppedWith,
+  } = useRecoveryRelayStatus(result.batchId, result.chains, apiKey);
   const outcome = recoverySetupOutcome(chains);
   const skipped = result.skipped ?? [];
   const fixable = skipped.filter(({ reason }) => reason === 'behind' || reason === 'out-of-sync');
@@ -537,6 +558,7 @@ function RecoveryDone({
             This change can no longer be looked up. The statuses above are the last ones read.
           </p>
         )}
+        <RecoveryRefreshNote failed={failed} stopped={!!stoppedWith} />
         <SkippedLines skipped={skipped} />
         {error}
       </div>
@@ -559,7 +581,7 @@ function RecoveryDone({
             <Button
               variant="secondary"
               onClick={onRetry}
-              disabled={busy}
+              disabled={busy || retryDisabled}
               className="rounded-box text-button h-10 flex-[44] font-semibold focus-visible:ring-1"
             >
               Try again
@@ -589,6 +611,7 @@ function RepairReview({
   mainnetRpcUrl,
   error,
   disabled,
+  confirmDisabled = false,
   onBack,
   onConfirm,
 }: {
@@ -599,6 +622,8 @@ function RepairReview({
   mainnetRpcUrl: string;
   error?: ReactNode;
   disabled: boolean;
+  /** A failure on screen offers its own next step: Confirm waits until it is cleared. */
+  confirmDisabled?: boolean;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -683,7 +708,7 @@ function RepairReview({
         </Button>
         <Button
           onClick={onConfirm}
-          disabled={disabled}
+          disabled={disabled || confirmDisabled}
           className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
         >
           Confirm
@@ -709,7 +734,7 @@ function RepairDone({
   onDone: () => void;
 }) {
   const icons = useChainIcons(apiKey);
-  const { chains, timedOut, missing } = useRecoveryRelayBatches(outcome.batches, apiKey);
+  const { chains, timedOut, missing, failed, error: stoppedWith } = useRecoveryRelayBatches(outcome.batches, apiKey);
   const state = recoverySetupOutcome(chains);
   const sent = outcome.batches.flatMap((batch) => batch.chainIds);
   const title =
@@ -758,6 +783,7 @@ function RepairDone({
             This change can no longer be looked up. The statuses above are the last ones read.
           </p>
         )}
+        <RecoveryRefreshNote failed={failed} stopped={!!stoppedWith} />
         <SkippedLines skipped={outcome.skipped} />
       </div>
 

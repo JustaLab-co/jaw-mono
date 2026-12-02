@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   recoveryRequestCode,
   type Ceremony,
@@ -16,6 +17,8 @@ import {
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 import type { GuardianApprovalBlock } from '../../utils/recoveryRequest';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
+import { recoveryFailure } from '../../utils/recoveryErrorCopy';
 
 /** ENS names by lowercased address, as the identity cache would answer them. */
 const names: Record<string, string> = {};
@@ -80,6 +83,9 @@ async function show(
     openRequests?: CeremonyListEntry[];
     problem?: 'not-found' | 'unverified';
     error?: string;
+    failure?: RecoveryFailureView | null;
+    failed?: boolean;
+    readFailure?: RecoveryFailureView | null;
   } = {}
 ) {
   await act(async () =>
@@ -94,6 +100,9 @@ async function show(
         openRequests={props.openRequests}
         problem={props.problem}
         error={props.error}
+        failure={props.failure}
+        failed={props.failed}
+        readFailure={props.readFailure}
         guardian={GUARDIAN}
         block={props.block}
         onApprove={callbacks.onApprove}
@@ -346,5 +355,105 @@ describe('once approved', () => {
 
     expect(text).toContain('2 of 2');
     expect(text).toContain('Enough guardians approved, so the request waits 2 days on the networks listed.');
+  });
+});
+
+describe('the guardian’s screen after an approval failed', () => {
+  const guardian = { viewer: 'guardian', step: 'approve', ownerName: 'alice.eth' } as const;
+  const quota = (stored: boolean) =>
+    new RecoveryBackendError({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      route: 'APPROVE_CEREMONY',
+      retry: { kind: 'later' },
+      stored,
+    });
+  const view = (error: unknown, onRetry = vi.fn()): RecoveryFailureView => {
+    const failed = recoveryFailure(error, guardian);
+    return { copy: failed.copy, details: failed.details, onRetry };
+  };
+  const tick = async () => {
+    for (const box of checkboxes()) await act(async () => box.click());
+  };
+
+  it('shows an approval saved and on hold as where it stands, not as a failure, and offers nothing to press', async () => {
+    const text = await show({ failure: view(quota(true)) });
+    await tick();
+
+    expect(text).toContain(
+      'Your approval was saved. The request is on hold because a daily limit was reached. It moves again when a guardian approves again tomorrow.'
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('Your approval was saved');
+    expect(button('Approve')?.disabled).toBe(true);
+    expect(button('Try again')).toBeUndefined();
+  });
+
+  it('offers no way to approve again today after a daily limit refused the approval', async () => {
+    const text = await show({ failure: view(quota(false)) });
+    await tick();
+
+    expect(text).toContain('This account has reached today’s limit for recovery requests.');
+    expect(button('Approve')?.disabled).toBe(true);
+    expect(button('Try again')).toBeUndefined();
+    expect(button('Try again later')?.disabled).toBe(true);
+  });
+
+  it('keeps the code under Details, never in what the guardian reads first', async () => {
+    await show({ failure: view(quota(false)) });
+
+    const alert = container.querySelector('[role="alert"]');
+    const details = alert?.querySelector('details');
+    expect(details?.textContent).toContain('quota_exceeded');
+    expect((alert?.textContent ?? '').replace(details?.textContent ?? '', '')).not.toContain('quota_exceeded');
+  });
+
+  it('counts down before a busy service may be asked again, then sends the same approval from the notice', async () => {
+    vi.useFakeTimers();
+    try {
+      const onRetry = vi.fn();
+      const busy = new RecoveryBackendError({
+        code: 'quota_busy',
+        status: 503,
+        detail: null,
+        route: 'APPROVE_CEREMONY',
+        retry: { kind: 'soon', afterMs: 3_000 },
+        stored: false,
+      });
+      const text = await show({ failure: view(busy, onRetry) });
+
+      expect(text).toContain('The service is busy.');
+      expect(button('Try again in 3s')?.disabled).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      expect(button('Try again')?.disabled).toBe(false);
+      await act(async () => button('Try again')?.click());
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      expect(callbacks.onApprove).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the guardian’s screen when the request can’t be read', () => {
+  it('says why once the reads stopped for good, instead of promising to try again', async () => {
+    const stopped = recoveryFailure(
+      new RecoveryBackendError({
+        code: 'access_refused',
+        status: 403,
+        detail: null,
+        route: 'GET_CEREMONY',
+        retry: { kind: 'no' },
+        stored: false,
+      }),
+      { viewer: 'guardian', step: 'approve' }
+    );
+    const text = await show({ ceremony: null, failed: true, readFailure: { copy: stopped.copy } });
+
+    expect(text).toContain('This app isn’t allowed to use recovery right now. Contact the app.');
+    expect(text).not.toContain('tries again on its own');
   });
 });

@@ -11,6 +11,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import {
+  RecoveryBackendError,
+  describeRecoveryError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
   standardErrors,
@@ -21,6 +23,7 @@ import {
   type RecoveryCancelResult,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
+import type { RecoveryFailureView } from '../components/RecoveryErrorNotice';
 
 const approveRecovery = vi.fn();
 const cancelRecovery = vi.fn();
@@ -63,6 +66,7 @@ type ApproveProps = {
   block?: string | null;
   approval?: CeremonyApproval | null;
   error?: string;
+  failure?: RecoveryFailureView | null;
   onApprove?: (shown: Ceremony) => Promise<void>;
   onCancel?: () => void;
   onDone?: () => void;
@@ -80,6 +84,7 @@ type CancelProps = {
   ownerKey?: Hex;
   result?: RecoveryCancelResult | null;
   error?: string;
+  failure?: RecoveryFailureView | null;
   onConfirm?: () => Promise<void>;
   onCancel?: () => void;
   onDone?: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
@@ -373,11 +378,15 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled, and when declined', async () => {
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close and when declined', async () => {
     signedInAs(GUARDIAN_KEY);
     approveRecovery.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }));
     const first = await openApprove();
     await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    // A dismissed prompt is no failure: nothing is said, and the review is there to approve again.
+    expect(first.isSettled()).toBe(false);
+    expect(approveDialog?.failure).toBeFalsy();
+    await act(async () => approveDialog?.onCancel?.());
     await expect(first.answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
 
     const second = await openApprove();
@@ -432,16 +441,17 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     }
   });
 
-  it('keeps the screen open with why when the approval could not be sent, and tries again on Approve', async () => {
+  it('keeps the screen open with why when the approval could not be sent, and tries again from the notice', async () => {
     approveRecovery.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue(APPROVAL);
     const { answer, isSettled } = await openApprove();
     await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
 
     expect(isSettled()).toBe(false);
     expect(approveDialog?.block).toBeNull();
-    expect(approveDialog?.error).toContain('Your approval couldn’t be sent.');
+    // Whether it went out is not known: the request was read again, and the approval is not on it.
+    expect(approveDialog?.failure?.copy.title).toBe('Your approval didn’t go through');
 
-    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    await act(async () => approveDialog?.failure?.onRetry?.());
     await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
   });
 
@@ -480,6 +490,107 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     expect(approveDialog?.ceremony).toBeNull();
     await act(async () => approveDialog?.onCancel?.());
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
+  });
+});
+
+describe('ReactUIHandler after an approval the recovery service refused or never answered', () => {
+  const APPROVAL: CeremonyApproval = { collected: 1, threshold: 2, queued: false };
+  const backendError = (init: Partial<ConstructorParameters<typeof RecoveryBackendError>[0]>) =>
+    new RecoveryBackendError({
+      code: 'network',
+      status: null,
+      detail: null,
+      route: 'APPROVE_CEREMONY',
+      retry: { kind: 'soon', afterMs: 1_000 },
+      stored: null,
+      ...init,
+    });
+
+  it('keeps a refusal on screen in plain words, and answers the app once with it when closed', async () => {
+    signedInAs(GUARDIAN_KEY);
+    const refused = backendError({
+      code: 'chain_unreachable',
+      status: 502,
+      detail: '84532',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: false,
+    });
+    approveRecovery.mockRejectedValue(refused);
+    const { answer, isSettled } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(isSettled()).toBe(false);
+    expect(approveDialog?.failure?.copy).toMatchObject({
+      title: 'Base Sepolia didn’t answer',
+      body: 'Base Sepolia didn’t answer. Nothing was sent.',
+      action: { kind: 'retry-after', afterMs: 2_000 },
+    });
+    await act(async () => approveDialog?.onCancel?.());
+    const response = (await answer) as { approved: boolean; error: unknown };
+    expect(response.approved).toBe(false);
+    // The error itself: the provider gives it its numeric code and carries its fields as `data`.
+    expect(response.error).toBe(refused);
+    expect(describeRecoveryError(response.error)).toMatchObject({ kind: 'network-down', chainIds: [84_532] });
+  });
+
+  it('reads the request again before anything is signed again when no answer arrived, and shows the approval it finds', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockRejectedValue(backendError({}));
+    const { answer } = await openApprove();
+    getCeremony.mockClear();
+    const recorded = ceremony();
+    recorded.collected = 1;
+    recorded.guardians = recorded.guardians!.map((guardian) =>
+      guardian.commitment === GUARDIAN_KEY ? { ...guardian, approvedAt: '2026-11-04T13:00:00.000Z' } : guardian
+    );
+    getCeremony.mockResolvedValueOnce(recorded);
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    expect(approveDialog?.failure).toBeFalsy();
+    await expect(answer).resolves.toMatchObject({
+      approved: true,
+      data: { collected: 1, threshold: 2, queued: false },
+    });
+  });
+
+  it('offers to send an approval again only once a read shows it is not on the request', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockRejectedValueOnce(backendError({})).mockResolvedValue(APPROVAL);
+    const { answer, isSettled } = await openApprove();
+    getCeremony.mockClear();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    expect(isSettled()).toBe(false);
+    expect(approveDialog?.failure?.copy).toMatchObject({
+      title: 'Your approval didn’t go through',
+      action: { kind: 'retry-now' },
+    });
+    await act(async () => approveDialog?.failure?.onRetry?.());
+    expect(approveRecovery).toHaveBeenCalledTimes(2);
+    await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
+  });
+
+  it('shows an approval saved and on hold as no failure, and answers the app with what happened when closed', async () => {
+    signedInAs(GUARDIAN_KEY);
+    const held = backendError({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      retry: { kind: 'later' },
+      stored: true,
+    });
+    approveRecovery.mockRejectedValue(held);
+    const { answer } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(approveDialog?.failure?.copy).toMatchObject({ title: 'Your approval was saved', failed: false });
+    await act(async () => approveDialog?.onCancel?.());
+    const response = (await answer) as { error: unknown };
+    expect(describeRecoveryError(response.error).kind).toBe('already-approved-held');
   });
 });
 
@@ -522,7 +633,10 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
 
     expect(cancelRecovery).toHaveBeenCalledTimes(2);
     await expect(answer).resolves.toEqual({ id: 'req-wallet_cancelRecovery', approved: true, data: RESULT });
-    expect(cancelDialog?.error).toMatch(/relayer down/);
+    // In plain words, never the error's own message: whether it went out is not known, and the
+    // request read again shows it still open.
+    expect(cancelDialog?.failure?.copy.title).toBe('The cancel isn’t there yet');
+    expect(JSON.stringify(cancelDialog?.failure?.copy)).not.toMatch(/relayer down/);
     expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
   });
 
@@ -622,11 +736,41 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
     expect(cancelRecovery).not.toHaveBeenCalled();
   });
 
-  it('keeps core’s -32602 when the request can’t be cancelled', async () => {
-    cancelRecovery.mockRejectedValue(standardErrors.rpc.invalidParams({ message: 'not pending on any chain' }));
-    const { answer } = await openCancel();
+  it('keeps a cancel the recovery service refused on screen in plain words, and answers the app once on close', async () => {
+    const refused = new RecoveryBackendError({
+      code: 'chain_disabled',
+      status: 409,
+      detail: '84532',
+      route: 'SUBMIT_ADMIN_BATCH',
+      retry: { kind: 'after-fix' },
+      stored: false,
+    });
+    cancelRecovery.mockRejectedValue(refused);
+    const { answer, isSettled } = await openCancel();
     await act(async () => cancelDialog?.onConfirm?.());
 
+    expect(isSettled()).toBe(false);
+    expect(cancelDialog?.failure?.copy).toMatchObject({
+      title: 'Recovery is paused on Base Sepolia',
+      action: { kind: 'fix-and-retry' },
+    });
+    expect(cancelDialog?.failure?.copy.body).toContain('Nothing was cancelled.');
+    await act(async () => cancelDialog?.onCancel?.());
+    const response = (await answer) as { error: unknown };
+    expect(response.error).toBe(refused);
+  });
+
+  it('keeps core’s -32602 on screen when the request can’t be cancelled, and answers with it on close', async () => {
+    cancelRecovery.mockRejectedValue(standardErrors.rpc.invalidParams({ message: 'not pending on any chain' }));
+    const { answer, isSettled } = await openCancel();
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    expect(isSettled()).toBe(false);
+    expect(cancelDialog?.failure?.copy).toMatchObject({
+      title: 'This request can’t be cancelled from here',
+      body: 'It isn’t waiting on a network this passkey can cancel it on. Nothing was signed.',
+    });
+    await act(async () => cancelDialog?.onCancel?.());
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
   });
 });
@@ -766,7 +910,7 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     await act(async () => reviewButton()?.click());
     await act(async () => cancelDialog?.onConfirm?.());
 
-    expect(cancelDialog?.error).toMatch(/relayer down/);
+    expect(cancelDialog?.failure?.copy.title).toBe('The cancel isn’t there yet');
     expect(isSettled()).toBe(false);
   });
 });

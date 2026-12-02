@@ -33,8 +33,12 @@ import {
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   isFirstRecoverySetup,
+  planRecoveryChanges,
   listAllCeremonies,
+  getCeremony,
+  assertCeremonyForRequest,
   RecoveryNotFinishedError,
+  RecoveryPasskeyNotLinkedError,
   type Chain,
   type SignInWithEthereumCapabilityRequest,
   type PaymasterConfig,
@@ -68,6 +72,8 @@ import { RecoveryDialog, type RecoverySyncOutcome } from '../components/Recovery
 import { RemoveOldPasskey } from '../components/RemoveOldPasskey';
 import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
+import { useRecoveryName } from '../components/GuardianApproveDialog/GuardianApproval';
+import { useRecoveryReadFailure } from '../components/RecoveryErrorNotice';
 import { RecoveryCancelDialog } from '../components/RecoveryCancelDialog';
 import { RecoveryCheckFailed, RecoveryWarning } from '../components/RecoveryWarning';
 import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
@@ -86,6 +92,15 @@ import {
 import { selectDefaultAccount } from '../components/OnboardingDialog/selectDefaultAccount';
 import { signsFor } from '../utils/signsFor';
 import { isPasskeyCancel } from '../utils/passkeyCancel';
+import {
+  checkRecoveryApproval,
+  recoveryAppError,
+  recoveryApprovalFrom,
+  recoveryFailure,
+  recoveryNotThereCopy,
+  RECOVERY_CANCEL_FOUND_COPY,
+  type RecoveryFailure,
+} from '../utils/recoveryErrorCopy';
 import { useChainIconURI } from '../hooks/useChainIconURI';
 import { useGasEstimation } from '../hooks/useGasEstimation';
 import { useSpenderPrefund, describeSpenderPrefund } from '../hooks/useSpenderPrefund';
@@ -122,6 +137,10 @@ const SIGNED_TICK_MS = 850;
 // How long the recovery outcome screen stays up after the dApp has its answer, unless the user
 // closes it first: long enough to watch a relayed change land (polling stops at five minutes).
 const RECOVERY_OUTCOME_HOLD_MS = 5 * 60_000;
+
+// What the setup screen says, and answers with on close, when the networks changed between
+// showing a plan and signing it: nothing was signed.
+const RECOVERY_PLAN_CHANGED_MESSAGE = 'Recovery settings changed since this screen opened. Close this and try again.';
 
 // How long the recovery status stays up after the dApp has its request, unless the user closes it
 // first: long enough to send the link and watch the first approvals land, while a forgotten tab
@@ -1328,7 +1347,10 @@ function OnboardingDialogWrapper({
   // remove the old passkey before the connect goes on.
   const [recovered, setRecovered] = useState<Account | null>(null);
   const [isStartingRecovery, setIsStartingRecovery] = useState(false);
-  const [recoveryError, setRecoveryError] = useState('');
+  // Why the last recovery start, or the last sign-in with the new passkey, failed.
+  const [recoveryFailed, setRecoveryFailed] = useState<RecoveryFailure | null>(null);
+  // Why a passkey a recovery added could not show where its request stands, on the sign-in screen.
+  const [signInError, setSignInError] = useState<string | null>(null);
   const startingRecoveryRef = useRef(false);
 
   // The owner's warning: someone is recovering the account the welcome view offers. "Review and
@@ -1521,7 +1543,8 @@ function OnboardingDialogWrapper({
     } catch (error) {
       console.error('Import failed:', error);
       setIsImporting(false);
-      await showRecoveryOf(error);
+      // Said on the status screen; a dismissed prompt leaves it as it was.
+      if (!isPasskeyCancel(error)) setRecoveryFailed(recoveryFailure(error, { viewer: 'recovering', step: 'status' }));
     }
   };
 
@@ -1564,11 +1587,20 @@ function OnboardingDialogWrapper({
   // stands instead of the sign-in screen. Any other failure stays on the sign-in screen, as before.
   const showRecoveryOf = async (error: unknown) => {
     if (!(error instanceof RecoveryNotFinishedError)) return;
+    setSignInError(null);
+    // Where the request stands could not be shown: the sign-in screen says why the passkey can't
+    // sign in yet, rather than nothing.
+    const notShown = () => {
+      const { copy } = recoveryFailure(error, { viewer: 'recovering', step: 'status' });
+      setSignInError(`${copy.title}. ${copy.body} Its request couldn’t be loaded just now, so try again in a moment.`);
+    };
     try {
       const requestId = await recoveryRequestOf(error, apiKey);
       if (requestId) setRecovery({ account: error.account, requestId });
+      else notShown();
     } catch (lookupError) {
       console.error('Recovery request lookup failed:', lookupError);
+      notShown();
     }
   };
 
@@ -1576,14 +1608,21 @@ function OnboardingDialogWrapper({
     if (startingRecoveryRef.current) return;
     startingRecoveryRef.current = true;
     setIsStartingRecovery(true);
-    setRecoveryError('');
+    setRecoveryFailed(null);
     try {
       const started = await startRecoveryHere({ chainId: targetChainId, apiKey, serverUrl }, account, username);
       setRecovery((current) => ({ ...current, account: started.account, requestId: started.requestId }));
     } catch (error) {
       console.error('Recovery start failed:', error);
-      // The connect is still open: the error stays on screen for another try, Back or Cancel.
-      setRecoveryError(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      // The connect is still open: the failure stays on screen for another try, Back or Cancel. A
+      // dismissed prompt leaves the review as it was; a request that opened anyway is followed.
+      if (!isPasskeyCancel(error)) {
+        setRecoveryFailed(recoveryFailure(error, { viewer: 'recovering', step: 'start' }));
+        if (error instanceof RecoveryPasskeyNotLinkedError) {
+          const { requestId } = error;
+          setRecovery((current) => ({ ...current, account: error.account, requestId }));
+        }
+      }
     } finally {
       startingRecoveryRef.current = false;
       setIsStartingRecovery(false);
@@ -1884,16 +1923,19 @@ function OnboardingDialogWrapper({
         mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
         onStart={handleStartRecovery}
         isStarting={isStartingRecovery}
-        error={recoveryError}
+        failure={recoveryFailed && { copy: recoveryFailed.copy, details: recoveryFailed.details }}
         requestId={recovery.requestId}
         onBack={() => {
           setRecovery(null);
-          setRecoveryError('');
+          setRecoveryFailed(null);
         }}
         onClose={handleCancel}
         // From the connect screen, Done ends the connect as cancelled: nothing signed in.
         onDone={handleCancel}
-        onStartAgain={() => setRecovery((current) => ({ account: current?.account }))}
+        onStartAgain={() => {
+          setRecoveryFailed(null);
+          setRecovery((current) => ({ account: current?.account }));
+        }}
         onOpenAccount={handleOpenRecoveredAccount}
         // Signing in with a passkey a recovery made shows where its request stands.
         onSignIn={handleImportAccount}
@@ -1919,6 +1961,7 @@ function OnboardingDialogWrapper({
       <RecoveryWarning
         requests={openRequests}
         onReview={(requestId) => setCancelling({ requestId, account: welcomeAccount })}
+        stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
       />
     ) : welcomeAccount && pendingRecoveries.status === 'failed' ? (
       <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
@@ -1970,6 +2013,7 @@ function OnboardingDialogWrapper({
         expectedAccount={expectedAccount}
         mismatchedAccount={mismatchedAccount ?? undefined}
         onRetryAccount={() => setMismatchedAccount(null)}
+        signInError={signInError ?? undefined}
       />
     </DefaultDialogComponent>
   );
@@ -4124,6 +4168,18 @@ function RecoveryDialogWrapper({
   const [feeTokensLoading, setFeeTokensLoading] = useState(true);
   const [result, setResult] = useState<RecoverySetupResult | null>(null);
   const [syncOutcome, setSyncOutcome] = useState<RecoverySyncOutcome | null>(null);
+  // Why the last setup or repair failed, in `recoveryErrorCopy`'s words, until the next one is
+  // sent. The app is answered with it when the screen closes.
+  const [failure, setFailure] = useState<{
+    failed: RecoveryFailure;
+    step: 'setup' | 'repair';
+    /** The networks a repair was for; all that differ when absent. */
+    chainIds?: number[];
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
+  // The networks changed between showing a plan and signing it: nothing was signed, the screen
+  // says so, and the app is answered with it when the screen closes.
+  const [planChanged, setPlanChanged] = useState<UIError | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
   const submittingRef = useRef(false);
@@ -4152,7 +4208,12 @@ function RecoveryDialogWrapper({
     exact: true,
   });
 
-  const { plan, loading: isLoadingConfig, problem, reload } = useRecoveryNetworks({ account });
+  const { plan, loading: isLoadingConfig, problem, error: readError, reload } = useRecoveryNetworks({ account });
+  // The networks could not be read: why, in `recoveryErrorCopy`'s words, with a read again.
+  const readFailure = useMemo(
+    () => (readError ? recoveryFailure(readError, { viewer: 'owner', step: 'setup' }) : null),
+    [readError]
+  );
   const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
   const unavailable = plan ? recoveryUnavailable(plan, chainId) : null;
   const needsActivation = unavailable === 'deploy' || unavailable === 'enable';
@@ -4268,8 +4329,36 @@ function RecoveryDialogWrapper({
     };
   }, [chainId, apiKey, request.data.address, effectivePaymasterUrl, viemChain]);
 
+  // A change whose answer never arrived: the networks are read again before anything is signed
+  // again. Holding the change already, the screen shows it as in place; otherwise it says the
+  // change isn't there yet, and offers to send it again.
+  const check = async (failed: RecoveryFailure, step: 'setup' | 'repair', chainIds?: number[]) => {
+    setChecking(true);
+    try {
+      const fresh = await reload();
+      if (!fresh) return;
+      const inPlace =
+        step === 'setup'
+          ? !!fresh.base && planRecoveryChanges(fresh.base, desired).length === 0
+          : !recoverySyncOffer(fresh);
+      if (inPlace) setFailure(null);
+      else setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, step, chainIds });
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  // A failure of a setup or a repair, kept on screen with the one action its words allow. One whose
+  // outcome is not known is looked up first.
+  const fail = async (error: unknown, step: 'setup' | 'repair', chainIds?: number[]) => {
+    const failed = recoveryFailure(error, { viewer: 'owner', step });
+    setFailure({ failed, step, chainIds });
+    if (failed.copy.check) await check(failed, step, chainIds);
+  };
+
   // Sign and relay the config the screen shows. `retry` is the outcome's "Try again": the dApp
-  // already has its answer, so it is not answered again.
+  // already has its answer, so it is not answered again. A failure stays on screen; the app is
+  // answered with it only when the screen closes.
   const submit = async (retry: boolean) => {
     if (submittingRef.current) return;
     if (!account) {
@@ -4279,14 +4368,19 @@ function RecoveryDialogWrapper({
 
     submittingRef.current = true;
     setIsProcessing(true);
+    setFailure(null);
+    setPlanChanged(null);
     onSubmissionInFlight?.(true);
     setStatus(isFirstSetup ? 'Setting up recovery...' : 'Updating recovery...');
+    let failedWith: unknown = undefined;
     try {
       // Account plans again from its own read when it signs. Refuse when that plan is no longer
       // the one this screen showed, so nothing is signed that the user did not see.
       const fresh = await account.getRecoveryNetworks();
       if (!plan || !recoveryPlanStillHolds(plan, fresh, desired)) {
-        throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
+        setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
+        setPlanChanged(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, RECOVERY_PLAN_CHANGED_MESSAGE));
+        return;
       }
 
       // The config the screen rendered, relayed.
@@ -4301,22 +4395,17 @@ function RecoveryDialogWrapper({
       setResult(setup);
     } catch (error) {
       console.error('Recovery setup failed:', error);
-      const errorObj = error instanceof Error ? error : new Error(String(error));
-      setStatus(`Error: ${errorObj.message}`);
-      if (retry || answeredRef.current) return;
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      if (errorObj.name === 'NotAllowedError') {
-        onReject(UIError.userRejected('User cancelled the passkey prompt'));
-      } else {
-        onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
-      }
+      setStatus('');
+      // A dismissed passkey prompt goes back to the screen it came from: nothing failed.
+      if (!isPasskeyCancel(error)) failedWith = error;
     } finally {
-      // Order matters: onApprove/onReject settled above, so clearing the in-flight
-      // flag here never opens a window where a boundary crash could mis-settle.
+      // Order matters: onApprove settled above, so clearing the in-flight flag here never opens a
+      // window where a boundary crash could mis-settle.
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
       setIsProcessing(false);
     }
+    if (failedWith !== undefined) await fail(failedWith, 'setup');
   };
 
   // The repair the screen showed, signed only when the user confirms it: one confirmation per
@@ -4329,12 +4418,15 @@ function RecoveryDialogWrapper({
 
     submittingRef.current = true;
     setIsSyncing(true);
+    setFailure(null);
     onSubmissionInFlight?.(true);
     setStatus('');
+    let failedWith: unknown = undefined;
     try {
       const fresh = await account.getRecoveryNetworks();
       if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
-        throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
+        setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
+        return;
       }
       const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
       for (const [index, group] of shown.groups.entries()) {
@@ -4353,16 +4445,14 @@ function RecoveryDialogWrapper({
       setSyncOutcome(outcome);
     } catch (error) {
       console.error('Recovery repair failed:', error);
-      setStatus(
-        isPasskeyCancel(error)
-          ? 'Error: The confirmation was refused. Nothing was changed.'
-          : `Error: ${error instanceof Error ? error.message : String(error)}`
-      );
+      if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
+      else failedWith = error;
     } finally {
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
       setIsSyncing(false);
     }
+    if (failedWith !== undefined) await fail(failedWith, 'repair', chainIds);
   };
 
   // After the repair: from the outcome of a change the app already has, Done closes the screen;
@@ -4431,7 +4521,10 @@ function RecoveryDialogWrapper({
     // Closing the outcome screen is Done: the change already happened.
     if (result) return handleDone(result);
     setOpen(false);
-    onReject(UIError.userRejected());
+    // The last setup failed, or the networks could not be read, and nothing went through since:
+    // the app gets that failure.
+    const failed = failure?.failed ?? readFailure;
+    onReject(failed ? recoveryAppError(failed.error) : (planChanged ?? UIError.userRejected()));
   };
 
   if (needsPasskey) {
@@ -4492,6 +4585,18 @@ function RecoveryDialogWrapper({
       isActivating={isActivating}
       isCheckingActivation={isCheckingActivation}
       status={status}
+      failure={
+        failure
+          ? {
+              copy: failure.failed.copy,
+              details: failure.failed.details,
+              // Sent again from this render, so it is checked against the networks now on screen.
+              onRetry: () => (failure.step === 'setup' ? void submit(!!result) : void handleSync(failure.chainIds)),
+              onCheck: () => void check(failure.failed, failure.step, failure.chainIds),
+              checking,
+            }
+          : readFailure && { copy: readFailure.copy, details: readFailure.details, onRetry: () => void reload() }
+      }
       result={result}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
@@ -4560,6 +4665,13 @@ function RecoveryStartDialogWrapper({
   const [isStarting, setIsStarting] = useState(false);
   const [isOpeningAccount, setIsOpeningAccount] = useState(false);
   const [created, setCreated] = useState<CreatedCeremony | null>(null);
+  // A request that opened although the start failed (its new passkey was not linked): followed on
+  // screen, and the app is answered with the failure, which names it, when the screen closes.
+  const [following, setFollowing] = useState<Hex | null>(null);
+  // Why the last start failed, in `recoveryErrorCopy`'s words, until the next one.
+  const [failure, setFailure] = useState<RecoveryFailure | null>(null);
+  // Why signing in with the new passkey failed, on the status screen.
+  const [signInFailure, setSignInFailure] = useState<RecoveryFailure | null>(null);
   // The recovered account, signed in here with the new passkey: it can remove the old one.
   const [opened, setOpened] = useState<Account | null>(null);
   // Synchronous re-entry guard: one tap, one passkey and one request.
@@ -4569,6 +4681,7 @@ function RecoveryStartDialogWrapper({
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsStarting(true);
+    setFailure(null);
     onSubmissionInFlight?.(true);
     try {
       const started = await startRecoveryHere({ chainId: request.data.chainId, apiKey, serverUrl }, account, username);
@@ -4586,11 +4699,10 @@ function RecoveryStartDialogWrapper({
       setCreated(ceremony);
     } catch (error) {
       console.error('Recovery start failed:', error);
-      const errorObj = error instanceof Error ? error : new Error(String(error));
-      if (errorObj.name === 'NotAllowedError') {
-        onReject(UIError.userRejected('User cancelled the passkey prompt'));
-      } else {
-        onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
+      // A dismissed passkey prompt goes back to the review as it was: nothing failed.
+      if (!isPasskeyCancel(error)) {
+        setFailure(recoveryFailure(error, { viewer: 'recovering', step: 'start' }));
+        if (error instanceof RecoveryPasskeyNotLinkedError) setFollowing(error.requestId);
       }
     } finally {
       onSubmissionInFlight?.(false);
@@ -4610,14 +4722,17 @@ function RecoveryStartDialogWrapper({
     if (submittingRef.current) return;
     if (created) return handleDone();
     setOpen(false);
-    onReject(UIError.userRejected());
+    // The last start failed and nothing went through since: the app gets that failure.
+    onReject(failure ? recoveryAppError(failure.error) : UIError.userRejected());
   };
 
   // The recovery executed while the screen was open: sign in with the new passkey here, so the
   // app's next connect finds the account. Signed in to the recovered account, the screen then
   // offers to remove the old passkey, and Continue closes it; signed in to any other, it closes.
+  // A sign-in that fails says why on the status screen; a dismissed prompt leaves it as it was.
   const handleOpenAccount = async () => {
     setIsOpeningAccount(true);
+    setSignInFailure(null);
     try {
       if (!apiKey) throw new Error('API key is required');
       const account = await Account.import({ chainId: request.data.chainId, apiKey, serverUrl });
@@ -4629,10 +4744,12 @@ function RecoveryStartDialogWrapper({
       handleDone();
     } catch (error) {
       console.error('Sign-in with the recovered passkey failed:', error);
+      if (!isPasskeyCancel(error)) setSignInFailure(recoveryFailure(error, { viewer: 'recovering', step: 'status' }));
       setIsOpeningAccount(false);
     }
   };
 
+  const shown = signInFailure ?? failure;
   return (
     <RecoveryStartDialog
       open={open}
@@ -4647,9 +4764,10 @@ function RecoveryStartDialogWrapper({
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       onStart={handleStart}
       isStarting={isStarting}
-      requestId={created?.requestId}
+      failure={shown && { copy: shown.copy, details: shown.details }}
+      requestId={created?.requestId ?? following}
       onClose={handleClose}
-      onDone={handleDone}
+      onDone={created ? handleDone : handleClose}
       onOpenAccount={handleOpenAccount}
       isOpeningAccount={isOpeningAccount}
       oldPasskey={
@@ -4683,7 +4801,6 @@ function RecoveryCancelFlow({
   appName,
   appLogoUrl,
   onCancelled,
-  onFailed,
   onClose,
   onDone,
   onSubmissionInFlight,
@@ -4699,10 +4816,11 @@ function RecoveryCancelFlow({
   appLogoUrl?: string | null;
   /** The first cancel was relayed: answer now, while the outcome stays on screen. */
   onCancelled?: (result: RecoveryCancelResult) => void;
-  /** The first cancel failed. Absent, the error stays on screen for another try. */
-  onFailed?: (error: unknown) => void;
-  /** Not now, or the close button, before anything is signed. */
-  onClose: () => void;
+  /**
+   * Not now, or the close button, before any cancel was relayed: with the error the last cancel
+   * failed with, when one did, so the caller answers with it.
+   */
+  onClose: (failed?: unknown) => void;
   /** Done on the outcome screen, with the latest status per network and whether it cancelled everywhere. */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
@@ -4711,20 +4829,44 @@ function RecoveryCancelFlow({
 }) {
   const [isCancelling, setIsCancelling] = useState(false);
   const [result, setResult] = useState<RecoveryCancelResult | null>(null);
-  const [error, setError] = useState('');
+  // Why the last cancel failed, in `recoveryErrorCopy`'s words, until another one is sent.
+  const [failure, setFailure] = useState<RecoveryFailure | null>(null);
+  const [checking, setChecking] = useState(false);
   // Synchronous re-entry guard: one tap, one signature.
   const submittingRef = useRef(false);
   // Set once a cancel was relayed: the caller has its answer, so a later "Cancel again" that
   // fails stays on screen instead of answering again.
   const answeredRef = useRef(false);
-  const { ceremony, failed, problem } = useRecoveryRequest(requestId, apiKey);
+  const read = useRecoveryRequest(requestId, apiKey);
+  const { ceremony, failed, problem } = read;
+  const readFailure = useRecoveryReadFailure(read, { viewer: 'owner', step: 'cancel' });
+
+  // A cancel whose answer never arrived: the request is read again before another is signed.
+  // Cancelled on every network that had it, the cancel went through; otherwise the screen says it
+  // isn't there yet and offers to cancel again.
+  const check = async (current: RecoveryFailure) => {
+    setChecking(true);
+    try {
+      const fresh = await getCeremony(requestId, apiKey);
+      assertCeremonyForRequest(fresh, requestId);
+      const reached = fresh.chains.filter((chain) => chain.status !== 'NOT_INCLUDED');
+      const cancelled = reached.length > 0 && reached.every((chain) => chain.status === 'CANCELLED');
+      setFailure({ ...current, copy: cancelled ? RECOVERY_CANCEL_FOUND_COPY : recoveryNotThereCopy('cancel') });
+    } catch (readError) {
+      // The look itself failed: the failure stays, with its offer to look again.
+      console.error('Checking the recovery cancel failed:', readError);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const handleConfirm = async () => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsCancelling(true);
-    setError('');
+    setFailure(null);
     onSubmissionInFlight?.(true);
+    let failedWith: RecoveryFailure | null = null;
     try {
       const account = await openAccount();
       const cancelled = await account.cancelRecovery(requestId);
@@ -4736,13 +4878,17 @@ function RecoveryCancelFlow({
       setResult(cancelled);
     } catch (cancelError) {
       console.error('Recovery cancel failed:', cancelError);
-      if (onFailed && !answeredRef.current) onFailed(cancelError);
-      else setError(`Error: ${cancelError instanceof Error ? cancelError.message : String(cancelError)}`);
+      // A dismissed passkey prompt goes back to where it was: nothing failed.
+      if (!isPasskeyCancel(cancelError)) {
+        failedWith = recoveryFailure(cancelError, { viewer: 'owner', step: 'cancel' });
+        setFailure(failedWith);
+      }
     } finally {
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
       setIsCancelling(false);
     }
+    if (failedWith?.copy.check) await check(failedWith);
   };
 
   const handleClose = () => {
@@ -4752,7 +4898,7 @@ function RecoveryCancelFlow({
     // Closing the outcome screen is Done: the cancel already happened. The dialog reports how it
     // stands itself; reached here, nothing says it went through everywhere.
     if (result) return onDone(result, { cancelledEverywhere: false });
-    onClose();
+    onClose(failure?.error);
   };
 
   return (
@@ -4768,12 +4914,21 @@ function RecoveryCancelFlow({
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       ceremony={ceremony}
       failed={failed}
+      readFailure={readFailure}
       problem={problem}
       ownerKey={ownerKey}
       onConfirm={handleConfirm}
       isCancelling={isCancelling}
       result={result}
-      error={error}
+      failure={
+        failure && {
+          copy: failure.copy,
+          details: failure.details,
+          onRetry: () => void handleConfirm(),
+          onCheck: () => void check(failure),
+          checking,
+        }
+      }
       onCancel={handleClose}
       onDone={onDone}
       onAwaitingUserChange={onAwaitingUser}
@@ -4785,8 +4940,9 @@ function RecoveryCancelFlow({
 //
 // The owner cancels the request the app names: one signature, relayed by JAW to every network
 // where the request waits. The app gets the outcome the moment it is relayed; the statuses stay
-// on screen until Done. The screen acts for the account the request is for: with the signed-in
-// passkey when it is that account's own, else the account screen asks for one that is.
+// on screen until Done. A cancel that fails stays on screen with why, and closing answers with
+// that failure. The screen acts for the account the request is for: with the signed-in passkey
+// when it is that account's own, else the account screen asks for one that is.
 function RecoveryCancelDialogWrapper({
   request,
   onApprove,
@@ -4853,8 +5009,8 @@ function RecoveryCancelDialogWrapper({
       appName={appName}
       appLogoUrl={appLogoUrl}
       onCancelled={(result) => onApprove(result, RECOVERY_OUTCOME_HOLD_MS)}
-      onFailed={(error) => onReject(recoveryRejection(error))}
-      onClose={() => onReject(UIError.userRejected())}
+      // The last cancel failed and nothing went through since: the app gets that failure.
+      onClose={(failed) => onReject(failed === undefined ? UIError.userRejected() : recoveryAppError(failed))}
       // The app already has its answer: this only closes the screen.
       onDone={(latest) => onApprove(latest)}
       onSubmissionInFlight={onSubmissionInFlight}
@@ -4899,8 +5055,12 @@ function GuardianApproveDialogWrapper({
   // request expired, its guardians could not be read, or it is not the request its id names), and
   // closing answers with core's own error.
   const [refusal, setRefusal] = useState<{ block: GuardianApprovalBlock; error: UIError } | null>(null);
-  // Anything else that failed (the network, say): said on screen, and Approve tries again.
-  const [failure, setFailure] = useState<UIError | null>(null);
+  // Anything else that failed: said on screen in `recoveryErrorCopy`'s words, with the one action
+  // it allows, and the app is answered with it when the screen closes.
+  const [failure, setFailure] = useState<RecoveryFailure | null>(null);
+  // The request as it was signed: what a look reads against, and what is sent again.
+  const [signed, setSigned] = useState<Ceremony | null>(null);
+  const [checking, setChecking] = useState(false);
   // Synchronous re-entry guard: one tap, one approval.
   const submittingRef = useRef(false);
 
@@ -4914,8 +5074,11 @@ function GuardianApproveDialogWrapper({
     address: request.data.address,
     exact: true,
   });
-  const { ceremony, failed, problem } = useRecoveryRequest(request.data.requestId, apiKey);
+  const read = useRecoveryRequest(request.data.requestId, apiKey);
+  const { ceremony, failed, problem } = read;
+  const readFailure = useRecoveryReadFailure(read, { viewer: 'guardian', step: 'approve' });
   const pending = usePendingRecoveries(ceremony?.account, apiKey);
+  const { name: owner } = useRecoveryName(ceremony?.account, getMainnetRpcUrl(apiKey));
   const guardianKey = useMemo(
     () => signedInKeyOf(request.data.address, apiKey),
     // Read again once the account screen signs another passkey in.
@@ -4928,33 +5091,66 @@ function GuardianApproveDialogWrapper({
     setRefusal((current) => (current?.block === 'unreadable' ? null : current));
   }, [ceremony]);
 
+  // The approval is in: the app gets it now, and the count stays on screen until Done.
+  const approved = (result: CeremonyApproval) => {
+    onApprove(result, RECOVERY_OUTCOME_HOLD_MS);
+    setFailure(null);
+    setApproval(result);
+  };
+
+  // An approval whose answer never arrived: the request is read again before anything is sent
+  // again. Found there, it is the approval; not there, the screen offers to send it again.
+  const check = async (shown: Ceremony, current: RecoveryFailure) => {
+    setChecking(true);
+    try {
+      const { recorded, ceremony: fresh } = await checkRecoveryApproval({
+        requestId: request.data.requestId,
+        shown,
+        guardian: guardianKey,
+        apiKey,
+      });
+      if (recorded) return approved(recoveryApprovalFrom(fresh));
+      if (recorded === false) setFailure({ ...current, copy: recoveryNotThereCopy('approve', true) });
+    } catch (readError) {
+      // The look itself failed: the failure stays, with its offer to look again.
+      console.error('Checking the recovery approval failed:', readError);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   // `shown` is the request the screen displays when Approve is pressed: it is what gets signed.
   const handleApprove = async (shown: Ceremony) => {
     if (submittingRef.current || block || problem) return;
     submittingRef.current = true;
     setIsApproving(true);
     setFailure(null);
+    setSigned(shown);
     onSubmissionInFlight?.(true);
+    let failedWith: RecoveryFailure | null = null;
     try {
       const guardian = await signingAccount();
       // Core signs this object as it is, after checking it against the request id and its expiry,
       // and that this key is one of its guardians, before the prompt.
       const result = await guardian.approveRecovery(request.data.requestId, shown);
       // Answered now: the approval is posted, so nothing after it may report a rejection.
-      onApprove(result, RECOVERY_OUTCOME_HOLD_MS);
-      setApproval(result);
+      approved(result);
     } catch (error) {
       console.error('Recovery approval failed:', error);
-      const rejection = recoveryRejection(error);
       const refused = guardianApprovalRefusal(error);
-      if ((rejection.code as number) === standardErrorCodes.provider.userRejectedRequest) onReject(rejection);
-      else if (refused) setRefusal({ block: refused, error: rejection });
-      else setFailure(rejection);
+      // A dismissed passkey prompt goes back to the review as it was: nothing failed.
+      if (isPasskeyCancel(error)) return;
+      if (refused) setRefusal({ block: refused, error: recoveryRejection(error) });
+      else {
+        failedWith = recoveryFailure(error, { viewer: 'guardian', step: 'approve', ownerName: owner });
+        setFailure(failedWith);
+      }
     } finally {
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
       setIsApproving(false);
     }
+    if (failedWith?.copy.check) await check(shown, failedWith);
   };
 
   // The app already has its approval: this only closes the screen.
@@ -4988,8 +5184,8 @@ function GuardianApproveDialogWrapper({
         )
       );
     }
-    // The last approval failed and nothing went through since: say so, not that the user declined.
-    if (failure) return onReject(failure);
+    // The last approval failed and nothing went through since: the app gets that failure.
+    if (failure) return onReject(recoveryAppError(failure.error));
     onReject(UIError.userRejected());
   };
 
@@ -5020,6 +5216,7 @@ function GuardianApproveDialogWrapper({
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       ceremony={ceremony}
       failed={failed}
+      readFailure={readFailure}
       problem={problem}
       openRequests={pending.status === 'pending' ? pending.requests : null}
       guardian={request.data.address}
@@ -5027,8 +5224,14 @@ function GuardianApproveDialogWrapper({
       onApprove={handleApprove}
       isApproving={isApproving}
       approval={approval}
-      error={
-        failure ? 'Your approval couldn’t be sent. Check your connection and press Approve to try again.' : undefined
+      failure={
+        failure && {
+          copy: failure.copy,
+          details: failure.details,
+          onRetry: signed ? () => void handleApprove(signed) : undefined,
+          onCheck: signed ? () => void check(signed, failure) : undefined,
+          checking,
+        }
       }
       onCancel={handleClose}
       onDone={handleDone}

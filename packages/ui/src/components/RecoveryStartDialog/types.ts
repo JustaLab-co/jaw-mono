@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Address, Hex } from 'viem';
+import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
 export interface RecoveryStartDialogProps {
   open: boolean;
@@ -36,6 +37,12 @@ export interface RecoveryStartDialogProps {
   isStarting: boolean;
   /** Why the last start, or the last sign-in with the new passkey, failed: shown on the screen it came from. */
   error?: string;
+  /**
+   * The last start's or sign-in's failure, in `recoveryErrorCopy`'s words, with the one action it
+   * allows, shown on the screen it came from. While it is shown on the review, Create is off: the
+   * notice's own button starts again (without its own `onRetry`, it starts for the account shown).
+   */
+  failure?: RecoveryFailureView | null;
   /**
    * The request to follow: set once started, or when a passkey a recovery added signs in before
    * it finished. Shows its status instead of the start screens.

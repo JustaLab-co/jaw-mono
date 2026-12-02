@@ -76,11 +76,17 @@ describe('the offer to remove the old passkey', () => {
     expect(await show()).toBe('');
   });
 
-  it('shows nothing when the owners can’t be read', async () => {
+  it('says the other passkeys could not be checked when the owners can’t be read, and reads them again', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    listOwners.mockRejectedValue(new Error('rpc down'));
+    listOwners.mockRejectedValueOnce(new Error('rpc down'));
 
-    expect(await show()).toBe('');
+    const text = await show();
+    expect(text).toContain('Your other passkeys couldn’t be checked');
+    expect(text).toContain('Base didn’t answer, so it isn’t known whether an old passkey still works there.');
+    expect(text).not.toContain('rpc down');
+    await click('Try again');
+    expect(listOwners).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Remove old passkey');
   });
 
   it('asks first: which passkey, that it is a transaction on the network with a fee, only there, and final', async () => {
@@ -143,7 +149,9 @@ describe('the offer to remove the old passkey', () => {
     await click('Remove passkey');
 
     expect(container.textContent).toContain('The passkey wasn’t removed');
-    expect(container.textContent).toContain('Cannot remove the last owner of this account');
+    // In plain words: the error's own message can carry addresses and call data.
+    expect(container.textContent).toContain('It couldn’t be removed on Base. Try again.');
+    expect(container.textContent).not.toContain('Cannot remove the last owner of this account');
   });
 
   it('tells the host it waits on the user while the confirm step is open', async () => {

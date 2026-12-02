@@ -109,6 +109,21 @@ export function RecoveryNotice({
   );
 }
 
+/**
+ * Under a list of statuses that is polled: the last poll failed, so the statuses are the last ones
+ * read. Polling goes on unless it stopped for good (`stopped`), which the line says too.
+ */
+export function RecoveryRefreshNote({ failed, stopped }: { failed: boolean; stopped: boolean }) {
+  if (!failed) return null;
+  return (
+    <p className="text-muted-foreground text-body-sm">
+      {stopped
+        ? 'Couldn’t refresh, and this screen has stopped checking. The statuses above are the last ones read. Close it and look again later.'
+        : 'Couldn’t refresh just now. The statuses above are the last ones read, and this screen tries again on its own.'}
+    </p>
+  );
+}
+
 /** One row of a facts card: what it is on the left, its value on the right. */
 export function RecoveryFact({ label, children }: { label: string; children: ReactNode }) {
   return (

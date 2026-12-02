@@ -9,8 +9,16 @@
 // under test is what the wrappers start, look up and settle.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
-import { RecoveryNotFinishedError, type CeremonyListEntry, type StartedRecovery } from '@jaw.id/core';
+import {
+  RecoveryBackendError,
+  RecoveryNotFinishedError,
+  RecoveryPasskeyNotLinkedError,
+  describeRecoveryError,
+  type CeremonyListEntry,
+  type StartedRecovery,
+} from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
+import type { RecoveryFailureView } from '../components/RecoveryErrorNotice';
 
 const startRecovery = vi.fn();
 const importAccount = vi.fn();
@@ -38,6 +46,7 @@ type StartDialogProps = {
   approveUrl?: string;
   requestId?: Hex | null;
   error?: string;
+  failure?: RecoveryFailureView | null;
   onStart?: (account: Address, username: string) => Promise<void>;
   onClose?: () => void;
   onDone?: () => void;
@@ -182,11 +191,15 @@ describe('ReactUIHandler starts a recovery for wallet_startRecovery', () => {
     expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
   });
 
-  it('rejects with 4001 when the passkey prompt is cancelled', async () => {
+  it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
     startRecovery.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }));
-    const { answer } = await openStart();
+    const { answer, isSettled } = await openStart();
     await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
 
+    // A dismissed prompt is no failure: nothing is said, and the review is there to start again.
+    expect(isSettled()).toBe(false);
+    expect(startDialog?.failure).toBeFalsy();
+    await act(async () => startDialog?.onClose?.());
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
   });
 
@@ -196,6 +209,58 @@ describe('ReactUIHandler starts a recovery for wallet_startRecovery', () => {
 
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
     expect(startRecovery).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReactUIHandler after a start the recovery service refused', () => {
+  it('keeps the refusal on the review in plain words, offers no start today, and answers the app once with it on close', async () => {
+    const refused = new RecoveryBackendError({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'ceremonies',
+      route: 'CREATE_CEREMONY',
+      retry: { kind: 'later' },
+      stored: false,
+    });
+    startRecovery.mockRejectedValue(refused);
+    const { answer, isSettled } = await openStart();
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+
+    expect(isSettled()).toBe(false);
+    expect(startDialog?.requestId ?? null).toBeNull();
+    expect(startDialog?.failure?.copy).toMatchObject({
+      title: 'Today’s limit was reached',
+      body: 'This app or connection has reached today’s limit for new recovery requests. Nothing was started. Try again tomorrow.',
+      action: { kind: 'try-later' },
+    });
+    await act(async () => startDialog?.onClose?.());
+    const response = (await answer) as { approved: boolean; error: unknown };
+    expect(response.approved).toBe(false);
+    expect(response.error).toBe(refused);
+  });
+
+  it('follows the request that opened although its new passkey was not linked, and answers with that on close', async () => {
+    const notLinked = new RecoveryPasskeyNotLinkedError(
+      { requestId: REQUEST_ID, account: ACCOUNT, credentialId: 'new-credential', publicKey: NEW_KEY },
+      new RecoveryBackendError({
+        code: 'network',
+        status: null,
+        detail: null,
+        route: 'ADD_ACCOUNT_PASSKEY',
+        retry: { kind: 'soon', afterMs: 1_000 },
+        stored: null,
+      })
+    );
+    startRecovery.mockRejectedValue(notLinked);
+    const { answer, isSettled } = await openStart();
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+
+    expect(startDialog?.requestId).toBe(REQUEST_ID);
+    expect(startDialog?.failure?.copy.title).toBe('Your request is open');
+    expect(isSettled()).toBe(false);
+    await act(async () => startDialog?.onDone?.());
+    const response = (await answer) as { error: unknown };
+    expect(describeRecoveryError(response.error)).toMatchObject({ kind: 'passkey-not-linked', requestId: REQUEST_ID });
   });
 });
 
@@ -249,7 +314,9 @@ describe('ReactUIHandler runs the recovery from the connect screen', () => {
     await act(async () => onboarding?.onLostPasskey?.());
     await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
 
-    expect(startDialog?.error).toMatch(/backend down/);
+    // In plain words, never the error's own message.
+    expect(startDialog?.failure?.copy.body).toMatch(/^Something went wrong on our side\./);
+    expect(startDialog?.failure?.copy.body).not.toMatch(/backend down/);
     expect(isSettled()).toBe(false);
   });
 

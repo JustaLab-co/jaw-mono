@@ -27,6 +27,7 @@ export * from './components/GuardianApproveDialog';
 export * from './components/RecoveryCancelDialog';
 export * from './components/RecoveryWarning';
 export * from './components/RemoveOldPasskey';
+export * from './components/RecoveryErrorNotice';
 export * from './components/AddFundsDialog';
 export * from './components/FeeTokenSelector';
 export * from './lib/utils';
