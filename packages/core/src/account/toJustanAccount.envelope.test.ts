@@ -30,6 +30,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 import { hashTypedData as erc7739HashTypedData } from 'viem/experimental/erc7739';
 import { describe, expect, it } from 'vitest';
+import * as TypedDataOx from 'ox/TypedData';
 import { toJustanAccount, unsignableReason, wrapTypedDataSignature } from './toJustanAccount.js';
 import { CONTRACT_NAME, CONTRACT_VERSION } from '../constants.js';
 
@@ -106,6 +107,29 @@ function soladyHash(dappHash: Hex, signature: Hex): Hex | null {
     return keccak256(concat(['0x1901', app, struct]));
 }
 
+/**
+ * `encodeType` as EIP-712 defines it: a field whose type, less any array suffix, is
+ * a key of `types` is a struct, whatever characters its name holds.
+ */
+function eip712EncodeType({ primaryType, types }: Request): string {
+    const reached = new Set<string>();
+    const visit = (name: string) => {
+        if (reached.has(name) || !Object.hasOwn(types, name)) return;
+        reached.add(name);
+        for (const f of types[name]) visit(f.type.replace(/(\[\d*\])+$/, ''));
+    };
+    visit(primaryType);
+    reached.delete(primaryType);
+    return [primaryType, ...[...reached].sort()]
+        .map((t) => `${t}(${types[t].map((f) => `${f.type} ${f.name}`).join(',')})`)
+        .join('');
+}
+
+/** Whether the hash viem signs for the app is the EIP-712 hash a contract would check. */
+function hashesAsEip712(request: Request): boolean {
+    return TypedDataOx.encodeType(request as never) === eip712EncodeType(request);
+}
+
 /** Signs `request` and says whether the contract would accept it, or 'refused' when the account will not sign. */
 async function onChain(request: Request): Promise<'valid' | 'invalid' | 'refused'> {
     const account = await toJustanAccount({ client, owners: [owner], address });
@@ -116,6 +140,7 @@ async function onChain(request: Request): Promise<'valid' | 'invalid' | 'refused
         return 'refused';
     }
     const signed = erc7739HashTypedData({ ...request, verifierDomain: verifier } as never);
+    if (!hashesAsEip712(request)) return 'invalid';
     return soladyHash(hashTypedData(request as never), signature) === signed ? 'valid' : 'invalid';
 }
 
@@ -131,6 +156,7 @@ function guardOff(request: Request): 'valid' | 'invalid' {
         return 'invalid';
     }
     const signed = erc7739HashTypedData({ ...request, verifierDomain: verifier } as never);
+    if (!hashesAsEip712(request)) return 'invalid';
     return soladyHash(hashTypedData(request as never), envelope) === signed ? 'valid' : 'invalid';
 }
 
@@ -193,6 +219,7 @@ describe('a signature the account agrees to make', () => {
     // Types the primary type never reaches are not in the contents type or the hash.
     it.each([
         ['a ")" in a type nothing reaches', { Unused: [{ name: 'a)b', type: 'uint256' }] }],
+        ['a struct named outside word characters that nothing reaches', { Per$son: [{ name: 'n', type: 'string' }] }],
         ['a type that is a string', { Junk: 'x' }],
         ['a type that is null', { Junk: null }],
         ['a type with a null field', { Junk: [null] }],
@@ -234,6 +261,28 @@ describe('a signature the account agrees to make', () => {
             message: { p: { 'a)b': 'x' } },
         };
         expect(await onChain(r)).toBe('valid');
+    });
+
+    // viem reads a field type only up to its first non-word character, so it hashes
+    // "Mail(Per$son p)" without "Per$son(string n)", which is not the EIP-712 hash.
+    it.each(['Per$son', 'Per$son[]'])('refuses a reached struct named %j, whose hash is not EIP-712', async (type) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], Per$son: [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p: type.endsWith('[]') ? [{ n: 'x' }] : { n: 'x' } },
+        };
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it.each([
+        ['Per$son[2][]', 'Per$son'],
+        ['Per$son[x]', 'Per$son'],
+        ['A[1]$', 'A[1]$'],
+    ])('names the struct the field type %j refers to', (type, struct) => {
+        const types = { Mail: [{ name: 'p', type }], [struct]: [{ name: 'n', type: 'string' }] };
+        expect(unsignableReason('Mail', types)).toContain(JSON.stringify(struct));
     });
 
     it.each([
