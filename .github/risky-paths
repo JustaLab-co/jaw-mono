@@ -9,6 +9,7 @@ apps/keys-jaw-id/src/app/a/**
 apps/keys-jaw-id/src/app/api/a/**
 apps/keys-jaw-id/src/lib/short-link.ts
 apps/keys-jaw-id/src/lib/bridge-channel.ts
+apps/keys-jaw-id/src/components/RecoveryModal/**
 apps/keys-jaw-id/src/components/RecoveryStartModal/**
 apps/keys-jaw-id/src/components/GuardianApproveModal/**
 apps/keys-jaw-id/src/components/RecoveryCancelModal/**
