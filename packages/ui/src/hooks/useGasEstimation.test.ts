@@ -1862,6 +1862,77 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
     });
   });
 
+  describe('a refused fee token the owner then funds', () => {
+    /** The list as it reads once the account holds `balance` of USDC. */
+    const fundUsdc = async (balance: bigint) => {
+      await act(async () => setTokensExternally(tokensNow.map((t) => (t.address === USDC ? { ...t, balance } : t))));
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+    };
+
+    it('offers the token again on the next estimate after a send-time refusal', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(1n), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+      expect(usdc().isSelectable).toBe(false);
+      const asked = erc20Mock.mock.calls.length;
+
+      await fundUsdc(20_000_000n);
+
+      expect(tokensAsked(asked)).toEqual(['USDC']);
+      expect(usdc().isSelectable).toBe(true);
+      expect(usdc().usedByTransaction).toBe(false);
+      expect(hook.selectedFeeToken?.symbol).toBe('USDC');
+      expect(blockNow()).toBeNull();
+    });
+
+    it('offers the token again on the next estimate after a refusal while estimating', async () => {
+      erc20Mock.mockRejectedValueOnce(feeRefusal(USDC)).mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(1n), token({})]);
+      expect(usdc().gasCostFormatted).toBe('Insufficient');
+
+      await fundUsdc(20_000_000n);
+
+      expect(usdc().isSelectable).toBe(true);
+      expect(hook.selectedFeeToken?.symbol).toBe('USDC');
+    });
+
+    it('does not ask again after a refusal while estimating when the balance stays the same', async () => {
+      erc20Mock.mockRejectedValueOnce(feeRefusal(USDC)).mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(1n), token({})]);
+      const asked = erc20Mock.mock.calls.length;
+
+      await fundUsdc(10_000_000n);
+
+      expect(erc20Mock.mock.calls.length).toBe(asked);
+      expect(usdc().gasCostFormatted).toBe('Insufficient');
+    });
+
+    it.each([
+      ['stays the same', 10_000_000n],
+      ['drops', 5_000_000n],
+    ])('keeps the refusal when the balance %s', async (_name, balance) => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(1n), token({})]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+      const asked = erc20Mock.mock.calls.length;
+
+      await fundUsdc(balance);
+
+      expect(erc20Mock.mock.calls.length).toBe(asked);
+      expect(usdc().isSelectable).toBe(false);
+      expect(hook.selectedFeeToken).toBeNull();
+    });
+  });
+
   describe('a USDC the owner picked that the estimate then finds short (#693)', () => {
     const pickThenShort = async (ethBalance: bigint) => {
       erc20Mock.mockResolvedValue([covered]);

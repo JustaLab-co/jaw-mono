@@ -180,15 +180,18 @@ function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeToke
   });
 }
 
+/** The paymaster refusing a fee token, and the balance it refused. */
+type Refusal = { usedByCalls: boolean; balance: bigint };
+
 /**
  * A token the paymaster refused as short after the calls, in place of whatever this round says of
  * it: used by the transaction when its balance covered the fee before the calls, else short.
  */
-function withRefusals(tokens: FeeTokenOption[], refused: ReadonlyMap<string, boolean>): FeeTokenOption[] {
+function withRefusals(tokens: FeeTokenOption[], refused: ReadonlyMap<string, Refusal>): FeeTokenOption[] {
   return tokens.map((token) => {
-    const usedByCalls = refused.get(token.address.toLowerCase());
-    if (usedByCalls === undefined) return token;
-    return usedByCalls
+    const refusal = refused.get(token.address.toLowerCase());
+    if (!refusal) return token;
+    return refusal.usedByCalls
       ? { ...unpriced(token), usedByTransaction: true }
       : { ...unpriced(token), gasCostFormatted: 'Insufficient' };
   });
@@ -296,9 +299,10 @@ export function useGasEstimation({
   );
   const ethEstimatedForRef = useRef<string>('');
 
-  // Fee tokens the paymaster refused for these calls, each true when its balance covered the fee
-  // before the calls, so the batch is what leaves it short. Kept until the calls change.
-  const refusedRef = useRef<{ key: string; tokens: Map<string, boolean> }>({ key: ethInputsKey, tokens: new Map() });
+  // Fee tokens the paymaster refused for these calls, with whether the balance covered the fee
+  // before the calls, so the batch is what leaves it short. Kept until the calls change or the
+  // balance grows past the one refused.
+  const refusedRef = useRef<{ key: string; tokens: Map<string, Refusal> }>({ key: ethInputsKey, tokens: new Map() });
   if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
 
   // The preview lands after the first estimate, so what it moves out of an ERC-20 fee token
@@ -409,6 +413,12 @@ export function useGasEstimation({
     const currentVersion = ++estimationVersionRef.current;
     // Read before any await, so a round for older calls never writes into the newer calls' set.
     const refused = refusedRef.current.tokens;
+    // A refusal answers the balance it was made on, so a top-up asks the paymaster again.
+    for (const token of feeTokensRef.current) {
+      const address = token.address.toLowerCase();
+      const refusal = refused.get(address);
+      if (refusal && token.balance > refusal.balance) refused.delete(address);
+    }
 
     // Re-estimating with unchanged inputs (the ERC-20 token list arrived) must not blank a fee
     // that's already on screen — the row would fall back to "Estimating..." after having shown a
@@ -460,9 +470,10 @@ export function useGasEstimation({
               permissionId ? { permissionId, apiKey } : undefined
             );
           } catch (error) {
-            const token = refusedFeeToken(error);
-            if (!token || !tokens.some((t) => t.address.toLowerCase() === token)) throw error;
-            refused.set(token, false);
+            const address = refusedFeeToken(error);
+            const token = tokens.find((t) => t.address.toLowerCase() === address);
+            if (!address || !token) throw error;
+            refused.set(address, { usedByCalls: false, balance: token.balance });
           }
         }
       };
@@ -621,7 +632,10 @@ export function useGasEstimation({
       const offered = feeTokensRef.current.find((t) => !t.isNative && t.address.toLowerCase() === token);
       if (!token || !offered) return false;
       const estimate = tokenEstimates.find((e) => e.tokenAddress.toLowerCase() === token);
-      refusedRef.current.tokens.set(token, !!estimate && offered.balance >= estimate.tokenCostApproved);
+      refusedRef.current.tokens.set(token, {
+        usedByCalls: !!estimate && offered.balance >= estimate.tokenCostApproved,
+        balance: offered.balance,
+      });
       void estimateGas();
       return true;
     },
