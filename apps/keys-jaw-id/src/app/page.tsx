@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, useRef, type MutableRefObject } from 
 import { debugLog } from '../lib/debug-log';
 import { createFlowLock } from '../lib/flow-lock';
 import { buildHandshakeFailure, routeHandshake, routeOwnsScreen } from '../lib/handshake-route';
+import { startRecoveryHandshake } from '../lib/start-recovery-handshake';
 import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-screen';
 import { RequestModals } from '../components/RequestModals';
 import { extractTransactionData } from '../lib/tx-handler';
@@ -552,12 +553,12 @@ function KeysJawIdAppContent({
     }
     flowLock.claim();
 
-    // Only two paths leave a flow owning the screen: the cold-start ack (whose
-    // request lands next and re-claims) and a connect (whose modal answers via
-    // onApprove/onReject). Every other exit — invalid, 4100, unrecognised
-    // method, a throw — answered or gave up, and must let the lock go. Tracking
-    // that in a `finally` rather than at each `return` is what stops the next
-    // early exit added here from wedging the gate.
+    // Only three paths leave a flow owning the screen: the cold-start ack (whose
+    // request lands next and re-claims), a connect and a recovery start (whose
+    // modals answer via onApprove/onReject). Every other exit (invalid, 4100,
+    // unrecognised method, a throw) answered or gave up, and must let the lock go.
+    // Tracking that in a `finally` rather than at each `return` is what stops the
+    // next early exit added here from wedging the gate.
     let ownsScreen = false;
 
     try {
@@ -590,6 +591,32 @@ function KeysJawIdAppContent({
       const apiKeyFromProvider = request.content?.chain?.rpcUrl?.split('api-key=')[1];
       if (apiKeyFromProvider && apiKeyFromProvider !== apiKey) {
         setApiKey(apiKeyFromProvider);
+      }
+
+      // A recovery start sent as its own handshake: the start screen, answered
+      // in the handshake response under keys made for it alone. Decided before
+      // the session is read, since it neither reads nor writes one.
+      if (routeHandshake({ hasHandshake: true, method, hasSession: false }) === 'start-recovery') {
+        setPendingRequest(
+          await startRecoveryHandshake({
+            request,
+            origin,
+            metadata: configRef.current?.metadata || null,
+            chain: toRequestChain(chain),
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            send: (response) => communicator.sendMessage(response as any),
+            refuse: (code, message) => {
+              setPendingRequest(null);
+              rejectHandshake(request, code, message);
+              // 'completed', not 'cancelled': a response is on its way, and
+              // 'cancelled' would have the SDK reject the same promise again.
+              communicator.requestClose();
+            },
+            release: () => flowLock.release(),
+          })
+        );
+        ownsScreen = routeOwnsScreen('start-recovery');
+        return;
       }
 
       // Check for existing session

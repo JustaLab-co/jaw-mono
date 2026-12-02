@@ -18,6 +18,11 @@ export interface AccountGateProps {
   pendingRequest: PendingRequest;
   /** The account the request names, if it names one. */
   address: string | undefined;
+  /**
+   * Only `address` itself will do, not an account the passkey merely co-owns: a recovery screen
+   * reads and signs as the restored account's own address.
+   */
+  exact?: boolean;
   connectedAccount: ConnectedAccount;
   /** The origin the app's connection is stored under. */
   sessionOrigin: string | undefined;
@@ -30,11 +35,13 @@ export interface AccountGateProps {
 /**
  * Opens a request's screen only when the passkey this app connected with can sign for the account
  * the request names. A request with no account, or for the connected one, opens as it always did,
- * without restoring anything.
+ * without restoring anything. With `exact`, the passkey's own account must be `address`, which is
+ * read even for the connected account: what the screen shows as the account is what signs.
  */
 export function AccountGate(props: AccountGateProps): ReactElement {
-  const { address, connectedAccount, children } = props;
-  if (!address || address.toLowerCase() === connectedAccount.address?.toLowerCase()) return <>{children}</>;
+  const { address, connectedAccount, exact = false, children } = props;
+  if (!address) return <>{children}</>;
+  if (!exact && address.toLowerCase() === connectedAccount.address?.toLowerCase()) return <>{children}</>;
   return <OwnershipCheck {...props} address={address} />;
 }
 
@@ -56,10 +63,14 @@ const unlessDecided =
   (verdict: Verdict): Verdict =>
     verdict === 'checking' ? answer : verdict;
 
-/** Asks core whether the connected passkey signs for another account, as a co-owner can. */
+/**
+ * Asks core whether the connected passkey signs for another account, as a co-owner can; with
+ * `exact`, whether the passkey's own account is that account.
+ */
 function OwnershipCheck({
   pendingRequest,
   address,
+  exact = false,
   connectedAccount,
   sessionOrigin,
   apiKey,
@@ -81,7 +92,10 @@ function OwnershipCheck({
   useEffect(() => {
     if (!account) return;
     let current = true;
-    signsFor(account, address).then(
+    const check = exact
+      ? Promise.resolve().then(() => account.address.toLowerCase() === address.toLowerCase())
+      : signsFor(account, address);
+    check.then(
       (signs) => current && setVerdict(unlessDecided(signs ? 'open' : 'refused')),
       (error) => {
         // Not core refusing the passkey, so not a reason to refuse the request: the screen opens
@@ -93,7 +107,7 @@ function OwnershipCheck({
     return () => {
       current = false;
     };
-  }, [account, address]);
+  }, [account, address, exact]);
 
   if (verdict === 'refused') {
     return (
@@ -102,8 +116,9 @@ function OwnershipCheck({
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
         requestedAddress={address}
-        connectedAddress={connectedAccount.address}
-        connectedName={connectedAccount.name}
+        // With `exact`, the request is for the connected account and the passkey acts as another.
+        connectedAddress={exact ? (account?.address ?? null) : connectedAccount.address}
+        connectedName={exact ? null : connectedAccount.name}
         onClose={onRefuse}
       />
     );

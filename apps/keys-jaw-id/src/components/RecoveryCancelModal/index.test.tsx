@@ -1,0 +1,199 @@
+// @vitest-environment jsdom
+// The owner's cancel in keys, with the SDK's own cancel screen rendered for real: every network of
+// the request is listed as the cancel will treat it, read with the key the cancel is signed with,
+// and the cancel signed is the one of the request on screen. The reads a cancel makes before it
+// signs (the request, the manager per network, the config, the key's ownership) are the network,
+// stubbed here.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act, type ReactNode } from 'react';
+import {
+  SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  computeRequestId,
+  type Ceremony,
+  type CeremonyChain,
+  type RecoveryChainConfig,
+} from '@jaw.id/core';
+import type { Address, Hex } from 'viem';
+
+const getCeremony = vi.fn();
+const readRecoveryRequestNetworks = vi.fn();
+const getRecoveryConfig = vi.fn();
+vi.mock('@jaw.id/core', async (importActual) => ({
+  ...(await importActual<typeof import('@jaw.id/core')>()),
+  getCeremony: (...args: unknown[]) => getCeremony(...args),
+  readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
+  getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
+}));
+
+/** Which keys own the account, by network. */
+const owners = new Map<number, Hex[]>();
+vi.mock('../../../../../packages/ui/src/utils/publicClient', () => ({
+  getJawPublicClient: (chainId: number) => ({
+    readContract: async ({ args }: { args: [Hex] }) =>
+      (owners.get(chainId) ?? []).some((key) => key.toLowerCase() === args[0].toLowerCase()),
+  }),
+}));
+vi.mock('../../../../../packages/ui/src/components/ShellDialog', () => ({
+  ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+
+const cancelRecovery = vi.fn();
+const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
+/** The key the session's account signs with. */
+const SESSION_KEY = `0x${'cc'.repeat(64)}` as Hex;
+/** Another passkey of the account, an owner everywhere. */
+const OTHER_KEY = `0x${'dd'.repeat(64)}` as Hex;
+vi.mock('../../hooks', () => ({
+  useSessionAccount: () => ({ account: { address: ACCOUNT, cancelRecovery }, isLoading: false, error: null }),
+  useAuth: () => ({ publicKey: SESSION_KEY }),
+}));
+
+const { RecoveryCancelModal } = await import('./index');
+
+const HOUR = 3_600_000;
+const SUBJECT = `0x04a1${'00'.repeat(60)}77c2` as Hex;
+const SALT = `0x${'01'.repeat(32)}` as Hex;
+const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
+const DUE = new Date(Date.now() + 47 * HOUR).toISOString();
+
+const chain = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null): CeremonyChain => ({
+  chainId,
+  status,
+  executeAt,
+  requestTxHash: null,
+  executeTxHash: null,
+  reason: null,
+});
+const on = (chainId: number): RecoveryChainConfig => ({
+  chainId,
+  status: 'OK',
+  deployed: true,
+  enrolled: true,
+  threshold: 1,
+  recoveries: [],
+});
+
+/** The request waiting out its delay on Base and Ethereum. */
+const REQUEST: Ceremony = {
+  requestId: REQUEST_ID,
+  account: ACCOUNT,
+  subject: SUBJECT,
+  salt: SALT,
+  expiry: new Date(Date.now() + 20 * 24 * HOUR).toISOString(),
+  createdAt: new Date().toISOString(),
+  configChainId: 8453,
+  threshold: 1,
+  collected: 1,
+  guardians: [
+    {
+      recoveryId: `0x${'11'.repeat(32)}`,
+      provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+      commitment: `0x${'11'.repeat(64)}`,
+      delay: 172_800,
+      recognized: true,
+      approvedAt: new Date().toISOString(),
+    },
+  ],
+  chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'REQUESTED', DUE)],
+};
+
+let root: Root;
+let container: HTMLDivElement;
+let onCancelled: ReturnType<typeof vi.fn>;
+let onError: ReturnType<typeof vi.fn>;
+
+async function open() {
+  await act(async () =>
+    root.render(
+      <RecoveryCancelModal
+        params={[{ requestId: REQUEST_ID }]}
+        chain={{ id: 8453, rpcUrl: 'https://rpc.example?api-key=test-key' }}
+        apiKey="test-key"
+        origin="https://dapp.example"
+        appName="Dapp"
+        onCancelled={onCancelled}
+        onDone={vi.fn()}
+        onError={onError}
+      />
+    )
+  );
+  // The request lands, then the review's reads.
+  for (let round = 0; round < 3; round++) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  return container.textContent ?? '';
+}
+
+const button = (label: string) =>
+  [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label) as
+    | HTMLButtonElement
+    | undefined;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+  vi.clearAllMocks();
+  getCeremony.mockResolvedValue(REQUEST);
+  readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
+    request.chains.map((entry) => ({ chainId: entry.chainId, pending: true, executeAt: DUE }))
+  );
+  getRecoveryConfig.mockResolvedValue({ chains: [on(8453), on(1)] });
+  // The session's key owns the account on Base only; the account's other passkey everywhere.
+  owners.clear();
+  owners.set(8453, [SESSION_KEY, OTHER_KEY]);
+  owners.set(1, [OTHER_KEY]);
+  onCancelled = vi.fn();
+  onError = vi.fn();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe('the cancel review in keys', () => {
+  it('lists a network where the signing key is no owner as left out, and one where it is as included', async () => {
+    const text = await open();
+
+    expect(text).toContain('BaseIncluded');
+    expect(text).toContain('EthereumThis passkey isn’t an owner hereNot included');
+    expect(text).not.toContain('EthereumIncluded');
+    // The request can still complete there, and the screen says so in red.
+    expect(text).toContain('This request can still complete on Ethereum after');
+  });
+
+  it('signs the cancel of the request on screen, once, and answers with the outcome', async () => {
+    const result = {
+      door: 'relay',
+      batchId: `0x${'bb'.repeat(32)}`,
+      chains: [],
+      networks: [
+        { chainId: 8453, status: 'cancel-requested' },
+        { chainId: 1, status: 'skipped', reason: 'not-owner' },
+      ],
+    };
+    cancelRecovery.mockResolvedValue(result);
+    await open();
+
+    await act(async () => {
+      button('Cancel recovery')?.click();
+      button('Cancel recovery')?.click();
+    });
+
+    expect(cancelRecovery).toHaveBeenCalledTimes(1);
+    expect(cancelRecovery).toHaveBeenCalledWith(REQUEST_ID);
+    expect(onCancelled).toHaveBeenCalledTimes(1);
+    expect(onCancelled).toHaveBeenCalledWith(result);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('shows a request that is not the one its id names as unverified, with nothing to cancel', async () => {
+    getCeremony.mockResolvedValue({ ...REQUEST, salt: `0x${'02'.repeat(32)}` });
+    const text = await open();
+
+    expect(text).toContain('This request couldn’t be verified');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+});

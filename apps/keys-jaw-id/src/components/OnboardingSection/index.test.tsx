@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
 // The connect screen's ways into a recovery: "Lost your passkey?" swaps the screen to the start
 // flow inside the open request, a passkey a recovery added signing in early shows that request's
-// status, and the owner's warning opens the veto. The dialogs are stubbed and driven through their
-// props; the recovery backend is faked at the network edge, so core's own client runs.
+// status, the recovered passkey signing in is offered to remove the old one, and the owner's
+// warning opens the cancel, or says the requests could not be checked. The dialogs are stubbed
+// and driven through their props; the recovery backend is faked at the network edge, so core's
+// own client runs.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, type ReactNode } from 'react';
 import axios, { type AxiosAdapter } from 'axios';
-import { RecoveryNotFinishedError, type CeremonyListEntry, type PasskeyAccount } from '@jaw.id/core';
+import {
+  Account,
+  RecoveryNotFinishedError,
+  RecoveryPasskeyNotLinkedError,
+  type PasskeyAccount,
+  type RecoveryCancelResult,
+} from '@jaw.id/core';
+import type { PendingRecovery } from '@jaw.id/ui';
 import type { Address, Hex } from 'viem';
 
 type Props = Record<string, unknown>;
@@ -16,7 +25,9 @@ const dialogs: Record<'onboarding' | 'start' | 'cancel', Props | null> = {
   start: null,
   cancel: null,
 };
-let pending: CeremonyListEntry[] | null = null;
+/** What the account's open requests read as: a list, none, or a read that failed. */
+let pending: PendingRecovery[] | 'failed' | null = null;
+const retryPending = vi.fn();
 
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -34,8 +45,17 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       dialogs.cancel = props;
       return <div data-testid="cancel" />;
     },
-    useRecoveryRequest: () => ({ ceremony: null, failed: false, settled: false }),
-    usePendingRecoveries: (account: Address | undefined) => (account ? pending : null),
+    useRecoveryRequest: () => ({ ceremony: null, failed: false, problem: null, settled: false }),
+    usePendingRecoveries: (account: Address | undefined) => ({
+      ...(!account || pending === null
+        ? { status: 'idle' }
+        : pending === 'failed'
+          ? { status: 'failed' }
+          : pending.length === 0
+            ? { status: 'none' }
+            : { status: 'pending', requests: pending }),
+      retry: retryPending,
+    }),
     useReverseIdentity: () => ({ name: null, plainName: null, avatar: null }),
   };
 });
@@ -51,8 +71,15 @@ const STORED: PasskeyAccount = {
 };
 const passkeyLogin = vi.fn();
 const restoreAccount = vi.fn();
+/** The passkeys stored on this device, as a refetch after an import reads them. */
+let storedAfterImport: PasskeyAccount[] = [STORED];
 vi.mock('../../hooks', () => ({
-  usePasskeys: () => ({ accounts: [STORED], accountsLoading: false, refetchAccounts: vi.fn(), restoreAccount }),
+  usePasskeys: () => ({
+    accounts: [STORED],
+    accountsLoading: false,
+    refetchAccounts: async () => ({ data: storedAfterImport }),
+    restoreAccount,
+  }),
   useLogin: () => ({ mutateAsync: vi.fn() }),
   usePasskeyLogin: () => ({ mutateAsync: passkeyLogin, isPending: false }),
   useCreatePasskey: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -64,15 +91,38 @@ const { SignInScreen } = await import('./index');
 const NEW_KEY = `0x${'66'.repeat(64)}` as Hex;
 const REQUEST_ID = `0x${'ab'.repeat(32)}` as Hex;
 
+const NEW_PASSKEY: PasskeyAccount = {
+  username: 'alice',
+  credentialId: 'cred-new',
+  publicKey: NEW_KEY,
+  address: ACCOUNT,
+  creationDate: '2026-02-01T00:00:00.000Z',
+  isImported: true,
+};
+
+/** A request someone opened for the account, as the warning reads it. */
+const OPEN_REQUEST: PendingRecovery = {
+  requestId: REQUEST_ID,
+  account: ACCOUNT,
+  subject: NEW_KEY,
+  expiry: '2030-01-01T00:00:00.000Z',
+  createdAt: '2029-12-01T00:00:00.000Z',
+  chains: [],
+  onChain: [],
+  threshold: null,
+  collected: null,
+};
+
 let root: Root;
 let container: HTMLDivElement;
 let onClose: ReturnType<typeof vi.fn>;
+let onComplete: ReturnType<typeof vi.fn>;
 
 async function render(extra: Record<string, unknown> = {}) {
   await act(async () => {
     root.render(
       <SignInScreen
-        onComplete={vi.fn()}
+        onComplete={onComplete}
         onClose={onClose}
         chainId={11155111}
         apiKey="test-key"
@@ -93,10 +143,13 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   dialogs.onboarding = dialogs.start = dialogs.cancel = null;
   pending = null;
+  retryPending.mockReset();
+  storedAfterImport = [STORED];
   listed = [];
   passkeyLogin.mockReset();
   restoreAccount.mockReset();
   onClose = vi.fn();
+  onComplete = vi.fn();
   const backend: AxiosAdapter = async (request) => {
     if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
       listed.push(String((request.params as { account?: string }).account));
@@ -157,6 +210,72 @@ describe('"Lost your passkey?"', () => {
   });
 });
 
+describe('a start that fails on the connect screen', () => {
+  it('says why on the screen, and Back returns to the sign-in screen without it', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(new Error('Recovery is not set up for this account'));
+    await render();
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+
+    expect(dialogs.start?.error).toBe('Error: Recovery is not set up for this account');
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => (dialogs.start?.onBack as () => void)());
+    expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('a start on the connect screen', () => {
+  it('follows the request it opened, and Start again goes back to finding the account', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({
+      requestId: REQUEST_ID,
+      account: ACCOUNT,
+      subject: NEW_KEY,
+      salt: `0x${'22'.repeat(32)}`,
+      expiry: '2030-01-01T00:00:00.000Z',
+      credentialId: 'cred-new',
+      publicKey: NEW_KEY,
+    });
+    await render();
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+    // The request is still open: nothing was answered.
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onStartAgain as () => void)());
+    expect(dialogs.start?.requestId).toBeFalsy();
+    // Found on the dialog's own first screen, so that screen asks again.
+    expect(dialogs.start?.account).toBeUndefined();
+    vi.restoreAllMocks();
+  });
+
+  it('follows a request that opened although its passkey could not be linked, and says so', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      new RecoveryPasskeyNotLinkedError(
+        { requestId: REQUEST_ID, account: ACCOUNT, credentialId: 'cred-new', publicKey: NEW_KEY },
+        new Error('link refused')
+      )
+    );
+    await render();
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+    expect(dialogs.start?.error).toContain('Your request is open and your guardians can approve it');
+    vi.restoreAllMocks();
+  });
+});
+
 describe('a passkey a recovery added, signing in before it finished', () => {
   it("shows that request's status, on the sign-in network", async () => {
     passkeyLogin.mockRejectedValue(new RecoveryNotFinishedError(ACCOUNT, 84532, NEW_KEY));
@@ -212,19 +331,72 @@ describe('a passkey a recovery added, signing in before it finished', () => {
   });
 });
 
+describe('the recovered passkey signing in from the completion screen', () => {
+  async function openRecovered() {
+    passkeyLogin.mockRejectedValueOnce(new RecoveryNotFinishedError(ACCOUNT, 84532, NEW_KEY));
+    await render();
+    // The passkey a recovery added signs in early: its request's status shows.
+    await act(async () => (dialogs.onboarding?.onImportAccount as () => Promise<void>)());
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+  }
+
+  it('offers to remove the old passkey, then goes on with Continue as the recovered account', async () => {
+    await openRecovered();
+    const listOwners = vi.fn().mockResolvedValue([]);
+    restoreAccount.mockResolvedValue({ address: ACCOUNT, listOwners, removeOwner: vi.fn() });
+    passkeyLogin.mockResolvedValue({ address: ACCOUNT, credentialId: NEW_PASSKEY.credentialId });
+    storedAfterImport = [STORED, NEW_PASSKEY];
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    // Restored with no prompt, as the passkey that just signed in.
+    expect(restoreAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 84532 }),
+      NEW_PASSKEY.credentialId,
+      NEW_PASSKEY.publicKey,
+      'test-key'
+    );
+    expect(dialogs.start?.oldPasskey).toBeTruthy();
+    expect(onComplete).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onContinue as () => void)());
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onComplete).toHaveBeenCalledWith({
+      address: ACCOUNT,
+      credentialId: NEW_PASSKEY.credentialId,
+      username: NEW_PASSKEY.username,
+      publicKey: NEW_PASSKEY.publicKey,
+    });
+  });
+
+  it('goes on at once when the passkey that signed in is for another account', async () => {
+    await openRecovered();
+    const OTHER = '0x3333333333333333333333333333333333333333';
+    passkeyLogin.mockResolvedValue({ address: OTHER, credentialId: NEW_PASSKEY.credentialId });
+    storedAfterImport = [STORED, NEW_PASSKEY];
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(restoreAccount).not.toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onComplete.mock.calls[0][0].address).toBe(OTHER);
+  });
+
+  it('says why the sign-in failed instead of leaving the screen as if nothing happened', async () => {
+    await openRecovered();
+    passkeyLogin.mockRejectedValue(new Error('fetch failed'));
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(dialogs.start?.error).toBe('Couldn’t sign in with this passkey. Check your connection and try again.');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+});
+
 describe("the owner's warning", () => {
-  it('shows on the connect screen while someone recovers the account, and opens the veto', async () => {
-    pending = [
-      {
-        requestId: REQUEST_ID,
-        account: ACCOUNT,
-        subject: NEW_KEY,
-        expiry: '2030-01-01T00:00:00.000Z',
-        createdAt: '2029-12-01T00:00:00.000Z',
-        chains: [],
-      },
-    ];
-    const cancelRecovery = vi.fn().mockResolvedValue({ door: 'relay', chains: [] });
+  it('shows on the connect screen while someone recovers the account, and opens the cancel', async () => {
+    pending = [OPEN_REQUEST];
+    const cancelRecovery = vi.fn().mockResolvedValue({ door: 'relay', chains: [], networks: [] });
     restoreAccount.mockResolvedValue({ cancelRecovery });
     await render();
 
@@ -233,6 +405,8 @@ describe("the owner's warning", () => {
     await act(async () => review?.click());
 
     expect(container.querySelector('[data-testid="cancel"]')).not.toBeNull();
+    // The review reads ownership with the key the cancel is signed with: the stored passkey's.
+    expect(dialogs.cancel?.ownerKey).toBe(STORED.publicKey);
     await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
 
     // The stored passkey, restored with no prompt, cancels exactly the request warned about.
@@ -247,10 +421,58 @@ describe("the owner's warning", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('keeps warning about a request whose cancel did not go through everywhere, and reads the requests again', async () => {
+    pending = [OPEN_REQUEST];
+    await render();
+    const review = () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Review and cancel');
+    await act(async () => review()?.click());
+    const result: RecoveryCancelResult = { door: 'relay', chains: [], networks: [] };
+
+    await act(async () =>
+      (dialogs.cancel?.onDone as (r: RecoveryCancelResult, o: { cancelledEverywhere: boolean }) => void)(result, {
+        cancelledEverywhere: false,
+      })
+    );
+
+    expect(review()).toBeDefined();
+    expect(retryPending).toHaveBeenCalledTimes(1);
+
+    await act(async () => review()?.click());
+    await act(async () =>
+      (dialogs.cancel?.onDone as (r: RecoveryCancelResult, o: { cancelledEverywhere: boolean }) => void)(result, {
+        cancelledEverywhere: true,
+      })
+    );
+    expect(review()).toBeUndefined();
+  });
+
+  it('goes back to the warning, still shown, when the cancel is closed before anything is signed', async () => {
+    pending = [OPEN_REQUEST];
+    await render();
+    const review = () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Review and cancel');
+    await act(async () => review()?.click());
+
+    await act(async () => (dialogs.cancel?.onCancel as () => void)());
+
+    expect(container.querySelector('[data-testid="cancel"]')).toBeNull();
+    expect(review()).toBeDefined();
+  });
+
+  it('says the requests could not be checked, with a retry, instead of saying none are open', async () => {
+    pending = 'failed';
+    await render();
+
+    expect(container.textContent).toContain('We couldn’t check for recovery requests on this account. Try again.');
+    const retry = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Try again');
+    await act(async () => retry?.click());
+    expect(retryPending).toHaveBeenCalledTimes(1);
+  });
+
   it('is not shown when nobody is recovering the account', async () => {
     pending = [];
     await render();
 
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(false);
+    expect(container.textContent).not.toContain('We couldn’t check');
   });
 });

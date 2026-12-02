@@ -1,0 +1,422 @@
+// @vitest-environment jsdom
+// The recovery setup screen in keys: it signs the change and the networks it shows, and when the
+// networks changed after it showed them it shows them again and signs nothing until confirmed
+// again. It answers the app once, keeps the outcome per network on screen until Done, and offers
+// the activation, the repair and the old passkey's removal as the SDK's own screen does. The
+// dialog is stubbed and driven through its props; the account is a stub that signs the way core
+// does, from its own read of the networks.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
+import {
+  SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  computeRecoveryId,
+  diffRecoveryConfig,
+  planRecoverySync,
+  standardErrorCodes,
+  type AdminOp,
+  type Chain,
+  type ReachableRecoveryChainConfig,
+  type RecoveryConfig,
+  type RecoveryNetwork,
+  type RecoveryNetworksPlan,
+  type RecoverySetupResult,
+} from '@jaw.id/core';
+import type { Hex } from 'viem';
+
+type DialogProps = Record<string, unknown> & {
+  plan: RecoveryNetworksPlan | null;
+  config: RecoveryConfig;
+  status?: string;
+  result?: RecoverySetupResult | null;
+  onConfirm: () => void;
+  onRetry: () => void;
+  onActivate: () => void;
+  onSync: (chainIds?: number[]) => void;
+  onCancel: () => void;
+  onDone: (result: RecoverySetupResult) => void;
+};
+let dialog: DialogProps | null = null;
+
+vi.mock('@jaw.id/ui', async (importActual) => {
+  const actual = await importActual<typeof import('@jaw.id/ui')>();
+  return {
+    ...actual,
+    RecoveryDialog: (props: DialogProps) => {
+      dialog = props;
+      return null;
+    },
+    useGasEstimation: () => ({
+      gasFee: '',
+      gasFeeLoading: false,
+      gasEstimationError: '',
+      tokenEstimates: [],
+      estimatingTokenCosts: false,
+      selectedFeeToken: null,
+      setSelectedFeeToken: () => undefined,
+      isPayingWithErc20: false,
+      refetch: () => undefined,
+    }),
+  };
+});
+
+vi.mock('@jaw.id/core', async (importActual) => {
+  const actual = await importActual<typeof import('@jaw.id/core')>();
+  return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
+});
+
+const ACCOUNT = '0x1111111111111111111111111111111111111111' as const;
+const PROVIDER = SIGNATURE_RECOVERY_PROVIDER_ADDRESS;
+const DAY = 86_400;
+const ALICE = `0x${'00'.repeat(12)}${'aa'.repeat(20)}` as Hex;
+const BOB = `0x${'00'.repeat(12)}${'bb'.repeat(20)}` as Hex;
+const CAROL = `0x${'00'.repeat(12)}${'cc'.repeat(20)}` as Hex;
+
+const method = (commitment: Hex) => ({
+  recoveryId: computeRecoveryId(ACCOUNT, PROVIDER, commitment),
+  provider: PROVIDER,
+  commitment,
+  delay: 2 * DAY,
+  recognized: true,
+});
+const config = (chainId: number, guardians: Hex[], threshold = 1): ReachableRecoveryChainConfig => ({
+  chainId,
+  status: 'OK',
+  deployed: true,
+  enrolled: true,
+  threshold,
+  recoveries: guardians.map(method),
+});
+const network = (status: RecoveryNetwork['status'], value: ReachableRecoveryChainConfig): RecoveryNetwork => ({
+  chainId: value.chainId,
+  status,
+  config: value,
+});
+/** The account on Base Sepolia and Base, both holding `guardians`. */
+const planOf = (guardians: Hex[]): RecoveryNetworksPlan => ({
+  base: config(84_532, guardians),
+  networks: [network('ready', config(84_532, guardians)), network('ready', config(8453, guardians))],
+});
+const readyIds = (plan: RecoveryNetworksPlan) =>
+  plan.networks.filter((entry) => entry.status === 'ready').map((entry) => entry.chainId);
+
+/** What the app asks for: Alice and Bob, either one approving. */
+const DESIRED = { recoveries: [ALICE, BOB].map((commitment) => ({ commitment, delay: 2 * DAY })), threshold: 1 };
+
+/** The networks as they are now: what every read of them, core's own included, finds. */
+let onChain: RecoveryNetworksPlan;
+/** Each signature core gave: the change and the networks, from its own read. */
+let signed: Array<{ ops: AdminOp[]; chainIds: number[] }>;
+const RELAYED = (chainIds: number[]): RecoverySetupResult => ({
+  door: 'relay',
+  batchId: `0x${'ba'.repeat(32)}`,
+  chains: chainIds.map((chainId) => ({ chainId, status: 'PENDING' }) as RecoverySetupResult['chains'][number]),
+});
+
+const account = {
+  address: ACCOUNT,
+  getRecoveryNetworks: vi.fn(async () => onChain),
+  // As core does: plan again from its own read, then sign that change for the networks it reaches.
+  setupRecovery: vi.fn(async (desired: RecoveryConfig) => {
+    const read = onChain;
+    const ops = read.base ? diffRecoveryConfig(read.base, desired) : [];
+    const chainIds = readyIds(read);
+    signed.push({ ops, chainIds });
+    return RELAYED(chainIds);
+  }),
+  syncRecovery: vi.fn(async ({ chainIds }: { chainIds: number[] }) => ({
+    batches: [{ batchId: `0x${'5c'.repeat(32)}` as Hex, chainIds, chains: [] }],
+    skipped: [],
+  })),
+  sendTransaction: vi.fn(async (_calls: unknown[]) => `0x${'7a'.repeat(32)}`),
+  listOwners: vi.fn(async () => []),
+  removeOwner: vi.fn(),
+};
+
+vi.mock('../../hooks', () => ({
+  useSessionAccount: () => ({
+    account,
+    isLoading: false,
+    error: null,
+    walletAddress: ACCOUNT,
+    isAuthenticated: true,
+  }),
+}));
+
+const { RecoveryModal, RECOVERY_PLAN_CHANGED_TEXT } = await import('./index');
+
+const CHAIN = { id: 84_532, rpcUrl: 'https://rpc.example?api-key=test-key' } as Chain;
+
+let root: Root;
+let container: HTMLDivElement;
+let onSetUp: ReturnType<typeof vi.fn>;
+let onDone: ReturnType<typeof vi.fn>;
+let onError: ReturnType<typeof vi.fn>;
+
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+async function open(params: unknown = [DESIRED]) {
+  await act(async () => {
+    root.render(
+      <RecoveryModal
+        params={params}
+        chain={CHAIN}
+        apiKey="test-key"
+        origin="https://dapp.example"
+        appName="Dapp"
+        onSetUp={onSetUp}
+        onDone={onDone}
+        onError={onError}
+      />
+    );
+  });
+  await settle();
+}
+
+const shown = () => dialog as DialogProps;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+  dialog = null;
+  onChain = planOf([ALICE]);
+  signed = [];
+  vi.clearAllMocks();
+  onSetUp = vi.fn();
+  onDone = vi.fn();
+  onError = vi.fn();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+describe('signing what the screen shows', () => {
+  it('signs exactly the change and the networks the screen rendered', async () => {
+    await open();
+    const { plan, config: rendered } = shown();
+    expect(plan?.base).toBeDefined();
+
+    await act(async () => shown().onConfirm());
+
+    expect(signed).toHaveLength(1);
+    expect(signed[0].ops).toEqual(diffRecoveryConfig(plan!.base!, rendered));
+    expect(signed[0].chainIds).toEqual(readyIds(plan!));
+  });
+
+  it('shows the networks as they are now and signs nothing when they changed after the screen opened', async () => {
+    await open();
+    const before = shown().plan;
+    // Another device added Carol meanwhile.
+    onChain = planOf([ALICE, CAROL]);
+
+    await act(async () => shown().onConfirm());
+
+    expect(account.setupRecovery).not.toHaveBeenCalled();
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(shown().plan).not.toEqual(before);
+    expect(shown().plan).toEqual(onChain);
+    expect(shown().status).toBe(RECOVERY_PLAN_CHANGED_TEXT);
+
+    // Confirmed again, on the plan now on screen.
+    await act(async () => shown().onConfirm());
+
+    expect(signed).toHaveLength(1);
+    expect(signed[0].ops).toEqual(diffRecoveryConfig(shown().plan!.base!, shown().config));
+    expect(signed[0].chainIds).toEqual(readyIds(shown().plan!));
+  });
+});
+
+describe('answering the app', () => {
+  it('answers once as soon as the change is relayed, keeps the outcome on screen, and Done only closes', async () => {
+    await open();
+
+    await act(async () => {
+      shown().onConfirm();
+      shown().onConfirm();
+    });
+
+    expect(account.setupRecovery).toHaveBeenCalledTimes(1);
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onSetUp).toHaveBeenCalledWith(RELAYED([84_532, 8453]));
+    // The outcome per network, not a closed window.
+    expect(shown().result).toEqual(RELAYED([84_532, 8453]));
+    expect(onDone).not.toHaveBeenCalled();
+
+    await act(async () => shown().onDone({ ...RELAYED([84_532, 8453]), chains: [] }));
+    await act(async () => shown().onCancel());
+
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('answers nothing again when "Try again" on the outcome signs the change again', async () => {
+    await open();
+    await act(async () => shown().onConfirm());
+
+    await act(async () => shown().onRetry());
+
+    expect(account.setupRecovery).toHaveBeenCalledTimes(2);
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a config already in place once, with Done, signing nothing', async () => {
+    onChain = planOf([ALICE, BOB]);
+    await open();
+
+    await act(async () => shown().onDone({ door: 'relay', chains: [] }));
+    await act(async () => shown().onCancel());
+
+    expect(account.setupRecovery).not.toHaveBeenCalled();
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onSetUp).toHaveBeenCalledWith({ door: 'relay', chains: [] });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("answers a cancelled passkey prompt as the user's no, once", async () => {
+    account.setupRecovery.mockRejectedValueOnce(
+      Object.assign(new Error('The operation either timed out or was not allowed.'), { name: 'NotAllowedError' })
+    );
+    await open();
+
+    await act(async () => shown().onConfirm());
+    await act(async () => shown().onCancel());
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it("keeps core's -32602 when it refuses the change before any prompt", async () => {
+    account.setupRecovery.mockRejectedValueOnce(
+      Object.assign(new Error('Guardian is a contract'), { code: standardErrorCodes.rpc.invalidParams })
+    );
+    await open();
+
+    await act(async () => shown().onConfirm());
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+  });
+
+  it('answers closing before anything is signed as a rejection, once', async () => {
+    await open();
+
+    await act(async () => {
+      shown().onCancel();
+      shown().onCancel();
+    });
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
+
+  it('refuses a config that is not one with -32602, before anything shows', async () => {
+    await open([{ recoveries: [], threshold: 1 }]);
+
+    expect(dialog).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+  });
+});
+
+describe('the rest of the setup screen', () => {
+  it('sends the activation once on a double press, then reads the networks again', async () => {
+    const notDeployed: RecoveryNetwork = {
+      chainId: 84_532,
+      status: 'not-deployed',
+      enabledByTransaction: true,
+      config: { chainId: 84_532, status: 'OK', deployed: false, enrolled: false, threshold: 1, recoveries: [] },
+    };
+    onChain = { networks: [notDeployed] };
+    await open();
+    const reads = account.getRecoveryNetworks.mock.calls.length;
+    account.sendTransaction.mockImplementationOnce(async () => {
+      // Once it lands, every network can take the change.
+      onChain = planOf([ALICE]);
+      return `0x${'7a'.repeat(32)}`;
+    });
+
+    await act(async () => {
+      shown().onActivate();
+      shown().onActivate();
+    });
+    await settle();
+
+    expect(account.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(account.sendTransaction.mock.calls[0][0]).toEqual([{ to: ACCOUNT, value: 0n, data: '0x' }]);
+    expect(account.getRecoveryNetworks.mock.calls.length).toBeGreaterThan(reads + 1);
+    expect(shown().plan).toEqual(planOf([ALICE]));
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it('says what is missing and where when the activation fee could not be paid, and answers nothing', async () => {
+    const notDeployed: RecoveryNetwork = {
+      chainId: 84_532,
+      status: 'not-deployed',
+      enabledByTransaction: true,
+      config: { chainId: 84_532, status: 'OK', deployed: false, enrolled: false, threshold: 1, recoveries: [] },
+    };
+    onChain = { networks: [notDeployed] };
+    account.sendTransaction.mockRejectedValueOnce(new Error("AA21 didn't pay prefund"));
+    await open();
+
+    await act(async () => shown().onActivate());
+
+    expect(shown().status).toBe(
+      'Error: This account doesn’t hold enough ETH on Base Sepolia to pay the network fee. Add ETH there, or pick another token to pay with, and try again.'
+    );
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('brings a network that is behind into line only when the user starts it, as the screen showed it', async () => {
+    onChain = {
+      base: config(84_532, [ALICE]),
+      networks: [network('ready', config(84_532, [ALICE])), network('behind', config(8453, []))],
+    };
+    await open();
+    expect(account.syncRecovery).not.toHaveBeenCalled();
+    const offer = planRecoverySync(shown().plan!);
+
+    await act(async () => shown().onSync());
+
+    expect(account.syncRecovery).toHaveBeenCalledTimes(1);
+    expect(account.syncRecovery).toHaveBeenCalledWith({ chainIds: offer.groups[0].chainIds });
+    expect(shown().syncOutcome).toEqual(
+      expect.objectContaining({ notSent: [], batches: [expect.objectContaining({ chainIds: [8453] })] })
+    );
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it('goes back to the review with the networks read again after the repair, answering nothing', async () => {
+    onChain = {
+      base: config(84_532, [ALICE]),
+      networks: [network('ready', config(84_532, [ALICE])), network('behind', config(8453, []))],
+    };
+    await open();
+    await act(async () => shown().onSync());
+    const reads = account.getRecoveryNetworks.mock.calls.length;
+    onChain = planOf([ALICE]);
+
+    await act(async () => (shown().onSyncDone as () => void)());
+    await settle();
+
+    expect(account.getRecoveryNetworks.mock.calls.length).toBe(reads + 1);
+    expect(shown().syncOutcome).toBeNull();
+    expect(shown().plan).toEqual(planOf([ALICE]));
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("offers to remove an old passkey from the account's own screen", async () => {
+    await open();
+
+    expect(shown().ownersSection).toBeTruthy();
+  });
+});

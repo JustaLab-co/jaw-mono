@@ -1,10 +1,19 @@
 'use client';
 
-import { GuardianApproveDialog, guardianApprovalBlock, usePendingRecoveries, useRecoveryRequest } from '@jaw.id/ui';
+import {
+  GuardianApproveDialog,
+  guardianApprovalBlock,
+  guardianApprovalRefusal,
+  isNotFound,
+  usePendingRecoveries,
+  useRecoveryRequest,
+  type GuardianApprovalBlock,
+} from '@jaw.id/ui';
 import {
   JAW_RPC_URL,
   normalizeRecoveryRequestParams,
   standardErrorCodes,
+  type Ceremony,
   type CeremonyApproval,
   type Chain,
 } from '@jaw.id/core';
@@ -12,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Address } from 'viem';
 import { useAuth, useSessionAccount } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
-import { recoveryErrorCode } from '../../lib/recovery-error';
+import { RECOVERY_BACKEND_FAILURE_TEXT, backendAnswered, recoveryErrorCode } from '../../lib/recovery-error';
 
 export interface GuardianApproveModalProps {
   /** The dApp's params: the request id to approve, validated again here. */
@@ -29,14 +38,32 @@ export interface GuardianApproveModalProps {
   onError: (error: Error, errorCode?: number) => void;
 }
 
+/** What the app is told when it closes a request this guardian can't approve, in core's words. */
+function blockedRequestError(block: GuardianApprovalBlock | null, notFound: boolean): Error {
+  return new Error(
+    notFound
+      ? 'This recovery request does not exist'
+      : block === 'unverified' || block === null
+        ? 'This recovery request could not be verified'
+        : block === 'not-guardian'
+          ? 'This account is not a guardian of this recovery request'
+          : block === 'unreadable'
+            ? 'The guardians of this recovery request could not be read; try again'
+            : block === 'expired'
+              ? 'This recovery request has expired'
+              : 'This recovery request no longer takes approvals'
+  );
+}
+
 /**
  * The CrossPlatform host for `wallet_approveRecovery`: the SDK's GuardianApproveDialogWrapper in
  * keys' conventions. The guardian signed in first (select-screen sends a signed-out request to
  * onboarding), and the signed-in keys account approves.
  *
- * What is signed is the request this screen shows: only its id goes to core, which reads that
- * request again and checks the id hashes from its account and new passkey before the prompt. A
- * signed-in key that is none of the request's guardians is refused before any prompt.
+ * The request shown is the one its id names: the hook checks it before anything renders. What is
+ * signed is that request as the screen shows it: Approve hands core the very object on screen,
+ * which core checks against the id, its expiry and this key before the prompt. A signed-in key
+ * that is none of the request's guardians is refused before any prompt.
  */
 export const GuardianApproveModal = ({
   params,
@@ -57,9 +84,13 @@ export const GuardianApproveModal = ({
 
   const [isApproving, setIsApproving] = useState(false);
   const [approval, setApproval] = useState<CeremonyApproval | null>(null);
-  // Core refused this key before any prompt (-32602): the screen says it isn't a guardian, and
-  // closing answers with core's own error.
-  const [refusal, setRefusal] = useState<Error | null>(null);
+  // Core refused the approval before any prompt (-32602): the screen says why, and closing
+  // answers with core's own error.
+  const [refusal, setRefusal] = useState<{ block: GuardianApprovalBlock; error: Error } | null>(null);
+  // The backend no longer has the request: the screen says so, and nothing can be approved.
+  const [gone, setGone] = useState(false);
+  // Anything else that failed (the network, say): said on screen, and Approve tries again.
+  const [failure, setFailure] = useState<Error | null>(null);
   // Synchronous re-entry guard: one tap, one approval.
   const submittingRef = useRef(false);
   // The request is answered once: the approved screen stays up after the answer.
@@ -84,9 +115,16 @@ export const GuardianApproveModal = ({
   const invalid = request instanceof Error ? request : null;
   const requestId = request instanceof Error ? null : request.requestId;
 
-  const { ceremony, failed } = useRecoveryRequest(requestId, extractedApiKey);
-  const openRequests = usePendingRecoveries(ceremony?.account, extractedApiKey);
-  const block = refusal ? 'not-guardian' : ceremony ? guardianApprovalBlock(ceremony, publicKey ?? undefined) : null;
+  const read = useRecoveryRequest(requestId, extractedApiKey);
+  const { ceremony, failed } = read;
+  const problem = gone ? 'not-found' : read.problem;
+  const pending = usePendingRecoveries(ceremony?.account, extractedApiKey);
+  const block = refusal ? refusal.block : ceremony ? guardianApprovalBlock(ceremony, publicKey ?? undefined) : null;
+  // Guardians that could not be read may load on the next read of the request: that read decides
+  // again, as the screen says it will.
+  useEffect(() => {
+    setRefusal((current) => (current?.block === 'unreadable' ? null : current));
+  }, [ceremony]);
 
   // An invalid request id has nothing to show: refused once, before anything renders.
   useEffect(() => {
@@ -95,36 +133,45 @@ export const GuardianApproveModal = ({
     onError(invalid, standardErrorCodes.rpc.invalidParams);
   }, [invalid, onError]);
 
-  const handleApprove = useCallback(async () => {
-    if (submittingRef.current || settledRef.current || block || !requestId) return;
-    submittingRef.current = true;
-    setIsApproving(true);
-    try {
-      if (!account) {
-        throw new Error('Account not initialized. Please try again.');
-      }
-      // Core reads the request by this id again and signs it: the id hashes from the account and
-      // the new passkey this screen shows, and core checks that before the prompt.
-      const result = await account.approveRecovery(requestId);
-      // Answered now: the approval is posted, so nothing after it may report a rejection.
-      settledRef.current = true;
-      onApproved(result);
-      setApproval(result);
-    } catch (error) {
-      console.error('Recovery approval failed:', error);
-      const errorObj = error instanceof Error ? error : new Error(String(error));
-      const errorCode = recoveryErrorCode(error);
-      if (errorCode === standardErrorCodes.rpc.invalidParams) {
-        setRefusal(errorObj);
-      } else {
+  // `shown` is the request the screen displays when Approve is pressed: it is what gets signed.
+  const handleApprove = useCallback(
+    async (shown: Ceremony) => {
+      if (submittingRef.current || settledRef.current || block || problem || !requestId) return;
+      submittingRef.current = true;
+      setIsApproving(true);
+      setFailure(null);
+      try {
+        if (!account) {
+          throw new Error('Account not initialized. Please try again.');
+        }
+        // Core signs this object as it is, after checking it against the request id and its
+        // expiry, and that this key is one of its guardians, before the prompt.
+        const result = await account.approveRecovery(requestId, shown);
+        // Answered now: the approval is posted, so nothing after it may report a rejection.
         settledRef.current = true;
-        onError(errorObj, errorCode);
+        onApproved(result);
+        setApproval(result);
+      } catch (error) {
+        console.error('Recovery approval failed:', error);
+        const errorObj = error instanceof Error ? error : new Error(String(error));
+        const refused = guardianApprovalRefusal(error);
+        if (recoveryErrorCode(error) === standardErrorCodes.provider.userRejectedRequest) {
+          settledRef.current = true;
+          onError(errorObj, standardErrorCodes.provider.userRejectedRequest);
+        } else if (refused) {
+          setRefusal({ block: refused, error: errorObj });
+        } else if (isNotFound(error)) {
+          setGone(true);
+        } else {
+          setFailure(errorObj);
+        }
+      } finally {
+        submittingRef.current = false;
+        setIsApproving(false);
       }
-    } finally {
-      submittingRef.current = false;
-      setIsApproving(false);
-    }
-  }, [account, block, requestId, onApproved, onError]);
+    },
+    [account, block, problem, requestId, onApproved, onError]
+  );
 
   const handleClose = useCallback(() => {
     // isApproving commits a render late: a same-tick close must not report "rejected" while the
@@ -135,22 +182,15 @@ export const GuardianApproveModal = ({
     if (settledRef.current) return;
     settledRef.current = true;
     // A request this account can't approve answers with why, as core would.
-    if (refusal) return onError(refusal, standardErrorCodes.rpc.invalidParams);
-    if (block) {
-      return onError(
-        new Error(
-          block === 'not-guardian'
-            ? 'This account is not a guardian of this recovery request'
-            : block === 'unreadable'
-              ? 'The guardians of this recovery request could not be read; try again'
-              : 'This recovery request no longer takes approvals'
-        ),
-        standardErrorCodes.rpc.invalidParams
-      );
+    if (refusal) return onError(refusal.error, standardErrorCodes.rpc.invalidParams);
+    if (problem || block) {
+      return onError(blockedRequestError(block, problem === 'not-found'), standardErrorCodes.rpc.invalidParams);
     }
+    // The last approval failed and nothing went through since: say so, not that the user declined.
+    if (failure) return onError(failure, recoveryErrorCode(failure));
     // User rejected request (EIP-1193 code 4001)
     onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
-  }, [approval, refusal, block, onDone, onError]);
+  }, [approval, refusal, problem, block, failure, onDone, onError]);
 
   // Signed in is a precondition of this screen (select-screen); the address lands with the auth read.
   if (!requestId || !walletAddress) return null;
@@ -167,12 +207,20 @@ export const GuardianApproveModal = ({
       mainnetRpcUrl={mainnetRpcUrl}
       ceremony={ceremony}
       failed={failed}
-      openRequests={openRequests}
+      problem={problem}
+      openRequests={pending.status === 'pending' ? pending.requests : null}
       guardian={walletAddress as Address}
       block={block}
       onApprove={handleApprove}
       isApproving={isApproving}
       approval={approval}
+      error={
+        failure
+          ? backendAnswered(failure)
+            ? RECOVERY_BACKEND_FAILURE_TEXT
+            : 'Your approval couldn’t be sent. Check your connection and press Approve to try again.'
+          : undefined
+      }
       onCancel={handleClose}
       onDone={handleClose}
     />

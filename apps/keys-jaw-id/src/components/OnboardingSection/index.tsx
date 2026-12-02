@@ -3,16 +3,18 @@
 import {
   LocalStorageAccount,
   OnboardingDialog,
+  RecoveryCheckFailed,
   RecoveryWarning,
+  RemoveOldPasskey,
   type CreatedAccountData,
   toLocalStorageAccount,
   getLastAuthenticatedCredentialId,
-  formatAddress,
   selectDefaultAccount,
   usePendingRecoveries,
-  useReverseIdentity,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
+import { getChainNameFromId } from '../../lib/chain-handlers';
+import { recoverySignInFailureText } from '../../lib/recovery-error';
 import { useLogin, usePasskeyLogin, usePasskeys, useCreatePasskey, useAuth } from '../../hooks';
 import { useState, useMemo } from 'react';
 import {
@@ -22,6 +24,7 @@ import {
   JAW_RPC_URL,
   RecoveryNotFinishedError,
   listAllCeremonies,
+  type Account,
   type PasskeyAccount,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
@@ -114,10 +117,14 @@ export function SignInScreen({
   // before it finished (then with its account and request). The pending request stays open
   // throughout: only signing in with the recovered passkey answers it, and Done declines it.
   const [recovery, setRecovery] = useState<{ account?: Address; requestId?: Hex } | null>(null);
+  // The recovered account, signed in with the new passkey from the completion screen: it can
+  // remove the old passkey before the request goes on (`onComplete` on Continue).
+  const [recovered, setRecovered] = useState<{ account: Account; signedIn: AuthenticatedAccount } | null>(null);
+  const [recoveryError, setRecoveryError] = useState('');
 
   // The owner's warning: someone is recovering the account the welcome view offers. "Review and
-  // cancel" opens the veto for the newest request; a request vetoed here is not warned about again
-  // while its cancel is still landing.
+  // cancel" opens the cancel for the most pressing request. A request is not warned about again
+  // only once every network that had it reads cancelled; a check that failed says so, with a retry.
   const [cancelling, setCancelling] = useState<{ requestId: Hex; account: PasskeyAccount } | null>(null);
   const [vetoed, setVetoed] = useState<Hex[]>([]);
   const localAccounts = useMemo(() => accounts.map(toLocalStorageAccount), [accounts]);
@@ -127,11 +134,14 @@ export function SignInScreen({
   );
   const warnedAddress = welcomeAccount?.address as Address | undefined;
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
-  const warnedIdentity = useReverseIdentity(warnedAddress, 1, mainnetRpcUrl);
-  const newestPending = pendingRecoveries
-    ?.filter((entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase()))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const openRequests =
+    pendingRecoveries.status === 'pending'
+      ? pendingRecoveries.requests.filter(
+          (entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase())
+        )
+      : [];
   const warnedAccount = welcomeAccount && accounts.find((a) => a.credentialId === welcomeAccount.credentialId);
+  const recoveryChainId = chainConfig?.id ?? chainId ?? 1;
 
   // Safari can't create a passkey in the embedded dialog, and a recovery start creates one: it
   // continues in the popup, switched within this click as account creation is (onCreateNewAccount).
@@ -251,26 +261,31 @@ export function SignInScreen({
     onComplete(authenticatedAccount);
   };
 
+  // Signs in with a passkey from the browser's picker, as the account it answers for.
+  const importAccount = async (defaultChainId?: number): Promise<AuthenticatedAccount | null> => {
+    const result = await passkeyLogin({ apiKey, defaultChainId });
+
+    // Refetch accounts to get the full account data including publicKey
+    const accountsResult = await refetchAccounts();
+    const importedAccount = (accountsResult.data || []).find((a) => a.credentialId === result.credentialId);
+
+    if (!importedAccount) {
+      console.error('❌ Could not find imported account');
+      return null;
+    }
+
+    return {
+      address: result.address as `0x${string}`,
+      credentialId: result.credentialId,
+      username: importedAccount.username,
+      publicKey: importedAccount.publicKey as `0x${string}`,
+    };
+  };
+
   const handleImportAccount = async () => {
     try {
-      const result = await passkeyLogin({ apiKey, defaultChainId: chainId });
-
-      // Refetch accounts to get the full account data including publicKey
-      const accountsResult = await refetchAccounts();
-      const importedAccount = (accountsResult.data || []).find((a) => a.credentialId === result.credentialId);
-
-      if (!importedAccount) {
-        console.error('❌ Could not find imported account');
-        return;
-      }
-
-      const authenticatedAccount: AuthenticatedAccount = {
-        address: result.address as `0x${string}`,
-        credentialId: result.credentialId,
-        username: importedAccount.username,
-        publicKey: importedAccount.publicKey as `0x${string}`,
-      };
-
+      const authenticatedAccount = await importAccount(chainId);
+      if (!authenticatedAccount) return;
       // Signed in: a recovery screen this opened from is done with.
       setRecovery(null);
       onComplete(authenticatedAccount);
@@ -278,6 +293,40 @@ export function SignInScreen({
       console.error('❌ Import failed:', error);
       await showRecoveryOf(error);
     }
+  };
+
+  // "Open my account" on a recovery that went through: sign in with the new passkey. Signed in to
+  // the recovered account, the completion screen offers to remove the old passkey before the
+  // request goes on (Continue); signed in to any other, it goes on at once. A sign-in that fails
+  // says why on the screen.
+  const handleOpenRecoveredAccount = async () => {
+    setRecoveryError('');
+    let authenticatedAccount: AuthenticatedAccount | null;
+    try {
+      authenticatedAccount = await importAccount(recoveryChainId);
+    } catch (error) {
+      console.error('❌ Sign-in with the recovered passkey failed:', error);
+      setRecoveryError(recoverySignInFailureText(error) ?? '');
+      return;
+    }
+    if (!authenticatedAccount) return;
+    if (recovery?.account?.toLowerCase() === authenticatedAccount.address.toLowerCase()) {
+      try {
+        const account = await restoreAccount(
+          resolveTargetChain(),
+          authenticatedAccount.credentialId,
+          authenticatedAccount.publicKey,
+          apiKey
+        );
+        setRecovered({ account, signedIn: authenticatedAccount });
+        return;
+      } catch (error) {
+        // Nothing to offer without the account: the request goes on as signed in.
+        console.error('❌ The recovered account could not be restored:', error);
+      }
+    }
+    setRecovery(null);
+    onComplete(authenticatedAccount);
   };
 
   if (accountsLoading) {
@@ -291,15 +340,19 @@ export function SignInScreen({
         requestId={requestId}
         // Restored with no prompt: the cancel signature that follows is the one prompt.
         openAccount={() => restoreAccount(resolveTargetChain(), account.credentialId, account.publicKey, apiKey)}
+        // The stored passkey's key: the one the cancel is signed with.
+        ownerKey={account.publicKey}
         apiKey={apiKey}
         origin={origin || ''}
         appName={appName}
         appLogoUrl={appLogoUrl}
         // The request is still open: Not now and Done go back to it, and a failure stays on screen.
         onClose={() => setCancelling(null)}
-        onDone={() => {
-          setVetoed((ids) => [...ids, requestId]);
+        onDone={(_, { cancelledEverywhere }) => {
+          // Not cancelled on every network that had it: the warning stays, read again.
+          if (cancelledEverywhere) setVetoed((ids) => [...ids, requestId]);
           setCancelling(null);
+          pendingRecoveries.retry();
         }}
       />
     );
@@ -313,34 +366,67 @@ export function SignInScreen({
         account={recovery.account}
         requestId={recovery.requestId}
         approveUrl={recoveryApproveUrl()}
-        chainId={chainConfig?.id ?? chainId ?? 1}
+        chainId={recoveryChainId}
         apiKey={apiKey}
+        origin={origin}
         appName={appName}
         appLogoUrl={appLogoUrl}
         onStarted={(ceremony) => setRecovery((current) => ({ ...current, requestId: ceremony.requestId }))}
-        onBack={() => setRecovery(null)}
+        onRequestOpen={(requestId) => setRecovery((current) => ({ ...current, requestId }))}
+        onBack={() => {
+          setRecovery(null);
+          setRecoveryError('');
+        }}
         onClose={decline}
         onDone={decline}
-        onStartAgain={onCreateNewAccount ?? (() => setRecovery((current) => ({ account: current?.account })))}
-        onOpenAccount={handleImportAccount}
+        onStartAgain={
+          onCreateNewAccount ??
+          (() => {
+            setRecoveryError('');
+            setRecovery((current) => ({ account: current?.account }));
+          })
+        }
+        onOpenAccount={handleOpenRecoveredAccount}
         isOpeningAccount={isImportingPasskey}
+        openAccountError={recoveryError}
+        oldPasskey={
+          recovered ? (
+            <RemoveOldPasskey
+              account={recovered.account}
+              chainId={recoveryChainId}
+              networkName={getChainNameFromId(recoveryChainId)}
+              sponsored={!!chainConfig?.paymasterUrl}
+            />
+          ) : undefined
+        }
+        onContinue={
+          recovered
+            ? () => {
+                setRecovery(null);
+                setRecovered(null);
+                onComplete(recovered.signedIn);
+              }
+            : undefined
+        }
       />
     );
   }
+
+  const notice =
+    warnedAccount && openRequests.length > 0 ? (
+      <RecoveryWarning
+        requests={openRequests}
+        onReview={(requestId) => setCancelling({ requestId, account: warnedAccount })}
+      />
+    ) : warnedAccount && pendingRecoveries.status === 'failed' ? (
+      <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
+    ) : undefined;
 
   return (
     <OnboardingDialog
       onClose={onClose}
       onLostPasskey={openRecovery}
-      notice={
-        newestPending && warnedAccount ? (
-          <RecoveryWarning
-            request={newestPending}
-            accountName={warnedIdentity.plainName ?? (warnedAccount.username || formatAddress(warnedAddress ?? ''))}
-            onReview={() => setCancelling({ requestId: newestPending.requestId, account: warnedAccount })}
-          />
-        ) : undefined
-      }
+      notice={notice}
       accounts={localAccounts}
       onAccountSelect={handleAccountSelect}
       loggingInAccount={loggingInAccount}

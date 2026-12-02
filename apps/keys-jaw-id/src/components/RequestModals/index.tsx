@@ -54,15 +54,27 @@ export interface RequestModalsProps {
   connectedAccount: ConnectedAccount;
 }
 
+/**
+ * The requests whose screens act for the connected account itself: they name no account, and read
+ * and sign as the restored passkey's own address, so that address must be the connected one.
+ */
+const ACTS_AS_CONNECTED: ReadonlySet<SDKRequestType> = new Set([
+  SDKRequestType.SETUP_RECOVERY,
+  SDKRequestType.CANCEL_RECOVERY,
+  SDKRequestType.APPROVE_RECOVERY,
+]);
+
 export function RequestModals(props: RequestModalsProps): ReactElement {
   const { pendingRequest, communicator, apiKey, currentOrigin, txData, connectedAccount } = props;
+  const exact = ACTS_AS_CONNECTED.has(pendingRequest.type);
   return (
     // Keyed by request, like the modals: the embedded iframe stays mounted across flows, and the
     // check's verdict belongs to one request.
     <AccountGate
       key={pendingRequest.requestId}
       pendingRequest={pendingRequest}
-      address={requestedAccount(pendingRequest, txData)}
+      address={exact ? (connectedAccount.address ?? undefined) : requestedAccount(pendingRequest, txData)}
+      exact={exact}
       connectedAccount={connectedAccount}
       sessionOrigin={currentOrigin || undefined}
       apiKey={apiKey}
@@ -414,48 +426,9 @@ function RequestModal({
     );
   }
 
-  if (pendingRequest.type === SDKRequestType.SETUP_RECOVERY) {
-    return (
-      // Keyed by request: see TransactionModal above.
-      <RecoveryModal
-        key={pendingRequest.requestId}
-        params={pendingRequest.params}
-        chain={pendingRequest.chain as chain}
-        apiKey={apiKey || ''}
-        origin={pendingRequest.origin}
-        appName={pendingRequest.metadata?.appName}
-        appLogoUrl={pendingRequest.metadata?.appLogoUrl}
-        // Called on Done, after the outcome per network has been shown, not on signing.
-        onSuccess={async (result) => {
-          setPhase('working');
-          try {
-            await pendingRequest.onApprove(result);
-            debugLog('✅ Recovery set up successfully');
-            setPhase('done');
-            scheduleClose(closeDelayMs);
-          } catch (err) {
-            console.error('❌ Failed to set up recovery:', err);
-            setError(err instanceof Error ? err.message : 'Failed to set up recovery');
-            setPhase('failed');
-          }
-        }}
-        onError={async (error, errorCode) => {
-          try {
-            // Forward error and code directly from modal
-            await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
-            communicator.requestClose();
-          } catch (err) {
-            console.error('❌ Failed to reject:', err);
-            communicator.requestClose();
-          }
-        }}
-      />
-    );
-  }
-
-  // The three recovery ceremony requests answer as soon as there is something to answer with (the
-  // request opened, the approval posted, the veto relayed) and keep their outcome on screen until
-  // Done, as the App-Specific dialogs do. The answer releases the flow, so Done only closes.
+  // The recovery requests answer as soon as there is something to answer with (the change relayed,
+  // the request opened, the approval posted, the cancel relayed) and keep their outcome on screen
+  // until Done, as the App-Specific dialogs do. The answer releases the flow, so Done only closes.
   const answerRecovery = async (result: unknown, what: string) => {
     try {
       await pendingRequest.onApprove(result);
@@ -481,6 +454,24 @@ function RequestModal({
     }
   };
 
+  if (pendingRequest.type === SDKRequestType.SETUP_RECOVERY) {
+    return (
+      // Keyed by request: see TransactionModal above.
+      <RecoveryModal
+        key={pendingRequest.requestId}
+        params={pendingRequest.params}
+        chain={pendingRequest.chain as chain}
+        apiKey={apiKey || ''}
+        origin={pendingRequest.origin}
+        appName={pendingRequest.metadata?.appName}
+        appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        onSetUp={(result) => answerRecovery(result, 'set up')}
+        onDone={closeRecovery}
+        onError={rejectRecovery}
+      />
+    );
+  }
+
   if (pendingRequest.type === SDKRequestType.START_RECOVERY) {
     return (
       // Keyed by request: see TransactionModal above.
@@ -489,6 +480,7 @@ function RequestModal({
         params={pendingRequest.params}
         chain={pendingRequest.chain as chain}
         apiKey={apiKey}
+        origin={pendingRequest.origin}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
         onStarted={(ceremony) => answerRecovery(ceremony, 'request opened')}

@@ -2,16 +2,20 @@
 // The guardian page, rendered for real with the recovery backend faked at the network edge (core's
 // own client runs) and the browser wallet faked as an injected provider that signs with a real
 // key. The passkey path stubs only what WebAuthn would do: the stored account and its signature.
+// The page shows only the request its link names, and both ways to approve sign that request as
+// it is on screen.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import {
   Account,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
   computeRequestId,
   recoverTypedData,
+  recoveryRequestCode,
+  standardErrors,
   toOwnerBytes,
   type Ceremony,
   type CeremonyChain,
@@ -32,6 +36,10 @@ const STRANGER = privateKeyToAccount('0x7c852118294e51e653712a81e05800f419141751
 const PASSKEY_KEY = `0x${'51'.repeat(64)}` as Hex;
 const PASSKEY_ACCOUNT = '0x3333333333333333333333333333333333333333' as Address;
 const APPROVAL = { collected: 1, threshold: 2, queued: false };
+const DAY = 86_400_000;
+// Core approves only a request that ends within the 30 days a request lasts.
+const EXPIRY = new Date(Date.now() + 20 * DAY).toISOString();
+const LATER_EXPIRY = new Date(Date.now() + 25 * DAY).toISOString();
 
 const chain = (status: CeremonyChain['status']): CeremonyChain => ({
   chainId: 84532,
@@ -48,6 +56,7 @@ const WALLET_GUARDIAN_METHOD = {
   commitment: toOwnerBytes(WALLET_GUARDIAN.address),
   delay: 172_800,
   approvedAt: null,
+  recognized: true,
 };
 
 function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
@@ -56,7 +65,7 @@ function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
     account: ACCOUNT,
     subject: SUBJECT,
     salt: SALT,
-    expiry: '2030-01-01T00:00:00.000Z',
+    expiry: EXPIRY,
     createdAt: new Date().toISOString(),
     configChainId: 84532,
     threshold: 2,
@@ -69,6 +78,7 @@ function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
         commitment: PASSKEY_KEY,
         delay: 172_800,
         approvedAt: null,
+        recognized: true,
       },
     ],
     chains: [chain(status)],
@@ -79,6 +89,9 @@ function ceremony(status: CeremonyChain['status'] = 'COLLECTING'): Ceremony {
 const original = axios.defaults.adapter;
 let served: Ceremony;
 let sent: InternalAxiosRequestConfig[];
+/** The backend's error answer for the request read, or for the approval post, when it gives one. */
+let ceremonyFailure: { status: number; error: string } | null;
+let approvalFailure: { status: number; error: string } | null;
 
 // The injected browser wallet: shares one account and signs typed data with its real key.
 let walletRequests: string[];
@@ -117,6 +130,8 @@ beforeEach(() => {
   served = ceremony();
   sent = [];
   walletRequests = [];
+  ceremonyFailure = null;
+  approvalFailure = null;
   const backend: AxiosAdapter = async (request) => {
     sent.push(request);
     const reply = (data: unknown) => ({
@@ -126,12 +141,24 @@ beforeEach(() => {
       headers: {},
       config: request,
     });
-    if (request.method === 'get' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}`) return reply(served);
+    const refuse = ({ status, error }: { status: number; error: string }) => {
+      const response = {
+        data: { result: { data: null, error } },
+        status,
+        statusText: '',
+        headers: {},
+        config: request,
+      };
+      throw new AxiosError(error, 'ERR_BAD_REQUEST', request, null, response);
+    };
+    if (request.method === 'get' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}`) {
+      return ceremonyFailure ? refuse(ceremonyFailure) : reply(served);
+    }
     if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
       return reply({ ceremonies: [served], nextCursor: null });
     }
     if (request.method === 'post' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}/approvals`) {
-      return reply(APPROVAL);
+      return approvalFailure ? refuse(approvalFailure) : reply(APPROVAL);
     }
     throw new Error(`unexpected ${request.method} ${request.url}`);
   };
@@ -150,6 +177,31 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** A passkey stored here, as core's stored-account list holds it. */
+const stored = (credentialId: string, publicKey: Hex) => ({
+  username: credentialId,
+  credentialId,
+  publicKey,
+  creationDate: '2026-01-01T00:00:00.000Z',
+  isImported: false,
+});
+
+/** The guardian's passkey, stored here and restored with no prompt; its approve is counted. */
+function storedGuardian() {
+  const approveRecovery = vi.fn().mockResolvedValue(APPROVAL);
+  vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([
+    stored('cred-other', `0x${'99'.repeat(64)}`),
+    stored('cred-guardian', PASSKEY_KEY),
+  ]);
+  const restore = vi
+    .spyOn(Account, 'restore')
+    .mockResolvedValue({ address: PASSKEY_ACCOUNT, getMetadata: () => null, approveRecovery } as never);
+  return { approveRecovery, restore };
+}
+
+const reads = () => sent.filter((request) => request.method === 'get' && request.url?.endsWith(REQUEST_ID)).length;
+const posts = () => sent.filter((request) => request.method === 'post');
+
 describe('guardian page', () => {
   it('says recovery approval is unavailable when no key is configured, and reads nothing', async () => {
     await show(null);
@@ -157,6 +209,49 @@ describe('guardian page', () => {
     expect(text()).toContain('Recovery approval is unavailable');
     expect(button('Approve with passkey')).toBeUndefined();
     expect(sent).toEqual([]);
+  });
+
+  it('opens on who asked, with the request code and until when an approval is valid', async () => {
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+
+    expect(text()).toContain('Someone asked to add a new passkey to');
+    expect(text()).not.toContain('lost their passkey');
+    expect(text()).toContain(`Request code: ${recoveryRequestCode(REQUEST_ID)}.`);
+    expect(text()).toContain('Approval valid until');
+  });
+
+  it('says what each way to approve does and where the approval counts, instead of claiming no sign-in', async () => {
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+
+    expect(text()).toContain(
+      'With a passkey, you sign in here first, then approve. With a wallet, you sign the approval alone, with no sign-in. Either way, your approval counts on Base Sepolia and costs nothing.'
+    );
+    expect(text()).not.toContain('One approval counts on every network');
+  });
+
+  it('shows a request that is not the one its link names as unverified, with no way to approve', async () => {
+    // The backend answers for this id with another request.
+    served = { ...ceremony(), salt: `0x${'33'.repeat(32)}` };
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request couldn’t be verified'));
+    expect(text()).toContain('What came back for it isn’t the request its link names. Don’t approve it.');
+    expect(text()).not.toContain('Someone asked to add a new passkey');
+    expect(button('Approve with passkey')).toBeUndefined();
+    expect(button('Approve with a wallet')).toBeUndefined();
+  });
+
+  it('says a request the backend does not have does not exist, not that the connection failed', async () => {
+    ceremonyFailure = { status: 404, error: 'CEREMONY_NOT_FOUND' };
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request doesn’t exist or is no longer available'));
+    expect(text()).not.toContain('Check your connection');
+    expect(text()).not.toContain('CEREMONY_NOT_FOUND');
+    expect(button('Approve with passkey')).toBeUndefined();
   });
 
   it('shows a request that no longer takes approvals with no way to approve', async () => {
@@ -167,6 +262,15 @@ describe('guardian page', () => {
     expect(text()).toContain('Enough guardians already approved it.');
     expect(button('Approve with passkey')).toBeUndefined();
     expect(button('Approve with a wallet')).toBeUndefined();
+  });
+
+  it('says a request with nothing left to do on any network is no longer open, with no way to approve', async () => {
+    served = ceremony('SKIPPED');
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request can’t be approved any more'));
+    expect(text()).toContain('This request is no longer open.');
+    expect(button('Approve with passkey')).toBeUndefined();
   });
 
   it('keeps a request on hold open to approval and says approving again sends it', async () => {
@@ -201,18 +305,20 @@ describe('guardian page', () => {
     expect(button('Approve with passkey')).toBeUndefined();
   });
 
-  it('turns the approve buttons on only once both checks are ticked', async () => {
+  it('turns the approve buttons on only once both checks are ticked, and says why they are off', async () => {
     await show();
     await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
 
     expect(text()).toContain('Before you approve');
     expect(button('Approve with passkey')?.disabled).toBe(true);
     expect(button('Approve with a wallet')?.disabled).toBe(true);
+    expect(text()).toContain('Tick both boxes above to approve.');
 
     await checkAll();
 
     expect(button('Approve with passkey')?.disabled).toBe(false);
     expect(button('Approve with a wallet')?.disabled).toBe(false);
+    expect(text()).not.toContain('Tick both boxes above to approve.');
   });
 
   it('approves with a browser wallet: it signs the request on screen and the proof is posted with the key', async () => {
@@ -227,13 +333,35 @@ describe('guardian page', () => {
     expect(text()).toContain('1 of 2');
     expect(walletRequests).toEqual(['eth_requestAccounts', 'eth_signTypedData_v4']);
 
-    const approval = sent.find((request) => request.method === 'post');
+    const approval = posts()[0];
     expect(approval?.headers['x-api-key']).toBe(API_KEY);
     const body = JSON.parse(approval?.data as string) as { recoveryId: Hex; proof: Hex };
     expect(body.recoveryId).toBe(WALLET_GUARDIAN_METHOD.recoveryId);
     // The proof recovers to the wallet over core's Recover typed data for this request.
     const signer = await recoverTypedDataAddress({
       ...recoverTypedData({ account: ACCOUNT, subject: SUBJECT, salt: SALT, expiry: served.expiry }),
+      signature: body.proof,
+    });
+    expect(signer).toBe(WALLET_GUARDIAN.address);
+  });
+
+  it('has the wallet sign the request as it is on screen, without reading it again', async () => {
+    installWallet(WALLET_GUARDIAN);
+    const shownExpiry = served.expiry;
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+    const readsBefore = reads();
+    // The backend now holds another expiry for the same request: what is signed is what was shown.
+    served = { ...served, expiry: LATER_EXPIRY };
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await vi.waitFor(() => expect(text()).toContain('You approved.'));
+    expect(reads()).toBe(readsBefore);
+    const body = JSON.parse(posts()[0]?.data as string) as { proof: Hex };
+    const signer = await recoverTypedDataAddress({
+      ...recoverTypedData({ account: ACCOUNT, subject: SUBJECT, salt: SALT, expiry: shownExpiry }),
       signature: body.proof,
     });
     expect(signer).toBe(WALLET_GUARDIAN.address);
@@ -247,33 +375,48 @@ describe('guardian page', () => {
 
     await act(async () => button('Approve with a wallet')?.click());
 
-    await vi.waitFor(() => expect(text()).toContain('This account isn’t a guardian for this request'));
+    await vi.waitFor(() => expect(text()).toContain('This account isn’t a guardian of'));
     expect(walletRequests).toEqual(['eth_requestAccounts']);
-    expect(sent.some((request) => request.method === 'post')).toBe(false);
+    expect(posts()).toEqual([]);
     expect(button('Back')).toBeDefined();
   });
 
+  it('goes back to both ways to approve from "not a guardian", with nothing signed', async () => {
+    installWallet(STRANGER);
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+    await act(async () => button('Approve with a wallet')?.click());
+    await vi.waitFor(() => expect(button('Back')).toBeDefined());
+
+    await act(async () => button('Back')?.click());
+
+    expect(text()).not.toContain('isn’t a guardian');
+    expect(button('Approve with passkey')).toBeDefined();
+    expect(button('Approve with a wallet')).toBeDefined();
+    expect(posts()).toEqual([]);
+  });
+
+  it('gives a wallet guardian with no browser wallet the way to open this link where their wallet is', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    expect(text()).toContain('No browser wallet found');
+    expect(text()).toContain(
+      'Open this link in your wallet app’s browser, or on a computer with your wallet extension.'
+    );
+    await act(async () => button('Copy link')?.click());
+    expect(writeText).toHaveBeenCalledWith(window.location.href);
+    expect(button('Link copied')).toBeDefined();
+  });
+
   it('approves with a passkey stored here: signed in with no prompt, "Approving as", then one approve prompt', async () => {
-    const approveRecovery = vi.fn().mockResolvedValue(APPROVAL);
-    vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([
-      {
-        username: 'not-a-guardian',
-        credentialId: 'cred-other',
-        publicKey: `0x${'99'.repeat(64)}`,
-        creationDate: '2026-01-01T00:00:00.000Z',
-        isImported: false,
-      },
-      {
-        username: 'ghadi',
-        credentialId: 'cred-guardian',
-        publicKey: PASSKEY_KEY,
-        creationDate: '2026-01-01T00:00:00.000Z',
-        isImported: false,
-      },
-    ]);
-    const restore = vi
-      .spyOn(Account, 'restore')
-      .mockResolvedValue({ address: PASSKEY_ACCOUNT, getMetadata: () => null, approveRecovery } as never);
+    const { approveRecovery, restore } = storedGuardian();
     const importAccount = vi.spyOn(Account, 'import');
     await show();
     await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
@@ -291,24 +434,59 @@ describe('guardian page', () => {
     await act(async () => button('Approve')?.click());
 
     expect(approveRecovery).toHaveBeenCalledTimes(1);
-    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID);
     await vi.waitFor(() => expect(text()).toContain('You approved.'));
     // A full page has nothing to close.
     expect(button('Done')).toBeUndefined();
   });
 
+  it('hands core the request as it is on screen when approving with a passkey, and approves once', async () => {
+    const { approveRecovery } = storedGuardian();
+    let release: () => void = () => undefined;
+    approveRecovery.mockImplementation(() => new Promise((resolve) => (release = () => resolve(APPROVAL))));
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+    await act(async () => button('Approve with passkey')?.click());
+    const readsBefore = reads();
+    served = { ...served, expiry: LATER_EXPIRY };
+
+    const approve = button('Approve');
+    await act(async () => {
+      approve?.click();
+      approve?.click();
+    });
+    await act(async () => release());
+
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    const [id, signed] = approveRecovery.mock.calls[0] as [Hex, Ceremony];
+    expect(id).toBe(REQUEST_ID);
+    // The request the page rendered, with the expiry it showed, not one read again.
+    expect(signed).toEqual(expect.objectContaining({ requestId: REQUEST_ID, expiry: EXPIRY }));
+    expect(reads()).toBe(readsBefore);
+  });
+
+  it('signs in on the network the request reads its guardians from, not the lowest one', async () => {
+    served = {
+      ...ceremony(),
+      configChainId: 84532,
+      chains: [{ ...chain('COLLECTING'), chainId: 1 }, chain('COLLECTING')],
+    };
+    const { restore } = storedGuardian();
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+
+    await act(async () => button('Approve with passkey')?.click());
+
+    expect(restore.mock.calls[0][0]).toEqual(expect.objectContaining({ chainId: 84532 }));
+  });
+
   it('says a passkey that guards nothing is not a guardian, before its approve prompt', async () => {
     const approveRecovery = vi.fn();
-    const stranger = {
-      username: 'stranger',
-      credentialId: 'cred-stranger',
-      publicKey: `0x${'99'.repeat(64)}` as Hex,
-      creationDate: '2026-01-01T00:00:00.000Z',
-      isImported: false,
-    };
-    const stored = vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([]);
+    const stranger = stored('cred-stranger', `0x${'99'.repeat(64)}`);
+    const list = vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([]);
     vi.spyOn(Account, 'import').mockImplementation(async () => {
-      stored.mockReturnValue([stranger]);
+      list.mockReturnValue([stranger]);
       return {
         address: PASSKEY_ACCOUNT,
         getMetadata: () => ({ credentialId: stranger.credentialId }),
@@ -321,8 +499,79 @@ describe('guardian page', () => {
 
     await act(async () => button('Approve with passkey')?.click());
 
-    await vi.waitFor(() => expect(text()).toContain('This account isn’t a guardian for this request'));
+    await vi.waitFor(() => expect(text()).toContain('This account isn’t a guardian of'));
     expect(button('Approve')).toBeUndefined();
     expect(approveRecovery).not.toHaveBeenCalled();
+  });
+
+  it('says there is no passkey for the account here when the passkey prompt finds none or is dismissed', async () => {
+    vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([]);
+    vi.spyOn(Account, 'import').mockRejectedValue(
+      Object.assign(new Error('The operation either timed out or was not allowed.'), { name: 'NotAllowedError' })
+    );
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+
+    await act(async () => button('Approve with passkey')?.click());
+
+    expect(text()).toContain(
+      'No passkey for this account here. If you created it inside an app, open this link in that app.'
+    );
+    expect(button('Approve with passkey')?.disabled).toBe(false);
+  });
+
+  it("names an expired request as expired when core refuses it, not as someone else's guardian", async () => {
+    const { approveRecovery } = storedGuardian();
+    approveRecovery.mockRejectedValue(
+      standardErrors.rpc.invalidParams({ message: `Recovery request ${REQUEST_ID} expired at 2029-01-01` })
+    );
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+    await act(async () => button('Approve with passkey')?.click());
+
+    await act(async () => button('Approve')?.click());
+
+    await vi.waitFor(() => expect(text()).toContain('This request has expired'));
+    expect(text()).not.toContain('isn’t a guardian');
+  });
+
+  it('says a failure the backend gives no words for in plain words, never as a raw error, and Approve tries again', async () => {
+    const { approveRecovery } = storedGuardian();
+    approveRecovery.mockRejectedValueOnce(Object.assign(new Error('CEREMONY_STORE_FAILED'), { status: 500 }));
+    await show();
+    await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+    await checkAll();
+    await act(async () => button('Approve with passkey')?.click());
+
+    await act(async () => button('Approve')?.click());
+
+    await vi.waitFor(() => expect(text()).toContain('Something went wrong on our side. Try again in a moment.'));
+    expect(text()).not.toContain('CEREMONY_STORE_FAILED');
+    expect(text()).not.toContain('Error:');
+
+    await act(async () => button('Approve')?.click());
+    await vi.waitFor(() => expect(text()).toContain('You approved.'));
+  });
+
+  it('says an approval that never reached the backend is a connection problem', async () => {
+    installWallet(WALLET_GUARDIAN);
+    approvalFailure = null;
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+    // The post never reaches the backend.
+    const previous = axios.defaults.adapter as AxiosAdapter;
+    axios.defaults.adapter = async (request) => {
+      if (request.method === 'post') throw new AxiosError('Network Error', 'ERR_NETWORK', request);
+      return previous(request);
+    };
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await vi.waitFor(() =>
+      expect(text()).toContain('Your approval couldn’t be sent. Check your connection and try again.')
+    );
   });
 });

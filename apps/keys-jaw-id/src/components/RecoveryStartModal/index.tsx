@@ -1,31 +1,60 @@
 'use client';
 
-import { RecoveryStartDialog } from '@jaw.id/ui';
+import { RecoveryStartDialog, RemoveOldPasskey } from '@jaw.id/ui';
 import {
   Account,
   JAW_RPC_URL,
+  RecoveryPasskeyNotLinkedError,
   normalizeStartRecoveryParams,
   standardErrorCodes,
+  standardErrors,
   type Chain,
   type CreatedCeremony,
 } from '@jaw.id/core';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Address, Hex } from 'viem';
-import { usePasskeyLogin } from '../../hooks';
+import { usePasskeyLogin, usePasskeys } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { getChainNameFromId } from '../../lib/chain-handlers';
 import { debugLog } from '../../lib/debug-log';
+import { recoveryErrorCode, recoverySignInFailureText, recoveryStartFailureText } from '../../lib/recovery-error';
 
 /** The guardian page on this keys deployment; the request id is appended as a path segment. */
 export const RECOVERY_APPROVE_PATH = '/recover/approve';
 
 /**
+ * Whether a guardian page URL is one a shared link may point at: absolute https, or http on
+ * localhost or 127.0.0.1 for development. The rule core holds the app's `recoveryApproveUrl`
+ * preference to, applied again here: a page can post to keys without going through the SDK.
+ */
+export function isRecoveryApproveUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+}
+
+/**
  * The page guardians open: the one the SDK sent (the app's `recoveryApproveUrl`), else this keys
  * deployment's own guardian page.
+ * @throws -32602 when the request names a page a shared link may not point at
  */
 export function recoveryApproveUrl(sent?: unknown): string {
-  if (typeof sent === 'string' && sent) return sent;
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://keys.jaw.id';
-  return `${origin}${RECOVERY_APPROVE_PATH}`;
+  if (sent === undefined || sent === null || sent === '') {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://keys.jaw.id';
+    return `${origin}${RECOVERY_APPROVE_PATH}`;
+  }
+  if (!isRecoveryApproveUrl(sent)) {
+    throw standardErrors.rpc.invalidParams(
+      'wallet_startRecovery: approveUrl must be an absolute https URL (http is accepted only on localhost and 127.0.0.1)'
+    );
+  }
+  return sent;
 }
 
 export interface RecoveryStartFlowProps {
@@ -37,12 +66,19 @@ export interface RecoveryStartFlowProps {
   /** The network the flow runs on: the one "Open my account" signs in on. */
   chainId: number;
   apiKey?: string;
+  /** The requesting app's origin, named at the top of every screen. */
+  origin?: string;
   appName?: string;
   appLogoUrl?: string | null;
   /** The request exists: answer now. The status stays on screen until Done. */
   onStarted: (ceremony: CreatedCeremony) => void;
-  /** The start failed. Absent, the error stays on screen for another try. */
+  /**
+   * The start failed, with the code its answer carries. The screen says why either way; a request
+   * that opened although the start failed is followed on screen (`onRequestOpen`).
+   */
   onFailed?: (error: Error, errorCode: number) => void;
+  /** A start failed after its request opened: the screen follows that request. */
+  onRequestOpen: (requestId: Hex) => void;
   /** Back to the sign-in screen. Absent, the first screen has no Back. */
   onBack?: () => void;
   /** The close button before anything was started. */
@@ -54,6 +90,12 @@ export interface RecoveryStartFlowProps {
   /** "Open my account" once the recovery executed: sign in with the new passkey. */
   onOpenAccount: () => void;
   isOpeningAccount?: boolean;
+  /** Why signing in with the new passkey failed, shown on the status screen. */
+  openAccountError?: string;
+  /** The offer to remove the old passkey, once the new passkey signed in to the recovered account. */
+  oldPasskey?: ReactNode;
+  /** "Continue" on the completion screen once the new passkey signed in here. */
+  onContinue?: () => void;
 }
 
 /**
@@ -63,7 +105,8 @@ export interface RecoveryStartFlowProps {
  *
  * The new passkey is made with keys' own rpId (this page's hostname), never the dApp's: it is a
  * keys passkey, like one made at sign-up. The account the review screen shows is exactly the one
- * `Account.startRecovery` gets.
+ * `Account.startRecovery` gets. The guardian link's host is shown above the link, so the user sees
+ * where their guardians will be sent.
  */
 export function RecoveryStartFlow({
   account,
@@ -71,16 +114,21 @@ export function RecoveryStartFlow({
   approveUrl,
   chainId,
   apiKey,
+  origin,
   appName,
   appLogoUrl,
   onStarted,
   onFailed,
+  onRequestOpen,
   onBack,
   onClose,
   onDone,
   onStartAgain,
   onOpenAccount,
   isOpeningAccount,
+  openAccountError,
+  oldPasskey,
+  onContinue,
 }: RecoveryStartFlowProps) {
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState('');
@@ -114,23 +162,17 @@ export function RecoveryStartFlow({
       } catch (startError) {
         console.error('Recovery start failed:', startError);
         const errorObj = startError instanceof Error ? startError : new Error(String(startError));
-        if (onFailed) {
-          // Check if user cancelled passkey prompt (NotAllowedError)
-          onFailed(
-            errorObj,
-            errorObj.name === 'NotAllowedError'
-              ? standardErrorCodes.provider.userRejectedRequest
-              : standardErrorCodes.rpc.internal
-          );
-        } else {
-          setError(`Error: ${errorObj.message}`);
-        }
+        const code = recoveryErrorCode(startError);
+        // A dismissed passkey prompt leaves the screen as it was.
+        if (code !== standardErrorCodes.provider.userRejectedRequest) setError(recoveryStartFailureText(startError));
+        if (startError instanceof RecoveryPasskeyNotLinkedError) onRequestOpen(startError.requestId);
+        onFailed?.(errorObj, code);
       } finally {
         submittingRef.current = false;
         setIsStarting(false);
       }
     },
-    [chainId, apiKey, onStarted, onFailed]
+    [chainId, apiKey, onStarted, onFailed, onRequestOpen]
   );
 
   const handleClose = useCallback(() => {
@@ -149,13 +191,15 @@ export function RecoveryStartFlow({
       }}
       account={account}
       approveUrl={approveUrl}
+      showApproveHost
+      origin={origin}
       appName={appName}
       appLogoUrl={appLogoUrl}
       apiKey={apiKey}
       mainnetRpcUrl={mainnetRpcUrl}
       onStart={handleStart}
       isStarting={isStarting}
-      error={error}
+      error={error || openAccountError}
       requestId={requestId}
       onBack={onBack}
       onClose={handleClose}
@@ -169,6 +213,8 @@ export function RecoveryStartFlow({
       }
       onOpenAccount={onOpenAccount}
       isOpeningAccount={isOpeningAccount}
+      oldPasskey={oldPasskey}
+      onContinue={onContinue}
       chainId={chainId}
     />
   );
@@ -179,6 +225,8 @@ export interface RecoveryStartModalProps {
   params?: unknown;
   chain?: Chain;
   apiKey: string | undefined;
+  /** The requesting dApp's origin, named on every screen. */
+  origin?: string;
   appName?: string;
   appLogoUrl?: string;
   /** The request exists: the dApp gets it now. */
@@ -194,42 +242,51 @@ export interface RecoveryStartModalProps {
  *
  * The user recovering has no account on this device, so nothing here needs one (select-screen
  * never sends this request to onboarding). The dApp gets the request the moment it exists; the
- * status stays on screen until Done.
+ * status stays on screen until Done. A start that fails stays on screen with why, and closing it
+ * answers with that failure; a dismissed passkey prompt is the user's no at once.
  */
 export const RecoveryStartModal = ({
   params,
   chain,
   apiKey,
+  origin,
   appName,
   appLogoUrl,
   onStarted,
   onDone,
   onError,
 }: RecoveryStartModalProps) => {
-  const { mutateAsync: passkeyLogin, isPending: isOpeningAccount } = usePasskeyLogin();
+  const { mutateAsync: passkeyLogin, isPending: isLoggingIn } = usePasskeyLogin();
+  const { refetchAccounts, restoreAccount } = usePasskeys({ apiKey });
   const [created, setCreated] = useState<CreatedCeremony | null>(null);
+  // A request that opened although the start failed: followed on screen, answered on close.
+  const [following, setFollowing] = useState<Hex | null>(null);
+  const [failure, setFailure] = useState<{ error: Error; code: number } | null>(null);
+  // The recovered account, signed in here with the new passkey: it can remove the old one.
+  const [opened, setOpened] = useState<Account | null>(null);
+  const [isOpening, setIsOpening] = useState(false);
+  const [openAccountError, setOpenAccountError] = useState('');
   // The request is answered once: the status screen stays up after the answer.
   const settledRef = useRef(false);
 
   const extractedApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
   const chainId = chain?.id ?? 1;
 
-  // The account the app named, validated again with the SDK's own normalizer: a page can post to
-  // keys without going through the SDK.
+  // The account the app named, validated again with the SDK's own normalizer, and the page its
+  // guardians open, held to the rule core holds it to: a page can post to keys without going
+  // through the SDK.
   const request = useMemo(() => {
     try {
-      return normalizeStartRecoveryParams(params);
+      const normalized = normalizeStartRecoveryParams(params);
+      const sent = Array.isArray(params) ? (params[0] as { approveUrl?: unknown } | undefined)?.approveUrl : undefined;
+      return { ...normalized, approveUrl: recoveryApproveUrl(sent) };
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
     }
   }, [params]);
   const invalid = request instanceof Error ? request : null;
-  const approveUrl = useMemo(
-    () => recoveryApproveUrl(Array.isArray(params) ? (params[0] as { approveUrl?: unknown })?.approveUrl : undefined),
-    [params]
-  );
 
-  // An invalid account has nothing to show: refused once, before anything renders.
+  // An invalid account or guardian page has nothing to show: refused once, before anything renders.
   useEffect(() => {
     if (!invalid || settledRef.current) return;
     settledRef.current = true;
@@ -238,6 +295,7 @@ export const RecoveryStartModal = ({
 
   const handleStarted = useCallback(
     (ceremony: CreatedCeremony) => {
+      if (settledRef.current) return;
       settledRef.current = true;
       setCreated(ceremony);
       // Answered now: the request exists, so nothing after it (closing the window, a crash on the
@@ -250,48 +308,91 @@ export const RecoveryStartModal = ({
   const handleFailed = useCallback(
     (error: Error, errorCode: number) => {
       if (settledRef.current) return;
-      settledRef.current = true;
-      onError(error, errorCode);
+      if (errorCode === standardErrorCodes.provider.userRejectedRequest) {
+        settledRef.current = true;
+        onError(error, errorCode);
+        return;
+      }
+      setFailure({ error, code: errorCode });
     },
     [onError]
   );
 
   const handleClose = useCallback(() => {
+    if (created) return onDone();
     if (settledRef.current) return;
     settledRef.current = true;
+    // The last start failed and nothing went through since: say so, not that the user declined.
+    if (failure) return onError(failure.error, failure.code);
     // User rejected request (EIP-1193 code 4001)
     onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
-  }, [onError]);
+  }, [created, failure, onDone, onError]);
 
   // The recovery executed while the screen was open: sign in with the new passkey here, so the
-  // app's next connect finds the account on this device, then close.
+  // app's next connect finds the account on this device. Signed in to the recovered account, the
+  // screen then offers to remove the old passkey, and Continue closes it; signed in to any other,
+  // it closes. A sign-in that fails says why on the screen.
   const handleOpenAccount = useCallback(async () => {
+    setIsOpening(true);
+    setOpenAccountError('');
     try {
-      await passkeyLogin({ apiKey: extractedApiKey, defaultChainId: chainId });
+      const signedIn = await passkeyLogin({ apiKey: extractedApiKey, defaultChainId: chainId });
       debugLog('✅ Signed in with the recovered passkey');
-      onDone();
+      const recoveredAccount = created?.account ?? null;
+      if (recoveredAccount && signedIn.address.toLowerCase() === recoveredAccount.toLowerCase()) {
+        const stored = (await refetchAccounts()).data?.find((entry) => entry.credentialId === signedIn.credentialId);
+        if (stored) {
+          setOpened(
+            await restoreAccount(
+              { id: chainId, rpcUrl: chain?.rpcUrl ?? '', paymaster: chain?.paymaster },
+              stored.credentialId,
+              stored.publicKey,
+              extractedApiKey
+            )
+          );
+          return;
+        }
+      }
+      handleClose();
     } catch (error) {
       console.error('Sign-in with the recovered passkey failed:', error);
+      setOpenAccountError(recoverySignInFailureText(error) ?? '');
+    } finally {
+      setIsOpening(false);
     }
-  }, [passkeyLogin, extractedApiKey, chainId, onDone]);
+  }, [passkeyLogin, refetchAccounts, restoreAccount, extractedApiKey, chain, chainId, created, handleClose]);
 
   if (request instanceof Error) return null;
 
   return (
     <RecoveryStartFlow
       account={request.account}
-      requestId={created?.requestId}
-      approveUrl={approveUrl}
+      requestId={created?.requestId ?? following}
+      approveUrl={request.approveUrl}
       chainId={chainId}
       apiKey={extractedApiKey}
+      origin={origin}
       appName={appName}
       appLogoUrl={appLogoUrl}
       onStarted={handleStarted}
       onFailed={handleFailed}
+      onRequestOpen={setFollowing}
       onClose={handleClose}
-      onDone={onDone}
+      onDone={handleClose}
       onOpenAccount={handleOpenAccount}
-      isOpeningAccount={isOpeningAccount}
+      isOpeningAccount={isOpening || isLoggingIn}
+      openAccountError={openAccountError}
+      oldPasskey={
+        opened ? (
+          <RemoveOldPasskey
+            account={opened}
+            chainId={chainId}
+            networkName={getChainNameFromId(chainId)}
+            sponsored={!!chain?.paymaster?.url}
+          />
+        ) : undefined
+      }
+      onContinue={opened ? handleClose : undefined}
     />
   );
 };

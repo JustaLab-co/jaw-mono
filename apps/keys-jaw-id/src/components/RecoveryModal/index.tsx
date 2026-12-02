@@ -2,22 +2,28 @@
 
 import {
   RecoveryDialog,
+  RemoveOldPasskey,
+  isPasskeyCancel,
+  loadFeeTokenOptions,
+  recoveryActivationCalls,
+  recoveryPlanStillHolds,
+  recoverySyncOffer,
+  recoverySyncStillHolds,
+  recoveryUnavailable,
+  resolvePaymaster,
   useGasEstimation,
   useRecoveryNetworks,
   type FeeTokenOption,
-  fetchTokenBalance,
-  isNativeToken,
-  recoveryActivationCalls,
-  recoveryPlanStillHolds,
-  recoveryUnavailable,
+  type RecoverySyncOutcome,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { formatUnits, type Address } from 'viem';
+import type { Address } from 'viem';
 import { getChainNameFromId } from '../../lib/chain-handlers';
 import { useSessionAccount } from '../../hooks';
 import {
   type Chain,
   type RecoveryConfig,
+  type RecoveryNetworksPlan,
   type RecoverySetupResult,
   buildErc20PaymasterContext,
   normalizeSetupRecoveryParams,
@@ -29,10 +35,38 @@ import {
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { recoveryErrorCode } from '../../lib/recovery-error';
 
-// After the activation transaction lands, the networks are read again until one can take the change.
+// After the activation transaction lands, the networks are read again until one can take the
+// change: the read is live, and a node a block behind can still answer with the old state.
 const ACTIVATION_READS = 5;
 const ACTIVATION_READ_INTERVAL_MS = 2_000;
+
+/** What the screen says when the networks changed between showing a plan and signing it. */
+export const RECOVERY_PLAN_CHANGED_TEXT =
+  'Error: Recovery settings changed since this screen opened. Check the change above and confirm again.';
+
+/**
+ * Why the activation failed, for its error line. A fee that could not be paid says what is
+ * missing and where; anything else keeps its own message. The same words as the SDK's own
+ * recovery screen.
+ */
+function activationFailure(
+  error: unknown,
+  networkName: string,
+  feeToken: FeeTokenOption | null | undefined,
+  nativeSymbol = 'ETH'
+): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const unpaid =
+    message.includes('AA21') ||
+    message.includes("didn't pay prefund") ||
+    message.toLowerCase().includes('insufficient') ||
+    message.includes('exceeds balance');
+  if (!unpaid) return message;
+  const symbol = feeToken && !feeToken.isNative ? feeToken.symbol : nativeSymbol;
+  return `This account doesn’t hold enough ${symbol} on ${networkName} to pay the network fee. Add ${symbol} there, or pick another token to pay with, and try again.`;
+}
 
 export interface RecoveryModalProps {
   /** The dApp's params: the config to show, validated again here, and its capabilities. */
@@ -42,9 +76,11 @@ export interface RecoveryModalProps {
   origin?: string;
   appName?: string;
   appLogoUrl?: string;
-  /** Done on the last screen, with the latest status per network. */
-  onSuccess?: (result: RecoverySetupResult) => void;
-  onError?: (error: Error, errorCode?: number) => void;
+  /** The change was relayed, or there was nothing to change: the dApp gets this now, once. */
+  onSetUp: (result: RecoverySetupResult) => void;
+  /** Done on the last screen, after the dApp has its answer: closes the screen. */
+  onDone: () => void;
+  onError: (error: Error, errorCode?: number) => void;
 }
 
 /**
@@ -56,10 +92,14 @@ export interface RecoveryModalProps {
  * normalizer, since a page can post to keys without going through the SDK, and an invalid
  * config is refused with -32602 before anything is shown.
  *
- * A first setup and an edit are both one signature, relayed by JAW to every network that can take
- * it; `Account.getRecoveryNetworks` says which, the read `Account.setupRecovery` makes too. When
- * none can yet, the screen offers one transaction on the connected network (the fee row below),
- * then reads the networks again.
+ * What is signed is what the screen shows. Confirm reads the networks again and signs only when
+ * that read plans the same change for the same networks as the plan on screen; when it doesn't,
+ * the screen shows the new plan and asks again, and nothing is signed. A first setup and an edit
+ * are both one signature, relayed by JAW to every network that can take it. Once relayed, the
+ * dApp gets its answer at once and the screen shows the outcome per network until Done. When no
+ * network can take a change yet, the screen offers one transaction on the connected network, then
+ * reads the networks again; a network that is behind or holds other guardians can be brought
+ * into line as its own action, which only the user starts.
  */
 export const RecoveryModal = ({
   params,
@@ -68,13 +108,15 @@ export const RecoveryModal = ({
   origin,
   appName,
   appLogoUrl,
-  onSuccess,
+  onSetUp,
+  onDone,
   onError,
 }: RecoveryModalProps) => {
   // Single hook handles session lookup + account restoration
   const {
     account,
     isLoading: isAccountLoading,
+    error: restoreError,
     walletAddress,
   } = useSessionAccount({
     origin,
@@ -85,14 +127,21 @@ export const RecoveryModal = ({
   const [status, setStatus] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isActivating, setIsActivating] = useState<boolean>(false);
+  const [isCheckingActivation, setIsCheckingActivation] = useState<boolean>(false);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState<boolean>(true);
+  const [result, setResult] = useState<RecoverySetupResult | null>(null);
+  const [syncOutcome, setSyncOutcome] = useState<RecoverySyncOutcome | null>(null);
+  // The networks as a read made at Confirm found them, shown in place of the first read when they
+  // no longer plan the change the screen showed. Any later read replaces it.
+  const [refreshed, setRefreshed] = useState<RecoveryNetworksPlan | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
   const submittingRef = useRef(false);
-  // The request is answered once. The done screen stays up while the page delivers the
-  // answer, so a second Done (or a Confirm after a failure was reported) must not answer again.
-  const settledRef = useRef(false);
+  // The request is answered once: the outcome stays up after the answer, a retry from it answers
+  // nothing again, and neither does Done.
+  const answeredRef = useRef(false);
 
   const extractedApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
 
@@ -116,34 +165,32 @@ export const RecoveryModal = ({
   );
   const capabilities = request instanceof Error ? undefined : request.capabilities;
 
-  // Extract paymasterUrl from capabilities (EIP-5792 paymasterService capability)
-  // Priority: capabilities.paymasterService.url > chain.paymaster.url
-  const effectivePaymasterUrl = useMemo(() => {
-    return capabilities?.paymasterService?.url || chain?.paymaster?.url;
-  }, [capabilities, chain?.paymaster?.url]);
-
-  // Extract paymasterContext from capabilities (for ERC-20 token payments, mode flags, etc.)
-  // Priority: capabilities.paymasterService.context > chain.paymaster.context
-  const effectivePaymasterContext = useMemo(() => {
-    return capabilities?.paymasterService?.context || chain?.paymaster?.context;
-  }, [capabilities, chain?.paymaster?.context]);
+  // The paymaster the request names, else the chain's: one url and its own context, as a pair.
+  const { url: effectivePaymasterUrl, context: effectivePaymasterContext } = useMemo(
+    () => resolvePaymaster(capabilities?.paymasterService, chain?.paymaster),
+    [capabilities?.paymasterService, chain?.paymaster]
+  );
 
   // Recovery is account-level: the request carries the connected chain, where an activation
   // transaction would go.
   const chainId = chain?.id;
-
-  // Get viem chain for fee token fetching
-  const viemChain = useMemo(() => {
-    if (!chainId) return null;
-    return SUPPORTED_CHAINS.find((c) => c.id === chainId);
-  }, [chainId]);
+  const viemChain = useMemo(() => (chainId ? SUPPORTED_CHAINS.find((c) => c.id === chainId) : undefined), [chainId]);
+  const networkName = chainId ? getChainNameFromId(chainId) : 'Ethereum Mainnet';
 
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
 
   const accountAddress = (walletAddress ?? undefined) as Address | undefined;
 
-  const { plan, loading: isLoadingConfig, problem, reload } = useRecoveryNetworks({ account });
+  const networks = useRecoveryNetworks({ account });
+  const { loading: isLoadingConfig, problem, reload: readNetworks } = networks;
+  // The plan on screen, and so the one that is signed.
+  const plan = refreshed ?? networks.plan;
+  const reload = useCallback(async () => {
+    const fresh = await readNetworks();
+    setRefreshed(null);
+    return fresh;
+  }, [readNetworks]);
   const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
   const unavailable = plan && chainId !== undefined ? recoveryUnavailable(plan, chainId) : null;
   const needsActivation = unavailable === 'deploy' || unavailable === 'enable';
@@ -212,93 +259,40 @@ export const RecoveryModal = ({
     return effectivePaymasterContext;
   }, [selectedFeeToken, effectivePaymasterContext, tokenEstimates]);
 
-  // Network name
-  const networkName = useMemo(() => {
-    if (!chainId) return 'Ethereum Mainnet';
-    return getChainNameFromId(chainId);
-  }, [chainId]);
-
-  // Fetch fee tokens (ETH + available ERC-20 tokens from chain config)
+  // The fee tokens the activation can pay with: the loader the SDK's own screens use.
   useEffect(() => {
-    // Skip if already sponsored via capabilities or config, or missing required data
-    if (effectivePaymasterUrl || !chain || !walletAddress) {
-      setFeeTokensLoading(false);
-      return;
-    }
-
     let isMounted = true;
 
     const fetchFeeTokensData = async () => {
-      // The chain, and nothing else: keyless the capabilities come back on the
-      // origin, as in PermissionModal.
-      if (!viemChain) {
+      if (!viemChain || !chainId || !accountAddress || effectivePaymasterUrl) {
         setFeeTokensLoading(false);
         return;
       }
 
       try {
         setFeeTokensLoading(true);
-
-        // Fetch capabilities from JAW RPC
+        // Keyless, the capabilities come back on the origin, as in PermissionModal.
         const capabilitiesResponse = await handleGetCapabilitiesRequest(
           { method: 'wallet_getCapabilities', params: [] },
           extractedApiKey,
           true // showTestnets
         );
 
-        const chainIdHex = `0x${(chain?.id || 1).toString(16)}` as `0x${string}`;
+        const chainIdHex = `0x${chainId.toString(16)}` as `0x${string}`;
         const feeTokenCap = capabilitiesResponse?.[chainIdHex]?.feeToken;
+        if (!feeTokenCap?.supported) return;
 
-        if (!feeTokenCap?.supported || !feeTokenCap?.tokens?.length) {
-          if (isMounted) setFeeTokensLoading(false);
-          return;
-        }
+        const rpcUrl = chain?.rpcUrl || viemChain.rpcUrls?.default?.http?.[0] || `https://eth.llamarpc.com`;
+        const tokensWithBalances = await loadFeeTokenOptions({
+          capability: feeTokenCap,
+          account: accountAddress,
+          chainId,
+          rpcUrl,
+          apiKey: extractedApiKey,
+          showTestnets: true,
+        });
 
-        // Get RPC URL for balance fetching
-        const rpcUrl = chain?.rpcUrl || viemChain?.rpcUrls?.default?.http?.[0] || `https://eth.llamarpc.com`;
-
-        // Fetch balances in parallel
-        const tokensWithBalances = await Promise.all(
-          feeTokenCap.tokens.map(async (token) => {
-            try {
-              const balance = await fetchTokenBalance(token.address, walletAddress, rpcUrl, chain?.id);
-              const balanceFormatted = formatUnits(balance, token.decimals);
-              const tokenIsNative = isNativeToken(token.address);
-              // For native token (ETH): selectable if any balance (gas estimation will catch insufficient)
-              // For ERC-20 tokens: require at least 0.5 units
-              const isSelectable = tokenIsNative ? balance > 0n : parseFloat(balanceFormatted) >= 0.5;
-
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance,
-                balanceFormatted,
-                isNative: tokenIsNative,
-                isSelectable,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            } catch (error) {
-              console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-              return {
-                uid: token.uid,
-                symbol: token.symbol,
-                address: token.address,
-                decimals: token.decimals,
-                balance: 0n,
-                balanceFormatted: '0',
-                isNative: isNativeToken(token.address),
-                isSelectable: false,
-                logoURI: token.logoURI,
-              } as FeeTokenOption;
-            }
-          })
-        );
-
-        if (isMounted) {
-          setFeeTokens(tokensWithBalances);
-        }
+        if (isMounted) setFeeTokens(tokensWithBalances);
       } catch (error) {
         console.warn('[RecoveryModal] Failed to fetch fee tokens:', error);
       } finally {
@@ -311,108 +305,198 @@ export const RecoveryModal = ({
     return () => {
       isMounted = false;
     };
-  }, [chain, extractedApiKey, viemChain, walletAddress, effectivePaymasterUrl]);
+  }, [chain?.rpcUrl, chainId, extractedApiKey, viemChain, accountAddress, effectivePaymasterUrl]);
 
-  const handleConfirm = useCallback(async () => {
-    if (submittingRef.current || settledRef.current) return;
-    submittingRef.current = true;
-    try {
+  // Sign and relay the config the screen shows, for the networks the screen shows. `retry` is the
+  // outcome's "Try again": the dApp already has its answer, so it is not answered again.
+  const submit = useCallback(
+    async (retry: boolean) => {
+      if (submittingRef.current || !account || !desired || !plan) return;
+      if (answeredRef.current && !retry) return;
+      submittingRef.current = true;
       setIsProcessing(true);
       setStatus(isFirstSetup ? 'Setting up recovery...' : 'Updating recovery...');
+      try {
+        // Account plans again from its own read when it signs. Sign only when a read made now
+        // plans the change and the networks this screen showed; otherwise show what the networks
+        // hold now and ask again, so nothing is signed that the user did not see.
+        const fresh = await account.getRecoveryNetworks();
+        if (!recoveryPlanStillHolds(plan, fresh, desired)) {
+          setRefreshed(fresh);
+          setStatus(RECOVERY_PLAN_CHANGED_TEXT);
+          return;
+        }
 
-      if (!account) {
-        throw new Error('Account not initialized. Please try again.');
+        // The config the screen rendered, relayed.
+        const setup = await account.setupRecovery(desired);
+        // Answered now: once the change has landed, closing the window must not report a
+        // rejection. The outcome stays up until Done; a relayed batch is the dApp's to poll with
+        // `getAdminBatch`.
+        if (!answeredRef.current) {
+          answeredRef.current = true;
+          onSetUp(setup);
+        }
+        setStatus('');
+        setResult(setup);
+      } catch (error) {
+        console.error('Recovery setup failed:', error);
+        const errorObj = error instanceof Error ? error : new Error(String(error));
+        setStatus(`Error: ${errorObj.message}`);
+        if (retry || answeredRef.current) return;
+        answeredRef.current = true;
+        // A cancelled passkey prompt is the user's no (4001); core's refusal before any prompt
+        // keeps its -32602.
+        onError(errorObj, recoveryErrorCode(error));
+      } finally {
+        submittingRef.current = false;
+        setIsProcessing(false);
       }
+    },
+    [account, desired, plan, isFirstSetup, onSetUp, onError]
+  );
 
-      if (!desired) {
-        throw new Error('Recovery config is missing.');
-      }
+  // The repair the screen showed, signed only when the user confirms it: one confirmation per
+  // group of networks, in turn, so a refusal or a failure part-way leaves the groups before it
+  // sent and says which networks were not.
+  const handleSync = useCallback(
+    async (chainIds?: number[]) => {
+      if (submittingRef.current || !account || !plan) return;
+      const shown = recoverySyncOffer(plan, chainIds);
+      if (!shown) return;
 
-      // Account plans again from its own read when it signs. Refuse when that plan is no longer
-      // the one this screen showed: a keys screen signs what it rendered.
-      const fresh = await account.getRecoveryNetworks();
-      if (!plan || !recoveryPlanStillHolds(plan, fresh, desired)) {
-        throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
-      }
-
-      // The config the confirm screen rendered, signed as is and relayed.
-      const setup = await account.setupRecovery(desired);
+      submittingRef.current = true;
+      setIsSyncing(true);
       setStatus('');
-      // Answered at once, like every keys modal: once the change has landed, closing the window
-      // must not report a rejection. The page's done screen follows; a relayed batch is the dApp's
-      // to poll with `getAdminBatch`.
-      settledRef.current = true;
-      onSuccess?.(setup);
-    } catch (error) {
-      console.error('Recovery setup failed:', error);
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      setStatus(`Error: ${errorMessage}`);
-      const errorObj = error instanceof Error ? error : new Error(errorMessage);
-      // Check if user cancelled passkey prompt (NotAllowedError)
-      const errorCode =
-        error instanceof Error && error.name === 'NotAllowedError'
-          ? standardErrorCodes.provider.userRejectedRequest
-          : standardErrorCodes.rpc.internal;
-      settledRef.current = true;
-      onError?.(errorObj, errorCode);
-    } finally {
-      // Reset on success too: settledRef keeps a second answer out, and the page moves on.
-      submittingRef.current = false;
-      setIsProcessing(false);
+      try {
+        const fresh = await account.getRecoveryNetworks();
+        if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
+          throw new Error('Recovery settings changed since this screen opened. Close this and try again.');
+        }
+        const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
+        for (const [index, group] of shown.groups.entries()) {
+          try {
+            const synced = await account.syncRecovery({ chainIds: group.chainIds });
+            outcome.batches.push(...synced.batches);
+          } catch (error) {
+            // Nothing was sent yet: the review says why, and nothing changed.
+            if (index === 0) throw error;
+            console.error('Recovery repair stopped:', error);
+            outcome.notSent = shown.groups.slice(index).flatMap((rest) => rest.chainIds);
+            outcome.stopped = isPasskeyCancel(error) ? 'refused' : 'failed';
+            break;
+          }
+        }
+        setSyncOutcome(outcome);
+      } catch (error) {
+        console.error('Recovery repair failed:', error);
+        setStatus(
+          isPasskeyCancel(error)
+            ? 'Error: The confirmation was refused. Nothing was changed.'
+            : `Error: ${error instanceof Error ? error.message : String(error)}`
+        );
+      } finally {
+        submittingRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [account, plan]
+  );
+
+  // Read the networks until one can take a change, or the reads run out. Each read is live.
+  const readUntilReady = useCallback(async () => {
+    for (let read = 1; read <= ACTIVATION_READS; read++) {
+      const fresh = await reload();
+      if (fresh?.base || read === ACTIVATION_READS) return;
+      await new Promise((resolve) => setTimeout(resolve, ACTIVATION_READ_INTERVAL_MS));
     }
-  }, [account, desired, isFirstSetup, plan, onSuccess, onError]);
+  }, [reload]);
 
   // The one transaction that lets the connected network take a change. It answers nothing: the
-  // request stays open, and a failure stays on screen for another try or Cancel.
+  // request stays open, and a failure stays on screen for another try or Cancel. Pressed, it first
+  // reads the networks again: when an activation is no longer needed, it only refreshes the
+  // screen. After it lands, the button stays disabled while the networks are read again, so a
+  // second fee can't be paid by accident.
   const handleActivate = useCallback(async () => {
-    if (submittingRef.current || settledRef.current || !account) return;
+    if (submittingRef.current || answeredRef.current || !account || chainId === undefined) return;
     submittingRef.current = true;
-    setIsActivating(true);
+    setIsCheckingActivation(true);
     setStatus('');
     try {
-      await account.sendTransaction(transactionCalls, computedPaymasterUrl, computedPaymasterContext);
-      // The read is live, and a node a block behind can still answer with the old state.
-      for (let read = 1; read <= ACTIVATION_READS; read++) {
-        const fresh = await reload();
-        if (fresh?.base || read === ACTIVATION_READS) break;
-        await new Promise((resolve) => setTimeout(resolve, ACTIVATION_READ_INTERVAL_MS));
+      const current = await reload();
+      const still = current ? recoveryUnavailable(current, chainId) : null;
+      if (still !== 'deploy' && still !== 'enable') return;
+
+      setIsCheckingActivation(false);
+      setIsActivating(true);
+      try {
+        await account.sendTransaction(transactionCalls, computedPaymasterUrl, computedPaymasterContext);
+      } finally {
+        setIsActivating(false);
       }
+      setIsCheckingActivation(true);
+      await readUntilReady();
     } catch (error) {
       console.error('Recovery activation failed:', error);
-      setStatus(`Error: ${error instanceof Error ? error.message : String(error)}`);
+      setStatus(`Error: ${activationFailure(error, networkName, selectedFeeToken, viemChain?.nativeCurrency?.symbol)}`);
     } finally {
       submittingRef.current = false;
       setIsActivating(false);
+      setIsCheckingActivation(false);
     }
-  }, [account, transactionCalls, computedPaymasterUrl, computedPaymasterContext, reload]);
+  }, [
+    account,
+    chainId,
+    reload,
+    readUntilReady,
+    transactionCalls,
+    computedPaymasterUrl,
+    computedPaymasterContext,
+    networkName,
+    selectedFeeToken,
+    viemChain,
+  ]);
 
-  // Only reached unsigned: a config the app manages that is already in place (the dialog's Done).
+  // Done on the last screen. After a change the dApp already has its answer and this only closes
+  // the screen; a config already in place reaches here unsigned, and this is its answer.
   const handleDone = useCallback(
     (latest: RecoverySetupResult) => {
-      if (settledRef.current) return;
-      settledRef.current = true;
-      onSuccess?.(latest);
+      if (!answeredRef.current) {
+        answeredRef.current = true;
+        onSetUp(latest);
+      }
+      onDone();
     },
-    [onSuccess]
+    [onSetUp, onDone]
   );
+
+  // After the repair: from the outcome of a change the app already has, Done closes the screen;
+  // from the review, it goes back there with the networks read again.
+  const handleSyncDone = useCallback(() => {
+    setSyncOutcome(null);
+    setStatus('');
+    if (result) return handleDone(result);
+    void reload();
+  }, [result, handleDone, reload]);
 
   // An invalid config has nothing to show: refused once, before anything renders.
   useEffect(() => {
-    if (!invalid || settledRef.current) return;
-    settledRef.current = true;
-    onError?.(invalid, standardErrorCodes.rpc.invalidParams);
+    if (!invalid || answeredRef.current) return;
+    answeredRef.current = true;
+    onError(invalid, standardErrorCodes.rpc.invalidParams);
   }, [invalid, onError]);
 
   const handleCancel = useCallback(() => {
     // isProcessing commits a render late; a same-tick cancel must not report
     // "rejected" while the signed change proceeds and lands on chain.
     if (submittingRef.current) return;
-    if (settledRef.current) return;
-    settledRef.current = true;
+    // Closing the outcome screen is Done: the change already happened.
+    if (result) return handleDone(result);
+    if (answeredRef.current) return onDone();
+    answeredRef.current = true;
     // User rejected request (EIP-1193 code 4001)
-    onError?.(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+    onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
     setStatus('');
-  }, [onError]);
+  }, [result, handleDone, onDone, onError]);
 
   if (!desired) return null;
 
@@ -428,19 +512,36 @@ export const RecoveryModal = ({
       appLogoUrl={appLogoUrl}
       config={desired}
       plan={plan}
-      isLoadingConfig={isLoadingConfig || isAccountLoading}
-      problem={problem}
+      isLoadingConfig={(isLoadingConfig && !restoreError) || isAccountLoading}
+      problem={restoreError ? 'lookup-failed' : problem}
       networkName={networkName}
       chainId={chainId}
       apiKey={extractedApiKey}
-      onConfirm={handleConfirm}
-      onActivate={handleActivate}
+      onConfirm={() => void submit(false)}
+      onRetry={() => void submit(true)}
+      onActivate={() => void handleActivate()}
+      onSync={(chainIds) => void handleSync(chainIds)}
+      onRefreshNetworks={reload}
+      isSyncing={isSyncing}
+      syncOutcome={syncOutcome}
+      onSyncDone={handleSyncDone}
+      ownersSection={
+        account && !isLoadingConfig ? (
+          <RemoveOldPasskey
+            account={account}
+            chainId={chainId ?? 1}
+            networkName={networkName}
+            sponsored={isSponsored}
+          />
+        ) : null
+      }
       onCancel={handleCancel}
       onDone={handleDone}
       isProcessing={isProcessing}
       isActivating={isActivating}
+      isCheckingActivation={isCheckingActivation}
       status={status}
-      result={null}
+      result={result}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}

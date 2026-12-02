@@ -1,21 +1,27 @@
 'use client';
 
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   GuardianApproved,
   GuardianBlockNotice,
   GuardianChecks,
   GuardianHeldNotice,
+  GuardianRequestCode,
   GuardianRequestFacts,
   OpenRequestsNotice,
   ProcessingScreen,
   RecoveryNotice,
   SectionHeading,
+  ceremonyNetworkIds,
   guardianApprovalBlock,
+  guardianApprovalRefusal,
+  isNotFound,
+  isPasskeyCancel,
   usePendingRecoveries,
   useRecoveryName,
   useRecoveryRequest,
   useReverseIdentity,
+  type GuardianApprovalBlock,
 } from '@jaw.id/ui';
 import {
   Account,
@@ -35,7 +41,8 @@ import {
   type EIP1193Provider,
   type Hex,
 } from 'viem';
-import { recoveryErrorCode } from '../../lib/recovery-error';
+import { getChainNameFromId } from '../../lib/chain-handlers';
+import { RECOVERY_BACKEND_FAILURE_TEXT, backendAnswered } from '../../lib/recovery-error';
 
 /**
  * Who approves: a keys passkey signed in on this page, or a browser wallet. A passkey's key is
@@ -47,6 +54,9 @@ type Guardian =
 
 /** What the page is waiting on: the passkey sign-in, the wallet's account, or the approval itself. */
 type Busy = 'signing-in' | 'connecting' | 'approving';
+
+/** A step that did not go through for a reason that is not a refusal: what the page says about it. */
+type Notice = { kind: 'no-passkey' } | { kind: 'no-wallet' } | { kind: 'failed'; text: string };
 
 export interface GuardianPageProps {
   /** The request id from the link, as typed: checked here before anything is read. */
@@ -61,8 +71,10 @@ export interface GuardianPageProps {
  * guardian connects a browser wallet. The app's dialog (GuardianApproveDialog) and this page share
  * the approval pieces, so both say the same thing.
  *
- * What is signed is the request this page shows: only its id goes to core, which reads that
- * request again and checks the id hashes from its account and new passkey before any prompt.
+ * The request shown is the one the link's id names: it is checked against the id before anything
+ * renders, and a request that fails the check offers no approval. What is signed is the request
+ * this page shows: both ways to approve hand core the object on screen, which core checks against
+ * the id, its expiry and the signer before any prompt.
  */
 export function GuardianPage({ requestId, apiKey }: GuardianPageProps) {
   const validId = isHex(requestId) && size(requestId) === 32;
@@ -108,15 +120,44 @@ function PageNotice({ tone, title, children }: { tone: 'info' | 'destructive'; t
   );
 }
 
-/** The network a passkey signs in on: the lowest one in the request, where its guardians are read. */
-function signInChainId(ceremony: Ceremony): number {
-  return ceremony.chains.length > 0 ? Math.min(...ceremony.chains.map((chain) => chain.chainId)) : 1;
+/** Networks named inside a sentence: "Base", "Base and Ethereum", "Base, Ethereum and OP Mainnet". */
+function networkNames(chainIds: number[]): string {
+  const names = chainIds.map(getChainNameFromId);
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/** Whether a wallet's answer is the person declining (EIP-1193 4001), which leaves the page as it was. */
+function walletDeclined(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === standardErrorCodes.provider.userRejectedRequest;
+}
+
+/** Copies this page's link, so it can be opened in a wallet's browser or on another device. */
+function CopyLinkButton({ className }: { className: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+        navigator.clipboard.writeText(window.location.href).then(
+          () => setCopied(true),
+          () => undefined
+        );
+      }}
+      className={className}
+    >
+      {copied ? 'Link copied' : 'Copy link'}
+    </button>
+  );
 }
 
 function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: string }) {
   const mainnetRpcUrl = `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}`;
-  const { ceremony, failed } = useRecoveryRequest(requestId, apiKey);
-  const openRequests = usePendingRecoveries(ceremony?.account, apiKey);
+  // Checked against the id before it is returned: a request that is not the one the link names
+  // comes back as a problem, never as a request.
+  const request = useRecoveryRequest(requestId, apiKey);
+  const { ceremony, failed } = request;
+  const pending = usePendingRecoveries(ceremony?.account, apiKey);
   const { name: owner } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
 
   const [contacted, setContacted] = useState(false);
@@ -125,33 +166,58 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
   const guardianIdentity = useReverseIdentity(guardian?.address, 1, mainnetRpcUrl);
   const [busy, setBusy] = useState<Busy | null>(null);
   const [approval, setApproval] = useState<CeremonyApproval | null>(null);
-  // Core refused the signer before any prompt (-32602): it is none of the request's guardians.
-  const [refused, setRefused] = useState(false);
-  const [error, setError] = useState('');
+  // The request the approval was signed for, as it was on screen.
+  const [approved, setApproved] = useState<Ceremony | null>(null);
+  // Core refused the signer before any prompt (-32602): why, as the request's block.
+  const [refusal, setRefusal] = useState<GuardianApprovalBlock | null>(null);
+  // The backend no longer has the request.
+  const [gone, setGone] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
   // Synchronous re-entry guard: one tap, one prompt.
   const busyRef = useRef(false);
 
-  const block = refused
-    ? 'not-guardian'
-    : ceremony
-      ? guardianApprovalBlock(ceremony, guardian?.kind === 'passkey' ? guardian.publicKey : undefined)
+  const problem = gone ? 'not-found' : request.problem;
+  const shown = problem ? null : ceremony;
+  const block = refusal
+    ? refusal
+    : shown
+      ? guardianApprovalBlock(shown, guardian?.kind === 'passkey' ? guardian.publicKey : undefined)
       : null;
   const checked = contacted && calm;
+  // Guardians that could not be read may load on the next read of the request: that read decides
+  // again, as the page says it will.
+  useEffect(() => {
+    setRefusal((current) => (current === 'unreadable' ? null : current));
+  }, [ceremony]);
 
-  const run = async (step: Busy, work: () => Promise<void>) => {
+  /**
+   * Runs one step. A refusal from core becomes the request's block, a request the backend no
+   * longer has says so, a declined prompt leaves the page as it was, and anything else is said on
+   * the page with `failedText`, or the backend's own failure line when it answered with an error.
+   */
+  const run = async (step: Busy, failedText: string | (() => string), work: () => Promise<void>) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(step);
-    setError('');
+    setNotice(null);
     try {
       await work();
     } catch (failure) {
       console.error('Recovery approval failed:', failure);
-      const code = recoveryErrorCode(failure);
-      // A cancelled passkey prompt or wallet: back to the page as it was.
-      if (code === standardErrorCodes.provider.userRejectedRequest) return;
-      if (code === standardErrorCodes.rpc.invalidParams) setRefused(true);
-      else setError(`Error: ${failure instanceof Error ? failure.message : String(failure)}`);
+      const refused = guardianApprovalRefusal(failure);
+      if (refused) setRefusal(refused);
+      else if (isNotFound(failure)) setGone(true);
+      else if (step === 'signing-in' && isPasskeyCancel(failure)) setNotice({ kind: 'no-passkey' });
+      else if (isPasskeyCancel(failure) || walletDeclined(failure)) return;
+      else
+        setNotice({
+          kind: 'failed',
+          text: backendAnswered(failure)
+            ? RECOVERY_BACKEND_FAILURE_TEXT
+            : typeof failedText === 'string'
+              ? failedText
+              : failedText(),
+        });
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -160,13 +226,12 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
 
   // A keys passkey stored on this device that is one of the request's guardians signs in with no
   // prompt; otherwise the browser's passkey picker, once. The page then shows "Approving as"
-  // before the approve prompt.
-  const signInWithPasskey = () =>
-    run('signing-in', async () => {
-      if (!ceremony) return;
-      const config = { chainId: signInChainId(ceremony), apiKey };
+  // before the approve prompt. It signs in on the network the request reads its guardians from.
+  const signInWithPasskey = (onScreen: Ceremony) =>
+    run('signing-in', 'Couldn’t sign in with this passkey. Check your connection and try again.', async () => {
+      const config = { chainId: onScreen.configChainId, apiKey };
       const stored = Account.getStoredAccounts(apiKey).find(
-        (entry) => guardianApprovalBlock(ceremony, entry.publicKey) !== 'not-guardian'
+        (entry) => guardianApprovalBlock(onScreen, entry.publicKey) !== 'not-guardian'
       );
       const account = stored
         ? await Account.restore(config, stored.credentialId, stored.publicKey)
@@ -178,45 +243,72 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
       setGuardian({ kind: 'passkey', address: account.address, publicKey, account });
     });
 
-  const approveWithPasskey = () =>
-    run('approving', async () => {
-      if (guardian?.kind !== 'passkey') return;
-      // Core reads the request by this id again and signs it: the id hashes from the account and
-      // the new passkey this page shows, and core checks that before the prompt.
-      setApproval(await guardian.account.approveRecovery(requestId));
-    });
+  // `onScreen` is the request the page shows when Approve is pressed: it is what gets signed.
+  const approveWithPasskey = (onScreen: Ceremony) =>
+    run(
+      'approving',
+      'Your approval couldn’t be sent. Check your connection and press Approve to try again.',
+      async () => {
+        if (guardian?.kind !== 'passkey') return;
+        const result = await guardian.account.approveRecovery(requestId, onScreen);
+        setApproved(onScreen);
+        setApproval(result);
+      }
+    );
 
   // Browser wallets only: the one `window.ethereum` injects. Its account is asked for, then core
-  // checks it is a guardian and has the wallet sign the request's typed data (eth_signTypedData_v4).
-  const approveWithWallet = () =>
-    run('connecting', async () => {
-      const ethereum = (window as Window & { ethereum?: EIP1193Provider }).ethereum;
-      if (!ethereum) throw new Error('No browser wallet found. Open this page in a browser with a wallet.');
+  // checks it is a guardian and has the wallet sign the typed data of the request on screen
+  // (eth_signTypedData_v4).
+  const approveWithWallet = (onScreen: Ceremony) => {
+    const ethereum = (window as Window & { ethereum?: EIP1193Provider }).ethereum;
+    if (!ethereum) {
+      setNotice({ kind: 'no-wallet' });
+      return;
+    }
+    // Whether the wallet signed: a failure after it is the approval not reaching the backend.
+    let signed = false;
+    const failedText = () =>
+      signed
+        ? 'Your approval couldn’t be sent. Check your connection and try again.'
+        : 'Your wallet couldn’t sign the approval. Try again.';
+    return run('connecting', failedText, async () => {
       const [connected] = await ethereum.request({ method: 'eth_requestAccounts' });
-      if (!connected) throw new Error('The wallet shared no account.');
+      if (!connected) {
+        setNotice({ kind: 'failed', text: 'Your wallet didn’t share an account. Try again.' });
+        return;
+      }
       const address = getAddress(connected);
       setGuardian({ kind: 'wallet', address });
       setBusy('approving');
       const wallet = createWalletClient({ account: address, transport: custom(ethereum) });
-      setApproval(
-        await approveRecovery({
-          requestId,
-          apiKey,
-          signer: { address, signTypedData: (typedData) => wallet.signTypedData(typedData) },
-        })
-      );
+      const result = await approveRecovery({
+        requestId,
+        ceremony: onScreen,
+        apiKey,
+        signer: {
+          address,
+          signTypedData: async (typedData) => {
+            const signature = await wallet.signTypedData(typedData);
+            signed = true;
+            return signature;
+          },
+        },
+      });
+      setApproved(onScreen);
+      setApproval(result);
     });
+  };
 
   const back = () => {
     setGuardian(null);
-    setRefused(false);
-    setError('');
+    setRefusal(null);
+    setNotice(null);
   };
 
-  if (approval && ceremony) {
+  if (approval && approved) {
     return (
       <GuardianApproved
-        ceremony={ceremony}
+        ceremony={ceremony ?? approved}
         approval={approval}
         guardian={guardian?.address}
         mainnetRpcUrl={mainnetRpcUrl}
@@ -241,46 +333,87 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
     'rounded-box text-button inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 font-semibold shadow-sm transition-colors disabled:pointer-events-none disabled:opacity-50';
   const primary = `${buttonClass} bg-primary text-primary-foreground hover:bg-primary/90`;
   const secondary = `${buttonClass} bg-secondary text-secondary-foreground hover:bg-secondary/80`;
+  const hint = 'text-muted-foreground text-body-sm text-center';
 
-  // Nothing to press while the request takes no approval or its guardians can't be read yet.
-  const footer = !ceremony ? null : block === 'closed' || block === 'unreadable' ? null : block === 'not-guardian' ? (
+  // Why both ways to approve are off, said under them: the boxes can sit above the fold.
+  const disabledReason = !checked
+    ? 'Tick both boxes above to approve.'
+    : busy === 'signing-in'
+      ? 'Confirm with your passkey'
+      : busy === 'connecting'
+        ? 'Confirm in your wallet'
+        : null;
+
+  // Nothing to press while there is no request to show, or it takes no approval, or its guardians
+  // can't be read yet.
+  const footer = !shown ? null : block === 'closed' ||
+    block === 'unreadable' ||
+    block === 'expired' ||
+    block === 'unverified' ? null : block === 'not-guardian' ? (
     <button type="button" onClick={back} className={secondary}>
       Back
     </button>
   ) : guardian?.kind === 'passkey' ? (
-    <div className="flex gap-2">
-      <button type="button" onClick={back} disabled={!!busy} className={`${secondary} flex-[44]`}>
-        Back
-      </button>
-      <button
-        type="button"
-        onClick={approveWithPasskey}
-        disabled={!checked || !!busy}
-        className={`${primary} flex-[56]`}
-      >
-        Approve
-      </button>
-    </div>
+    <>
+      <div className="flex gap-2">
+        <button type="button" onClick={back} disabled={!!busy} className={`${secondary} flex-[44]`}>
+          Back
+        </button>
+        <button
+          type="button"
+          onClick={() => void approveWithPasskey(shown)}
+          disabled={!checked || !!busy}
+          className={`${primary} flex-[56]`}
+        >
+          Approve
+        </button>
+      </div>
+      {!checked && <p className={hint}>Tick both boxes above to approve.</p>}
+    </>
   ) : (
     <>
-      <button type="button" onClick={signInWithPasskey} disabled={!checked || !!busy} className={primary}>
+      <button
+        type="button"
+        onClick={() => void signInWithPasskey(shown)}
+        disabled={!checked || !!busy}
+        className={primary}
+      >
         <KeyIcon />
         Approve with passkey
       </button>
-      <button type="button" onClick={approveWithWallet} disabled={!checked || !!busy} className={secondary}>
+      <button
+        type="button"
+        onClick={() => void approveWithWallet(shown)}
+        disabled={!checked || !!busy}
+        className={secondary}
+      >
         <WalletIcon />
         Approve with a wallet
       </button>
-      <p className="text-muted-foreground text-body-sm text-center">
-        One approval counts on every network. No sign-in, no fees.
-      </p>
+      {disabledReason ? (
+        <p className={hint}>{disabledReason}</p>
+      ) : (
+        <p className={hint}>
+          {`With a passkey, you sign in here first, then approve. With a wallet, you sign the approval alone, with no sign-in. Either way, your approval counts on ${networkNames(
+            ceremonyNetworkIds(shown)
+          )} and costs nothing.`}
+        </p>
+      )}
     </>
   );
 
   return (
     <>
       <div className="flex flex-col gap-3 px-6 pb-3 pt-6">
-        {!ceremony ? (
+        {problem === 'not-found' ? (
+          <RecoveryNotice tone="destructive" title="This request doesn’t exist or is no longer available">
+            Check the link you were sent. Nothing was approved.
+          </RecoveryNotice>
+        ) : problem === 'unverified' ? (
+          <RecoveryNotice tone="destructive" title="This request couldn’t be verified">
+            What came back for it isn’t the request its link names. Don’t approve it.
+          </RecoveryNotice>
+        ) : !shown ? (
           failed ? (
             <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
               Check your connection. This screen tries again on its own.
@@ -295,25 +428,28 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
         ) : (
           <>
             <div>
-              <h1 className="text-foreground text-title-xl">{`Approve ${owner}’s new passkey.`}</h1>
+              <h1 className="text-foreground text-title-xl">{`Approve a new passkey for ${owner}`}</h1>
               <p className="text-muted-foreground text-body mt-2">
-                {owner} lost their passkey and made a new one. You’re approving that new passkey for their account.
+                Someone asked to add a new passkey to {owner}. As their guardian, you can approve it.
               </p>
             </div>
 
+            {/* First, before the facts: approving the wrong one of two open requests is the mistake to stop. */}
+            {!block && pending.status === 'pending' && (
+              <OpenRequestsNotice requests={pending.requests} requestId={shown.requestId} owner={owner} />
+            )}
+
             <div className="mt-1 flex flex-col gap-2">
               <SectionHeading label="Request" />
-              <GuardianRequestFacts ceremony={ceremony} guardian={guardian?.address} mainnetRpcUrl={mainnetRpcUrl} />
+              <GuardianRequestFacts ceremony={shown} guardian={guardian?.address} mainnetRpcUrl={mainnetRpcUrl} />
             </div>
 
             {block ? (
-              <GuardianBlockNotice block={block} ceremony={ceremony} owner={owner} />
+              <GuardianBlockNotice block={block} ceremony={shown} owner={owner} />
             ) : (
               <>
-                {openRequests && (
-                  <OpenRequestsNotice requests={openRequests} requestId={ceremony.requestId} owner={owner} />
-                )}
-                <GuardianHeldNotice ceremony={ceremony} />
+                <GuardianHeldNotice ceremony={shown} />
+                <GuardianRequestCode requestId={shown.requestId} owner={owner} />
                 <RecoveryNotice tone="warning" title="Before you approve">
                   A call, a new number or a voice note is not proof. Voices can be faked. Contact {owner} yourself.
                 </RecoveryNotice>
@@ -328,9 +464,25 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
               </>
             )}
 
-            {error && (
+            {notice?.kind === 'no-passkey' && (
+              <RecoveryNotice tone="warning">
+                No passkey for this account here. If you created it inside an app, open this link in that app.
+              </RecoveryNotice>
+            )}
+            {notice?.kind === 'no-wallet' && (
+              <RecoveryNotice
+                tone="warning"
+                title="No browser wallet found"
+                action={
+                  <CopyLinkButton className="rounded-box text-button bg-secondary text-secondary-foreground hover:bg-secondary/80 inline-flex h-11 cursor-pointer items-center justify-center px-4 font-semibold shadow-sm transition-colors" />
+                }
+              >
+                Open this link in your wallet app’s browser, or on a computer with your wallet extension.
+              </RecoveryNotice>
+            )}
+            {notice?.kind === 'failed' && (
               <div className="bg-destructive/10 rounded-box p-3">
-                <p className="text-destructive text-body">{error}</p>
+                <p className="text-destructive text-body">{notice.text}</p>
               </div>
             )}
           </>
