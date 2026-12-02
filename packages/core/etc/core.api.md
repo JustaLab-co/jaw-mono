@@ -583,8 +583,11 @@ export function exportKeyToHexString(type: 'private' | 'public', key: CryptoKey)
 
 // @public
 export type FeeAfterCalls = {
-    status: 'covered' | 'short';
+    status: 'covered';
     balanceAfter: bigint;
+} | {
+    status: 'short';
+    balanceAfter?: bigint;
 } | {
     status: 'unchecked';
 };

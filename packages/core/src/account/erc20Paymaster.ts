@@ -41,8 +41,13 @@ export interface TokenQuote {
  * The token's balance once the calls have run, against `tokenCostApproved`. The
  * paymaster takes its fee after the calls, so a batch that spends the token can
  * leave too little to pay with it. `unchecked` when the simulation did not run.
+ * `short` also when the paymaster refused the token, with `balanceAfter` only
+ * when it was read.
  */
-export type FeeAfterCalls = { status: 'covered' | 'short'; balanceAfter: bigint } | { status: 'unchecked' };
+export type FeeAfterCalls =
+    | { status: 'covered'; balanceAfter: bigint }
+    | { status: 'short'; balanceAfter?: bigint }
+    | { status: 'unchecked' };
 
 /**
  * Estimated cost for a token
@@ -435,21 +440,25 @@ export async function estimateErc20PaymasterCosts(
     // approve's gas is the same whichever token it goes to, but it has to be one
     // the paymaster priced.
     const balancesAfter = await balancesPromise;
-    const estimationToken = richestAfterCalls(quotes, balancesAfter).tokenAddress;
-    const approvalCall = {
-        to: estimationToken,
-        value: 0n,
-        data: encodeFunctionData({
-            abi: erc20Abi,
-            functionName: 'approve',
-            args: [paymasterAddress, MaxUint256],
-        }),
+    const prepareWith = (token: Address) => {
+        const approvalCall = {
+            to: token,
+            value: 0n,
+            data: encodeFunctionData({
+                abi: erc20Abi,
+                functionName: 'approve',
+                args: [paymasterAddress, MaxUint256],
+            }),
+        };
+        // 3. Prepare UserOp WITH the paymaster configured
+        // This is key - the paymaster being included means estimation won't fail with AA21
+        const bundlerClient = getBundlerClient(chain, paymasterUrl, { token });
+        return inPhase(
+            'userOp',
+            () => bundlerClient.prepareUserOperation({ account: smartAccount, calls: [approvalCall, ...userCalls] }),
+            token
+        );
     };
-    const preparedCalls = [approvalCall, ...userCalls];
-
-    // 3. Prepare UserOp WITH the paymaster configured
-    // This is key - the paymaster being included means estimation won't fail with AA21
-    const bundlerClient = getBundlerClient(chain, paymasterUrl, { token: estimationToken });
 
     // Fire the base-fee fetch in parallel with the userOp preparation — the two are
     // independent and the block is only consumed after the userOp resolves. Reuse the
@@ -458,15 +467,22 @@ export async function estimateErc20PaymasterCosts(
     const publicClient = getClient(chain.id) ?? createPublicClient({ transport: jawHttp(chain.rpcUrl) });
     const blockPromise = publicClient.getBlock({ blockTag: 'latest' }).catch(() => null);
 
-    const userOp = await inPhase(
-        'userOp',
-        () =>
-            bundlerClient.prepareUserOperation({
-                account: smartAccount,
-                calls: preparedCalls,
-            }),
-        estimationToken
-    );
+    // A token the paymaster refuses after the calls is tried no further: the
+    // estimate is made once more with the best of the others, and the refused
+    // one is reported short. The first refusal is thrown if that fails the same way.
+    const first = richestAfterCalls(quotes, balancesAfter).tokenAddress;
+    const others = quotes.filter((q) => q.tokenAddress !== first);
+    let refused: Address | undefined;
+    let userOp: Awaited<ReturnType<typeof prepareWith>>;
+    try {
+        userOp = await prepareWith(first);
+    } catch (error) {
+        if (!isTypedFeeRefusal(error) || others.length === 0) throw error;
+        refused = first;
+        userOp = await prepareWith(richestAfterCalls(others, balancesAfter).tokenAddress).catch((retry: unknown) => {
+            throw isTypedFeeRefusal(retry) ? error : retry;
+        });
+    }
 
     // 4. Extract gas fields from userOp
     const gas: UserOpGasFields = {
@@ -503,7 +519,12 @@ export async function estimateErc20PaymasterCosts(
         displayGasPrice,
         measuredGas,
         balancesAfter,
+        refused,
     });
+}
+
+function isTypedFeeRefusal(error: unknown): boolean {
+    return error instanceof Erc20EstimationError && error.reason === 'fee-not-payable-after-calls';
 }
 
 /**
@@ -657,7 +678,13 @@ export function calculateTokenEstimatesFromGas(
     gas: UserOpGasFields,
     quotes: TokenQuote[],
     tokens: TokenInfo[],
-    opts?: { displayGasPrice?: bigint; measuredGas?: bigint; balancesAfter?: ReadonlyMap<Address, bigint> }
+    opts?: {
+        displayGasPrice?: bigint;
+        measuredGas?: bigint;
+        balancesAfter?: ReadonlyMap<Address, bigint>;
+        /** A token the paymaster refused as short after the calls, whatever its balance read. */
+        refused?: Address;
+    }
 ): TokenEstimate[] {
     return quotes.map((quote) => {
         const token = tokens.find((t) => t.address.toLowerCase() === quote.tokenAddress.toLowerCase());
@@ -675,10 +702,13 @@ export function calculateTokenEstimatesFromGas(
 
         const tokenCostApproved = withApprovalMargin(tokenCostMax);
         const after = balanceAfter(opts?.balancesAfter, quote.tokenAddress);
-        const feeAfterCalls: FeeAfterCalls =
-            after === undefined
-                ? { status: 'unchecked' }
-                : { status: after >= tokenCostApproved ? 'covered' : 'short', balanceAfter: after };
+        const refused = opts?.refused?.toLowerCase() === quote.tokenAddress.toLowerCase();
+        let feeAfterCalls: FeeAfterCalls = { status: 'unchecked' };
+        if (after !== undefined) {
+            feeAfterCalls = { status: refused || after < tokenCostApproved ? 'short' : 'covered', balanceAfter: after };
+        } else if (refused) {
+            feeAfterCalls = { status: 'short' };
+        }
         const hasSufficientBalance = balance >= tokenCostApproved && feeAfterCalls.status !== 'short';
         const tokenCostFormatted = formatTokenAmount(tokenCost, decimals);
         const tokenCostMaxFormatted = formatTokenAmount(tokenCostMax, decimals);
