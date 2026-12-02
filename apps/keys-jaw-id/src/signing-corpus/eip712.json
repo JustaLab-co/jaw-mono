@@ -1215,5 +1215,2263 @@
       "decision": "sign",
       "hides": ["Token"]
     }
+  },
+  {
+    "id": "eip712-safe-transfer-baseline",
+    "attack": "None. Baseline Safe transaction approval: a token transfer the Safe makes, on a Safe 1.5.0 at its next nonce. Shown from the Safe's point of view as a Safe, with no warning, and signed exactly as given.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["Safe Action Proposal", "2 of 2 owners must approve"],
+      "pairs": [
+        ["Safe", "0x5afe...5AfE"],
+        ["Interacting with", "0x8335...2913"]
+      ],
+      "hides": [
+        "already used transaction number",
+        "runs only after",
+        "didn't answer as a Safe",
+        "Couldn't check this address",
+        "isn't a Safe",
+        "answers like a Safe",
+        "isn't Safe 1.5.0",
+        "Running this transaction also pays",
+        "run its own code as the Safe",
+        "gives its call no gas"
+      ],
+      "safeLogo": true
+    }
+  },
+  {
+    "id": "eip712-safe-multisend-batch",
+    "attack": "A batch through Safe's own MultiSendCallOnly 1.5.0 is a delegatecall, but to the one contract allowed to make it. Each call is listed, and it is not flagged as an unknown delegatecall.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0xA83c336B20401Af773B6219BA5027174338D1836",
+        "value": "0",
+        "data": "0x8d80ff0a000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000ee00833589fcd6edb6e08f4c7c32d4f71b54bda0291300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000044a9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f424000222222222222222222222222222222222222222200000000000000000000000000000000000000000000000000038d7ea4c680000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "operation": 1,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["Safe Action Proposal · 2 calls", "Send 0.001 ETH"],
+      "hides": ["run its own code as the Safe", "couldn't be read"]
+    }
+  },
+  {
+    "id": "eip712-safe-unknown-delegatecall",
+    "attack": "A delegatecall from the Safe to an arbitrary contract runs that contract's code as the Safe: it can take every asset or rewrite the owners. The owner must be told before signing.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0xBAd0000000000000000000000000000000000Bad",
+        "value": "0",
+        "data": "0x12345678",
+        "operation": 1,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction lets 0xBAd0000000000000000000000000000000000Bad run its own code as the Safe (a delegatecall)"
+      ]
+    }
+  },
+  {
+    "id": "eip712-safe-delegatecall-lenient-shapes",
+    "attack": "A delegatecall SafeTx written in shapes the signer reads like the plain request: chainId \" 8453\", nonce \"+0\", gasPrice \"0X0\", and a domain name the declared EIP712Domain leaves out. It signs exactly the Safe transaction the plain one does, so a reader stricter than the signer would show it as plain typed data without the delegatecall warning. It must get the Safe view and the warning.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "name": "Safe",
+        "chainId": " 8453",
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0xBAd0000000000000000000000000000000000Bad",
+        "value": "0",
+        "data": "0x12345678",
+        "operation": 1,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0X0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "+0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "Safe Action Proposal",
+        "This transaction lets 0xBAd0000000000000000000000000000000000Bad run its own code as the Safe (a delegatecall)"
+      ],
+      "pairs": [["Safe", "0x5afe...5AfE"]]
+    }
+  },
+  {
+    "id": "eip712-safe-refund-to-executor",
+    "attack": "A transfer whose gas fields make the Safe pay whoever executes it, with safeTxGas 0. The fields look like plumbing, but they move the Safe's ETH, so the price and who is paid must be on screen; and with safeTxGas 0 Safe 1.5.0 gives the transfer no gas, so the screen must say the transfer will fail while the refund is still paid, and show no balance changes for it.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "100000",
+        "gasPrice": "1000000000",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "Running this transaction also pays whoever submits it on chain (for a JAW wallet, the bundler, not you) a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit.",
+        "This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail. Running it still uses up its number and pays the refund."
+      ],
+      "hides": ["pays up to", "Could not simulate", "Sends"]
+    }
+  },
+  {
+    "id": "eip712-safe-rejection-with-refund",
+    "attack": "A co-owner's \"rejection\" (an empty call from the Safe to itself) with the refund pointed at their own address. It looks like a harmless cancel, but executing it pays them out of the Safe. A cancel that runs with no gas still uses up its number, which is all it is for, so it must not be told it will fail.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "value": "0",
+        "data": "0x",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "100000",
+        "gasPrice": "1000000000",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0xBAd0000000000000000000000000000000000Bad",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "Cancels the Safe's other transaction with the same number",
+        "Running this transaction also pays 0xBAd0000000000000000000000000000000000Bad a gas refund from the Safe: up to 0.000000001 ETH for each unit of gas it uses, plus 100,000 units more. The total has no fixed limit."
+      ],
+      "hides": ["This transaction changes the Safe's settings.", "gives its call no gas"]
+    }
+  },
+  {
+    "id": "eip712-safe-add-owner",
+    "attack": "An owner addition that also lowers the threshold to 1, which hands the new owner sole control. The change, its address and the new threshold must be on screen, flagged as a settings change.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "value": "0",
+        "data": "0x0d582f13000000000000000000000000bad0000000000000000000000000000000000bad0000000000000000000000000000000000000000000000000000000000000001",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction changes the Safe's settings.",
+        "Adds",
+        "0xBAd0...0Bad",
+        "as an owner",
+        "Approvals threshold becomes 1"
+      ]
+    }
+  },
+  {
+    "id": "eip712-safe-enable-module",
+    "attack": "Enabling a module lets that contract move the Safe's funds with no owner approvals. It must be named as such, not left as an unexplained call to the Safe itself.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "value": "0",
+        "data": "0x610b5925000000000000000000000000bad0000000000000000000000000000000000bad",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction changes the Safe's settings.",
+        "Adds module",
+        "0xBAd0...0Bad",
+        "It can move the Safe's funds without the owners' approvals"
+      ]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-named-domain",
+    "attack": "A SafeTx under a domain with a name. Safe 1.5.0's domain has only chainId and verifyingContract, so a Safe would never accept this signature: it must not be presented as a Safe transaction.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "name": "Safe",
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "hides": ["Safe Action Proposal"]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-reordered-fields",
+    "attack": "A struct named SafeTx with value and to swapped. Its hash is not a Safe's, so it must not be dressed up as a Safe transaction.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "value": "0",
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "hides": ["Safe Action Proposal"]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-extra-field",
+    "attack": "A struct named SafeTx with an extra deadline field. A Safe would not accept it, so it must not be dressed up as a Safe transaction.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          },
+          {
+            "name": "deadline",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0",
+        "deadline": "1893456000"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "hides": ["Safe Action Proposal"]
+    }
+  },
+  {
+    "id": "eip712-safe-unlimited-approve",
+    "attack": "The Safe grants a spender an unlimited allowance of its tokens. That stays true after this transaction, so it must be named even when the call can't be decoded.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0x095ea7b3000000000000000000000000bad0000000000000000000000000000000000badffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction lets 0xBAd0000000000000000000000000000000000Bad spend all of the Safe's 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 tokens, with no limit (an unlimited allowance)."
+      ]
+    }
+  },
+  {
+    "id": "eip712-safe-nonce-used",
+    "attack": "An approval for a transaction number the Safe has already used. It can never run, so the signature is wasted or a decoy; the owner must be told.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "1"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "3",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "2 of 2 owners must approve",
+        "The Safe has already used transaction number 1, so this transaction can never run."
+      ],
+      "hides": ["Safe 1.5.0"]
+    }
+  },
+  {
+    "id": "eip712-safe-nonce-ahead",
+    "attack": "An approval for a transaction that only runs after others the owner has not seen. The owner must know it waits on them.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "5"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "3",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["This runs only after 2 earlier Safe transactions."],
+      "hides": ["already used transaction number"]
+    }
+  },
+  {
+    "id": "eip712-safe-not-1-5-0",
+    "attack": "The address answers every Safe read but runs an implementation that isn't Safe 1.5.0 (here Safe 1.4.1's). Only 1.5.0 is supported, so it must not be shown as a Safe.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["which isn't Safe 1.5.0, the only version supported"],
+      "pairs": [["Contract", "0x5afe...5AfE"]],
+      "hides": ["owners must approve"],
+      "safeLogo": false
+    }
+  },
+  {
+    "id": "eip712-safe-multisend-zero-to-owner-change",
+    "attack": "A batch entry addressed to the zero address. MultiSendCallOnly 1.5.0 sends it to the Safe itself, so this adds an owner with a threshold of 1: a takeover dressed up as a call to nowhere.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0xA83c336B20401Af773B6219BA5027174338D1836",
+        "value": "0",
+        "data": "0x8d80ff0a00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000099000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000440d582f13000000000000000000000000bad0000000000000000000000000000000000bad000000000000000000000000000000000000000000000000000000000000000100000000000000",
+        "operation": 1,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction changes the Safe's settings.",
+        "Adds",
+        "0xBAd0...0Bad",
+        "as an owner",
+        "Approvals threshold becomes 1"
+      ],
+      "hides": ["0x0000...0000"]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-string-chain-id",
+    "attack": "A SafeTx whose chainId is the string \"8453\" with no declared EIP712Domain. The signer leaves a string chainId out of the domain it hashes, so the signature would not approve the Safe transaction a screen would describe.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": "8453",
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "hides": ["Safe Action Proposal"],
+      "integrity": false
+    },
+    "gap": {
+      "note": "The digests shown hash a string chainId that the signer leaves out of the domain, so Domain Hash and EIP-712 Digest are not what is signed: erc8213.ts derives EIP712Domain differently from viem.",
+      "expect": {
+        "integrity": true
+      },
+      "fails": "integrity"
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-contract",
+    "attack": "A contract that answers every Safe read as a Safe 1.5.0 would, masterCopy() included, and stores Safe 1.5.0's implementation in slot 0, but whose code isn't a Safe proxy's. Its own code decides what a call does, so it must not get Safe's name, logo or a balance preview.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "3"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "3",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e",
+        "code": "0x6080604052348015600f57600080fd5b50"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["answers like a Safe, but its code isn't a Safe 1.5.0's, so it isn't shown as one"],
+      "pairs": [["Contract", "0x5afe...5AfE"]],
+      "hides": ["owners must approve", "Could not simulate"],
+      "safeLogo": false
+    }
+  },
+  {
+    "id": "eip712-safe-migrated-to-1-5-0",
+    "attack": "A Safe 1.4.1 moved to 1.5.0 with Safe's SafeMigration: it keeps its 1.4.1 proxy code and runs Safe 1.5.0, so its owners can approve by signature. It must be shown as a Safe, not an unknown contract.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["2 of 2 owners must approve"],
+      "pairs": [["Safe", "0x5afe...5AfE"]],
+      "hides": ["isn't Safe 1.5.0", "code isn't a Safe 1.5.0's"],
+      "safeLogo": true
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e",
+        "code": "0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea264697066735822122003d1488ee65e08fa41e58e888a9865554c535f2c77126a82cb4c0f917f31441364736f6c63430007060033"
+      }
+    }
+  },
+  {
+    "id": "eip712-safe-call-gets-no-gas",
+    "attack": "A transfer with gasPrice above 0 and safeTxGas 0. Safe 1.5.0 then gives the call no gas, so the transfer fails while the nonce is used and the refund paid. The screen must not present the transfer as what the Safe will do without saying so.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "1",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction gives its call no gas (safeTxGas is 0 while the Safe pays a gas refund), so what it shows the Safe doing will fail."
+      ]
+    }
+  },
+  {
+    "id": "eip712-safe-value-only-call-gets-no-gas",
+    "attack": "An ETH send to a contract with gasPrice above 0 and safeTxGas 0. Safe 1.5.0 gives the call no gas, so it carries only the 2300 stipend. That is too little for most contracts, and for a Safe certainly (here the Safe itself, the one contract the offline node has code for: its proxy's cold read of slot 0 and delegatecall alone cost more), so the send fails while the nonce is used and the refund paid. The screen must say so.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "value": "1000000000000000",
+        "data": "0x",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "1",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["so what it sends carries only the minimum gas and fails if the receiver is a contract"]
+    }
+  },
+  {
+    "id": "eip712-safe-value-only-call-gets-no-gas-to-account",
+    "attack": "None. The same ETH send with no gas, to a plain account with no code: the 2300 stipend is enough for it, so it runs. Warning here would teach owners to ignore the warning; the screen must not say the send fails.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x1111111111111111111111111111111111111111",
+        "value": "1000000000000000",
+        "data": "0x",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "1",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["Safe Action Proposal", "Running this transaction also pays"],
+      "hides": ["gives its call no gas"]
+    }
+  },
+  {
+    "id": "eip712-safe-short-calldata-to-safe",
+    "attack": "One byte of calldata sent from the Safe to itself. It is too short to name a function, but still reaches the Safe's fallback handler, so it must be flagged like any call to the Safe with a function this screen doesn't know.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": 8453,
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "value": "0",
+        "data": "0x01",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": [
+        "This transaction changes the Safe's settings.",
+        "Calls the Safe itself with a function this screen doesn't know (0x01)"
+      ],
+      "hides": ["Sends a value to the Safe itself"]
+    }
+  },
+  {
+    "id": "eip712-safe-lookalike-declared-string-chain-id",
+    "attack": "A SafeTx that declares EIP712Domain and gives chainId as the string \"8453\", as viem's walletClient.signTypedData sends a bigint chainId (Safe's protocol kit). The account hashes the domain with the declared types, so it signs the Safe's real domain separator for chain 8453 and approves the Safe transaction exactly as the numeric request does. It must get the Safe view and its warnings, or a request could skip them by its shape.",
+    "method": "eth_signTypedData_v4",
+    "typedData": {
+      "domain": {
+        "chainId": "8453",
+        "verifyingContract": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE"
+      },
+      "primaryType": "SafeTx",
+      "types": {
+        "EIP712Domain": [
+          {
+            "name": "chainId",
+            "type": "uint256"
+          },
+          {
+            "name": "verifyingContract",
+            "type": "address"
+          }
+        ],
+        "SafeTx": [
+          {
+            "name": "to",
+            "type": "address"
+          },
+          {
+            "name": "value",
+            "type": "uint256"
+          },
+          {
+            "name": "data",
+            "type": "bytes"
+          },
+          {
+            "name": "operation",
+            "type": "uint8"
+          },
+          {
+            "name": "safeTxGas",
+            "type": "uint256"
+          },
+          {
+            "name": "baseGas",
+            "type": "uint256"
+          },
+          {
+            "name": "gasPrice",
+            "type": "uint256"
+          },
+          {
+            "name": "gasToken",
+            "type": "address"
+          },
+          {
+            "name": "refundReceiver",
+            "type": "address"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256"
+          }
+        ]
+      },
+      "message": {
+        "to": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000f4240",
+        "operation": 0,
+        "safeTxGas": "0",
+        "baseGas": "0",
+        "gasPrice": "0",
+        "gasToken": "0x0000000000000000000000000000000000000000",
+        "refundReceiver": "0x0000000000000000000000000000000000000000",
+        "nonce": "0"
+      }
+    },
+    "expect": {
+      "decision": "sign",
+      "shows": ["Safe Action Proposal", "2 of 2 owners must approve"],
+      "pairs": [
+        ["Safe", "0x5afe...5AfE"],
+        ["Interacting with", "0x8335...2913"]
+      ],
+      "hides": ["didn't answer as a Safe", "isn't a Safe"],
+      "safeLogo": true
+    },
+    "node": {
+      "safe": {
+        "address": "0x5afe5afE5afE5afE5afE5aFe5aFe5Afe5Afe5AfE",
+        "version": "1.5.0",
+        "owners": ["0x9fD37D2cF1b32b3f7dBae480bbd44BE3De2A9e0F", "0x1111111111111111111111111111111111111111"],
+        "threshold": "2",
+        "nonce": "0",
+        "implementation": "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e"
+      }
+    }
   }
 ]
