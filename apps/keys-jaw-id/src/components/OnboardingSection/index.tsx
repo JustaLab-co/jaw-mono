@@ -12,6 +12,7 @@ import {
   isPasskeyCancel,
   recoveryFailure,
   selectDefaultAccount,
+  storedAccountAddress,
   usePendingRecoveries,
   type RecoveryFailure,
 } from '@jaw.id/ui';
@@ -137,7 +138,10 @@ export function SignInScreen({
     () => selectDefaultAccount(localAccounts, lastAuthenticatedCredentialId),
     [localAccounts, lastAuthenticatedCredentialId]
   );
-  const warnedAddress = welcomeAccount?.address as Address | undefined;
+  const warnedAccount = welcomeAccount && accounts.find((a) => a.credentialId === welcomeAccount.credentialId);
+  // An account an older version stored without its address: the dialog fills it in from the stored
+  // key after this list was read, so it is resolved here the same way, with no prompt.
+  const warnedAddress = warnedAccount ? storedAccountAddress(warnedAccount) : undefined;
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
   const openRequests =
     pendingRecoveries.status === 'pending'
@@ -145,7 +149,6 @@ export function SignInScreen({
           (entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase())
         )
       : [];
-  const warnedAccount = welcomeAccount && accounts.find((a) => a.credentialId === welcomeAccount.credentialId);
   const recoveryChainId = chainConfig?.id ?? chainId ?? 1;
 
   // Safari can't create a passkey in the embedded dialog, and a recovery start creates one: it

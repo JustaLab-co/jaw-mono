@@ -14,6 +14,7 @@ import {
   RecoveryBackendError,
   RecoveryNotFinishedError,
   RecoveryPasskeyNotLinkedError,
+  deriveAccountRecordV1,
   standardErrors,
   type PasskeyAccount,
   type RecoveryCancelResult,
@@ -30,6 +31,8 @@ const dialogs: Record<'onboarding' | 'start' | 'cancel', Props | null> = {
 /** What the account's open requests read as: a list, none, or a read that failed. */
 let pending: PendingRecovery[] | 'failed' | null = null;
 const retryPending = vi.fn();
+/** Every account the open requests were read for, in order. */
+const readFor: Array<Address | undefined> = [];
 
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -48,16 +51,19 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       return <div data-testid="cancel" />;
     },
     useRecoveryRequest: () => ({ ceremony: null, failed: false, problem: null, settled: false }),
-    usePendingRecoveries: (account: Address | undefined) => ({
-      ...(!account || pending === null
-        ? { status: 'idle' }
-        : pending === 'failed'
-          ? { status: 'failed' }
-          : pending.length === 0
-            ? { status: 'none' }
-            : { status: 'pending', requests: pending }),
-      retry: retryPending,
-    }),
+    usePendingRecoveries: (account: Address | undefined) => {
+      readFor.push(account);
+      return {
+        ...(!account || pending === null
+          ? { status: 'idle' }
+          : pending === 'failed'
+            ? { status: 'failed' }
+            : pending.length === 0
+              ? { status: 'none' }
+              : { status: 'pending', requests: pending }),
+        retry: retryPending,
+      };
+    },
     useReverseIdentity: () => ({ name: null, plainName: null, avatar: null }),
   };
 });
@@ -165,6 +171,7 @@ beforeEach(() => {
   dialogs.onboarding = dialogs.start = dialogs.cancel = null;
   pending = null;
   retryPending.mockReset();
+  readFor.length = 0;
   stored = [STORED];
   storedAfterImport = [STORED];
   listed = [];
@@ -563,11 +570,30 @@ describe("the owner's warning", () => {
 
   // A passkey stored before its address was kept with it: the address follows from its key, and
   // the owner is warned on the first connect screen as on any other.
-  it.fails('shows for an account stored without its address, the first time the connect screen opens', async () => {
+  it('shows for an account stored without its address, the first time the connect screen opens', async () => {
     stored = [{ ...STORED, address: undefined }];
     pending = [OPEN_REQUEST];
     await render();
 
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(true);
+  });
+
+  it('reads the requests of the address the stored key resolves to, with no prompt', async () => {
+    const LEGACY_KEY = `0x${'5a'.repeat(64)}` as Hex;
+    stored = [{ ...STORED, publicKey: LEGACY_KEY, address: undefined }];
+    pending = [OPEN_REQUEST];
+    await render();
+
+    // The address an entry stored before records existed resolves to: the v1 account of its key.
+    expect(readFor.at(-1)).toBe(deriveAccountRecordV1(LEGACY_KEY).address);
+    expect(passkeyLogin).not.toHaveBeenCalled();
+    expect(restoreAccount).not.toHaveBeenCalled();
+  });
+
+  it('reads the requests of the address stored with the account', async () => {
+    pending = [OPEN_REQUEST];
+    await render();
+
+    expect(readFor.at(-1)).toBe(ACCOUNT);
   });
 });

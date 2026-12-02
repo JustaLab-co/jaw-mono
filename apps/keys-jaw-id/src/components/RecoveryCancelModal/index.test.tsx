@@ -226,6 +226,30 @@ describe('the cancel review in keys', () => {
     });
   });
 
+  it('names the network a manager holds the request on before it offers a cancel, though the backend leaves it out', async () => {
+    getCeremony.mockResolvedValue({ ...REQUEST, chains: [chain(8453, 'NOT_INCLUDED')] });
+    cancelRecovery.mockResolvedValue({ door: 'relay', batchId: `0x${'bb'.repeat(32)}`, chains: [], networks: [] });
+    const text = await open();
+
+    expect(text).not.toContain('No network is listed for it');
+    expect(text).toContain('BaseIncluded');
+    await act(async () => button('Cancel recovery')?.click());
+    expect(cancelRecovery).toHaveBeenCalledWith(REQUEST_ID);
+  });
+
+  it('offers no cancel while the review lists no network of the request', async () => {
+    getCeremony.mockResolvedValue({ ...REQUEST, chains: [chain(8453, 'NOT_INCLUDED')] });
+    readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
+      request.chains.map((entry) => ({ chainId: entry.chainId, pending: null, executeAt: null }))
+    );
+    const text = await open();
+
+    expect(text).toContain('No network is listed for it.');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+    await act(async () => button('Cancel recovery')?.click());
+    expect(cancelRecovery).not.toHaveBeenCalled();
+  });
+
   it('shows a request that is not the one its id names as unverified, with nothing to cancel', async () => {
     getCeremony.mockResolvedValue({ ...REQUEST, salt: `0x${'02'.repeat(32)}` });
     const text = await open();
