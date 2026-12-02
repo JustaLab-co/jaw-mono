@@ -137,6 +137,16 @@ describe('planRecoveryNetworks', () => {
         ]);
     });
 
+    it('marks a network with no guardians as out of sync, not behind, when the base holds none either', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, { threshold: 1, recoveries: [] }), chain(10, { threshold: 2, recoveries: [] })],
+            owners(CONNECTED, 10),
+            CONNECTED
+        );
+
+        expect(plan.networks.map(({ status }) => status)).toEqual(['ready', 'out-of-sync']);
+    });
+
     describe('the base', () => {
         const EMPTY = { threshold: 1, recoveries: [] };
 
@@ -364,6 +374,75 @@ describe('planRecoverySync', () => {
         ).toThrow(
             expect.objectContaining({ code: -32602, message: expect.stringContaining('Chain 10 needs 18 operations') })
         );
+    });
+
+    it('gives networks that need as many operations, but different ones, a batch each', () => {
+        const D = toOwnerBytes('0xdddddddddddddddddddddddddddddddddddddddd');
+
+        const { groups } = sync([
+            chain(CONNECTED, BASE),
+            chain(10, { recoveries: [method(C)] }),
+            chain(8453, { recoveries: [method(D)] }),
+        ]);
+
+        expect(groups.map(({ chainIds, ops }) => [chainIds, ops.at(-1)])).toEqual([
+            [[10], removeRecoveryOp(computeRecoveryId(ACCOUNT, PROVIDER, C))],
+            [[8453], removeRecoveryOp(computeRecoveryId(ACCOUNT, PROVIDER, D))],
+        ]);
+    });
+
+    it('lists the networks of a batch in ascending order, and the batches by their lowest network, whatever the order given', () => {
+        const { groups } = sync([
+            chain(CONNECTED, BASE),
+            chain(42_161, EMPTY),
+            chain(8453, { recoveries: [method(C)] }),
+            chain(10, EMPTY),
+            chain(1, { recoveries: [method(C)] }),
+        ]);
+
+        expect(groups.map(({ chainIds }) => chainIds)).toEqual([
+            [1, 8453],
+            [10, 42_161],
+        ]);
+    });
+
+    it('carries a network that needs exactly as many operations as one batch takes', () => {
+        const sixteen = Array.from({ length: 16 }, (_, i) =>
+            method(toOwnerBytes(`0x${(i + 1).toString(16).padStart(40, '0')}`))
+        );
+
+        const { groups } = sync([chain(CONNECTED, { recoveries: sixteen, threshold: 1 }), chain(10, EMPTY)]);
+
+        expect(groups).toEqual([{ chainIds: [10], changes: expect.any(Array), ops: expect.any(Array) }]);
+        expect(groups[0].ops).toHaveLength(16);
+    });
+
+    it('answers no batches, and no base, when no network can take a change', () => {
+        const plan = planRecoveryNetworks([chain(CONNECTED, NOT_DEPLOYED), unreachable(10)], owners(), CONNECTED);
+
+        expect(planRecoverySync(plan)).toEqual({ groups: [], skipped: [{ chainId: 10, reason: 'unreachable' }] });
+    });
+
+    it('answers no batches when the base holds no guardians, even for a network whose threshold differs', () => {
+        const chains = [chain(CONNECTED, EMPTY), chain(10, { threshold: 2, recoveries: [] })];
+
+        const { base, groups, skipped } = sync(chains);
+
+        expect(base?.chainId).toBe(CONNECTED);
+        expect(groups).toEqual([]);
+        expect(skipped).toEqual([]);
+    });
+
+    it('answers no batches, and refuses nothing, when every network is in line with a base it could not copy', () => {
+        const other = '0x5555555555555555555555555555555555555555' as const;
+        const foreign = { ...method(C), provider: other, recognized: false };
+        const config = { recoveries: [method(A), foreign], threshold: 1 };
+
+        const { base, groups, skipped } = sync([chain(CONNECTED, config), chain(10, config)]);
+
+        expect(base?.chainId).toBe(CONNECTED);
+        expect(groups).toEqual([]);
+        expect(skipped).toEqual([]);
     });
 
     it('splits networks that need the same batch into batches of at most 32 networks', () => {

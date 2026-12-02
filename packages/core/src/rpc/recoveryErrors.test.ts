@@ -276,6 +276,271 @@ describe('a backend error, as a screen reads it', () => {
     });
 });
 
+/**
+ * What each code the backend answers means to a screen. A `Record` over every
+ * code, so a code added to the backend's set must be given its meaning here.
+ */
+const MEANING: Record<RecoveryBackendCode, RecoveryErrorKind> = {
+    invalid_request: 'rejected-by-wallet-service',
+    bad_request: 'rejected-by-wallet-service',
+    not_found: 'rejected-by-wallet-service',
+    payload_too_large: 'too-large',
+    unsupported_media_type: 'rejected-by-wallet-service',
+    request_rejected: 'rejected-by-wallet-service',
+    database_unavailable: 'busy',
+    internal_error: 'unknown',
+    relayer_not_configured: 'service-unavailable',
+    api_key_required: 'app-not-allowed',
+    quota_busy: 'busy',
+    quota_exceeded: 'daily-limit',
+    chain_unreachable: 'network-down',
+    chain_disabled: 'network-off',
+    chain_not_supported: 'network-unsupported',
+    ceremony_exists: 'already-exists',
+    salt_used: 'already-exists',
+    subject_already_owner: 'already-owner',
+    account_not_enrolled: 'not-set-up',
+    unrecoverable_config: 'guardians-insufficient',
+    invalid_subject: 'rejected-by-wallet-service',
+    ceremony_not_found: 'request-not-found',
+    not_a_guardian: 'not-a-guardian',
+    ceremony_expired: 'request-expired',
+    ceremony_not_collecting: 'request-closed',
+    invalid_proof: 'invalid-approval',
+    invalid_admin_op: 'rejected-by-wallet-service',
+    cancel_not_solo: 'rejected-by-wallet-service',
+    invalid_owner_bytes: 'rejected-by-wallet-service',
+    expiry_out_of_range: 'rejected-by-wallet-service',
+    admin_batch_rejected: 'change-rejected',
+    batch_exists: 'already-exists',
+    cancel_already_queued: 'cancel-already-queued',
+    request_not_pending: 'nothing-to-cancel',
+    request_not_found: 'request-not-found',
+    batch_not_found: 'change-not-found',
+    api_key_invalid: 'app-not-allowed',
+    api_key_not_found: 'app-not-allowed',
+    origin_not_allowed: 'app-not-allowed',
+    keyless_origin_refused: 'app-not-allowed',
+    access_refused: 'app-not-allowed',
+    api_key_service_unavailable: 'service-unavailable',
+    keyless_origin_unavailable: 'service-unavailable',
+    account_not_found: 'account-not-found',
+    passkey_already_registered: 'passkey-in-use',
+    invalid_public_key: 'rejected-by-wallet-service',
+    network: 'no-connection',
+    timeout: 'no-connection',
+    gateway: 'no-connection',
+    unknown: 'unknown',
+};
+
+describe('what each backend code means', () => {
+    it.each(Object.entries(MEANING) as Array<[RecoveryBackendCode, RecoveryErrorKind]>)(
+        'describes %s as %s, before and after the error crossed the provider',
+        (code, kind) => {
+            const error = recoveryBackendError('SUBMIT_ADMIN_BATCH', code, 400, null);
+
+            expect(describeRecoveryError(error).kind).toBe(kind);
+            expect(describeRecoveryError(crossed(error)).kind).toBe(kind);
+        }
+    );
+
+    describe('the networks a chain_unreachable names', () => {
+        it.each<[detail: string, chainIds: number[]]>([
+            ['10', [10]],
+            ['84532,10', [84_532, 10]],
+            ['1,10,8453', [1, 10, 8453]],
+            [' 84532,10 ', [84_532, 10]],
+            ['a,84532', []],
+            ['84532,10x', []],
+            ['84532 10', []],
+            ['84532,', []],
+            ['proxy', []],
+            ['99999999999999999999', []],
+        ])('reads %j as %j', (detail, chainIds) => {
+            const error = recoveryBackendError('GET_RECOVERY_CONFIG', 'chain_unreachable', 503, detail);
+
+            expect(describeRecoveryError(error)).toMatchObject({ kind: 'network-down', chainIds });
+        });
+    });
+
+    describe('the network a chain_disabled or chain_not_supported names', () => {
+        it.each<[detail: string | null, chainId: number | null]>([
+            ['8453', 8453],
+            [' 8453 ', 8453],
+            ['8453 switched off', 8453],
+            ['0', null],
+            ['-10', null],
+            ['84.5', null],
+            ['base', null],
+            [null, null],
+        ])('reads %j as %j', (detail, chainId) => {
+            for (const code of ['chain_disabled', 'chain_not_supported'] as const) {
+                const error = recoveryBackendError('APPROVE_CEREMONY', code, 409, detail);
+
+                expect(describeRecoveryError(error)).toMatchObject({ chainId });
+            }
+        });
+    });
+
+    it.each<[detail: string | null, bucket: string | null]>([
+        ['account', 'account'],
+        ['source', 'source'],
+        ['workspace', 'workspace'],
+        ['ceremonies', 'ceremonies'],
+        ['minute', null],
+        [null, null],
+    ])('names the daily limit %j as the bucket %j', (detail, bucket) => {
+        const refused = recoveryBackendError('CREATE_CEREMONY', 'quota_exceeded', 429, detail);
+        const held = recoveryBackendError('APPROVE_CEREMONY', 'quota_exceeded', 429, detail);
+
+        expect(describeRecoveryError(refused)).toMatchObject({ kind: 'daily-limit', bucket, stored: false });
+        expect(describeRecoveryError(held)).toMatchObject({ kind: 'already-approved-held', bucket, stored: true });
+    });
+
+    it.each<[detail: string | null, batchId: string | null]>([
+        [`0x${'0b'.repeat(32)}`, `0x${'0b'.repeat(32)}`],
+        [` 0x${'0B'.repeat(32)} `, `0x${'0B'.repeat(32)}`],
+        [`0x${'0b'.repeat(31)}`, null],
+        [`0x${'0b'.repeat(32)}ff`, null],
+        [`batch 0x${'0b'.repeat(32)}`, null],
+        [null, null],
+    ])('reads the cancel already on its way from %j as %j', (detail, batchId) => {
+        const error = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'cancel_already_queued', 409, detail);
+
+        expect(describeRecoveryError(error)).toMatchObject({ kind: 'cancel-already-queued', batchId });
+    });
+
+    it.each<[detail: string | null, chainId: number | null, reason: string | null]>([
+        ['8453 never_queued', 8453, 'never_queued'],
+        [' 10 cancelled ', 10, 'cancelled'],
+        ['8453', 8453, null],
+        [null, null, null],
+    ])('reads the network with nothing to cancel and why from %j', (detail, chainId, reason) => {
+        const error = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'request_not_pending', 409, detail);
+
+        expect(describeRecoveryError(error)).toMatchObject({ kind: 'nothing-to-cancel', chainId, reason });
+    });
+
+    it.each<[detail: string | null, chainId: number | null, reason: string | null]>([
+        ['10 JustaRecoveryManager_InvalidOwnerProof', 10, 'JustaRecoveryManager_InvalidOwnerProof'],
+        [' 10 JustaRecoveryManager_InvalidOwnerProof ', 10, 'JustaRecoveryManager_InvalidOwnerProof'],
+        [null, null, null],
+    ])('reads the network that refused a change and its error from %j', (detail, chainId, reason) => {
+        const error = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'admin_batch_rejected', 422, detail);
+
+        expect(describeRecoveryError(error)).toMatchObject({ kind: 'change-rejected', chainId, reason });
+    });
+});
+
+describe('a recovery error read from what crossed the provider', () => {
+    const LATER = { kind: 'later' } as const;
+
+    it('reads the backend fields from data, with a detail or stored of the wrong type as absent', () => {
+        expect(
+            describeRecoveryError({
+                code: -32005,
+                message: 'refused',
+                data: { code: 'quota_exceeded', retry: LATER, detail: 7, stored: 'yes' },
+            })
+        ).toEqual({ kind: 'daily-limit', bucket: null, retry: LATER, stored: null });
+    });
+
+    it('reads a detail that is not text as no detail', () => {
+        expect(
+            describeRecoveryError({
+                code: -32005,
+                data: { code: 'chain_disabled', retry: LATER, detail: 8453, stored: false },
+            })
+        ).toEqual({ kind: 'network-off', chainId: null, retry: LATER, stored: false });
+    });
+
+    it('does not read data whose code is not one the backend answers', () => {
+        expect(
+            describeRecoveryError({ code: -32005, data: { code: 'quota_exceeded_soon', retry: LATER, stored: true } })
+        ).toEqual({ kind: 'unknown', retry: { kind: 'no' }, stored: null });
+    });
+
+    it('answers unknown, without throwing, for an error whose data or cause is null', () => {
+        expect(describeRecoveryError({ code: -32603, message: 'x', data: null })).toEqual({
+            kind: 'unknown',
+            retry: { kind: 'no' },
+            stored: null,
+        });
+        expect(describeRecoveryError({ message: 'x', cause: null })).toMatchObject({ kind: 'unknown' });
+    });
+
+    it("reads core's own error from the originalError an error with no numeric code crossed as", () => {
+        expect(
+            describeRecoveryError({
+                code: -32603,
+                message: 'x',
+                data: { originalError: { name: 'RecoveryListIncompleteError', account: ACCOUNT } },
+            })
+        ).toEqual({ kind: 'list-incomplete', account: ACCOUNT, retry: { kind: 'no' }, stored: false });
+    });
+
+    it('reads an error wrapped three times, as libraries wrap a provider error', () => {
+        const error = recoveryBackendError('APPROVE_CEREMONY', 'ceremony_expired', 410, null);
+        const wrapped = new Error('outer', {
+            cause: new Error('middle', { cause: new Error('inner', { cause: error }) }),
+        });
+
+        expect(describeRecoveryError(wrapped)).toEqual(describeRecoveryError(error));
+    });
+
+    it('answers unknown, and returns, for an error whose cause chain loops', () => {
+        const a: Record<string, unknown> = { message: 'a' };
+        const b: Record<string, unknown> = { message: 'b', cause: a };
+        a.cause = b;
+
+        expect(describeRecoveryError(a)).toMatchObject({ kind: 'unknown' });
+    });
+
+    it.each<[name: string, fields: Record<string, unknown>]>([
+        ['RecoveryNotFinishedError', { account: '0x1234', chainId: 10 }],
+        ['RecoveryNotFinishedError', { account: `x${ACCOUNT}`, chainId: 10 }],
+        ['RecoveryNotFinishedError', { account: `${ACCOUNT}ff`, chainId: 10 }],
+        ['RecoveryNotFinishedError', { account: ACCOUNT, chainId: '10' }],
+        ['RecoveryNotFinishedError', { account: [ACCOUNT], chainId: 10 }],
+        ['AccountNotOnNetworkError', { account: ACCOUNT }],
+        ['RecoveryListIncompleteError', {}],
+        ['RecoveryPasskeyNotLinkedError', { requestId: `x${REQUEST_ID}`, account: ACCOUNT, credentialId: 'cred-2' }],
+        ['RecoveryPasskeyNotLinkedError', { requestId: `${REQUEST_ID}zz`, account: ACCOUNT, credentialId: 'cred-2' }],
+        ['RecoveryPasskeyNotLinkedError', { requestId: [REQUEST_ID], account: ACCOUNT, credentialId: 'cred-2' }],
+        ['RecoveryPasskeyNotLinkedError', { requestId: REQUEST_ID, account: 'alice', credentialId: 'cred-2' }],
+        ['RecoveryPasskeyNotLinkedError', { requestId: REQUEST_ID, account: ACCOUNT, credentialId: 7 }],
+        ['SomeOtherError', { account: ACCOUNT, chainId: 10 }],
+    ])('answers unknown for a %s whose fields are %j', (name, fields) => {
+        expect(describeRecoveryError({ name, ...fields })).toEqual({
+            kind: 'unknown',
+            retry: { kind: 'no' },
+            stored: null,
+        });
+    });
+
+    it("describes core's own errors as keeping nothing, except a request open without its passkey linked", () => {
+        expect(describeRecoveryError(new RecoveryNotFinishedError(ACCOUNT, 10, PUBLIC_KEY)).stored).toBe(false);
+        expect(describeRecoveryError(new AccountNotOnNetworkError(ACCOUNT, 10, PUBLIC_KEY)).stored).toBe(false);
+        expect(describeRecoveryError(new RecoveryListIncompleteError(ACCOUNT)).stored).toBe(false);
+        expect(
+            describeRecoveryError({
+                name: 'RecoveryPasskeyNotLinkedError',
+                requestId: REQUEST_ID,
+                account: ACCOUNT,
+                credentialId: 'cred-2',
+                cause: null,
+            })
+        ).toEqual({
+            kind: 'passkey-not-linked',
+            requestId: REQUEST_ID,
+            account: ACCOUNT,
+            credentialId: 'cred-2',
+            retry: { kind: 'no' },
+            stored: true,
+        });
+    });
+});
+
 describe('across the provider', () => {
     it.each([
         ['passes later', 'APPROVE_CEREMONY', 'quota_exceeded', -32005],

@@ -464,6 +464,24 @@ describe('setupRecovery', () => {
         expect(backend.submitted).toEqual([]);
     });
 
+    it('says only that no network can take the change when every network answered', async () => {
+        backend.chains = [chain(CONNECTED, NOT_DEPLOYED)];
+
+        await expect((await account()).setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+            code: -32602,
+            message:
+                'No network can take this recovery change: the account must be deployed on a network where recovery is available and this key is an owner',
+        });
+    });
+
+    it('names every network that did not answer when none that answered can take the change', async () => {
+        backend.chains = [unreachable(CONNECTED), unreachable(10), chain(8453, NOT_DEPLOYED)];
+
+        await expect((await account()).setupRecovery(TWO_OF_TWO)).rejects.toMatchObject({
+            message: expect.stringMatching(new RegExp(`; chain ${CONNECTED}, 10 did not answer, try again$`)),
+        });
+    });
+
     it('sends nothing when the chain already holds the config', async () => {
         const same = { recoveries: [{ commitment: G1, delay: 60 }], threshold: 1 };
 
@@ -512,6 +530,14 @@ describe('setupRecovery', () => {
             { chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] },
             { chainId: 10, args: [toOwnerBytes(OWNER.address)] },
         ]);
+    });
+
+    it('does not ask a network where the manager is not an owner whether the signing key is one', async () => {
+        backend.chains[1] = chain(10, { enrolled: false, threshold: 1, recoveries: [] });
+
+        await (await account()).setupRecovery(TWO_OF_TWO);
+
+        expect(ownerReads.asked).toEqual([{ chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] }]);
     });
 
     it('leaves out a network where the manager is not an owner', async () => {
@@ -692,6 +718,15 @@ describe('setupRecovery', () => {
             expect(sign).not.toHaveBeenCalled();
             expect(backend.submitted).toEqual([]);
             sign.mockRestore();
+        });
+
+        it('is accepted when its code reads as empty bytes, as a key with no code', async () => {
+            codeReads.code.set(where(CONNECTED), '0x');
+            codeReads.code.set(where(10), '0x');
+
+            await (await account()).setupRecovery(TWO_OF_TWO);
+
+            expect(backend.submitted).toHaveLength(1);
         });
 
         it('is accepted when it is an EIP-7702 delegated key, whose code is a delegation', async () => {
@@ -960,10 +995,27 @@ describe('cancelRecovery', () => {
         ]);
         requestReads.held = new Map();
 
-        await expect((await account()).cancelRecovery(REQUEST_ID)).rejects.toMatchObject({ code: -32602 });
+        await expect((await account()).cancelRecovery(REQUEST_ID)).rejects.toMatchObject({
+            code: -32602,
+            message: `Recovery request ${REQUEST_ID} is not pending on any chain`,
+        });
 
         expect(backend.submitted).toEqual([]);
         expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('names only the networks where the request may be pending when it cannot cancel, not those with nothing to cancel', async () => {
+        backend.ceremony = ceremony([
+            [CONNECTED, 'DISABLED'],
+            [10, 'EXECUTED'],
+        ]);
+
+        await expect((await account()).cancelRecovery(REQUEST_ID)).rejects.toMatchObject({
+            code: -32602,
+            message: `Recovery request ${REQUEST_ID} cannot be cancelled on any network where it may be pending: chain ${CONNECTED} switched-off`,
+        });
+
+        expect(backend.submitted).toEqual([]);
     });
 
     it('relays the cancel for an EIP-7702 account too', async () => {
@@ -1365,6 +1417,71 @@ describe('Account.startRecovery', () => {
 
         expect(createPasskeyUtils).not.toHaveBeenCalled();
         expect(sent('CREATE_CEREMONY')).toEqual([]);
+    });
+
+    it('names every network that did not answer when none that answered has recovery', async () => {
+        backend.chains = [chain(CONNECTED, NOT_DEPLOYED), unreachable(10), unreachable(8453)];
+
+        await expect(start()).rejects.toMatchObject({
+            code: -32602,
+            message:
+                'Could not tell whether recovery is set up for this account: chain 10, 8453 did not answer; try again',
+        });
+    });
+
+    it.each([
+        ['no name', undefined],
+        ['a blank name', '   '],
+        ['a name of 101 characters', 'a'.repeat(101)],
+    ])('refuses %s for the new passkey before anything is read or prompted', async (_, username) => {
+        await expect(
+            Account.startRecovery(
+                { chainId: CONNECTED, apiKey: 'api-key', rpId: 'example.com', storage },
+                { account: ACCOUNT, username: username as string }
+            )
+        ).rejects.toMatchObject({
+            code: -32602,
+            message: 'The username for the new passkey must be between 1 and 100 characters',
+        });
+
+        expect(vi.mocked(restCall)).not.toHaveBeenCalled();
+        expect(createPasskeyUtils).not.toHaveBeenCalled();
+    });
+
+    it('takes a name of 100 characters for the new passkey', async () => {
+        const name = 'a'.repeat(100);
+
+        await Account.startRecovery(
+            { chainId: CONNECTED, apiKey: 'api-key', rpId: 'example.com', storage },
+            { account: ACCOUNT, username: name }
+        );
+
+        expect(vi.mocked(createPasskeyUtils).mock.calls[0][0]).toBe(name);
+    });
+
+    it("creates the passkey with the app's native passkey functions when it hands them over, as on React Native", async () => {
+        await Account.startRecovery(
+            {
+                chainId: CONNECTED,
+                apiKey: 'api-key',
+                rpId: 'example.com',
+                storage,
+                nativeCreateFn: vi.fn(),
+                nativeGetFn: vi.fn(),
+            },
+            { account: ACCOUNT, username: 'alice' }
+        );
+
+        const [, , , createFn, nativeCreateFn, getFn] = vi.mocked(createPasskeyUtils).mock.calls[0];
+        expect(createFn).toBeUndefined();
+        expect(nativeCreateFn).toEqual(expect.any(Function));
+        expect(getFn).toEqual(expect.any(Function));
+    });
+
+    it('creates the passkey under the JAW relying party name when the app names none', async () => {
+        await start();
+
+        expect(vi.mocked(createPasskeyUtils).mock.calls[0].slice(0, 3)).toEqual(['alice', 'example.com', 'JAW']);
     });
 
     it('opens the request when a network that answered has recovery, though another did not answer', async () => {

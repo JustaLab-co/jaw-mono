@@ -186,6 +186,12 @@ describe('the backend client', () => {
         ]);
     });
 
+    test('Given an executed filter of true, When ceremonies are listed, Then it travels as true', async () => {
+        await listCeremonies(ACCOUNT, { executed: true }, KEY);
+
+        expect(sentCall()[2]).toEqual({ account: ACCOUNT, executed: 'true' });
+    });
+
     test('Given both filters, When ceremonies are listed, Then both travel', async () => {
         await listCeremonies(ACCOUNT, { executed: false, pending: true }, KEY);
 
@@ -265,6 +271,11 @@ describe('listAllCeremonies', () => {
 
         expect(error).toBeInstanceOf(RecoveryListIncompleteError);
         expect((error as RecoveryListIncompleteError).account).toBe(ACCOUNT);
+        expect(error).toMatchObject({
+            name: 'RecoveryListIncompleteError',
+            code: -32603,
+            data: { name: 'RecoveryListIncompleteError', account: ACCOUNT },
+        });
     });
 });
 
@@ -632,6 +643,21 @@ describe('planRecoveryChanges', () => {
         });
     });
 
+    it.each([
+        ['that is not hex', 'guardian'],
+        ['with an odd number of digits', '0xabc'],
+        ['of 48 bytes', `0x${'ab'.repeat(48)}`],
+    ])('refuses a desired commitment %s, naming the sizes the provider takes', (_, commitment) => {
+        const config = { recoveries: [{ commitment: commitment as Hex, delay: 60 }], threshold: 1 };
+
+        expect(() => planRecoveryChanges(ON_CHAIN, config)).toThrow(
+            expect.objectContaining({
+                code: -32602,
+                message: 'recoveries[0].commitment must be a 32-byte padded address or a 64-byte public key',
+            })
+        );
+    });
+
     it('refuses a desired commitment the provider could never verify, with -32602', () => {
         const dirty = { recoveries: [{ commitment: `0x${'ff'.repeat(32)}` as Hex, delay: 60 }], threshold: 1 };
 
@@ -770,6 +796,12 @@ describe('handleGetRecoveryRequest', () => {
         expect(restCall).not.toHaveBeenCalled();
     });
 
+    test('Given a malformed address, When handled, Then the refusal names the field', async () => {
+        await expect(
+            handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [{ address: '0xabc' }] }, KEY)
+        ).rejects.toMatchObject({ message: 'wallet_getRecovery: address must be a 20-byte hex address' });
+    });
+
     test('Given a malformed address, When handled, Then it rejects before anything is read', async () => {
         await expect(
             handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [{ address: '0xabc' }] }, KEY, CONNECTED)
@@ -864,6 +896,109 @@ describe('recoveryCancelNetworks', () => {
         ]);
     });
 
+    // A network the config read could not reach.
+    const unreached = (chainId: number): RecoveryChainConfig => ({
+        chainId,
+        status: 'UNREACHABLE',
+        deployed: null,
+        enrolled: null,
+        threshold: null,
+        recoveries: null,
+    });
+
+    it.each<[label: string, chain: CeremonyChain, onChain: RecoveryRequestOnChain[], expected: unknown]>([
+        [
+            'a cancel that did not land, before the request landed, though the manager holds nothing yet',
+            network(1, 'CANCEL_NOT_DELIVERED'),
+            [gone(1)],
+            { chainId: 1, status: 'cancel-requested' },
+        ],
+        [
+            'a cancel that did not land, after the request landed and left the manager',
+            network(1, 'CANCEL_NOT_DELIVERED', EXECUTE_AT),
+            [gone(1)],
+            { chainId: 1, status: 'skipped', reason: 'nothing-to-cancel' },
+        ],
+        [
+            'a request held while recovery is switched off there, before it landed',
+            network(1, 'DISABLED'),
+            [gone(1)],
+            { chainId: 1, status: 'skipped', reason: 'switched-off' },
+        ],
+        [
+            'a request switched off there after it landed and left the manager',
+            network(1, 'DISABLED', EXECUTE_AT),
+            [gone(1)],
+            { chainId: 1, status: 'skipped', reason: 'nothing-to-cancel' },
+        ],
+        [
+            'a request whose job is in flight, though the manager holds nothing yet',
+            network(1, 'PENDING'),
+            [gone(1)],
+            { chainId: 1, status: 'cancel-requested' },
+        ],
+        [
+            'a request whose job is in flight, on a network the chain read did not reach',
+            network(1, 'PENDING'),
+            [unread(1)],
+            { chainId: 1, status: 'cancel-requested' },
+        ],
+        [
+            'a cancel that did not land, on a network the chain read did not reach',
+            network(1, 'CANCEL_NOT_DELIVERED'),
+            [unread(1)],
+            { chainId: 1, status: 'cancel-requested' },
+        ],
+        [
+            'a request switched off there, on a network the chain read did not reach',
+            network(1, 'DISABLED'),
+            [unread(1)],
+            { chainId: 1, status: 'skipped', reason: 'switched-off' },
+        ],
+        [
+            'a request still collecting approvals, on a network the chain read did not reach',
+            network(1, 'COLLECTING'),
+            [unread(1)],
+            { chainId: 1, status: 'skipped', reason: 'unreachable' },
+        ],
+        [
+            'a request waiting out its delay, with no chain read for the network at all',
+            network(1, 'REQUESTED', EXECUTE_AT),
+            [],
+            { chainId: 1, status: 'cancel-requested' },
+        ],
+        [
+            'a request still collecting approvals, with no chain read for the network at all',
+            network(1, 'COLLECTING'),
+            [],
+            { chainId: 1, status: 'skipped', reason: 'unreachable' },
+        ],
+    ])('decides %s', (_, chain, onChain, expected) => {
+        const ceremony = { chains: [chain] };
+
+        expect(recoveryCancelNetworks(ceremony, onChain, [on(1)], new Map([[1, true]]))).toEqual([expected]);
+    });
+
+    it('leaves out a network the config read could not reach, and one it does not list, whatever the chain says', () => {
+        const ceremony = { chains: [network(1, 'REQUESTED', EXECUTE_AT), network(10, 'REQUESTED', EXECUTE_AT)] };
+        const owned = new Map([
+            [1, true],
+            [10, true],
+        ]);
+
+        expect(recoveryCancelOwnershipChainIds(ceremony, [held(1), held(10)], [unreached(1)])).toEqual([]);
+        expect(recoveryCancelNetworks(ceremony, [held(1), held(10)], [unreached(1)], owned)).toEqual([
+            { chainId: 1, status: 'skipped', reason: 'unreachable' },
+            { chainId: 10, status: 'skipped', reason: 'switched-off' },
+        ]);
+    });
+
+    it('matches the config of each network by chain id, whatever order the config read lists them in', () => {
+        const ceremony = { chains: [network(1, 'REQUESTED', EXECUTE_AT), network(10, 'REQUESTED', EXECUTE_AT)] };
+
+        expect(recoveryCancelOwnershipChainIds(ceremony, [held(1), held(10)], [unreached(10), on(1)])).toEqual([1]);
+    });
+
     it('matches the request on each network by chain id, whatever order the reads come in', () => {
         const ceremony = { chains: [network(1, 'REQUESTED', EXECUTE_AT), network(10, 'EXECUTED')] };
 
@@ -921,6 +1056,12 @@ describe('normalizeCancelRecoveryParams', () => {
         } catch (err) {
             expect((err as { code?: number }).code).toBe(-32602);
         }
+    });
+
+    it('names the field it refuses', () => {
+        expect(() => normalizeCancelRecoveryParams([{ requestId: '0x' }])).toThrow(
+            'wallet_cancelRecovery: requestId must be a 32-byte hex value'
+        );
     });
 
     it('rejects a malformed envelope', () => {
@@ -1099,6 +1240,11 @@ describe('normalizeSetupRecoveryParams', () => {
         expect(normalizeSetupRecoveryParams(params).threshold).toBe(2);
     });
 
+    it('accepts the longest delay the manager stores, a uint32', () => {
+        const params = [{ recoveries: [method({ delay: 2 ** 32 - 1 })], threshold: 1 }];
+        expect(normalizeSetupRecoveryParams(params).recoveries[0].delay).toBe(2 ** 32 - 1);
+    });
+
     it('accepts the signature provider named in any case', () => {
         const params = [{ recoveries: [method({ provider: PROVIDER.toLowerCase() })], threshold: 1 }];
         expect(normalizeSetupRecoveryParams(params).recoveries).toHaveLength(1);
@@ -1213,7 +1359,9 @@ describe('normalizeSetupRecoveryParams', () => {
             /repeats an earlier method/,
         ],
         ['missing recoveries', [{ threshold: 1 }], /recoveries is required/],
+        ['null recoveries', [{ recoveries: null, threshold: 1 }], /recoveries is required/],
         ['a missing threshold', [{ recoveries: [method()] }], /threshold is required/],
+        ['a null threshold', [{ recoveries: [method()], threshold: null }], /threshold is required/],
         ['a threshold of zero', [{ recoveries: [method()], threshold: 0 }], /threshold must be a positive integer/],
         ['a negative threshold', [{ recoveries: [method()], threshold: -1 }], /threshold must be a positive integer/],
         [
@@ -1359,6 +1507,13 @@ describe('approveRecovery', () => {
 
         expect(guardianSigner.signTypedData).not.toHaveBeenCalled();
         expect(posted()).toBeUndefined();
+    });
+
+    it('tells a signer that is no guardian which request it is not a guardian of', async () => {
+        await expect(approveRecovery({ requestId: REQUEST_ID, signer: STRANGER })).rejects.toMatchObject({
+            code: -32602,
+            message: `This signer is not a guardian of recovery request ${REQUEST_ID}`,
+        });
     });
 
     it('refuses when the network its guardians are read from did not answer, before anything is signed or posted', async () => {
@@ -1524,6 +1679,7 @@ describe('recoveryRequestCode', () => {
         ['33 bytes', `0x${'ab'.repeat(33)}`],
         ['an odd number of digits', `0x${'ab'.repeat(31)}abc`],
         ['not hex', `0x${'zz'.repeat(32)}`],
+        ['other characters before it', `id:0x${'ab'.repeat(32)}`],
     ])('refuses a request id of %s with -32602', (_, requestId) => {
         expect(() => recoveryRequestCode(requestId as Hex)).toThrow(/32 bytes of hex/);
     });
@@ -1547,6 +1703,8 @@ describe('assertCeremonyForRequest', () => {
         ['a subject its id does not hash from', { ...fetched, subject: `0x${'55'.repeat(64)}` as Hex }, REQUEST_ID],
         ['an id other than the one requested', { ...fetched, requestId: `0x${'ee'.repeat(32)}` as Hex }, REQUEST_ID],
         ['a salt that is not 32 bytes', { ...fetched, salt: '0x1234' as Hex }, REQUEST_ID],
+        ['no request id of its own', { ...fetched, requestId: undefined as unknown as Hex }, REQUEST_ID],
+        ['a request id that is not a string', { ...fetched, requestId: 7 as unknown as Hex }, REQUEST_ID],
     ])('refuses a ceremony with %s with -32602', (_, ceremony, requestId) => {
         expect(() => assertCeremonyForRequest(ceremony, requestId)).toThrow(/does not match the ceremony/);
         try {

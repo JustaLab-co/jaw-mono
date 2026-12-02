@@ -11,6 +11,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Hex } from 'viem';
 import {
     RecoveryBackendError,
+    isRecoveryBackendCode,
+    isRecoveryBackendError,
+    isRecoveryRetry,
+    recoveryBackendError,
     toRecoveryBackendError,
     type RecoveryBackendCode,
     type RecoveryRoute,
@@ -750,6 +754,12 @@ describe('an answer that is not the backend envelope, or no answer', () => {
         expect(calls('GET_CEREMONY')).toHaveLength(1);
     });
 
+    it('fails a ceremony read whose body is not a ceremony', async () => {
+        serve('GET_CEREMONY', served('a ceremony'));
+
+        expect(await failure('GET_CEREMONY')).toMatchObject({ code: 'unknown', route: 'GET_CEREMONY' });
+    });
+
     it('reads a 2xx whose body is a page, not the envelope, as unknown', async () => {
         serve('GET_ADMIN_BATCH', http(200, '<html>captive portal</html>'));
 
@@ -777,6 +787,9 @@ describe('an answer that is not the backend envelope, or no answer', () => {
         const error = await failure('GET_RECOVERY_CONFIG');
 
         expect(error).toMatchObject({ code: 'unknown', route: 'GET_RECOVERY_CONFIG', retry: { kind: 'no' } });
+        expect(error.message).toBe(
+            'The recovery backend answered GET_RECOVERY_CONFIG with a body that is not what it answers'
+        );
     });
 
     it('fails a configs read whose reachable chain carries no methods', async () => {
@@ -792,6 +805,270 @@ describe('an answer that is not the backend envelope, or no answer', () => {
         serve('LIST_CEREMONIES', served({ nextCursor: null }));
 
         expect(await failure('LIST_CEREMONIES')).toMatchObject({ code: 'unknown', route: 'LIST_CEREMONIES' });
+    });
+});
+
+describe('an HTTP client error read as it is handed over', () => {
+    /** What axios rejects with when an answer arrived. */
+    function answered(status: number, data: unknown, headers: unknown = {}): AxiosError {
+        const config = { headers: new AxiosHeaders() };
+        return new AxiosError(`Request failed with status code ${status}`, AxiosError.ERR_BAD_RESPONSE, config, {}, {
+            status,
+            statusText: '',
+            headers,
+            config,
+            data,
+        } as never);
+    }
+
+    const envelope = (error: string) => ({ statusCode: 400, result: { data: null, error } });
+
+    it.each<[label: string, route: RecoveryRoute, status: number, text: string, expected: Record<string, unknown>]>([
+        [
+            "the backend's code and detail",
+            'APPROVE_CEREMONY',
+            429,
+            'quota_exceeded: account',
+            { code: 'quota_exceeded', detail: 'account', status: 429, stored: true, retry: { kind: 'later' } },
+        ],
+        [
+            "an exception's free text, by the exception",
+            'ADD_ACCOUNT_PASSKEY',
+            404,
+            'AccountNotFoundException: no account at that address',
+            { code: 'account_not_found', detail: null, status: 404 },
+        ],
+        [
+            'an exception named after other words as unknown',
+            'ADD_ACCOUNT_PASSKEY',
+            404,
+            'Error AccountNotFoundException: no account',
+            { code: 'unknown', status: 404 },
+        ],
+        [
+            'an exception this SDK does not know as unknown',
+            'ADD_ACCOUNT_PASSKEY',
+            409,
+            'SomethingElseException: boom',
+            { code: 'unknown', status: 409 },
+        ],
+        [
+            'a code followed by other words as unknown',
+            'CREATE_CEREMONY',
+            503,
+            'quota_busy please wait',
+            { code: 'unknown' },
+        ],
+        ['a code after other words as unknown', 'CREATE_CEREMONY', 503, 'Upstream quota_busy', { code: 'unknown' }],
+        [
+            'a code no envelope carries, as unknown',
+            'GET_CEREMONY',
+            400,
+            'timeout',
+            { code: 'unknown', retry: { kind: 'no' } },
+        ],
+        [
+            'text it does not know on a 401 as access refused',
+            'GET_CEREMONY',
+            401,
+            'Unauthorized',
+            { code: 'access_refused' },
+        ],
+        [
+            'text it does not know on a 403 as access refused',
+            'GET_CEREMONY',
+            403,
+            'Forbidden',
+            { code: 'access_refused' },
+        ],
+        ['text it does not know on a 500 as unknown', 'GET_CEREMONY', 500, 'Unauthorized', { code: 'unknown' }],
+    ])('reads an envelope carrying %s', (_label, route, status, text, expected) => {
+        expect(toRecoveryBackendError(answered(status, envelope(text)), route)).toMatchObject(expected);
+    });
+
+    it.each<[label: string, headers: unknown, afterMs: number]>([
+        ['an AxiosHeaders value', new AxiosHeaders({ 'Retry-After': '9' }), 9_000],
+        ['a number', { 'retry-after': 12 }, 12_000],
+        ['seconds with spaces around them', { 'retry-after': ' 30 ' }, 30_000],
+        ['exactly a minute', { 'retry-after': '60' }, 60_000],
+        ['a fraction, which is not seconds, as the default wait', { 'retry-after': '1.5' }, 5_000],
+        ['a date, as the default wait', { 'retry-after': 'Wed, 21 Oct 2015 07:28:00 GMT' }, 5_000],
+        ['nothing, as the default wait', {}, 5_000],
+    ])("waits out a proxy's 429 whose Retry-After is %s", (_label, headers, afterMs) => {
+        const error = toRecoveryBackendError(answered(429, 'Too Many Requests', headers), 'GET_CEREMONY');
+
+        expect(error).toMatchObject({ code: 'gateway', status: 429, retry: { kind: 'soon', afterMs } });
+    });
+
+    it("waits the default after a proxy's 429 that carries no headers", () => {
+        const error = toRecoveryBackendError(answered(429, 'Too Many Requests', null), 'GET_CEREMONY');
+
+        expect(error).toMatchObject({ code: 'gateway', retry: { kind: 'soon', afterMs: 5_000 } });
+    });
+
+    it('reads a 503 whose envelope carries no error text as the gateway, which passes soon', () => {
+        const error = toRecoveryBackendError(
+            answered(503, { statusCode: 503, result: { data: null, error: null } }),
+            'GET_CEREMONY'
+        );
+
+        expect(error).toMatchObject({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs: 2_000 } });
+    });
+
+    it("leaves a proxy's 429 asking for over a minute for later, and cannot tell whether an approval was kept", () => {
+        const error = toRecoveryBackendError(answered(429, '', { 'retry-after': '61' }), 'APPROVE_CEREMONY');
+
+        expect(error).toMatchObject({ code: 'gateway', status: 429, retry: { kind: 'later' }, stored: null });
+    });
+
+    it.each<[label: string, headers: unknown, afterMs: number]>([
+        ['a wait under a minute', { 'retry-after': '10' }, 10_000],
+        ['a wait over a minute, capped at a minute', { 'retry-after': '120' }, 60_000],
+        ['no wait, as the gateway default', {}, 2_000],
+    ])('waits on a 503 that names %s', (_label, headers, afterMs) => {
+        const error = toRecoveryBackendError(answered(503, 'Service Unavailable', headers), 'GET_CEREMONY');
+
+        expect(error).toMatchObject({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs } });
+    });
+
+    it('reads an answer to an approval it does not know as unknown, not knowing whether it was kept', () => {
+        expect(toRecoveryBackendError(answered(500, '<html>oops</html>'), 'APPROVE_CEREMONY')).toMatchObject({
+            code: 'unknown',
+            status: 500,
+            stored: null,
+            retry: { kind: 'no' },
+        });
+    });
+
+    it.each<[label: string, code: string, expected: Record<string, unknown>]>([
+        [
+            'a connection that timed out',
+            AxiosError.ETIMEDOUT,
+            { code: 'timeout', retry: { kind: 'soon', afterMs: 2_000 } },
+        ],
+        ['a request the caller cancelled', AxiosError.ERR_CANCELED, { code: 'unknown', retry: { kind: 'no' } }],
+        ['a refused connection', AxiosError.ERR_NETWORK, { code: 'network', retry: { kind: 'soon', afterMs: 1_000 } }],
+    ])('reads %s with no answer', (_label, code, expected) => {
+        const raw = new AxiosError('no answer', code, { headers: new AxiosHeaders() });
+
+        expect(toRecoveryBackendError(raw, 'GET_CEREMONY')).toMatchObject({ ...expected, status: null });
+    });
+
+    it('reads an answer without a numeric status as no answer', () => {
+        const raw = new AxiosError('odd', AxiosError.ERR_NETWORK, { headers: new AxiosHeaders() }, {}, {
+            status: undefined,
+            data: envelope('quota_busy'),
+        } as never);
+
+        expect(toRecoveryBackendError(raw, 'GET_CEREMONY')).toMatchObject({ code: 'network', status: null });
+    });
+
+    it.each<[label: string, raw: unknown]>([
+        [
+            'an object shaped like an HTTP answer that no client threw',
+            { response: { status: 409, data: envelope('salt_used') } },
+        ],
+        ['an object with a status and a code as its message', { status: 404, message: 'ceremony_not_found' }],
+        ['an Error whose status is a string', Object.assign(new Error('ceremony_not_found'), { status: '404' })],
+        [
+            'an Error whose status is not a whole number',
+            Object.assign(new Error('ceremony_not_found'), { status: 404.5 }),
+        ],
+    ])('reads %s as unknown with no status', (_label, raw) => {
+        expect(toRecoveryBackendError(raw, 'GET_CEREMONY')).toMatchObject({ code: 'unknown', status: null });
+    });
+});
+
+describe('a RecoveryBackendError', () => {
+    it.each<
+        [route: RecoveryRoute, code: RecoveryBackendCode, status: number | null, detail: string | null, message: string]
+    >([
+        [
+            'APPROVE_CEREMONY',
+            'quota_exceeded',
+            429,
+            'account',
+            'The recovery backend refused APPROVE_CEREMONY: quota_exceeded: account (HTTP 429)',
+        ],
+        ['SUBMIT_ADMIN_BATCH', 'salt_used', null, null, 'The recovery backend refused SUBMIT_ADMIN_BATCH: salt_used'],
+        ['GET_CEREMONY', 'network', null, null, 'The recovery backend could not be reached for GET_CEREMONY'],
+        ['GET_CEREMONY', 'timeout', null, null, 'The recovery backend did not answer GET_CEREMONY in time'],
+        [
+            'GET_CEREMONY',
+            'gateway',
+            502,
+            null,
+            'A proxy in front of the recovery backend refused GET_CEREMONY (HTTP 502)',
+        ],
+        [
+            'GET_CEREMONY',
+            'unknown',
+            null,
+            null,
+            'The recovery backend answered GET_CEREMONY with an error this SDK does not know',
+        ],
+    ])('on %s for %s says what was refused, and how', (route, code, status, detail, message) => {
+        const error = recoveryBackendError(route, code, status, detail);
+
+        expect(error.message).toBe(message);
+        expect(error.name).toBe('RecoveryBackendError');
+    });
+
+    describe('isRecoveryBackendError', () => {
+        it('knows one from this copy of core', () => {
+            expect(isRecoveryBackendError(recoveryBackendError('GET_CEREMONY', 'network', null, null))).toBe(true);
+        });
+
+        it('knows one from another copy of core by its name, code and retry', () => {
+            expect(
+                isRecoveryBackendError({
+                    name: 'RecoveryBackendError',
+                    code: 'quota_busy',
+                    retry: { kind: 'soon', afterMs: 1 },
+                })
+            ).toBe(true);
+        });
+
+        it.each<[label: string, value: unknown]>([
+            ['another name', { name: 'Error', code: 'quota_busy', retry: { kind: 'no' } }],
+            [
+                'a code the backend does not answer',
+                { name: 'RecoveryBackendError', code: 'busy', retry: { kind: 'no' } },
+            ],
+            ['a retry it cannot read', { name: 'RecoveryBackendError', code: 'quota_busy', retry: { kind: 'soon' } }],
+            ['null', null],
+            ['a list', [{ name: 'RecoveryBackendError', code: 'quota_busy', retry: { kind: 'no' } }]],
+        ])('refuses a value with %s', (_label, value) => {
+            expect(isRecoveryBackendError(value)).toBe(false);
+        });
+    });
+
+    it.each<[value: unknown, retry: boolean]>([
+        [{ kind: 'no' }, true],
+        [{ kind: 'later' }, true],
+        [{ kind: 'after-fix' }, true],
+        [{ kind: 'soon', afterMs: 0 }, true],
+        [{ kind: 'soon', afterMs: 1_000 }, true],
+        [{ kind: 'soon', afterMs: -1 }, false],
+        [{ kind: 'soon', afterMs: Infinity }, false],
+        [{ kind: 'soon', afterMs: '1000' }, false],
+        [{ kind: 'soon' }, false],
+        [{ kind: 'sometime' }, false],
+        [null, false],
+        [[{ kind: 'no' }], false],
+    ])('isRecoveryRetry(%j) is %s', (value, retry) => {
+        expect(isRecoveryRetry(value)).toBe(retry);
+    });
+
+    it.each<[value: unknown, code: boolean]>([
+        ['quota_busy', true],
+        ['unknown', true],
+        ['busy', false],
+        ['toString', false],
+        ['constructor', false],
+        [42, false],
+    ])('isRecoveryBackendCode(%j) is %s', (value, code) => {
+        expect(isRecoveryBackendCode(value)).toBe(code);
     });
 });
 
@@ -910,6 +1187,23 @@ describe('which failures are sent again', () => {
             expect(second.data).toEqual(first.data);
         });
 
+        it('is sent again with the same tuple after a timeout, and returns the ceremony the repeat created', async () => {
+            const created = {
+                requestId: REQUEST_ID,
+                account: ACCOUNT,
+                subject: SUBJECT,
+                salt: SALT,
+                expiry: held.expiry,
+            };
+            serve('CREATE_CEREMONY', silence(AxiosError.ECONNABORTED), served(created, 201));
+
+            const outcome = await settle(createCeremony({ account: ACCOUNT, subject: SUBJECT, salt: SALT }, KEY));
+
+            expect(outcome).toEqual({ value: created });
+            const [first, second] = calls('CREATE_CEREMONY');
+            expect(second.data).toEqual(first.data);
+        });
+
         it('surfaces ceremony_exists when the ceremony read back is not the one sent', async () => {
             const otherSalt = `0x${'33'.repeat(32)}` as Hex;
             serve('CREATE_CEREMONY', refused(409, 'ceremony_exists'));
@@ -919,6 +1213,21 @@ describe('which failures are sent again', () => {
             );
 
             expect(await failure('CREATE_CEREMONY')).toMatchObject({ code: 'ceremony_exists', stored: true });
+        });
+
+        it('surfaces ceremony_exists when the ceremony read back names a request id its tuple does not hash to', async () => {
+            serve('CREATE_CEREMONY', refused(409, 'ceremony_exists'));
+            serve('GET_CEREMONY', served({ ...held, requestId: `0x${'ee'.repeat(32)}` }));
+
+            expect(await failure('CREATE_CEREMONY')).toMatchObject({ code: 'ceremony_exists', stored: true });
+        });
+
+        it('does not read a ceremony back after a refusal other than ceremony_exists', async () => {
+            serve('CREATE_CEREMONY', refused(409, 'salt_used'));
+            serve('GET_CEREMONY', served(held));
+
+            expect(await failure('CREATE_CEREMONY')).toMatchObject({ code: 'salt_used' });
+            expect(calls('GET_CEREMONY')).toHaveLength(0);
         });
 
         it('surfaces ceremony_exists when the ceremony cannot be read back', async () => {
@@ -975,9 +1284,34 @@ describe('which failures are sent again', () => {
             expect(calls('GET_ADMIN_BATCH')).toHaveLength(1);
         });
 
+        it('does not read a batch back after a refusal other than batch_exists', async () => {
+            serve('SUBMIT_ADMIN_BATCH', refused(409, 'salt_used'));
+            serve('GET_ADMIN_BATCH', served(batch));
+
+            expect(await failure('SUBMIT_ADMIN_BATCH')).toMatchObject({ code: 'salt_used' });
+            expect(calls('GET_ADMIN_BATCH')).toHaveLength(0);
+        });
+
         it.each([
             ['another expiry', { ...batch, expiry: new Date((EXPIRY + 60) * 1000).toISOString() }],
             ['other networks', { ...batch, chains: [{ chainId: 10, status: 'PENDING', txHash: null }] }],
+            ['another id', { ...batch, id: `0x${'ee'.repeat(32)}` }],
+            ['no id', { ...batch, id: undefined }],
+            [
+                'one more network than it was sent to',
+                { ...batch, chains: [...batch.chains, { chainId: 1, status: 'PENDING', txHash: null }] },
+            ],
+            [
+                'as many networks, one of them another',
+                {
+                    ...batch,
+                    chains: [
+                        { chainId: 10, status: 'PENDING', txHash: null },
+                        { chainId: 1, status: 'PENDING', txHash: null },
+                    ],
+                },
+            ],
+            ['no list of networks', { ...batch, chains: null }],
         ])('submitted again, surfaces batch_exists when the batch held has %s', async (_, held) => {
             serve('SUBMIT_ADMIN_BATCH', refused(409, 'batch_exists'));
             serve('GET_ADMIN_BATCH', served(held));
