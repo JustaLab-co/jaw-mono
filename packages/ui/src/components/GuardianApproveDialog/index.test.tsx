@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-// The guardian's approve screen inside an app: what the request shows, the two confirmations that
-// turn Approve on, the count once approved, and the states where this guardian can't approve.
-// Names come from the identity cache, stubbed here.
+// The guardian's approve screen inside an app: what the request shows, its code to compare with
+// the owner, the two confirmations that turn Approve on, the object Approve hands on, the count
+// once approved, and the states where this guardian can't approve. Names come from the identity
+// cache, stubbed here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  recoveryRequestCode,
   type Ceremony,
   type CeremonyApproval,
   type CeremonyChain,
@@ -58,6 +60,7 @@ function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
       provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment: `0x${'51'.repeat(64)}` as Hex,
       delay: 172_800,
+      recognized: true,
       approvedAt: null,
     })),
     chains: [chain(8453, 'COLLECTING'), chain(1, 'COLLECTING')],
@@ -75,6 +78,8 @@ async function show(
     block?: GuardianApprovalBlock | null;
     approval?: CeremonyApproval | null;
     openRequests?: CeremonyListEntry[];
+    problem?: 'not-found' | 'unverified';
+    error?: string;
   } = {}
 ) {
   await act(async () =>
@@ -87,6 +92,8 @@ async function show(
         mainnetRpcUrl="https://rpc"
         ceremony={props.ceremony === undefined ? ceremony() : props.ceremony}
         openRequests={props.openRequests}
+        problem={props.problem}
+        error={props.error}
         guardian={GUARDIAN}
         block={props.block}
         onApprove={callbacks.onApprove}
@@ -122,13 +129,15 @@ afterEach(() => {
 });
 
 describe('reviewing the request', () => {
-  it('shows the account, when its new passkey was made, the wait and who is approving', async () => {
+  it('shows the account, when its new passkey was made, the wait, until when it can be approved and who approves', async () => {
     const text = await show();
 
-    expect(text).toContain('Approve angelo.justan.id’s new passkey');
-    expect(text).toContain('angelo.justan.id lost their passkey and made a new one.');
+    expect(text).toContain('Approve a new passkey for angelo.justan.id');
+    expect(text).toContain('Someone asked to add a new passkey to angelo.justan.id.');
+    expect(text).not.toContain('lost their passkey');
     expect(text).toContain('Made today,');
     expect(text).toContain('48h before it works');
+    expect(text).toMatch(/Approval valid until.+\(\d+ days left\)/);
     expect(text).toContain('Approving as');
     expect(text).toContain('ghadi.justan.id');
     expect(text).toContain('This app can’t vouch for the request');
@@ -150,28 +159,41 @@ describe('reviewing the request', () => {
     expect(button('Approve')?.disabled).toBe(true);
   });
 
-  it('approves on Approve, and Cancel declines', async () => {
-    await show();
+  it('shows the request’s code and asks the guardian to approve only if the owner reads the same one', async () => {
+    const text = await show();
+
+    expect(text).toContain(
+      `Request code: ${recoveryRequestCode(REQUEST_ID)}. Approve only if angelo.justan.id reads you this same code, on a call or in person.`
+    );
+  });
+
+  it('approves on Approve with the very request on screen, and Cancel declines', async () => {
+    const shown = ceremony();
+    await show({ ceremony: shown });
     for (const box of checkboxes()) await act(async () => box.click());
 
     await act(async () => button('Approve')?.click());
     expect(callbacks.onApprove).toHaveBeenCalledTimes(1);
+    expect(callbacks.onApprove.mock.calls[0][0]).toBe(shown);
 
     await act(async () => button('Cancel')?.click());
     expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('says how many requests are open for the account and when each was opened', async () => {
+  it('says how many requests are open for the account, when each was opened and its code, and that only one is real', async () => {
     const opened = (requestId: Hex, createdAt: string) => ({ requestId, createdAt }) as unknown as CeremonyListEntry;
     const yesterday = new Date(Date.now() - 24 * HOUR).toISOString();
+    const other = `0x${'11'.repeat(32)}` as Hex;
     const text = await show({
-      openRequests: [opened(REQUEST_ID, new Date().toISOString()), opened(`0x${'11'.repeat(32)}`, yesterday)],
+      openRequests: [opened(REQUEST_ID, new Date().toISOString()), opened(other, yesterday)],
     });
 
     expect(text).toContain('2 recovery requests are open for this account');
-    expect(text).toContain('This one: opened today,');
-    expect(text).toContain('Another: opened yesterday,');
-    expect(text).toContain('Ask angelo.justan.id when they started theirs');
+    expect(text).toMatch(new RegExp(`This one: opened today, .+, code ${recoveryRequestCode(REQUEST_ID)}`));
+    expect(text).toMatch(new RegExp(`Another: opened yesterday, .+, code ${recoveryRequestCode(other)}`));
+    expect(text).toContain(
+      'Only one of them can be the real one. Approve only the request whose code angelo.justan.id reads you.'
+    );
   });
 
   it('says nothing about other requests when this is the only one', async () => {
@@ -184,10 +206,10 @@ describe('reviewing the request', () => {
 });
 
 describe('when this guardian can’t approve', () => {
-  it('says the account isn’t a guardian and offers only Close', async () => {
+  it('says the account isn’t a guardian of the account being recovered, and offers only Close', async () => {
     const text = await show({ block: 'not-guardian' });
 
-    expect(text).toContain('This account isn’t a guardian for this request');
+    expect(text).toContain('This account isn’t a guardian of angelo.justan.id');
     expect(checkboxes()).toHaveLength(0);
     expect(button('Approve')).toBeUndefined();
     await act(async () => button('Close')?.click());
@@ -223,13 +245,48 @@ describe('when this guardian can’t approve', () => {
     expect(button('Close')).toBeDefined();
   });
 
-  it('says a request is paused, not that it can’t be approved any more', async () => {
+  it('says a request is paused, and when it expires if it stays paused, not that it can’t be approved any more', async () => {
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'DISABLED')] }), block: 'closed' });
 
     expect(text).toContain('This request is paused');
     expect(text).toContain('Recovery is paused on Base. It picks up again there once it’s switched back on.');
+    expect(text).toContain('If it stays paused, the request expires on');
     expect(text).not.toContain('can’t be approved any more');
     expect(button('Approve')).toBeUndefined();
+  });
+
+  it.each([
+    ['expired', 'This request has expired', 'It can no longer be approved.'],
+    ['unverified', 'This request couldn’t be verified', 'Don’t approve it.'],
+  ] as const)('says a request %s can’t be approved, and offers only Close', async (block, title, detail) => {
+    const text = await show({ block });
+
+    expect(text).toContain(title);
+    expect(text).toContain(detail);
+    expect(text).not.toContain('isn’t a guardian');
+    expect(button('Approve')).toBeUndefined();
+    expect(button('Close')).toBeDefined();
+  });
+
+  it.each([
+    ['not-found', 'This request doesn’t exist or is no longer available'],
+    ['unverified', 'This request couldn’t be verified'],
+  ] as const)('shows nothing of a request that is %s, and offers only Close', async (problem, title) => {
+    const text = await show({ problem });
+
+    expect(text).toContain(title);
+    expect(text).not.toContain('Approve a new passkey');
+    expect(button('Approve')).toBeUndefined();
+    expect(button('Close')).toBeDefined();
+  });
+
+  it('keeps Approve after an approval that could not be sent, with why on screen', async () => {
+    const text = await show({
+      error: 'Your approval couldn’t be sent. Check your connection and press Approve to try again.',
+    });
+
+    expect(text).toContain('Your approval couldn’t be sent.');
+    expect(button('Approve')).toBeDefined();
   });
 
   it('waits on a spinner until the request is read, with Approve off', async () => {
@@ -255,16 +312,18 @@ describe('a request on hold after enough approvals', () => {
 });
 
 describe('once approved', () => {
-  it('shows who approved and the count, then Done', async () => {
+  it('shows who approved, the count and the networks it counts on, then Done', async () => {
     const text = await show({ approval: { collected: 1, threshold: 2, queued: false } });
 
     expect(text).toContain('You approved.');
-    expect(text).toContain('Your approval counts on every network.');
+    expect(text).toContain('Your approval counts on the networks listed.');
+    expect(text).toContain('NetworksBase and Ethereum');
     expect(text).toContain('Approved as');
     expect(text).toContain('ghadi.justan.id');
     expect(text).toContain('1 of 2');
-    expect(text).toContain('Once 2 guardians approve, the request goes on every network and waits 48h.');
-    expect(text).toContain('angelo.justan.id can cancel it at any time until then.');
+    expect(text).toContain('Once 2 guardians approve, the request waits 48h on the networks listed.');
+    expect(text).toContain('angelo.justan.id can cancel it during that wait if they see it.');
+    expect(text).not.toContain('every network');
 
     await act(async () => button('Done')?.click());
     expect(callbacks.onDone).toHaveBeenCalledTimes(1);
@@ -276,7 +335,9 @@ describe('once approved', () => {
       approval: { collected: 2, threshold: 2, queued: true },
     });
 
-    expect(text).toContain('Enough guardians approved, so the request goes on every network.');
+    expect(text).toContain(
+      'Enough guardians approved, so the request waits on the networks listed before it can complete.'
+    );
     expect(text).not.toMatch(/waits 0h|NaN|null/);
   });
 
@@ -284,6 +345,6 @@ describe('once approved', () => {
     const text = await show({ approval: { collected: 2, threshold: 2, queued: true } });
 
     expect(text).toContain('2 of 2');
-    expect(text).toContain('Enough guardians approved, so the request goes on every network and waits 48h.');
+    expect(text).toContain('Enough guardians approved, so the request waits 48h on the networks listed.');
   });
 });

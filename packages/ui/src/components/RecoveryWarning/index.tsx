@@ -1,42 +1,83 @@
 'use client';
 
-import type { CeremonyListEntry } from '@jaw.id/core';
+import type { Hex } from 'viem';
 import { Button } from '../ui/button';
-import { RecoveryNotice } from '../RecoveryDialog/Sections';
-import { formatRecoveryOpenedAt } from '../../utils/recoveryRequest';
+import { Spinner } from '../ui/spinner';
+import { RecoveryNotice, chainNames } from '../RecoveryDialog/Sections';
+import { recoveryWarningText, sortRecoveryWarnings, type PendingRecovery } from '../../utils/recoveryRequest';
 
 export interface RecoveryWarningProps {
-  /** The account's newest request that can still complete (`usePendingRecoveries`). */
-  request: Pick<CeremonyListEntry, 'createdAt'>;
-  /** The account's name, else its short address. */
-  accountName: string;
-  /** "Review and cancel": the cancel screen for `request`. */
-  onReview: () => void;
+  /** The account's requests that can still complete (`usePendingRecoveries`), in any order. */
+  requests: PendingRecovery[];
+  /** "Review and cancel": the cancel screen for the request shown, the most pressing one. */
+  onReview: (requestId: Hex) => void;
 }
 
 /**
  * The owner's warning while someone is recovering the account: shown where the owner signs in, so
- * a request they did not start is seen the next time they open an app. There are no alerts beyond
- * this one in V1.
+ * a request they did not start is seen the next time they open an app. The app sends no other
+ * alert. With several requests, the one that can complete soonest is the one described and opened,
+ * and the title counts them all.
  */
-export function RecoveryWarning({ request, accountName, onReview }: RecoveryWarningProps) {
+export function RecoveryWarning({ requests, onReview }: RecoveryWarningProps) {
+  const [first] = sortRecoveryWarnings(requests);
+  if (!first) return null;
+
   return (
     <div role="alert">
       <RecoveryNotice
         tone="destructive"
-        title="Someone is recovering this account"
+        title={
+          requests.length === 1
+            ? 'Someone is recovering this account'
+            : `${requests.length} recovery requests are open for this account`
+        }
         action={
           <Button
             variant="destructive"
-            onClick={onReview}
+            onClick={() => onReview(first.requestId)}
             className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
           >
             Review and cancel
           </Button>
         }
       >
-        A new passkey was requested for {accountName} {formatRecoveryOpenedAt(request.createdAt)}. If it wasn’t you,
-        cancel it. Nothing changes unless your guardians approve.
+        {requests.length > 1 && 'The most urgent one: '}
+        {recoveryWarningText(first, chainNames)} If this wasn’t you, cancel it now.
+      </RecoveryNotice>
+    </div>
+  );
+}
+
+export interface RecoveryCheckFailedProps {
+  /** Read the account's requests again (`usePendingRecoveries().retry`). */
+  onRetry: () => void;
+  /** A read is on its way. */
+  checking?: boolean;
+}
+
+/**
+ * Where the owner's warning would be when the account's requests could not be read: nobody can
+ * say none are open, so the screen says it could not check.
+ */
+export function RecoveryCheckFailed({ onRetry, checking = false }: RecoveryCheckFailedProps) {
+  return (
+    <div role="alert">
+      <RecoveryNotice
+        tone="warning"
+        action={
+          <Button
+            variant="secondary"
+            onClick={onRetry}
+            disabled={checking}
+            className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+          >
+            {checking && <Spinner className="size-4" />}
+            Try again
+          </Button>
+        }
+      >
+        We couldn’t check for recovery requests on this account. Try again.
       </RecoveryNotice>
     </div>
   );

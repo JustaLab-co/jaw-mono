@@ -236,3 +236,29 @@ describe('OnboardingDialog tile label', () => {
     expect(container.textContent).not.toContain('Requested');
   });
 });
+
+describe('OnboardingDialog "Lost your passkey?"', () => {
+  it('is offered on the welcome-back view when the host can start a recovery', async () => {
+    const onLostPasskey = vi.fn();
+    await act(async () => {
+      root.render(createElement(OnboardingDialog, { ...props, onLostPasskey }));
+    });
+    await settle();
+
+    expect(container.textContent).toContain('Welcome back.');
+    const lost = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Lost your passkey?'
+    );
+    act(() => lost?.click());
+    expect(onLostPasskey).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not offered when the host can’t start one', async () => {
+    await act(async () => {
+      root.render(createElement(OnboardingDialog, props));
+    });
+    await settle();
+
+    expect(container.textContent).not.toContain('Lost your passkey?');
+  });
+});

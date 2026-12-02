@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 // The guardian and the owner in App-Specific mode. `wallet_approveRecovery` approves one request
-// with the signed-in guardian's passkey; `wallet_cancelRecovery` vetoes one with the owner's. On
-// the connect screen, a request someone opened for the account on offer shows a warning whose
-// "Review and cancel" opens the veto for the newest one.
+// with the signed-in guardian's passkey, signing the very request on screen; `wallet_cancelRecovery`
+// cancels one with the owner's. On the connect screen, a request someone opened for the account on
+// offer shows a warning whose "Review and cancel" opens the cancel for the most urgent one, and a
+// check that failed says so with a retry.
 //
 // The approve and cancel dialogs are stubbed rather than driven through their buttons, as in the
 // setup test: what is under test is what the wrappers read, sign and settle. The warning is the
@@ -11,12 +12,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  computeRequestId,
   standardErrors,
   type Ceremony,
   type CeremonyApproval,
   type CeremonyChain,
   type CeremonyListEntry,
-  type RecoverySetupResult,
+  type RecoveryCancelResult,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 
@@ -26,6 +28,7 @@ const getAccount = vi.fn();
 const restoreAccount = vi.fn();
 const getCeremony = vi.fn();
 const listAllCeremonies = vi.fn();
+const readRecoveryRequestNetworks = vi.fn();
 const currentAccount = vi.fn();
 const authenticatedAddress = vi.fn();
 const storedAccounts = vi.fn();
@@ -44,6 +47,7 @@ vi.mock('@jaw.id/core', async (importActual) => {
     },
     getCeremony: (...args: unknown[]) => getCeremony(...args),
     listAllCeremonies: (...args: unknown[]) => listAllCeremonies(...args),
+    readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
   };
 });
 vi.mock('../hooks/useChainIconURI', () => ({ useChainIconURI: () => null }));
@@ -53,11 +57,13 @@ vi.mock('../hooks/useReverseIdentity', () => ({
 
 type ApproveProps = {
   ceremony?: Ceremony | null;
+  problem?: string | null;
   openRequests?: CeremonyListEntry[] | null;
   guardian?: Address;
   block?: string | null;
   approval?: CeremonyApproval | null;
-  onApprove?: () => Promise<void>;
+  error?: string;
+  onApprove?: (shown: Ceremony) => Promise<void>;
   onCancel?: () => void;
   onDone?: () => void;
 };
@@ -71,11 +77,12 @@ vi.mock('../components/GuardianApproveDialog', () => ({
 
 type CancelProps = {
   ceremony?: Ceremony | null;
-  result?: RecoverySetupResult | null;
+  ownerKey?: Hex;
+  result?: RecoveryCancelResult | null;
   error?: string;
   onConfirm?: () => Promise<void>;
   onCancel?: () => void;
-  onDone?: (result: RecoverySetupResult) => void;
+  onDone?: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
 };
 let cancelDialog: CancelProps | null = null;
 vi.mock('../components/RecoveryCancelDialog', () => ({
@@ -109,13 +116,16 @@ const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
 const GUARDIAN: Address = '0x7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a';
 const GUARDIAN_KEY = `0x${'51'.repeat(64)}` as Hex;
 const OTHER_KEY = `0x${'8f'.repeat(64)}` as Hex;
-const REQUEST_ID = `0x${'7f'.repeat(32)}` as Hex;
-const OLDER_ID = `0x${'11'.repeat(32)}` as Hex;
+const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
+const SALT = `0x${'01'.repeat(32)}` as Hex;
+const OLDER_SALT = `0x${'02'.repeat(32)}` as Hex;
+const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
+const OLDER_ID = computeRequestId(ACCOUNT, SUBJECT, OLDER_SALT);
 
-const chain = (chainId: number, status: CeremonyChain['status']): CeremonyChain => ({
+const chain = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null): CeremonyChain => ({
   chainId,
   status,
-  executeAt: null,
+  executeAt,
   requestTxHash: null,
   executeTxHash: null,
   reason: null,
@@ -125,9 +135,9 @@ function ceremony(requestId: Hex = REQUEST_ID, chains: CeremonyChain[] = [chain(
   return {
     requestId,
     account: ACCOUNT,
-    subject: `0x${'ab'.repeat(64)}`,
-    salt: `0x${'01'.repeat(32)}`,
-    expiry: '2026-12-04T12:00:00.000Z',
+    subject: SUBJECT,
+    salt: requestId === OLDER_ID ? OLDER_SALT : SALT,
+    expiry: '2030-12-04T12:00:00.000Z',
     createdAt: '2026-11-04T12:00:00.000Z',
     configChainId: 84_532,
     threshold: 2,
@@ -137,19 +147,24 @@ function ceremony(requestId: Hex = REQUEST_ID, chains: CeremonyChain[] = [chain(
       provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment,
       delay: 172_800,
+      recognized: true,
       approvedAt: null,
     })),
     chains,
   };
 }
 
-const entry = (requestId: Hex, createdAt: string): CeremonyListEntry => ({
+const entry = (
+  requestId: Hex,
+  createdAt: string,
+  chains: CeremonyChain[] = [chain(84_532, 'COLLECTING')]
+): CeremonyListEntry => ({
   requestId,
   account: ACCOUNT,
-  subject: `0x${'ab'.repeat(64)}`,
-  expiry: '2026-12-04T12:00:00.000Z',
+  subject: SUBJECT,
+  expiry: '2030-12-04T12:00:00.000Z',
   createdAt,
-  chains: [chain(84_532, 'COLLECTING')],
+  chains,
 });
 
 function handler(config: Record<string, unknown> = {}) {
@@ -187,9 +202,20 @@ beforeEach(() => {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
-  for (const mock of [approveRecovery, cancelRecovery, getAccount, restoreAccount, getCeremony, listAllCeremonies]) {
+  for (const mock of [
+    approveRecovery,
+    cancelRecovery,
+    getAccount,
+    restoreAccount,
+    getCeremony,
+    listAllCeremonies,
+    readRecoveryRequestNetworks,
+  ]) {
     mock.mockReset();
   }
+  readRecoveryRequestNetworks.mockImplementation(async (request: { chains: CeremonyChain[] }) =>
+    request.chains.map((entryChain) => ({ chainId: entryChain.chainId, pending: false, executeAt: null }))
+  );
   getAccount.mockResolvedValue({ approveRecovery, cancelRecovery });
   restoreAccount.mockResolvedValue({ cancelRecovery });
   getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
@@ -220,14 +246,16 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     expect(approveDialog?.block).toBeNull();
   });
 
-  it('approves that request id with the guardian’s account and answers with the approval', async () => {
+  it('approves the very request on screen with the guardian’s account and answers with the approval', async () => {
     signedInAs(GUARDIAN_KEY);
     approveRecovery.mockResolvedValue(APPROVAL);
     const { answer } = await openApprove();
-    await act(async () => approveDialog?.onApprove?.());
+    const shown = approveDialog?.ceremony as Ceremony;
+    await act(async () => approveDialog?.onApprove?.(shown));
 
     expect(getAccount).toHaveBeenCalledWith(expect.objectContaining({ chainId: 84_532, apiKey: 'test-key' }));
-    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID);
+    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID, shown);
+    expect(approveRecovery.mock.calls[0][1]).toBe(shown);
     await expect(answer).resolves.toEqual({ id: 'req-wallet_approveRecovery', approved: true, data: APPROVAL });
     // The count stays on screen until Done.
     expect(approveDialog?.approval).toEqual(APPROVAL);
@@ -241,12 +269,23 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     signedInAs(GUARDIAN_KEY);
     approveRecovery.mockResolvedValue(APPROVAL);
     await openApprove();
+    const shown = approveDialog?.ceremony as Ceremony;
     await act(async () => {
-      void approveDialog?.onApprove?.();
-      void approveDialog?.onApprove?.();
+      void approveDialog?.onApprove?.(shown);
+      void approveDialog?.onApprove?.(shown);
     });
 
     expect(approveRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs the request on screen after the screen read it again', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockResolvedValue(APPROVAL);
+    await openApprove();
+    const refreshed = { ...ceremony(), collected: 1 };
+    await act(async () => approveDialog?.onApprove?.(refreshed));
+
+    expect(approveRecovery.mock.calls[0][1]).toBe(refreshed);
   });
 
   it('refuses a key known here that is none of the guardians, before any prompt, and answers -32602', async () => {
@@ -254,7 +293,7 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     const { answer } = await openApprove();
 
     expect(approveDialog?.block).toBe('not-guardian');
-    await act(async () => approveDialog?.onApprove?.());
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
     expect(getAccount).not.toHaveBeenCalled();
     expect(approveRecovery).not.toHaveBeenCalled();
 
@@ -269,7 +308,7 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     const { answer, isSettled } = await openApprove();
     expect(approveDialog?.block).toBeNull();
 
-    await act(async () => approveDialog?.onApprove?.());
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
     expect(approveDialog?.block).toBe('not-guardian');
     expect(isSettled()).toBe(false);
 
@@ -286,7 +325,7 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     const { answer } = await openApprove();
 
     expect(approveDialog?.block).toBe('unreadable');
-    await act(async () => approveDialog?.onApprove?.());
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
     expect(approveRecovery).not.toHaveBeenCalled();
 
     await act(async () => approveDialog?.onCancel?.());
@@ -303,8 +342,8 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     await openApprove();
 
     expect(approveDialog?.block).toBeNull();
-    await act(async () => approveDialog?.onApprove?.());
-    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID);
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    expect(approveRecovery).toHaveBeenCalledWith(REQUEST_ID, approveDialog?.ceremony);
   });
 
   it('blocks a request that no longer collects approvals', async () => {
@@ -321,28 +360,111 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
     signedInAs(GUARDIAN_KEY);
     approveRecovery.mockRejectedValue(Object.assign(new Error('cancelled'), { name: 'NotAllowedError' }));
     const first = await openApprove();
-    await act(async () => approveDialog?.onApprove?.());
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
     await expect(first.answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
 
     const second = await openApprove();
     await act(async () => approveDialog?.onCancel?.());
     await expect(second.answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
   });
+
+  it.each([
+    [
+      'an expired request',
+      `Recovery request ${REQUEST_ID} expired at 2026-11-01T00:00:00.000Z; it can no longer be approved`,
+      'expired',
+    ],
+    [
+      'guardians whose network did not answer',
+      `The guardians of recovery request ${REQUEST_ID} could not be read: chain 84532 did not answer; try again`,
+      'unreadable',
+    ],
+    [
+      'a request that is not the one its id names',
+      `Recovery request ${REQUEST_ID} does not match the ceremony returned for it`,
+      'unverified',
+    ],
+  ])('says core refused %s for what it is, not that the account isn’t a guardian', async (_, message, block) => {
+    approveRecovery.mockRejectedValue(standardErrors.rpc.invalidParams({ message }));
+    const { answer } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(approveDialog?.block).toBe(block);
+    await act(async () => approveDialog?.onCancel?.());
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602, message } });
+  });
+
+  it('lets the next read of the request decide again after core could not read the guardians', async () => {
+    vi.useFakeTimers();
+    try {
+      approveRecovery.mockRejectedValueOnce(
+        standardErrors.rpc.invalidParams({
+          message: `The guardians of recovery request ${REQUEST_ID} could not be read: chain 84532 did not answer; try again`,
+        })
+      );
+      await openApprove();
+      await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+      expect(approveDialog?.block).toBe('unreadable');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(approveDialog?.block).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the screen open with why when the approval could not be sent, and tries again on Approve', async () => {
+    approveRecovery.mockRejectedValueOnce(new Error('Network Error')).mockResolvedValue(APPROVAL);
+    const { answer, isSettled } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(isSettled()).toBe(false);
+    expect(approveDialog?.block).toBeNull();
+    expect(approveDialog?.error).toContain('Your approval couldn’t be sent.');
+
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
+  });
+
+  it('answers that the approval failed, not that it was declined, when closed after a failed send', async () => {
+    approveRecovery.mockRejectedValue(new Error('Network Error'));
+    const { answer } = await openApprove();
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+    await act(async () => approveDialog?.onCancel?.());
+
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32603 } });
+  });
+
+  it('shows nothing of a request the backend does not have, and answers that it does not exist', async () => {
+    getCeremony.mockRejectedValue(Object.assign(new Error('ceremony_not_found'), { status: 404 }));
+    const { answer } = await openApprove();
+
+    expect(approveDialog?.problem).toBe('not-found');
+    expect(approveDialog?.ceremony).toBeNull();
+    await act(async () => approveDialog?.onCancel?.());
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
+  });
 });
 
 describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
-  const RESULT: RecoverySetupResult = {
+  const RESULT: RecoveryCancelResult = {
     door: 'relay',
     batchId: `0x${'cd'.repeat(32)}`,
     chains: [{ chainId: 84_532, status: 'PENDING', txHash: null }],
+    networks: [{ chainId: 84_532, status: 'cancel-requested' }],
   };
 
-  it('vetoes the request the app named and answers with the outcome per network as soon as it is relayed', async () => {
+  it('cancels the request the app named and answers with the outcome per network as soon as it is relayed', async () => {
     getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
     cancelRecovery.mockResolvedValue(RESULT);
+    currentAccount.mockReturnValue({ credentialId: 'owner', publicKey: `0x${'cc'.repeat(64)}`, username: 'angelo' });
     const { answer } = await openCancel();
 
     expect(cancelDialog?.ceremony?.requestId).toBe(REQUEST_ID);
+    // The review reads ownership with the key that signs.
+    expect(cancelDialog?.ownerKey).toBe(`0x${'cc'.repeat(64)}`);
     await act(async () => cancelDialog?.onConfirm?.());
 
     expect(getAccount).toHaveBeenCalledWith(expect.objectContaining({ chainId: 84_532, apiKey: 'test-key' }));
@@ -350,8 +472,21 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
     await expect(answer).resolves.toEqual({ id: 'req-wallet_cancelRecovery', approved: true, data: RESULT });
     expect(cancelDialog?.result).toEqual(RESULT);
 
-    await act(async () => cancelDialog?.onDone?.(RESULT));
+    await act(async () => cancelDialog?.onDone?.(RESULT, { cancelledEverywhere: false }));
     expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  it('cancels again from the outcome, answering the app only once and keeping a failure on screen', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    cancelRecovery.mockResolvedValueOnce(RESULT).mockRejectedValueOnce(new Error('relayer down'));
+    const { answer } = await openCancel();
+    await act(async () => cancelDialog?.onConfirm?.());
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    expect(cancelRecovery).toHaveBeenCalledTimes(2);
+    await expect(answer).resolves.toEqual({ id: 'req-wallet_cancelRecovery', approved: true, data: RESULT });
+    expect(cancelDialog?.error).toMatch(/relayer down/);
+    expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
   });
 
   it('rejects with 4001 on Not now, with nothing signed', async () => {
@@ -396,28 +531,44 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     expect(document.body.textContent).not.toContain('Someone is recovering this account');
   });
 
-  it('warns about a pending request, and "Review and cancel" opens the veto for the newest', async () => {
+  it('warns about the open requests, and "Review and cancel" opens the cancel for the one that can complete first', async () => {
+    const soon = new Date(Date.now() + 3 * 3_600_000).toISOString();
     listAllCeremonies.mockResolvedValue([
-      entry(OLDER_ID, '2026-11-03T09:00:00.000Z'),
       entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'),
+      entry(OLDER_ID, '2026-11-03T09:00:00.000Z', [chain(84_532, 'REQUESTED', soon)]),
     ]);
+    getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
     await openConnect();
 
-    expect(document.body.textContent).toContain('Someone is recovering this account');
-    expect(document.body.textContent).toContain('A new passkey was requested for angelo.justan.id');
+    expect(document.body.textContent).toContain('2 recovery requests are open for this account');
+    expect(document.body.textContent).toContain('Your guardians approved a request to add a new passkey.');
     expect(cancelDialog).toBeNull();
 
     await act(async () => reviewButton()?.click());
-    expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
-    expect(cancelDialog?.ceremony?.requestId).toBe(REQUEST_ID);
+    expect(getCeremony).toHaveBeenCalledWith(OLDER_ID, 'test-key');
+    expect(cancelDialog?.ceremony?.requestId).toBe(OLDER_ID);
   });
 
-  it('vetoes with the passkey stored here, prompting only to sign, and goes back to the connect', async () => {
+  it('says it could not check for requests, never nothing, and checks again on Try again', async () => {
+    listAllCeremonies.mockRejectedValue(new Error('Network Error'));
+    await openConnect();
+
+    expect(document.body.textContent).toContain('We couldn’t check for recovery requests on this account. Try again.');
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    const tryAgain = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await act(async () => tryAgain?.click());
+
+    expect(document.body.textContent).toContain('Someone is recovering this account');
+  });
+
+  it('cancels with the passkey stored here, prompting only to sign, and stops warning once it cancelled everywhere', async () => {
     listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
     getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
-    cancelRecovery.mockResolvedValue({ door: 'relay', chains: [] });
+    const result: RecoveryCancelResult = { door: 'relay', chains: [], networks: [] };
+    cancelRecovery.mockResolvedValue(result);
     const { isSettled } = await openConnect();
     await act(async () => reviewButton()?.click());
+    expect(cancelDialog?.ownerKey).toBe(OWNER.publicKey);
     await act(async () => cancelDialog?.onConfirm?.());
 
     expect(restoreAccount).toHaveBeenCalledWith(
@@ -429,10 +580,24 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     expect(isSettled()).toBe(false);
 
     onboarding = null;
-    await act(async () => cancelDialog?.onDone?.({ door: 'relay', chains: [] }));
+    await act(async () => cancelDialog?.onDone?.(result, { cancelledEverywhere: true }));
     expect(onboarding).not.toBeNull();
-    // Its cancel may still be landing: the vetoed request is not warned about again.
     expect(document.body.textContent).not.toContain('Someone is recovering this account');
+  });
+
+  it('keeps warning about a request its cancel did not reach everywhere, after the outcome closes', async () => {
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    const result: RecoveryCancelResult = { door: 'relay', chains: [], networks: [] };
+    cancelRecovery.mockResolvedValue(result);
+    await openConnect();
+    await act(async () => reviewButton()?.click());
+    await act(async () => cancelDialog?.onConfirm?.());
+    await act(async () => cancelDialog?.onDone?.(result, { cancelledEverywhere: false }));
+
+    expect(document.body.textContent).toContain('Someone is recovering this account');
+    // Read again, so the warning says how the request stands now.
+    expect(listAllCeremonies).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a failed veto on screen with the connect still open', async () => {
@@ -456,7 +621,7 @@ describe('ReactUIHandler starts a recovery from the connect screen', () => {
   });
 
   it('tells the status which network the recovered passkey signs in on', async () => {
-    await send('wallet_connect', { chainId: 84_532 });
+    await send('wallet_connect', { chainId: 84_532 }, { recoveryApproveUrl: 'https://app.example/guardians' });
     await act(async () => onboarding?.onLostPasskey?.());
 
     expect(startDialog?.chainId).toBe(84_532);

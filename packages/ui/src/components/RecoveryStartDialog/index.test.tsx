@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The start screens: a name or an address finds the account, the backend's live read says whether
-// it can be recovered, and "Create new passkey" hands on exactly the account the review screen
-// showed. The name lookup and the configs read are the network, stubbed here.
+// it can be recovered, a lookup that failed says so and offers a retry, and "Create new passkey"
+// hands on exactly the account the review screen showed. The name lookup and the configs read are
+// the network, stubbed here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -35,6 +36,7 @@ const method = (n: number, delay: number) => ({
   provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   commitment: `0x${'00'.repeat(12)}${String(n).repeat(40)}` as Hex,
   delay,
+  recognized: true,
 });
 const config = (
   chainId: number,
@@ -63,8 +65,9 @@ const unreachable = (chainId: number): UnreachableRecoveryChainConfig => ({
 let container: HTMLDivElement;
 let root: Root;
 const onStart = vi.fn();
+const onSignIn = vi.fn();
 
-async function open(props: { account?: Address } = {}) {
+async function open(props: { account?: Address; withSignIn?: boolean } = {}) {
   await act(async () =>
     root.render(
       <RecoveryStartDialog
@@ -79,6 +82,7 @@ async function open(props: { account?: Address } = {}) {
         onClose={() => undefined}
         onDone={() => undefined}
         onOpenAccount={() => undefined}
+        onSignIn={props.withSignIn ? onSignIn : undefined}
       />
     )
   );
@@ -111,6 +115,7 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   onStart.mockReset();
+  onSignIn.mockReset();
   getRecoveryConfig.mockReset();
   getRecoveryConfig.mockResolvedValue(RECOVERY_ON);
   resolveEnsToAddress.mockReset();
@@ -212,6 +217,65 @@ describe('finding the account to recover', () => {
     expect(container.textContent).toContain('No account found for this name.');
     expect(getRecoveryConfig).not.toHaveBeenCalled();
     expect(button('Continue')?.disabled).toBe(true);
+  });
+
+  it('says the name service did not answer, never that the account was not found, and looks up again on Try again', async () => {
+    resolveEnsToAddress.mockRejectedValueOnce(new Error('Failed to resolve angelo.justan.id: HTTP 503'));
+    await open();
+    await type('angelo.justan.id');
+
+    expect(container.textContent).toContain('The name couldn’t be looked up');
+    expect(container.textContent).toContain('The name service or the network didn’t answer. Try again.');
+    expect(container.textContent).not.toContain('No account found');
+    expect(button('Continue')?.disabled).toBe(true);
+
+    await act(async () => button('Try again')?.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(resolveEnsToAddress).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Recovery on');
+  });
+
+  it('says the account could not be checked when its recovery read fails, and checks again on Try again', async () => {
+    getRecoveryConfig.mockRejectedValueOnce(new Error('Network Error'));
+    await open();
+    await type(ACCOUNT.toLowerCase());
+
+    expect(container.textContent).toContain('This account couldn’t be checked');
+    await act(async () => button('Try again')?.click());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(getRecoveryConfig).toHaveBeenCalledTimes(2);
+    expect(button('Continue')?.disabled).toBe(false);
+  });
+
+  it('asks to check a typed address that has no recovery set up', async () => {
+    getRecoveryConfig.mockResolvedValue(RECOVERY_OFF);
+    await open();
+    await type(ACCOUNT.toLowerCase());
+
+    expect(container.textContent).toContain('No recovery is set up for this address');
+    expect(container.textContent).toContain('Check that you typed it correctly.');
+    expect(button('Continue')?.disabled).toBe(true);
+  });
+});
+
+describe('a recovery already started', () => {
+  it('signs in with the new passkey from the first screen when the host can', async () => {
+    await open({ withSignIn: true });
+    await act(async () => button('Sign in with your new passkey')?.click());
+
+    expect(container.textContent).toContain('Already started?');
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('says how to see where it stands when the host offers no sign-in here', async () => {
+    await open();
+
+    expect(container.textContent).toContain('Already started? Sign in with your new passkey to see where it stands.');
+    expect(button('Sign in with your new passkey')).toBeUndefined();
   });
 });
 

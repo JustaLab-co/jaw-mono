@@ -1,7 +1,16 @@
 // The guardian's and the owner's vocabulary: when a request was opened, the soonest it could
-// finish, what stops a guardian approving, where a veto can land, and where a request stands.
+// finish, what stops a guardian approving, where a cancel goes and how it ended, what the owner's
+// warning says, and where a request stands.
 import { describe, it, expect } from 'vitest';
-import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS, type CeremonyChain } from '@jaw.id/core';
+import {
+  SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  RecoveryListIncompleteError,
+  recoveryRequestCode,
+  standardErrors,
+  type CeremonyChain,
+  type RecoveryChainConfig,
+  type RecoveryRequestOnChain,
+} from '@jaw.id/core';
 import type { Hex } from 'viem';
 import {
   RECOVERY_REQUEST_NETWORK_TEXT,
@@ -9,10 +18,21 @@ import {
   formatRecoveryOpened,
   formatRecoveryOpenedAt,
   guardianApprovalBlock,
+  guardianApprovalRefusal,
   isRecoveryRequestSettled,
-  recoveryCancellableChainIds,
+  recoveryCancelHeadline,
+  recoveryCancelNetworks,
+  recoveryCancelOutcomes,
+  recoveryCodeOf,
+  recoveryNetworkText,
+  recoveryNothingToCancel,
   recoveryOnNetworks,
+  recoveryRequestEndingText,
   recoveryRequestStage,
+  recoveryWarningStage,
+  recoveryWarningText,
+  sortRecoveryWarnings,
+  type PendingRecovery,
 } from './recoveryRequest';
 
 const NOW = new Date(2026, 10, 4, 15, 0);
@@ -25,6 +45,14 @@ const chain = (chainId: number, status: CeremonyChain['status'], executeAt: stri
   executeTxHash: null,
   reason: null,
 });
+const held = (chainId: number, executeAt: string | null): RecoveryRequestOnChain => ({
+  chainId,
+  pending: true,
+  executeAt,
+});
+const gone = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending: false, executeAt: null });
+const unread = (chainId: number): RecoveryRequestOnChain => ({ chainId, pending: null, executeAt: null });
+const names = (chainIds: number[]) => chainIds.map((chainId) => `#${chainId}`).join(' and ');
 
 describe('when a request was opened', () => {
   it('reads today, yesterday, then the date, in a row and inside a sentence', () => {
@@ -47,13 +75,13 @@ describe('the soonest a request could finish', () => {
   });
 
   it('says the wait could not be loaded when the network the guardians are read from did not answer', () => {
-    const unread = { chains: [chain(8453, 'COLLECTING')], threshold: null, collected: null };
-    const text = formatRecoveryCouldFinish(unread, null, NOW);
+    const unreadDetails = { chains: [chain(8453, 'COLLECTING')], threshold: null, collected: null };
+    const text = formatRecoveryCouldFinish(unreadDetails, null, NOW);
 
     expect(text).toBe('Couldn’t be loaded');
     expect(text).not.toMatch(/NaN|Not set/);
     // A network already waiting out its delay still has its own due time.
-    const due = { ...unread, chains: [chain(8453, 'REQUESTED', at(6, 13, 10))] };
+    const due = { ...unreadDetails, chains: [chain(8453, 'REQUESTED', at(6, 13, 10))] };
     expect(formatRecoveryCouldFinish(due, null, NOW)).toBe('Fri 1:10 PM');
   });
 
@@ -76,6 +104,7 @@ describe('what stops a guardian approving', () => {
       provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment: KEY,
       delay: 0,
+      recognized: true,
       approvedAt: null,
     },
   ];
@@ -109,6 +138,33 @@ describe('what stops a guardian approving', () => {
   });
 });
 
+describe('what core’s refusal of an approval says', () => {
+  const refused = (message: string) => standardErrors.rpc.invalidParams({ message });
+
+  it('names each refusal for what it is, and only a real "not a guardian" as that', () => {
+    expect(guardianApprovalRefusal(refused('This signer is not a guardian of recovery request 0x01'))).toBe(
+      'not-guardian'
+    );
+    expect(
+      guardianApprovalRefusal(refused('Recovery request 0x01 expired at 2026-11-01; it can no longer be approved'))
+    ).toBe('expired');
+    expect(
+      guardianApprovalRefusal(
+        refused('The guardians of recovery request 0x01 could not be read: chain 8453 did not answer; try again')
+      )
+    ).toBe('unreadable');
+    expect(guardianApprovalRefusal(refused('Recovery request 0x01 does not match the ceremony returned for it'))).toBe(
+      'unverified'
+    );
+  });
+
+  it('is no refusal for an error that is not -32602, such as the network failing', () => {
+    expect(guardianApprovalRefusal(new Error('Network Error'))).toBeNull();
+    expect(guardianApprovalRefusal(new RecoveryListIncompleteError(`0x${'11'.repeat(20)}`))).toBeNull();
+    expect(guardianApprovalRefusal(null)).toBeNull();
+  });
+});
+
 describe('where a request stands', () => {
   it.each([
     ['held back after enough approvals', [chain(8453, 'QUEUE_BLOCKED'), chain(1, 'QUEUE_BLOCKED')], 'held'],
@@ -126,15 +182,65 @@ describe('where a request stands', () => {
       'recovered',
     ],
     ['live where a cancel did not land', [chain(8453, 'CANCEL_NOT_DELIVERED'), chain(1, 'CANCELLED')], 'waiting'],
+    ['recovered on one network and paused on another', [chain(8453, 'EXECUTED'), chain(1, 'DISABLED')], 'recovered'],
+    [
+      'recovered on one network and still waiting on another',
+      [chain(8453, 'EXECUTED'), chain(1, 'REQUESTED')],
+      'recovered',
+    ],
+    ['recovered on one network and failed on another', [chain(8453, 'FAILED'), chain(1, 'EXECUTED')], 'recovered'],
+    [
+      'found with nothing left to do on every network, as after a cancel',
+      [chain(8453, 'SKIPPED'), chain(1, 'SKIPPED')],
+      'cancelled',
+    ],
+    [
+      'with nothing left to do on its one network beside one it never reached',
+      [chain(8453, 'SKIPPED'), chain(1, 'NOT_INCLUDED')],
+      'cancelled',
+    ],
+    [
+      'with nothing left to do on one network and failed on another',
+      [chain(8453, 'SKIPPED'), chain(1, 'FAILED')],
+      'failed',
+    ],
+    ['with no network at all', [], 'unknown'],
   ] as const)('a request %s', (_, chains, stage) => {
     expect(recoveryRequestStage({ chains: [...chains] })).toBe(stage);
   });
 
-  it('labels every network status', () => {
+  it('labels every network status in plain words', () => {
     expect(RECOVERY_REQUEST_NETWORK_TEXT.QUEUE_BLOCKED).toBe('On hold');
-    expect(RECOVERY_REQUEST_NETWORK_TEXT.NOT_INCLUDED).toBe('Not part of this request');
+    expect(RECOVERY_REQUEST_NETWORK_TEXT.NOT_INCLUDED).toBe('Set up after this request');
+    expect(RECOVERY_REQUEST_NETWORK_TEXT.SKIPPED).toBe('Closed');
     expect(RECOVERY_REQUEST_NETWORK_TEXT.CANCEL_NOT_DELIVERED).toBe('Cancel didn’t go through');
     expect(RECOVERY_REQUEST_NETWORK_TEXT.DISABLED).toBe('Paused');
+  });
+
+  it('labels a network the backend reports ended as still open where the manager holds the request', () => {
+    expect(recoveryNetworkText(chain(1, 'FAILED'), held(1, at(6, 12)))).toBe('Still open');
+    expect(recoveryNetworkText(chain(1, 'FAILED'), gone(1))).toBe('Didn’t go through');
+    expect(recoveryNetworkText(chain(1, 'FAILED'))).toBe('Didn’t go through');
+  });
+});
+
+describe('an ending as the status screen says it', () => {
+  it('says nothing changed only while the manager holds the request on no network', () => {
+    expect(recoveryRequestEndingText('failed', [gone(8453)], names, NOW).detail).toBe(
+      'Something went wrong on the network. Nothing in the account changed.'
+    );
+
+    const open = recoveryRequestEndingText('failed', [gone(8453), held(1, at(6, 13, 10))], names, NOW);
+    expect(open.title).toBe('Recovery didn’t finish.');
+    expect(open.detail).toContain('The request is still open on #1, where it can complete from');
+    expect(open.detail).not.toContain('Nothing in the account changed');
+  });
+
+  it('says a cancelled request is not cancelled everywhere while it is live on a network', () => {
+    const open = recoveryRequestEndingText('cancelled', [gone(8453), held(1, null)], names, NOW);
+
+    expect(open.title).toBe('Not cancelled everywhere.');
+    expect(open.detail).toContain('The request is still open on #1.');
   });
 });
 
@@ -157,6 +263,7 @@ describe('the networks a recovery can run on', () => {
     provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
     commitment: `0x${'51'.repeat(64)}` as Hex,
     delay: 0,
+    recognized: true,
   };
 
   it('leaves out a network that did not answer, as nothing is known there', () => {
@@ -169,20 +276,245 @@ describe('the networks a recovery can run on', () => {
   });
 });
 
-describe('where a veto can land', () => {
-  it('the networks where the request is queued or waiting, as core relays it', () => {
-    const chains = [chain(8453, 'REQUESTED'), chain(1, 'PENDING'), chain(10, 'EXECUTED'), chain(42_161, 'COLLECTING')];
-    expect(recoveryCancellableChainIds({ chains })).toEqual([8453, 1]);
+describe('where a cancel signed now goes, as core decides it', () => {
+  const on = (chainId: number, deployed = true): RecoveryChainConfig => ({
+    chainId,
+    status: 'OK',
+    deployed,
+    enrolled: deployed,
+    threshold: 1,
+    recoveries: [],
+  });
+  const owned = (entries: Array<[number, boolean | null]>) => new Map(entries);
+  const EXECUTE_AT = at(6, 13, 10);
+
+  it('sends it where the request waits and the key owns the account, and says why each other is left out', () => {
+    const networks = recoveryCancelNetworks(
+      { chains: [chain(1, 'REQUESTED', EXECUTE_AT), chain(10, 'PENDING'), chain(8453, 'EXECUTED')] },
+      [held(1, EXECUTE_AT), gone(10), gone(8453)],
+      [on(1), on(10), on(8453)],
+      owned([
+        [1, true],
+        [10, true],
+      ])
+    );
+
+    expect(networks).toEqual([
+      { chainId: 1, status: 'cancel-requested' },
+      { chainId: 10, status: 'cancel-requested' },
+      { chainId: 8453, status: 'skipped', reason: 'nothing-to-cancel' },
+    ]);
   });
 
-  it('a network where an earlier cancel did not land, and none that is paused, held or left out', () => {
-    const chains = [
-      chain(8453, 'CANCEL_NOT_DELIVERED'),
-      chain(1, 'CANCELLED'),
-      chain(10, 'DISABLED'),
-      chain(42_161, 'NOT_INCLUDED'),
-      chain(137, 'QUEUE_BLOCKED'),
+  it('leaves out a network where the signing key is not an owner, or its ownership could not be read', () => {
+    const networks = recoveryCancelNetworks(
+      { chains: [chain(1, 'REQUESTED', EXECUTE_AT), chain(10, 'REQUESTED', EXECUTE_AT)] },
+      [held(1, EXECUTE_AT), held(10, EXECUTE_AT)],
+      [on(1), on(10)],
+      owned([
+        [1, false],
+        [10, null],
+      ])
+    );
+
+    expect(networks).toEqual([
+      { chainId: 1, status: 'skipped', reason: 'not-owner' },
+      { chainId: 10, status: 'skipped', reason: 'unreachable' },
+    ]);
+  });
+
+  it('leaves out a network where recovery is switched off, though the manager holds the request there', () => {
+    const networks = recoveryCancelNetworks(
+      { chains: [chain(1, 'DISABLED', EXECUTE_AT), chain(10, 'REQUESTED', EXECUTE_AT)] },
+      [held(1, EXECUTE_AT), held(10, EXECUTE_AT)],
+      // The config read lists only the networks where recovery is on.
+      [on(10)],
+      owned([[10, true]])
+    );
+
+    expect(networks).toEqual([
+      { chainId: 1, status: 'skipped', reason: 'switched-off' },
+      { chainId: 10, status: 'cancel-requested' },
+    ]);
+  });
+
+  it.each(['FAILED', 'NOT_INCLUDED', 'SKIPPED', 'EXPIRED'] as const)(
+    'sends it where the manager holds the request though the backend says %s there',
+    (status) => {
+      const [network] = recoveryCancelNetworks(
+        { chains: [chain(10, status)] },
+        [held(10, EXECUTE_AT)],
+        [on(10)],
+        owned([[10, true]])
+      );
+      expect(network).toEqual({ chainId: 10, status: 'cancel-requested' });
+    }
+  );
+
+  it('never takes a network it could not read as having nothing to cancel', () => {
+    const networks = recoveryCancelNetworks(
+      { chains: [chain(1, 'FAILED'), chain(10, 'REQUESTED', EXECUTE_AT)] },
+      [unread(1), unread(10)],
+      [on(1), on(10)],
+      owned([[10, true]])
+    );
+
+    expect(networks).toEqual([
+      { chainId: 1, status: 'skipped', reason: 'unreachable' },
+      { chainId: 10, status: 'cancel-requested' },
+    ]);
+  });
+
+  it('leaves out a network where the account has no code, as one where the key owns nothing', () => {
+    const [network] = recoveryCancelNetworks({ chains: [chain(1, 'PENDING')] }, [gone(1)], [on(1, false)], owned([]));
+    expect(network).toEqual({ chainId: 1, status: 'skipped', reason: 'not-owner' });
+  });
+});
+
+describe('whether there is nothing to cancel', () => {
+  it('only when no network is cancellable by status and the manager holds the request on none', () => {
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'COLLECTING')] }, [gone(1)])).toBe(true);
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'EXECUTED'), chain(10, 'FAILED')] }, [gone(1), gone(10)])).toBe(
+      true
+    );
+  });
+
+  it('never while a network is live on chain, could not be read, or is cancellable by status', () => {
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'FAILED')] }, [held(1, null)])).toBe(false);
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'FAILED')] }, [unread(1)])).toBe(false);
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'REQUESTED')] }, [gone(1)])).toBe(false);
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'COLLECTING')] }, null)).toBe(false);
+  });
+});
+
+describe('how a relayed cancel ended', () => {
+  const requested = (chainId: number) => ({ chainId, status: 'cancel-requested' as const });
+
+  it('reads cancelled only once every network that had the request does', () => {
+    const networks = [
+      requested(1),
+      requested(10),
+      { chainId: 8453, status: 'skipped' as const, reason: 'nothing-to-cancel' as const },
     ];
-    expect(recoveryCancellableChainIds({ chains })).toEqual([8453]);
+    const relayed = [
+      { chainId: 1, status: 'COMPLETED' as const, txHash: null },
+      { chainId: 10, status: 'SUBMITTED' as const, txHash: null },
+    ];
+
+    const outcomes = recoveryCancelOutcomes(networks, relayed, null);
+    expect(outcomes.map((network) => network.outcome)).toEqual(['cancelled', 'on-its-way', 'nothing-there']);
+    expect(recoveryCancelHeadline(outcomes)).toBe('on-its-way');
+
+    const landed = recoveryCancelOutcomes(networks, relayed, {
+      chains: [chain(1, 'CANCELLED'), chain(10, 'CANCELLED'), chain(8453, 'EXECUTED')],
+    });
+    // The request's own word wins: executed on a network the cancel had nothing to do on.
+    expect(landed.map((network) => network.outcome)).toEqual(['cancelled', 'cancelled', 'went-through']);
+    expect(recoveryCancelHeadline(landed)).toBe('not-everywhere');
+  });
+
+  it('is not cancelled everywhere once one network did not, or will not, take it', () => {
+    const outcomes = recoveryCancelOutcomes(
+      [requested(1), { chainId: 10, status: 'skipped', reason: 'not-owner' }],
+      [{ chainId: 1, status: 'COMPLETED', txHash: null }],
+      null
+    );
+
+    expect(outcomes).toEqual([
+      { chainId: 1, outcome: 'cancelled' },
+      { chainId: 10, outcome: 'not-sent', reason: 'not-owner' },
+    ]);
+    expect(recoveryCancelHeadline(outcomes)).toBe('not-everywhere');
+    expect(
+      recoveryCancelHeadline(
+        recoveryCancelOutcomes([requested(1)], [{ chainId: 1, status: 'NOT_DELIVERED', txHash: null }], null)
+      )
+    ).toBe('not-everywhere');
+  });
+});
+
+describe('the owner’s warning', () => {
+  const request = (overrides: Partial<PendingRecovery>): PendingRecovery => ({
+    requestId: `0x${'7f'.repeat(32)}`,
+    account: `0x${'2f'.repeat(20)}`,
+    subject: `0x${'ab'.repeat(64)}`,
+    expiry: at(30, 12),
+    createdAt: at(4, 9),
+    chains: [chain(1, 'COLLECTING')],
+    onChain: [],
+    threshold: 2,
+    collected: 1,
+    ...overrides,
+  });
+
+  it('says how many approvals a request still collecting needs', () => {
+    expect(recoveryWarningText(request({}), names, NOW)).toBe(
+      'Someone asked to add a new passkey to this account. It needs 1 more guardian approval.'
+    );
+    expect(recoveryWarningText(request({ collected: 0, threshold: 3 }), names, NOW)).toContain(
+      'It needs 3 more guardian approvals.'
+    );
+    expect(recoveryWarningText(request({ collected: null, threshold: null }), names, NOW)).toContain(
+      'It still needs guardian approvals.'
+    );
+  });
+
+  it('says an approved request completes at its earliest time unless cancelled', () => {
+    const waiting = request({
+      chains: [chain(1, 'REQUESTED', at(6, 14, 52)), chain(10, 'PENDING')],
+      onChain: [held(1, at(6, 13, 10)), gone(10)],
+    });
+
+    expect(recoveryWarningStage(waiting)).toBe('waiting');
+    const text = recoveryWarningText(waiting, names, NOW);
+    expect(text).toMatch(
+      /^Your guardians approved a request to add a new passkey\. It completes on .+ unless you cancel it\.$/
+    );
+    expect(text).toContain('(46h 10m left)');
+  });
+
+  it('takes a request the manager holds as approved, whatever the backend says there', () => {
+    expect(recoveryWarningStage(request({ chains: [chain(1, 'DISABLED')], onChain: [held(1, at(6, 13))] }))).toBe(
+      'waiting'
+    );
+  });
+
+  it('names the network where a cancel did not go through', () => {
+    const text = recoveryWarningText(
+      request({ chains: [chain(1, 'CANCEL_NOT_DELIVERED'), chain(10, 'CANCELLED')] }),
+      names,
+      NOW
+    );
+    expect(text).toBe('A cancel didn’t go through on #1. The request is still open there.');
+  });
+
+  it('says what holding and pausing mean, with the time of day approving again can work', () => {
+    expect(recoveryWarningText(request({ chains: [chain(1, 'QUEUE_BLOCKED')] }), names, NOW)).toContain(
+      'it goes ahead if a guardian approves again later today'
+    );
+    expect(recoveryWarningText(request({ chains: [chain(1, 'DISABLED')] }), names, NOW)).toContain(
+      'Recovery is paused on #1, so the request can’t move there until recovery is back on.'
+    );
+  });
+
+  it('puts the request that can complete soonest first', () => {
+    const later = request({ requestId: `0x${'01'.repeat(32)}`, chains: [chain(1, 'REQUESTED', at(9, 12))] });
+    const sooner = request({ requestId: `0x${'02'.repeat(32)}`, chains: [chain(1, 'REQUESTED', at(5, 12))] });
+    const collecting = request({ requestId: `0x${'03'.repeat(32)}`, createdAt: at(4, 14) });
+
+    expect(sortRecoveryWarnings([collecting, later, sooner]).map((entry) => entry.requestId)).toEqual([
+      sooner.requestId,
+      later.requestId,
+      collecting.requestId,
+    ]);
+  });
+});
+
+describe('the request code', () => {
+  it('is core’s code for the request, and none for an id no request has', () => {
+    const requestId = `0x${'7f'.repeat(32)}` as Hex;
+    expect(recoveryCodeOf(requestId)).toBe(recoveryRequestCode(requestId));
+    expect(recoveryCodeOf(requestId)).toMatch(/^[0-9A-Z]{3}-[0-9A-Z]{3}$/);
+    expect(recoveryCodeOf('0x1234' as Hex)).toBeNull();
   });
 });

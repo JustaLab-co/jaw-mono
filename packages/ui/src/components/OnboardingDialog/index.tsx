@@ -673,6 +673,17 @@ export function OnboardingDialog({
           </button>
         )}
         {signInErrorLine}
+
+        {onLostPasskey && (
+          <button
+            type="button"
+            onClick={onLostPasskey}
+            disabled={isBusy}
+            className="text-foreground decoration-border hover:decoration-foreground text-body-sm mx-auto mt-2 flex min-h-11 cursor-pointer items-center bg-transparent px-3 font-semibold underline underline-offset-[3px] transition-colors"
+          >
+            Lost your passkey?
+          </button>
+        )}
       </div>
     </DialogShell>
   );

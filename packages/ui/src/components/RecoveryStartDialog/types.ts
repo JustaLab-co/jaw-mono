@@ -41,6 +41,11 @@ export interface RecoveryStartDialogProps {
   onStartAgain?: () => void;
   /** "Open my account" once the recovery executed: sign in with the new passkey. */
   onOpenAccount: () => void;
+  /**
+   * "Already started? Sign in with your new passkey": sign in with a passkey a recovery made, which
+   * shows where its request stands. Absent, the line is text alone.
+   */
+  onSignIn?: () => void;
   isOpeningAccount?: boolean;
   /**
    * The network "Open my account" signs in on. A request that executed only on other networks

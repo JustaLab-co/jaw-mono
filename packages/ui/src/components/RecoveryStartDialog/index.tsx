@@ -37,10 +37,16 @@ const NAME_CHAIN_ID = 1;
 /** How long typing has to pause before the lookup runs; Enter or leaving the field runs it at once. */
 const LOOKUP_DEBOUNCE_MS = 700;
 
+/**
+ * Where finding the account stands. `not-found`: the name holds no address. `name-failed`: the
+ * name service did not answer, so whether the name exists is unknown. `failed`: the account's
+ * recovery could not be read.
+ */
 type AccountLookup =
   | { state: 'idle' }
   | { state: 'looking' }
   | { state: 'not-found' }
+  | { state: 'name-failed' }
   | { state: 'failed' }
   | {
       state: 'found';
@@ -60,18 +66,28 @@ function lookupable(query: string): boolean {
 }
 
 /**
+ * Whether a failed name lookup means the name holds no address, rather than that the name
+ * service or the network did not answer: `resolveEnsToAddress` says "No address found" for that
+ * one case alone.
+ */
+function nameHoldsNoAddress(error: unknown): boolean {
+  return error instanceof Error && error.message.startsWith('No address found');
+}
+
+/**
  * The account a name or an address points at, and the networks where it can be recovered. A name
  * resolves on mainnet; the networks come from the backend's live read (`getRecoveryConfig`),
- * which `Account.startRecovery` makes again before any prompt.
+ * which `Account.startRecovery` makes again before any prompt. `retry` runs the same lookup again.
  */
 function useRecoveryAccount(
   input: string,
   apiKey: string | undefined,
   mainnetRpcUrl: string,
   immediate: boolean
-): { lookup: AccountLookup; settleNow: () => void } {
+): { lookup: AccountLookup; settleNow: () => void; retry: () => void } {
   const query = input.trim().toLowerCase();
   const [settled, setSettled] = useState(immediate ? query : '');
+  const [round, setRound] = useState(0);
   useEffect(() => {
     if (immediate) {
       setSettled(query);
@@ -81,6 +97,7 @@ function useRecoveryAccount(
     return () => clearTimeout(timer);
   }, [query, immediate]);
   const settleNow = () => setSettled(query);
+  const retry = () => setRound((value) => value + 1);
 
   const [lookup, setLookup] = useState<AccountLookup>({ state: 'idle' });
   useEffect(() => {
@@ -95,8 +112,8 @@ function useRecoveryAccount(
       let address: Address;
       try {
         address = getAddress(isName ? await resolveEnsToAddress(settled, NAME_CHAIN_ID, mainnetRpcUrl) : settled);
-      } catch {
-        if (!cancelled) setLookup({ state: 'not-found' });
+      } catch (error) {
+        if (!cancelled) setLookup({ state: nameHoldsNoAddress(error) ? 'not-found' : 'name-failed' });
         return;
       }
       try {
@@ -116,12 +133,12 @@ function useRecoveryAccount(
     return () => {
       cancelled = true;
     };
-  }, [settled, apiKey, mainnetRpcUrl]);
+  }, [settled, apiKey, mainnetRpcUrl, round]);
 
   // While the user is still typing, nothing answers yet: no spinner per keystroke, and no result or
   // error left over from older text.
-  if (query !== settled) return { lookup: { state: 'idle' }, settleNow };
-  return { lookup, settleNow };
+  if (query !== settled) return { lookup: { state: 'idle' }, settleNow, retry };
+  return { lookup, settleNow, retry };
 }
 
 /**
@@ -150,6 +167,7 @@ export const RecoveryStartDialog = ({
   onDone,
   onStartAgain,
   onOpenAccount,
+  onSignIn,
   isOpeningAccount = false,
   chainId,
 }: RecoveryStartDialogProps) => {
@@ -157,14 +175,24 @@ export const RecoveryStartDialog = ({
   const [step, setStep] = useState<'find' | 'review'>(account ? 'review' : 'find');
   const [query, setQuery] = useState('');
 
-  const { lookup, settleNow } = useRecoveryAccount(account ?? query, apiKey, mainnetRpcUrl, !!account);
+  const { lookup, settleNow, retry } = useRecoveryAccount(account ?? query, apiKey, mainnetRpcUrl, !!account);
   const found = lookup.state === 'found' ? lookup : null;
   const reverse = useReverseIdentity(found?.address, NAME_CHAIN_ID, mainnetRpcUrl);
   const name = found ? (found.name ?? reverse.name) : null;
   const recoveryOn = !!found && found.networks.length > 0;
 
-  const request = useRecoveryRequest(requestId, apiKey);
+  const request = useRecoveryRequest(requestId, apiKey, { onChain: true });
   const busy = isStarting || isOpeningAccount;
+
+  const retryButton = (
+    <Button
+      variant="secondary"
+      onClick={retry}
+      className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+    >
+      Try again
+    </Button>
+  );
 
   const accountCard = found && (
     <AccountCard
@@ -175,13 +203,18 @@ export const RecoveryStartDialog = ({
     />
   );
   // A network that didn't answer may hold the account's recovery: not set up is said only when
-  // every network answered.
+  // every network answered. An address the user typed may be a typo of theirs, so it says so.
+  const typedAddress = !account && step === 'find' && !!found && found.name === null;
   const notSetUp =
     found &&
     !recoveryOn &&
     (found.unreachable.length > 0 ? (
-      <RecoveryNotice tone="warning" title="This account couldn’t be checked everywhere">
+      <RecoveryNotice tone="warning" title="This account couldn’t be checked everywhere" action={retryButton}>
         {`${chainNames(found.unreachable)} didn’t answer, so it isn’t known yet whether recovery is set up. Try again in a moment.`}
+      </RecoveryNotice>
+    ) : typedAddress ? (
+      <RecoveryNotice tone="warning" title="No recovery is set up for this address">
+        Check that you typed it correctly.
       </RecoveryNotice>
     ) : (
       <RecoveryNotice tone="warning" title="Recovery isn’t set up for this account" />
@@ -192,9 +225,23 @@ export const RecoveryStartDialog = ({
       footerBorder={false}
       footer={
         <>
-          <p className="text-muted-foreground text-body-sm pb-1 text-center">
-            Already started? Sign in with your new passkey to see where it stands.
-          </p>
+          {onSignIn ? (
+            <div className="flex items-center justify-center gap-1 pb-1">
+              <span className="text-muted-foreground text-body-sm">Already started?</span>
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={busy}
+                className="text-foreground decoration-border hover:decoration-foreground text-body-sm flex min-h-11 cursor-pointer items-center bg-transparent px-1 font-semibold underline underline-offset-[3px] transition-colors"
+              >
+                Sign in with your new passkey
+              </button>
+            </div>
+          ) : (
+            <p className="text-muted-foreground text-body-sm pb-1 text-center">
+              Already started? Sign in with your new passkey to see where it stands.
+            </p>
+          )}
           <Button
             onClick={() => setStep('review')}
             disabled={!recoveryOn}
@@ -254,10 +301,15 @@ export const RecoveryStartDialog = ({
           No account found for this name.
         </p>
       )}
+      {lookup.state === 'name-failed' && (
+        <RecoveryNotice tone="warning" title="The name couldn’t be looked up" action={retryButton}>
+          The name service or the network didn’t answer. Try again.
+        </RecoveryNotice>
+      )}
       {lookup.state === 'failed' && (
-        <p className="text-destructive dark:text-negative text-body-sm px-1 font-medium">
-          This account couldn’t be checked. Try again.
-        </p>
+        <RecoveryNotice tone="warning" title="This account couldn’t be checked" action={retryButton}>
+          The network didn’t answer. Try again.
+        </RecoveryNotice>
       )}
     </RecoveryScreen>
   );
@@ -293,15 +345,15 @@ export const RecoveryStartDialog = ({
         </RecoveryScreenTitle>
 
         {!found ? (
-          <div className="flex min-h-[200px] items-center justify-center">
-            {lookup.state === 'looking' || lookup.state === 'idle' ? (
+          lookup.state === 'looking' || lookup.state === 'idle' ? (
+            <div className="flex min-h-[200px] items-center justify-center">
               <Spinner className="size-5" />
-            ) : (
-              <p className="text-destructive dark:text-negative text-body-sm font-medium">
-                This account couldn’t be checked. Try again.
-              </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <RecoveryNotice tone="warning" title="This account couldn’t be checked" action={retryButton}>
+              The network didn’t answer. Try again.
+            </RecoveryNotice>
+          )
         ) : (
           <>
             <div className="flex flex-col gap-2 pt-2">
@@ -344,7 +396,9 @@ export const RecoveryStartDialog = ({
       {requestId ? (
         <RecoveryStatus
           ceremony={request.ceremony}
+          onChain={request.onChain}
           failed={request.failed}
+          problem={request.problem}
           approveUrl={approveUrl}
           apiKey={apiKey}
           mainnetRpcUrl={mainnetRpcUrl}

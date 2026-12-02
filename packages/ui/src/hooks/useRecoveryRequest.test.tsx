@@ -1,28 +1,35 @@
 // @vitest-environment jsdom
-// A request on screen is read again every five seconds until no network can move. A request held
-// back, paused, or with a cancel that did not land can still move, so it is read again; one that
-// ended everywhere is not.
+// A request on screen is read again every five seconds until no network can move, checked against
+// its id before it is shown. A request held back, paused, or with a cancel that did not land can
+// still move, so it is read again; one that ended everywhere is not. A read that fails waits twice
+// as long each time; a request the backend does not have, or that is not the one its id names, is
+// not read again.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { Ceremony, CeremonyChain } from '@jaw.id/core';
-import type { Hex } from 'viem';
+import { computeRequestId, type Ceremony, type CeremonyChain, type RecoveryRequestOnChain } from '@jaw.id/core';
+import type { Address, Hex } from 'viem';
 
 const getCeremony = vi.fn();
+const readRecoveryRequestNetworks = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getCeremony: (...args: unknown[]) => getCeremony(...args),
+  readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
 }));
 
 const { RECOVERY_REQUEST_POLL_MS, useRecoveryRequest } = await import('./useRecoveryRequest');
 
-const REQUEST_ID = `0x${'7f'.repeat(32)}` as Hex;
+const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
+const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
+const SALT = `0x${'01'.repeat(32)}` as Hex;
+const REQUEST_ID = computeRequestId(ACCOUNT, SUBJECT, SALT);
 
-const ceremony = (statuses: CeremonyChain['status'][]): Ceremony => ({
+const ceremony = (statuses: CeremonyChain['status'][], overrides: Partial<Ceremony> = {}): Ceremony => ({
   requestId: REQUEST_ID,
-  account: '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d',
-  subject: `0x${'ab'.repeat(64)}`,
-  salt: `0x${'01'.repeat(32)}`,
+  account: ACCOUNT,
+  subject: SUBJECT,
+  salt: SALT,
   expiry: '2030-01-01T00:00:00.000Z',
   createdAt: '2029-12-01T00:00:00.000Z',
   configChainId: 8453,
@@ -37,32 +44,37 @@ const ceremony = (statuses: CeremonyChain['status'][]): Ceremony => ({
     executeTxHash: null,
     reason: null,
   })),
+  ...overrides,
 });
 
-let settled: boolean | undefined;
+let latest: ReturnType<typeof useRecoveryRequest> | undefined;
+let withOnChain = false;
 function Probe() {
-  settled = useRecoveryRequest(REQUEST_ID, 'test-key').settled;
+  latest = useRecoveryRequest(REQUEST_ID, 'test-key', { onChain: withOnChain });
   return null;
 }
 
 let container: HTMLDivElement;
 let root: Root;
 
-/** Renders the hook and lets the first read and the next tick run. */
-async function followFor(ticks: number) {
+/** Renders the hook and lets the first read land. */
+async function follow() {
   await act(async () => root.render(createElement(Probe)));
-  for (let tick = 0; tick < ticks; tick++) {
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(RECOVERY_REQUEST_POLL_MS);
-    });
-  }
+}
+/** Lets `ms` pass, with every read that falls due in it. */
+async function wait(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 }
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   getCeremony.mockReset();
-  settled = undefined;
+  readRecoveryRequestNetworks.mockReset();
+  latest = undefined;
+  withOnChain = false;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -80,17 +92,103 @@ describe('following a request', () => {
     ['live where a cancel did not land', ['CANCEL_NOT_DELIVERED', 'CANCELLED']],
   ] as const)('reads a request %s again', async (_, statuses) => {
     getCeremony.mockResolvedValue(ceremony([...statuses]));
-    await followFor(2);
+    await follow();
+    await wait(2 * RECOVERY_REQUEST_POLL_MS);
 
     expect(getCeremony).toHaveBeenCalledTimes(3);
-    expect(settled).toBe(false);
+    expect(latest?.settled).toBe(false);
   });
 
   it('stops reading once every network ended, a network it never reached included', async () => {
     getCeremony.mockResolvedValue(ceremony(['EXECUTED', 'NOT_INCLUDED']));
-    await followFor(2);
+    await follow();
+    await wait(2 * RECOVERY_REQUEST_POLL_MS);
 
     expect(getCeremony).toHaveBeenCalledTimes(1);
-    expect(settled).toBe(true);
+    expect(latest?.settled).toBe(true);
+  });
+});
+
+describe('checking what comes back', () => {
+  it('shows a request only once it hashes to the id it was read by', async () => {
+    getCeremony.mockResolvedValue(ceremony(['COLLECTING']));
+    await follow();
+
+    expect(latest?.ceremony?.requestId).toBe(REQUEST_ID);
+    expect(latest?.problem).toBeNull();
+  });
+
+  it('shows nothing, and reads nothing again, when what came back is not the request its id names', async () => {
+    getCeremony.mockResolvedValue(ceremony(['COLLECTING'], { subject: `0x${'cd'.repeat(64)}` }));
+    await follow();
+    await wait(4 * RECOVERY_REQUEST_POLL_MS);
+
+    expect(latest?.ceremony).toBeNull();
+    expect(latest?.problem).toBe('unverified');
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('when a read fails', () => {
+  it('stops reading a request the backend does not have', async () => {
+    getCeremony.mockRejectedValue(Object.assign(new Error('ceremony_not_found'), { status: 404 }));
+    await follow();
+    await wait(4 * RECOVERY_REQUEST_POLL_MS);
+
+    expect(latest?.problem).toBe('not-found');
+    expect(latest?.ceremony).toBeNull();
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits twice as long after each failed read, and five seconds again once one lands', async () => {
+    getCeremony.mockRejectedValue(new Error('Network Error'));
+    await follow();
+    expect(latest?.failed).toBe(true);
+
+    // 10 s, then 20 s, then 40 s: three more reads in 70 s, not fourteen.
+    await wait(70_000);
+    expect(getCeremony).toHaveBeenCalledTimes(4);
+
+    getCeremony.mockResolvedValue(ceremony(['COLLECTING']));
+    await wait(60_000);
+    expect(getCeremony).toHaveBeenCalledTimes(5);
+    expect(latest?.failed).toBe(false);
+    await wait(RECOVERY_REQUEST_POLL_MS);
+    expect(getCeremony).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe('the request on each network’s chain', () => {
+  const marks: RecoveryRequestOnChain[] = [
+    { chainId: 1, pending: true, executeAt: '2030-01-02T00:00:00.000Z' },
+    { chainId: 2, pending: false, executeAt: null },
+  ];
+
+  it('is read with the request once it went past collecting approvals, when asked for', async () => {
+    withOnChain = true;
+    getCeremony.mockResolvedValue(ceremony(['FAILED', 'REQUESTED']));
+    readRecoveryRequestNetworks.mockResolvedValue(marks);
+    await follow();
+
+    expect(readRecoveryRequestNetworks).toHaveBeenCalledWith(
+      expect.objectContaining({ requestId: REQUEST_ID }),
+      'test-key'
+    );
+    expect(latest?.onChain).toEqual(marks);
+  });
+
+  it('is not read while every network is still collecting, nor when not asked for', async () => {
+    withOnChain = true;
+    getCeremony.mockResolvedValue(ceremony(['COLLECTING']));
+    await follow();
+    expect(readRecoveryRequestNetworks).not.toHaveBeenCalled();
+    expect(latest?.onChain).toBeNull();
+
+    act(() => root.unmount());
+    root = createRoot(container);
+    withOnChain = false;
+    getCeremony.mockResolvedValue(ceremony(['REQUESTED']));
+    await follow();
+    expect(readRecoveryRequestNetworks).not.toHaveBeenCalled();
   });
 });

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-// The recovering user's status screen: one view over the request, whatever stage it is at, and
-// each network with its own status. Names come from the identity cache, stubbed here: what is
-// under test is which name a guardian is shown by, not how names are fetched.
+// The recovering user's status screen: one view over the request, whatever stage it is at, its
+// code for the guardians, and each network with its own status, read against the manager's own
+// answer there. Names come from the identity cache, stubbed here: what is under test is which name
+// a guardian is shown by, not how names are fetched.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,8 +10,10 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   deriveAccountRecordV1,
   deriveAccountRecordV2,
+  recoveryRequestCode,
   type Ceremony,
   type CeremonyChain,
+  type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
 
@@ -49,6 +52,7 @@ const guardian = (commitment: Hex, approvedAt: string | null, n: number) => ({
   provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   commitment,
   delay: 172_800,
+  recognized: true,
   approvedAt,
 });
 
@@ -84,13 +88,21 @@ const callbacks = { onDone: vi.fn(), onStartAgain: vi.fn(), onOpenAccount: vi.fn
 
 async function show(
   value: Ceremony | null,
-  props: { failed?: boolean; withStartAgain?: boolean; chainId?: number } = {}
+  props: {
+    failed?: boolean;
+    withStartAgain?: boolean;
+    chainId?: number;
+    onChain?: RecoveryRequestOnChain[];
+    problem?: 'not-found' | 'unverified';
+  } = {}
 ) {
   await act(async () =>
     root.render(
       <RecoveryStatus
         ceremony={value}
+        onChain={props.onChain}
         failed={props.failed}
+        problem={props.problem}
         approveUrl={APPROVE_URL}
         mainnetRpcUrl="https://rpc"
         onDone={callbacks.onDone}
@@ -140,7 +152,10 @@ describe('while the guardians are approving', () => {
     expect(text).toContain('Any 2 of 3 can approve.');
     expect(text).toContain('Guardians · 1 of 2 approved');
     expect(text.split('Waiting').length - 1).toBe(2);
-    expect(text).toContain('That call is the check.');
+    expect(text).toContain(
+      'Ask each guardian to contact you before they approve, on a number or account you already used with them.'
+    );
+    expect(text).not.toContain('That call is the check.');
     expect(text).toContain('Open until');
     expect(text).toContain('30 days');
     expect(button('Done for now')).toBeDefined();
@@ -155,6 +170,14 @@ describe('while the guardians are approving', () => {
 
     expect(writeText).toHaveBeenCalledWith(`${APPROVE_URL}/${REQUEST_ID}`);
     expect(container.textContent).toContain(`keys.jaw.id/recover/approve/${REQUEST_ID}`);
+  });
+
+  it('shows the request code the guardians will see, and asks the user to read it to them', async () => {
+    const text = await show(ceremony());
+
+    expect(text).toContain(
+      `Your request code: ${recoveryRequestCode(REQUEST_ID)}. Your guardians will see the same code. Read it to them when they contact you.`
+    );
   });
 
   it('ends the screen with Done for now', async () => {
@@ -199,7 +222,7 @@ describe('during the waiting period', () => {
           guardian(PASSKEY, new Date().toISOString(), 2),
           guardian(OTHER_PASSKEY, null, 3),
         ],
-        chains: [chain(8453, 'REQUESTED', executeAt), chain(1, 'PENDING'), chain(10, 'EXECUTED')],
+        chains: [chain(8453, 'REQUESTED', executeAt), chain(1, 'PENDING'), chain(10, 'FAILED')],
       })
     );
 
@@ -209,7 +232,7 @@ describe('during the waiting period', () => {
     expect(text).toContain('Not needed');
     expect(text).toContain('47h 12m left');
     expect(text).toContain('Starting…');
-    expect(text).toContain('Recovered');
+    expect(text).toContain('OP MainnetDidn’t go through');
     expect(text).toContain('That’s what the wait is for.');
     expect(button('Done')).toBeDefined();
   });
@@ -226,7 +249,7 @@ describe('while the request is held back after enough approvals', () => {
 
     expect(text).toContain('angelo.justan.id · recovery on hold');
     expect(text).toContain('On hold.');
-    expect(text).toContain('Ask any one of them to open the link below and approve again later.');
+    expect(text).toContain('Ask any one of them to open the link below and approve again later today.');
     expect(text).toContain('Guardians · 2 of 2 approved');
     expect(text).toContain(`keys.jaw.id/recover/approve/${REQUEST_ID}`);
     expect(text).not.toContain('didn’t go through');
@@ -235,14 +258,23 @@ describe('while the request is held back after enough approvals', () => {
 });
 
 describe('while recovery is paused', () => {
-  it('names the network it is paused on and says it picks up again there', async () => {
+  it('names the network it is paused on, says it picks up again there, and when it expires if it stays paused', async () => {
     const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'DISABLED'), chain(1, 'CANCELLED')] }));
 
     expect(text).toContain('angelo.justan.id · recovery paused');
     expect(text).toContain('Recovery is paused on Base. It picks up again there once it’s switched back on.');
+    expect(text).toMatch(/If it stays paused, the request expires on .+\(\d+ days left\)\./);
     expect(text).toContain('BasePaused');
     expect(text).not.toContain('Recovery cancelled.');
     expect(button('Start again')).toBeUndefined();
+  });
+
+  it('names no expiry for a request that already reached the network it is paused on', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR).toISOString();
+    const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'DISABLED', executeAt)] }));
+
+    expect(text).toContain('It picks up again there once it’s switched back on.');
+    expect(text).not.toContain('expires');
   });
 });
 
@@ -254,17 +286,21 @@ describe('each network’s own status during the wait', () => {
     );
 
     expect(text).toContain('Waiting period.');
-    expect(text).toContain('OP MainnetNot part of this request');
+    expect(text).toContain('OP MainnetSet up after this request');
     expect(text).not.toContain('Didn’t go through');
   });
 
-  it('shows a network where the owner’s cancel did not land', async () => {
+  it('shows a network where the owner’s cancel did not land, and does not say it finishes on its own there', async () => {
     const text = await show(
       ceremony({ collected: 2, chains: [chain(8453, 'CANCEL_NOT_DELIVERED'), chain(1, 'CANCELLED')] })
     );
 
     expect(text).toContain('BaseCancel didn’t go through');
     expect(text).toContain('EthereumCancelled');
+    expect(text).toContain(
+      'Your guardians approved. It doesn’t finish on its own on Base, where an owner of the account tried to cancel it.'
+    );
+    expect(text).not.toContain('Recovery finishes on its own');
   });
 });
 
@@ -292,14 +328,31 @@ describe('when the guardians could not be read', () => {
 });
 
 describe('once the recovery executed', () => {
-  it('says the new passkey controls the account, lists the networks and warns about unused ones', async () => {
+  it('says the new passkey controls the account, that the old one still works, and where the new one works', async () => {
     const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'EXECUTED'), chain(1, 'FAILED')] }));
 
     expect(text).toContain('You’re back in.');
-    expect(text).toContain('Your new passkey now controls angelo.justan.id.');
+    expect(text).toContain(
+      'Your new passkey now controls angelo.justan.id. Nothing in the account moved. Your old passkey still works too. If someone else may have it, remove it.'
+    );
     expect(text).toContain('Recovered');
     expect(text).toContain('Didn’t go through');
     expect(text).toContain('Works on these networks only');
+    expect(text).toContain('Your new passkey works where the recovery went through: Base.');
+    expect(text).not.toContain('yet');
+  });
+
+  it.each([
+    ['paused', 'DISABLED'],
+    ['on hold', 'QUEUE_BLOCKED'],
+    ['still waiting', 'REQUESTED'],
+  ] as const)('gives the way in when another network is %s', async (_, status) => {
+    const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'EXECUTED'), chain(1, status)] }), {
+      chainId: 8453,
+    });
+
+    expect(text).toContain('You’re back in.');
+    expect(button('Open my account')).toBeDefined();
   });
 
   it('opens the account when it executed on the network the passkey signs in on', async () => {
@@ -314,8 +367,10 @@ describe('once the recovery executed', () => {
     const text = await show(ceremony({ chains: [chain(8453, 'EXECUTED'), chain(1, 'EXECUTED')] }), { chainId: 10 });
 
     expect(text).toContain('Recovered on other networks.');
-    expect(text).toContain('Your new passkey now controls angelo.justan.id on the networks below.');
-    expect(text).toContain('It can’t be used on OP Mainnet yet.');
+    expect(text).toContain(
+      'Your new passkey now controls angelo.justan.id on Base and Ethereum. This app uses OP Mainnet.'
+    );
+    expect(text).not.toContain('yet');
     expect(text).toContain('Base');
     expect(text).toContain('Ethereum');
     expect(text).toContain('Works on these networks only');
@@ -355,6 +410,27 @@ describe('the endings', () => {
     expect(callbacks.onStartAgain).toHaveBeenCalledTimes(1);
   });
 
+  it('says a request found with nothing left to do on every network was cancelled, not that something went wrong', async () => {
+    const text = await show(ceremony({ chains: [chain(8453, 'SKIPPED'), chain(10, 'NOT_INCLUDED')] }));
+
+    expect(text).toContain('Recovery cancelled.');
+    expect(text).not.toContain('Something went wrong');
+  });
+
+  it('says a request that failed is still open where the manager holds it, never that nothing changed', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR).toISOString();
+    const text = await show(ceremony({ chains: [chain(8453, 'FAILED'), chain(1, 'FAILED')] }), {
+      onChain: [
+        { chainId: 8453, pending: true, executeAt },
+        { chainId: 1, pending: false, executeAt: null },
+      ],
+    });
+
+    expect(text).toContain('Recovery didn’t finish.');
+    expect(text).toContain('The request is still open on Base, where it can complete from');
+    expect(text).not.toContain('Nothing in the account changed.');
+  });
+
   it('offers Done instead when the host cannot start again', async () => {
     await show(ceremony({ chains: [chain(8453, 'CANCELLED')] }), { withStartAgain: false });
 
@@ -367,5 +443,22 @@ describe('before the request is read', () => {
   it('waits on a spinner, and says so when the read fails', async () => {
     expect(await show(null)).not.toContain('couldn’t be loaded');
     expect(await show(null, { failed: true })).toContain('This request couldn’t be loaded');
+  });
+
+  it('says a request with no network couldn’t be loaded, never that guardians are still approving', async () => {
+    const text = await show(ceremony({ chains: [] }));
+
+    expect(text).toContain('This request couldn’t be loaded');
+    expect(text).not.toContain('Ask your guardians.');
+  });
+
+  it.each([
+    ['not-found', 'This request doesn’t exist or is no longer available'],
+    ['unverified', 'This request couldn’t be verified'],
+  ] as const)('says when the request is %s, and shows nothing of it', async (problem, title) => {
+    const text = await show(null, { problem });
+
+    expect(text).toContain(title);
+    expect(button('Done')).toBeDefined();
   });
 });

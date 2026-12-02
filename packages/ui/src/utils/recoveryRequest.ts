@@ -1,13 +1,21 @@
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  recoveryRequestCode,
+  standardErrorCodes,
+  type AdminBatchChain,
   type Ceremony,
+  type CeremonyChain,
   type CeremonyChainStatus,
   type CeremonyGuardian,
+  type CeremonyListEntry,
   type ReachableRecoveryChainConfig,
+  type RecoveryCancelNetwork,
+  type RecoveryCancelSkipReason,
   type RecoveryChainConfig,
+  type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
-import { formatRecoveryDelay } from './recoverySetup';
+import { formatRecoveryDelay, recoveryRelayState } from './recoverySetup';
 
 // ============================================================================
 // Recovery requests: the vocabulary the start and status screens speak.
@@ -55,16 +63,32 @@ export function recoveryApproveLink(approveUrl: string, requestId: Hex): string 
 }
 
 /**
- * Where a request stands, folded from its networks. A network still collecting approvals means
- * the guardians have work to do. `held`: enough guardians approved, but a daily limit kept the
- * request from going out, and any guardian approving again sends it. A network waiting out the
- * delay, or where an owner's cancel did not land, means the request is live there. `paused`:
- * recovery is switched off on a network where the request would otherwise move, and it picks up
- * there when it is switched back on. One executed means the new passkey is in. The rest are
- * endings, named by the first that applies. A network the request does not reach
- * (`NOT_INCLUDED`) decides nothing.
+ * The short code the recovering user and a guardian compare on a call: core's
+ * `recoveryRequestCode`, the one derivation every screen uses. Null for an id that is not 32 bytes
+ * of hex, which no request has.
+ */
+export function recoveryCodeOf(requestId: Hex): string | null {
+  try {
+    return recoveryRequestCode(requestId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a request stands, folded from its networks. A network the request does not reach
+ * (`NOT_INCLUDED`) decides nothing, and a request with no other network is `unknown`: nothing
+ * about it could be loaded. One executed means the new passkey is in, whatever the other networks
+ * say. A network still collecting approvals means the guardians have work to do. `held`: enough
+ * guardians approved, but a daily limit kept the request from going out, and any guardian
+ * approving again sends it. A network waiting out the delay, or where an owner's cancel did not
+ * land, means the request is live there. `paused`: recovery is switched off on a network where the
+ * request would otherwise move, and it picks up there when it is switched back on. The rest are
+ * endings: `cancelled` once an owner's cancel landed, or when every network found nothing left to
+ * do (`SKIPPED`), as after a cancel sent straight to the network; then `expired`, then `failed`.
  */
 export type RecoveryRequestStage =
+  | 'unknown'
   | 'collecting'
   | 'held'
   | 'waiting'
@@ -75,13 +99,15 @@ export type RecoveryRequestStage =
   | 'failed';
 
 export function recoveryRequestStage(ceremony: Pick<Ceremony, 'chains'>): RecoveryRequestStage {
-  const has = (...statuses: CeremonyChainStatus[]) => ceremony.chains.some((chain) => statuses.includes(chain.status));
-  if (ceremony.chains.length === 0 || has('COLLECTING')) return 'collecting';
+  const deciding = ceremony.chains.filter((chain) => chain.status !== 'NOT_INCLUDED');
+  const has = (...statuses: CeremonyChainStatus[]) => deciding.some((chain) => statuses.includes(chain.status));
+  if (deciding.length === 0) return 'unknown';
+  if (has('EXECUTED')) return 'recovered';
+  if (has('COLLECTING')) return 'collecting';
   if (has('QUEUE_BLOCKED')) return 'held';
   if (has('PENDING', 'REQUESTED', 'CANCEL_NOT_DELIVERED')) return 'waiting';
   if (has('DISABLED')) return 'paused';
-  if (has('EXECUTED')) return 'recovered';
-  if (has('CANCELLED')) return 'cancelled';
+  if (has('CANCELLED') || deciding.every((chain) => chain.status === 'SKIPPED')) return 'cancelled';
   if (has('EXPIRED')) return 'expired';
   return 'failed';
 }
@@ -123,11 +149,48 @@ export const RECOVERY_REQUEST_ENDING_TEXT: Record<
   },
 };
 
+/**
+ * The networks where the manager itself holds the request, whatever the backend says there:
+ * anyone can execute it there once its delay passes.
+ */
+export function recoveryLiveOnChain(onChain: readonly RecoveryRequestOnChain[] | null | undefined): number[] {
+  return (onChain ?? []).filter((entry) => entry.pending === true).map((entry) => entry.chainId);
+}
+
+/**
+ * An ending as the status screen says it. Where the manager still holds the request on a network,
+ * the account can still change there, so the line says the request is open there instead of that
+ * nothing changed. `names` turns network ids into a sentence's names.
+ */
+export function recoveryRequestEndingText(
+  stage: Extract<RecoveryRequestStage, 'cancelled' | 'expired' | 'failed'>,
+  onChain: readonly RecoveryRequestOnChain[] | null | undefined,
+  names: (chainIds: number[]) => string,
+  now: Date = new Date()
+): { title: string; detail: string } {
+  const live = (onChain ?? []).filter((entry) => entry.pending === true);
+  if (live.length === 0) return RECOVERY_REQUEST_ENDING_TEXT[stage];
+
+  const due = earliest(live.map((entry) => entry.executeAt));
+  const where = `The request is still open on ${names(live.map((entry) => entry.chainId))}${
+    due ? `, where it can complete from ${formatRecoveryDueAt(due, now)}` : ''
+  }.`;
+  const lead = {
+    cancelled: 'An owner of this account cancelled the request on some networks.',
+    expired: 'It closed on some networks before it could finish.',
+    failed: 'Something went wrong on the network.',
+  }[stage];
+  return {
+    title: stage === 'cancelled' ? 'Not cancelled everywhere.' : 'Recovery didn’t finish.',
+    detail: `${lead} ${where}`,
+  };
+}
+
 /** One network's own status, as its row says it. REQUESTED shows the time left instead. */
 export const RECOVERY_REQUEST_NETWORK_TEXT: Record<CeremonyChainStatus, string> = {
   COLLECTING: 'Waiting for approvals',
   QUEUE_BLOCKED: 'On hold',
-  NOT_INCLUDED: 'Not part of this request',
+  NOT_INCLUDED: 'Set up after this request',
   PENDING: 'Starting…',
   REQUESTED: 'Finishing…',
   EXECUTED: 'Recovered',
@@ -135,9 +198,19 @@ export const RECOVERY_REQUEST_NETWORK_TEXT: Record<CeremonyChainStatus, string> 
   CANCEL_NOT_DELIVERED: 'Cancel didn’t go through',
   EXPIRED: 'Expired',
   FAILED: 'Didn’t go through',
-  SKIPPED: 'Skipped',
+  SKIPPED: 'Closed',
   DISABLED: 'Paused',
 };
+
+/**
+ * One network's row: its status, unless the backend reports an ending there while the manager
+ * still holds the request, which reads as still open.
+ */
+export function recoveryNetworkText(chain: CeremonyChain, onChain?: RecoveryRequestOnChain): string {
+  const ended = chain.status === 'FAILED' || chain.status === 'EXPIRED' || chain.status === 'SKIPPED';
+  if (ended && onChain?.pending === true) return 'Still open';
+  return RECOVERY_REQUEST_NETWORK_TEXT[chain.status];
+}
 
 /** The networks where recovery is switched off while the request would move there. */
 export function recoveryPausedChainIds(ceremony: Pick<Ceremony, 'chains'>): number[] {
@@ -179,6 +252,31 @@ export function formatRecoveryOpenUntil(iso: string, now: Date = new Date()): st
   return `${weekday(date)}, ${dayMonth(date)} · ${days === 1 ? '1 day' : `${days} days`}`;
 }
 
+/** A date and a time in the reader's own locale: "Thu, Dec 4, 2:52 PM" in American English. */
+export function formatRecoveryDateTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+/** How long until a moment, in the words the rows use: "47h 12m left", "30 days left"; null once it passed. */
+function timeLeftHint(iso: string, now: Date): string | null {
+  const left = new Date(iso).getTime() - now.getTime();
+  if (left <= 0) return null;
+  if (left < 3 * DAY) return formatRecoveryTimeLeft(iso, now);
+  return `${Math.floor(left / DAY)} days left`;
+}
+
+/** A moment ahead, with the time left beside it: "Thu, Dec 4, 2:52 PM (47h 12m left)". */
+export function formatRecoveryDueAt(iso: string, now: Date = new Date()): string {
+  const left = timeLeftHint(iso, now);
+  return left ? `${formatRecoveryDateTime(iso)} (${left})` : formatRecoveryDateTime(iso);
+}
+
 /** "Today" or "Yesterday" for a moment that recent, else null. */
 function recentDay(date: Date, now: Date): 'Today' | 'Yesterday' | null {
   if (sameDay(date, now)) return 'Today';
@@ -210,6 +308,11 @@ export function formatRecoveryOpenedAt(iso: string, now: Date = new Date()): str
   return `${recent ? recent.toLowerCase() : `on ${dayMonth(date)}`} at ${time(date)}`;
 }
 
+/** The earliest of some moments, as ISO 8601; undefined when none is known. */
+function earliest(moments: ReadonlyArray<string | null | undefined>): string | undefined {
+  return moments.filter((moment): moment is string => !!moment).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+}
+
 // ============================================================================
 // The guardian approving and the owner cancelling.
 // ============================================================================
@@ -217,9 +320,11 @@ export function formatRecoveryOpenedAt(iso: string, now: Date = new Date()): str
 /**
  * Why a guardian can't approve a request: the key signed in on this device is none of its
  * guardians, the request no longer collects approvals (enough came in, or it ended), or its
- * guardians could not be read, so nothing can be checked against them yet.
+ * guardians could not be read, so nothing can be checked against them yet. Core adds two of its
+ * own before any prompt: the request has `expired`, or it is `unverified`, not the one its id
+ * names.
  */
-export type GuardianApprovalBlock = 'not-guardian' | 'closed' | 'unreadable';
+export type GuardianApprovalBlock = 'not-guardian' | 'closed' | 'unreadable' | 'expired' | 'unverified';
 
 /**
  * What stops this guardian approving, or null when nothing does. A request held back after enough
@@ -247,16 +352,218 @@ export function guardianApprovalBlock(
 }
 
 /**
- * The networks where an owner's veto can land: those where the request is queued or waiting out
- * its delay, or where an earlier cancel did not land, the networks `Account.cancelRecovery`
- * relays to. Before enough guardians approve, nothing is on chain to cancel.
+ * What core's refusal of an approval (-32602, before any prompt) says, as a block: the signer is
+ * none of the guardians, the request expired, its guardians' network did not answer, or the
+ * ceremony is not the one its id names. Null for any other error, which is no refusal of this
+ * guardian: the network, say.
  */
-export function recoveryCancellableChainIds(ceremony: Pick<Ceremony, 'chains'>): number[] {
+export function guardianApprovalRefusal(error: unknown): GuardianApprovalBlock | null {
+  if ((error as { code?: unknown } | null)?.code !== standardErrorCodes.rpc.invalidParams) return null;
+  const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
+  if (/not a guardian/i.test(message)) return 'not-guardian';
+  if (/expired at|no valid expiry/i.test(message)) return 'expired';
+  if (/could not be read|did not answer/i.test(message)) return 'unreadable';
+  return 'unverified';
+}
+
+/**
+ * The backend's statuses where a request is pending on a network or may still land there: what
+ * core's cancel looks at before the chain's own answer.
+ */
+const CANCEL_PENDING_STATUSES: readonly CeremonyChainStatus[] = [
+  'PENDING',
+  'REQUESTED',
+  'CANCEL_NOT_DELIVERED',
+  'DISABLED',
+];
+
+/**
+ * Why a network of the request cannot take a cancel, before the signing key's ownership is read;
+ * undefined when it can. The same decision `Account.cancelRecovery` makes per network: a cancel
+ * is needed where the manager holds the request, or where it may still land; a failed read is
+ * never taken as nothing to cancel; a network where recovery is switched off, that did not answer
+ * the config read, or where the account has no code cannot take one.
+ */
+function cancelSkip(
+  chain: CeremonyChain,
+  onChain: RecoveryRequestOnChain | undefined,
+  config: RecoveryChainConfig | undefined
+): RecoveryCancelSkipReason | undefined {
+  const live = onChain?.pending ?? null;
+  const mayLand =
+    chain.status === 'PENDING' ||
+    ((chain.status === 'CANCEL_NOT_DELIVERED' || chain.status === 'DISABLED') && chain.executeAt === null);
+  if (live === false && !mayLand) return 'nothing-to-cancel';
+  if (live === null && !CANCEL_PENDING_STATUSES.includes(chain.status)) return 'unreachable';
+  if (chain.status === 'DISABLED' || !config) return 'switched-off';
+  if (config.status !== 'OK') return 'unreachable';
+  if (!config.deployed) return 'not-owner';
+  return undefined;
+}
+
+/**
+ * Where a cancel signed now would go, network by network, as `Account.cancelRecovery` decides it:
+ * `cancel-requested`, or `skipped` with why. Shown before the owner signs, so no network is listed
+ * as in the cancel unless the cancel is sent there.
+ *
+ * @param onChain - The request on each network as the manager holds it (`readRecoveryRequestNetworks`)
+ * @param configs - The account's recovery config per network (`getRecoveryConfig`), which lists only the networks where recovery is on
+ * @param owned - Whether the signing key owns the account, per network read; null where the read failed
+ */
+export function recoveryCancelNetworks(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[],
+  configs: readonly RecoveryChainConfig[],
+  owned: ReadonlyMap<number, boolean | null>
+): RecoveryCancelNetwork[] {
+  return ceremony.chains.map((chain): RecoveryCancelNetwork => {
+    const read = onChain.find((entry) => entry.chainId === chain.chainId);
+    const config = configs.find((entry) => entry.chainId === chain.chainId);
+    const owner = owned.get(chain.chainId);
+    const skip =
+      cancelSkip(chain, read, config) ?? (owner === true ? undefined : owner === false ? 'not-owner' : 'unreachable');
+    return skip
+      ? { chainId: chain.chainId, status: 'skipped', reason: skip }
+      : { chainId: chain.chainId, status: 'cancel-requested' };
+  });
+}
+
+/**
+ * The networks whose ownership a cancel reads: those that pass every other check. The rest are
+ * decided without it.
+ */
+export function recoveryCancelOwnershipChainIds(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[],
+  configs: readonly RecoveryChainConfig[]
+): number[] {
   return ceremony.chains
     .filter(
-      (chain) => chain.status === 'PENDING' || chain.status === 'REQUESTED' || chain.status === 'CANCEL_NOT_DELIVERED'
+      (chain) =>
+        !cancelSkip(
+          chain,
+          onChain.find((entry) => entry.chainId === chain.chainId),
+          configs.find((entry) => entry.chainId === chain.chainId)
+        )
     )
     .map((chain) => chain.chainId);
+}
+
+/**
+ * Whether the request can still complete on a network, and from when when that is known: the
+ * manager holds it there, or the backend says it is queued, waiting out its delay, or left with a
+ * cancel that did not land.
+ */
+export function recoveryCanComplete(
+  chain: CeremonyChain,
+  onChain?: RecoveryRequestOnChain
+): { canComplete: boolean; executeAt: string | null } {
+  if (onChain?.pending === true) return { canComplete: true, executeAt: onChain.executeAt ?? chain.executeAt };
+  // Not on chain yet, but its job is queued or in flight, so it may still land.
+  const mayLand = chain.status === 'PENDING' || (chain.status === 'CANCEL_NOT_DELIVERED' && chain.executeAt === null);
+  if (onChain?.pending === false) return { canComplete: mayLand, executeAt: null };
+  const queued =
+    mayLand ||
+    chain.status === 'REQUESTED' ||
+    ((chain.status === 'CANCEL_NOT_DELIVERED' || chain.status === 'DISABLED') && chain.executeAt !== null);
+  return { canComplete: queued, executeAt: queued ? chain.executeAt : null };
+}
+
+/**
+ * Whether there is nothing to cancel: no network has the request in a state the backend calls
+ * cancellable (pending, waiting out its delay, a cancel that did not land, or paused where it may
+ * still land), and the manager holds it on none. A network whose chain could not be read is never
+ * taken as nothing to cancel.
+ */
+export function recoveryNothingToCancel(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[] | null
+): boolean {
+  if (!onChain) return false;
+  return ceremony.chains.every((chain) => {
+    const read = onChain.find((entry) => entry.chainId === chain.chainId);
+    return read?.pending === false && !CANCEL_PENDING_STATUSES.includes(chain.status);
+  });
+}
+
+/**
+ * A network after a cancel was relayed:
+ * - `cancelled`: the cancel landed there.
+ * - `on-its-way`: the cancel is queued or in flight there.
+ * - `nothing-there`: no request was left there to cancel.
+ * - `went-through`: the recovery executed there.
+ * - `not-cancelled`: the cancel ended there without landing; the request may still be open.
+ * - `paused`: recovery is switched off there and the cancel waits.
+ * - `not-sent`: the cancel was not sent there, for `reason`.
+ */
+export type RecoveryCancelOutcome =
+  | 'cancelled'
+  | 'on-its-way'
+  | 'nothing-there'
+  | 'went-through'
+  | 'not-cancelled'
+  | 'paused'
+  | 'not-sent';
+
+export type RecoveryCancelNetworkOutcome = {
+  chainId: number;
+  outcome: RecoveryCancelOutcome;
+  /** Why the cancel was not sent there, for `not-sent`. */
+  reason?: RecoveryCancelSkipReason;
+};
+
+/**
+ * Each network of a relayed cancel: what core sent where (`RecoveryCancelResult.networks`), the
+ * relayer's latest status per network, and the request as the backend last read it, whose
+ * `CANCELLED` and `EXECUTED` are the request's own word.
+ */
+export function recoveryCancelOutcomes(
+  networks: readonly RecoveryCancelNetwork[],
+  relayed: readonly AdminBatchChain[],
+  ceremony: Pick<Ceremony, 'chains'> | null
+): RecoveryCancelNetworkOutcome[] {
+  return networks.map((network): RecoveryCancelNetworkOutcome => {
+    const { chainId } = network;
+    const status = ceremony?.chains.find((chain) => chain.chainId === chainId)?.status;
+    if (status === 'CANCELLED') return { chainId, outcome: 'cancelled' };
+    if (status === 'EXECUTED') return { chainId, outcome: 'went-through' };
+    if (network.status === 'skipped') {
+      return network.reason === 'nothing-to-cancel'
+        ? { chainId, outcome: 'nothing-there' }
+        : { chainId, outcome: 'not-sent', reason: network.reason };
+    }
+    if (status === 'CANCEL_NOT_DELIVERED') return { chainId, outcome: 'not-cancelled' };
+    const job = relayed.find((chain) => chain.chainId === chainId);
+    switch (job ? recoveryRelayState(job.status) : 'updating') {
+      case 'active':
+        return { chainId, outcome: 'cancelled' };
+      case 'up-to-date':
+        return { chainId, outcome: 'nothing-there' };
+      case 'failed':
+        return { chainId, outcome: 'not-cancelled' };
+      case 'paused':
+        return { chainId, outcome: 'paused' };
+      default:
+        return { chainId, outcome: 'on-its-way' };
+    }
+  });
+}
+
+/**
+ * The cancel as a whole: `cancelled` only once every network that had the request reads
+ * cancelled; `on-its-way` while the rest are still in flight; `not-everywhere` as soon as one
+ * network did not, or will not, take it; `nothing` when no network had anything to cancel.
+ */
+export type RecoveryCancelHeadline = 'cancelled' | 'on-its-way' | 'not-everywhere' | 'nothing';
+
+export function recoveryCancelHeadline(outcomes: readonly RecoveryCancelNetworkOutcome[]): RecoveryCancelHeadline {
+  const had = outcomes.filter((network) => network.outcome !== 'nothing-there');
+  if (had.length === 0) return 'nothing';
+  if (had.every((network) => network.outcome === 'cancelled')) return 'cancelled';
+  if (had.every((network) => network.outcome === 'cancelled' || network.outcome === 'on-its-way')) {
+    return 'on-its-way';
+  }
+  return 'not-everywhere';
 }
 
 /**
@@ -281,4 +588,128 @@ export function formatRecoveryCouldFinish(
   if (ceremony.chains.some((chain) => chain.status === 'PENDING')) return `${wait} from now`;
   const missing = Math.max(ceremony.threshold - ceremony.collected, 1);
   return missing === 1 ? `${wait} after the next approval` : `${wait} after ${missing} more approvals`;
+}
+
+// ============================================================================
+// The owner's warning where they sign in.
+// ============================================================================
+
+/**
+ * One of the account's requests that can still complete, as the warning reads it: the list entry,
+ * the request as the manager holds it on each network, and the approvals so far when the request
+ * is still collecting them (null when they could not be read).
+ */
+export type PendingRecovery = CeremonyListEntry & {
+  onChain: RecoveryRequestOnChain[];
+  threshold: number | null;
+  collected: number | null;
+};
+
+/**
+ * What the owner's warning says about one request, most pressing first:
+ * - `cancel-failed`: an owner's cancel ended on a network without landing; the request is open there.
+ * - `waiting`: enough guardians approved and the request waits out its delay on a network, or the
+ *   manager holds it there whatever the backend says.
+ * - `held`: enough guardians approved, but a daily limit held it back.
+ * - `collecting`: guardians are still approving.
+ * - `paused`: recovery is switched off where the request would move.
+ * - `open`: listed as open with none of the above.
+ */
+export type RecoveryWarningStage = 'cancel-failed' | 'waiting' | 'held' | 'collecting' | 'paused' | 'open';
+
+export function recoveryWarningStage(request: Pick<PendingRecovery, 'chains' | 'onChain'>): RecoveryWarningStage {
+  const has = (status: CeremonyChainStatus) => request.chains.some((chain) => chain.status === status);
+  if (has('CANCEL_NOT_DELIVERED')) return 'cancel-failed';
+  const approved =
+    has('PENDING') ||
+    has('REQUESTED') ||
+    request.chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null) ||
+    recoveryLiveOnChain(request.onChain).length > 0;
+  if (approved) return 'waiting';
+  if (has('QUEUE_BLOCKED')) return 'held';
+  if (has('COLLECTING')) return 'collecting';
+  if (has('DISABLED')) return 'paused';
+  return 'open';
+}
+
+/** The soonest the request can complete on any network, when that is known. */
+export function recoveryWarningDueAt(request: Pick<PendingRecovery, 'chains' | 'onChain'>): string | undefined {
+  return earliest([
+    ...request.onChain.filter((entry) => entry.pending === true).map((entry) => entry.executeAt),
+    ...request.chains
+      .filter((chain) => ['REQUESTED', 'CANCEL_NOT_DELIVERED', 'DISABLED'].includes(chain.status))
+      .map((chain) => chain.executeAt),
+  ]);
+}
+
+const WARNING_ORDER: readonly RecoveryWarningStage[] = [
+  'cancel-failed',
+  'waiting',
+  'held',
+  'collecting',
+  'paused',
+  'open',
+];
+
+/**
+ * The requests in the order the warning takes them: the one that can complete soonest first, then
+ * by stage, the newest first among the rest.
+ */
+export function sortRecoveryWarnings<T extends Pick<PendingRecovery, 'chains' | 'onChain' | 'createdAt'>>(
+  requests: readonly T[]
+): T[] {
+  const due = (request: T) => {
+    const at = recoveryWarningDueAt(request);
+    return at === undefined ? Number.POSITIVE_INFINITY : Date.parse(at);
+  };
+  const rank = (request: T) => WARNING_ORDER.indexOf(recoveryWarningStage(request));
+  return [...requests].sort(
+    (a, b) => due(a) - due(b) || rank(a) - rank(b) || Date.parse(b.createdAt) - Date.parse(a.createdAt)
+  );
+}
+
+/**
+ * The warning's line for one request, before "If this wasn't you, cancel it now.". `names` turns
+ * network ids into a sentence's names.
+ */
+export function recoveryWarningText(
+  request: PendingRecovery,
+  names: (chainIds: number[]) => string,
+  now: Date = new Date()
+): string {
+  const stage = recoveryWarningStage(request);
+  switch (stage) {
+    case 'cancel-failed': {
+      const undelivered = request.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED');
+      return `A cancel didn’t go through on ${names(undelivered.map((chain) => chain.chainId))}. The request is still open there.`;
+    }
+    case 'waiting': {
+      const due = recoveryWarningDueAt(request);
+      const when = !due
+        ? 'once its waiting period ends'
+        : Date.parse(due) <= now.getTime()
+          ? 'at any moment'
+          : `on ${formatRecoveryDueAt(due, now)}`;
+      return `Your guardians approved a request to add a new passkey. It completes ${when} unless you cancel it.`;
+    }
+    case 'held':
+      return 'Your guardians approved a request to add a new passkey. A daily limit is holding it for now, and it goes ahead if a guardian approves again later today.';
+    case 'collecting': {
+      const missing =
+        request.threshold !== null && request.collected !== null
+          ? Math.max(request.threshold - request.collected, 1)
+          : null;
+      return `Someone asked to add a new passkey to this account. ${
+        missing === null
+          ? 'It still needs guardian approvals.'
+          : `It needs ${missing} more guardian ${missing === 1 ? 'approval' : 'approvals'}.`
+      }`;
+    }
+    case 'paused':
+      return `Someone asked to add a new passkey to this account. Recovery is paused on ${names(
+        recoveryPausedChainIds(request)
+      )}, so the request can’t move there until recovery is back on.`;
+    case 'open':
+      return 'Someone asked to add a new passkey to this account.';
+  }
 }

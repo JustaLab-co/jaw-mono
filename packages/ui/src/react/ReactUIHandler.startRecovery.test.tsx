@@ -2,7 +2,8 @@
 // The recovering user in App-Specific mode. `wallet_startRecovery` creates a new passkey on this
 // site and opens the request; the dApp gets the request the moment it exists and the status stays
 // on screen. From the connect screen, "Lost your passkey?" runs the same flow with the connect
-// still open, and a passkey a recovery added that signs in before it finished sees its request.
+// still open, offered only when the app set a page where guardians approve, and a passkey a
+// recovery added that signs in before it finished sees its request.
 //
 // The dialogs are stubbed rather than driven through their buttons, as in the setup test: what is
 // under test is what the wrappers start, look up and settle.
@@ -42,6 +43,7 @@ type StartDialogProps = {
   onDone?: () => void;
   onBack?: () => void;
   onOpenAccount?: () => Promise<void>;
+  onSignIn?: () => Promise<void>;
 };
 /** Props the wrapper hands the start dialog on the last render; null while it is not shown. */
 let startDialog: StartDialogProps | null = null;
@@ -66,6 +68,7 @@ const { ReactUIHandler } = await import('./ReactUIHandler');
 const ACCOUNT: Address = '0x1111111111111111111111111111111111111111';
 const NEW_KEY = `0x${'ab'.repeat(64)}` as Hex;
 const REQUEST_ID = `0x${'7f'.repeat(32)}` as Hex;
+const GUARDIAN_PAGE = 'https://app.example/guardians';
 const STARTED: StartedRecovery = {
   requestId: REQUEST_ID,
   account: ACCOUNT,
@@ -76,21 +79,22 @@ const STARTED: StartedRecovery = {
   publicKey: NEW_KEY,
 };
 
-function handler() {
+function handler(config: Record<string, unknown> = { recoveryApproveUrl: GUARDIAN_PAGE }) {
   const instance = new ReactUIHandler();
   (instance as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 84_532,
     paymasters: {},
+    ...config,
   };
   return instance;
 }
 
 /** Send a request to the handler and return the dApp's pending answer. */
-async function send(type: string, data: Record<string, unknown>) {
+async function send(type: string, data: Record<string, unknown>, to: ReactUIHandler = handler()) {
   let answer!: Promise<unknown>;
   await act(async () => {
-    answer = handler().request({ id: `req-${type}`, type, data } as Parameters<ReactUIHandler['request']>[0]);
+    answer = to.request({ id: `req-${type}`, type, data } as Parameters<ReactUIHandler['request']>[0]);
   });
   let settled = false;
   void answer.then(() => (settled = true));
@@ -194,13 +198,35 @@ describe('ReactUIHandler starts a recovery for wallet_startRecovery', () => {
 });
 
 describe('ReactUIHandler runs the recovery from the connect screen', () => {
-  it('opens the start flow from "Lost your passkey?", with keys’ guardian page', async () => {
+  it('opens the start flow from "Lost your passkey?", with the app’s guardian page', async () => {
     await openConnect();
     await act(async () => onboarding?.onLostPasskey?.());
 
     expect(startDialog).not.toBeNull();
     expect(startDialog?.account).toBeUndefined();
-    expect(startDialog?.approveUrl).toBe('https://keys.jaw.id/recover/approve');
+    expect(startDialog?.approveUrl).toBe(GUARDIAN_PAGE);
+  });
+
+  it('offers no "Lost your passkey?" when the app set no guardian page, and tells the developer once what to set', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const bare = handler({});
+    await send('wallet_connect', { chainId: 84_532 }, bare);
+    await send('wallet_connect', { chainId: 84_532 }, bare);
+
+    expect(onboarding).not.toBeNull();
+    expect(onboarding?.onLostPasskey).toBeUndefined();
+    const told = warn.mock.calls.filter(([message]) => String(message).includes('recoveryApproveUrl'));
+    expect(told).toHaveLength(1);
+    warn.mockRestore();
+  });
+
+  it('signs in with the new passkey from "Already started?"', async () => {
+    importAccount.mockRejectedValue(new Error('cancelled'));
+    await openConnect();
+    await act(async () => onboarding?.onLostPasskey?.());
+    await act(async () => startDialog?.onSignIn?.());
+
+    expect(importAccount).toHaveBeenCalledTimes(1);
   });
 
   it('shows the status of the request it starts and keeps the connect open; Done ends it as cancelled', async () => {

@@ -16,7 +16,9 @@ import {
   RECOVERY_DETAILS_UNREAD_TEXT,
   RECOVERY_REQUEST_ENDING_TEXT,
   ceremonyDetailsKnown,
+  formatRecoveryDueAt,
   formatRecoveryOpened,
+  recoveryCodeOf,
   recoveryPausedChainIds,
   recoveryRequestStage,
   type GuardianApprovalBlock,
@@ -46,6 +48,11 @@ export function ceremonyWait(ceremony: Pick<Ceremony, 'guardians' | 'threshold'>
   return delay === null ? null : formatRecoveryDelay(delay);
 }
 
+/** The networks a request reaches: every network it lists except one set up after it went out. */
+export function ceremonyNetworkIds(ceremony: Pick<Ceremony, 'chains'>): number[] {
+  return ceremony.chains.filter((chain) => chain.status !== 'NOT_INCLUDED').map((chain) => chain.chainId);
+}
+
 /** Who approves, by name, with a small avatar: the "Approving as" and "Approved as" rows. */
 function GuardianValue({ address, mainnetRpcUrl }: { address: Address; mainnetRpcUrl: string }) {
   const { name, avatar } = useRecoveryName(address, mainnetRpcUrl);
@@ -59,7 +66,7 @@ function GuardianValue({ address, mainnetRpcUrl }: { address: Address; mainnetRp
 
 /**
  * What the guardian is approving: the account, when its new passkey was made, the wait before it
- * works, and who approves when the guardian is signed in.
+ * works, until when the approval can be given, and who approves when the guardian is signed in.
  */
 export function GuardianRequestFacts({
   ceremony,
@@ -99,12 +106,28 @@ export function GuardianRequestFacts({
             ? 'Not set'
             : `${wait} before it works`}
       </RecoveryFact>
+      <RecoveryFact label="Approval valid until">{formatRecoveryDueAt(ceremony.expiry)}</RecoveryFact>
       {guardian && (
         <RecoveryFact label="Approving as">
           <GuardianValue address={guardian} mainnetRpcUrl={mainnetRpcUrl} />
         </RecoveryFact>
       )}
     </div>
+  );
+}
+
+/**
+ * The request's code, which the recovering user sees on their own screen: the guardian approves
+ * only when the person who contacted them reads the same one.
+ */
+export function GuardianRequestCode({ requestId, owner }: { requestId: Hex; owner: string }) {
+  const code = recoveryCodeOf(requestId);
+  if (!code) return null;
+  return (
+    <p className="text-foreground text-body-sm border-border rounded-box border p-3">
+      Request code: <span className="font-mono font-semibold tracking-wide">{code}</span>. Approve only if {owner} reads
+      you this same code, on a call or in person.
+    </p>
   );
 }
 
@@ -167,7 +190,8 @@ export function GuardianChecks({
 
 /**
  * Why this guardian can't approve: none of the request's guardians, its guardians could not be
- * read yet, recovery is paused where it would move, or the request moved on.
+ * read yet, it expired, it isn't the request its link names, recovery is paused where it would
+ * move, or the request moved on.
  */
 export function GuardianBlockNotice({
   block,
@@ -175,12 +199,12 @@ export function GuardianBlockNotice({
   owner,
 }: {
   block: GuardianApprovalBlock;
-  ceremony: Pick<Ceremony, 'chains' | 'configChainId'>;
+  ceremony: Pick<Ceremony, 'chains' | 'configChainId' | 'expiry'>;
   owner: string;
 }) {
   if (block === 'not-guardian') {
     return (
-      <RecoveryNotice tone="destructive" title="This account isn’t a guardian for this request">
+      <RecoveryNotice tone="destructive" title={`This account isn’t a guardian of ${owner}`}>
         Only the guardians {owner} chose can approve it.
       </RecoveryNotice>
     );
@@ -194,11 +218,31 @@ export function GuardianBlockNotice({
     );
   }
 
+  if (block === 'expired') {
+    return (
+      <RecoveryNotice tone="info" title="This request has expired">
+        It can no longer be approved. If {owner} still needs a new passkey, they start a new request.
+      </RecoveryNotice>
+    );
+  }
+
+  if (block === 'unverified') {
+    return (
+      <RecoveryNotice tone="destructive" title="This request couldn’t be verified">
+        What came back for it isn’t the request its link names. Don’t approve it.
+      </RecoveryNotice>
+    );
+  }
+
   const stage = recoveryRequestStage(ceremony);
   if (stage === 'paused') {
+    const paused = recoveryPausedChainIds(ceremony);
+    const landed = ceremony.chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null);
     return (
       <RecoveryNotice tone="info" title="This request is paused">
-        {`Recovery is paused on ${chainNames(recoveryPausedChainIds(ceremony))}. It picks up again there once it’s switched back on.`}
+        {`Recovery is paused on ${chainNames(paused)}. It picks up again there once it’s switched back on.${
+          landed ? '' : ` If it stays paused, the request expires on ${formatRecoveryDueAt(ceremony.expiry)}.`
+        }`}
       </RecoveryNotice>
     );
   }
@@ -207,9 +251,9 @@ export function GuardianBlockNotice({
       ? 'Enough guardians already approved it. Nothing left for you to do.'
       : stage === 'recovered'
         ? 'The recovery already went through. Nothing left for you to do.'
-        : stage === 'collecting' || stage === 'held'
-          ? null
-          : RECOVERY_REQUEST_ENDING_TEXT[stage].detail;
+        : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
+          ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
+          : null;
   return (
     <RecoveryNotice tone="info" title="This request can’t be approved any more">
       {detail}
@@ -226,14 +270,15 @@ export function GuardianHeldNotice({ ceremony }: { ceremony: Pick<Ceremony, 'cha
   return (
     <RecoveryNotice tone="info" title="This request is on hold">
       Enough guardians approved, but a daily limit held it back. Approving again sends it on, even if you already
-      approved. If the limit still holds, try again later.
+      approved. If the limit still holds, try again later today.
     </RecoveryNotice>
   );
 }
 
 /**
- * More than one request is open for the account: say how many and when each was opened, so the
- * guardian can ask the owner which one is theirs. Someone else may have opened one alongside.
+ * More than one request is open for the account: say how many, when each was opened and each
+ * one's code, so the guardian approves only the one whose code the owner reads them. Someone else
+ * may have opened one alongside.
  */
 export function OpenRequestsNotice({
   requests,
@@ -252,17 +297,20 @@ export function OpenRequestsNotice({
       {requests.map((request) => (
         <span key={request.requestId} className="block">
           {request.requestId.toLowerCase() === requestId.toLowerCase() ? 'This one' : 'Another'}: opened{' '}
-          {formatRecoveryOpened(request.createdAt, { midSentence: true })}
+          {formatRecoveryOpened(request.createdAt, { midSentence: true })}, code{' '}
+          <span className="font-mono">{recoveryCodeOf(request.requestId) ?? 'unknown'}</span>
         </span>
       ))}
-      <span className="mt-1 block">Ask {owner} when they started theirs, and approve only that one.</span>
+      <span className="mt-1 block">
+        Only one of them can be the real one. Approve only the request whose code {owner} reads you.
+      </span>
     </RecoveryNotice>
   );
 }
 
 /**
- * After the guardian signed: who approved, the count so far, and what happens next. The count
- * shows only now, once this approval is in.
+ * After the guardian signed: who approved, the count so far, the networks the approval counts on,
+ * and what happens next. The count shows only now, once this approval is in.
  */
 export function GuardianApproved({
   ceremony,
@@ -281,9 +329,19 @@ export function GuardianApproved({
 }) {
   const { name: owner } = useRecoveryName(ceremony.account, mainnetRpcUrl);
   // Unknown while the request's guardians can't be read: the sentence then names no wait.
-  const wait = ceremonyDetailsKnown(ceremony) ? (ceremonyWait(ceremony) ?? formatRecoveryDelay(0)) : null;
-  const waits = wait === null ? '' : ` and waits ${wait}`;
+  const delay = ceremonyDetailsKnown(ceremony)
+    ? (minimumRecoveryDelay(ceremony.guardians, ceremony.threshold) ?? 0)
+    : null;
   const reached = approval.queued || approval.collected >= approval.threshold;
+  const networks = ceremonyNetworkIds(ceremony);
+  const waits =
+    delay === null
+      ? 'the request waits on the networks listed before it can complete'
+      : delay === 0
+        ? 'the request can complete on the networks listed with no wait'
+        : `the request waits ${formatRecoveryDelay(delay)} on the networks listed`;
+  const cancelLine =
+    delay === 0 ? `${owner} has no time to cancel it.` : `${owner} can cancel it during that wait if they see it.`;
 
   return (
     <RecoveryScreen
@@ -297,7 +355,7 @@ export function GuardianApproved({
       }
     >
       <SuccessCheck size={48} />
-      <RecoveryScreenTitle title="You approved.">Your approval counts on every network.</RecoveryScreenTitle>
+      <RecoveryScreenTitle title="You approved.">Your approval counts on the networks listed.</RecoveryScreenTitle>
 
       <div className="border-border rounded-box mt-2 overflow-hidden border">
         {guardian && (
@@ -306,13 +364,14 @@ export function GuardianApproved({
           </RecoveryFact>
         )}
         <RecoveryFact label="Approvals">{`${approval.collected} of ${approval.threshold}`}</RecoveryFact>
+        <RecoveryFact label="Networks">{chainNames(networks)}</RecoveryFact>
       </div>
 
       <RecoveryNotice tone="info" title="What happens now">
         {reached
-          ? `Enough guardians approved, so the request goes on every network${waits}.`
-          : `Once ${approval.threshold} guardians approve, the request goes on every network${waits}.`}{' '}
-        {owner} can cancel it at any time until then.
+          ? `Enough guardians approved, so ${waits}.`
+          : `Once ${approval.threshold} guardians approve, ${waits}.`}{' '}
+        {cancelLine}
       </RecoveryNotice>
     </RecoveryScreen>
   );

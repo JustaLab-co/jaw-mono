@@ -1,4 +1,6 @@
-import type { Ceremony, RecoverySetupResult } from '@jaw.id/core';
+import type { Ceremony, RecoveryCancelResult } from '@jaw.id/core';
+import type { Hex } from 'viem';
+import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
 
 export interface RecoveryCancelDialogProps {
   open: boolean;
@@ -16,18 +18,29 @@ export interface RecoveryCancelDialogProps {
   ceremony: Ceremony | null;
   /** The last read failed. */
   failed?: boolean;
+  /** The request can't be shown: the backend has none by this id, or what came back is not it. */
+  problem?: RecoveryRequestProblem | null;
+  /**
+   * The key that signs the cancel, as the account's owners hold it (a passkey's public key). The
+   * review reads, per network, whether it owns the account there, as core does before it signs.
+   * Undefined when this device doesn't know it: then no network counts as owned.
+   */
+  ownerKey: Hex | undefined;
 
   // The flow: review → sign → outcome per network
-  /** Veto the request on screen (`Account.cancelRecovery`). */
+  /** Cancel the request on screen (`Account.cancelRecovery`); also "Cancel again" on the outcome. */
   onConfirm: () => void;
-  /** The veto is being signed and relayed. */
+  /** The cancel is being signed and relayed. */
   isCancelling: boolean;
   /** What the cancel returned; shows the outcome per network. */
-  result?: RecoverySetupResult | null;
-  /** Why the last cancel failed, shown on the review screen. */
+  result?: RecoveryCancelResult | null;
+  /** Why the last cancel failed, shown on the screen it was started from. */
   error?: string;
   /** Not now, and the close button before anything is signed. */
   onCancel: () => void;
-  /** Done on the outcome screen, with the latest status per network. */
-  onDone: (result: RecoverySetupResult) => void;
+  /**
+   * Done on the outcome screen, or closing it, with the latest status per network and whether
+   * every network that had the request reads cancelled.
+   */
+  onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
 }

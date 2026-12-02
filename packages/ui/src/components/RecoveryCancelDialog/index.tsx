@@ -1,55 +1,91 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { minimumRecoveryDelay, type RecoverySetupResult } from '@jaw.id/core';
+import {
+  minimumRecoveryDelay,
+  type Ceremony,
+  type RecoveryCancelNetwork,
+  type RecoveryCancelSkipReason,
+  type RecoveryRequestOnChain,
+} from '@jaw.id/core';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
 import { DialogAppHeader } from '../DialogAppHeader';
 import { AppAvatar } from '../AppAvatar';
+import { SuccessCheck } from '../SuccessCheck';
 import {
+  Badge,
   NetworkFeesRow,
   NetworkGroup,
-  NetworkStatusList,
+  NetworkIcon,
   RecoveryFact,
   RecoveryNotice,
   SectionHeading,
+  chainName,
   chainNames,
 } from '../RecoveryDialog/Sections';
 import { RecoveryScreen } from '../RecoveryStartDialog/RecoveryScreen';
-import { ceremonyWait, useRecoveryName } from '../GuardianApproveDialog/GuardianApproval';
+import { useRecoveryName } from '../GuardianApproveDialog/GuardianApproval';
+import { cn } from '../../lib/utils';
 import { getDisplayAddress } from '../../utils';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useRecoveryRelayStatus } from '../../hooks/useRecoveryRelayStatus';
-import { recoveryMethodAddress, recoveryRelayState } from '../../utils/recoverySetup';
+import { formatRecoveryDelay, recoveryMethodAddress } from '../../utils/recoverySetup';
 import {
   RECOVERY_DETAILS_UNREAD_TEXT,
   RECOVERY_REQUEST_ENDING_TEXT,
   ceremonyDetailsKnown,
   formatRecoveryCouldFinish,
+  formatRecoveryDueAt,
   formatRecoveryOpened,
-  recoveryCancellableChainIds,
-  recoveryPausedChainIds,
+  recoveryCanComplete,
+  recoveryCancelHeadline,
+  recoveryCancelOutcomes,
+  recoveryNothingToCancel,
   recoveryRequestStage,
+  type RecoveryCancelNetworkOutcome,
+  type RecoveryCancelOutcome,
 } from '../../utils/recoveryRequest';
+import { useCancelReview } from './useCancelReview';
 import type { RecoveryCancelDialogProps } from './types';
 
-/**
- * A cancel that landed reads as one; a network where the request wasn't waiting had nothing to
- * cancel; a paused network has not taken the cancel.
- */
-const CANCEL_OUTCOME_TEXT = {
-  active: 'Cancelled',
-  'up-to-date': 'Nothing to cancel',
+/** Why a network is left out of the cancel, as its row says it. */
+const LEFT_OUT_TEXT: Record<RecoveryCancelSkipReason, string> = {
+  'not-owner': 'This passkey isn’t an owner here',
+  'switched-off': 'Recovery is paused here',
+  'nothing-to-cancel': 'Nothing to cancel here',
+  unreachable: 'Couldn’t be reached',
+};
+
+/** Each network after the cancel was relayed, as its row says it. */
+const OUTCOME_TEXT: Record<RecoveryCancelOutcome, string> = {
+  cancelled: 'Cancelled',
+  'on-its-way': 'On its way…',
+  'nothing-there': 'Nothing to cancel',
+  'went-through': 'Already went through',
+  'not-cancelled': 'Didn’t go through',
   paused: 'Paused, not cancelled',
+  'not-sent': 'Not sent',
+};
+
+const HEADLINE_TEXT = {
+  cancelled: 'Recovery cancelled',
+  'on-its-way': 'Cancel on its way',
+  'not-everywhere': 'Not cancelled everywhere',
+  nothing: 'Nothing left to cancel',
 } as const;
 
 /**
- * The owner's veto: someone asked to add a new passkey to the account, and the owner, still
- * holding a key, stops it. One signature, relayed to every network where the request waits, and
- * JAW pays. Before enough guardians approve, nothing is on any network yet, so there is nothing
- * to cancel and the screen says so.
+ * The owner's cancel: someone asked to add a new passkey to the account, and the owner, still
+ * holding a key, stops it. One signature, relayed to every network where the request can still
+ * complete, and JAW pays.
+ *
+ * Before the owner signs, the review reads what core reads before it signs and lists every
+ * network of the request as the cancel will treat it: in the cancel, or left out and why. A
+ * network where the request can still complete but the cancel can't be sent says so in red. The
+ * outcome reads cancelled only once every network that had the request does.
  *
  * What is signed is the cancel of the request this screen shows, by its id.
  */
@@ -63,6 +99,8 @@ export const RecoveryCancelDialog = ({
   mainnetRpcUrl,
   ceremony,
   failed,
+  problem,
+  ownerKey,
   onConfirm,
   isCancelling,
   result,
@@ -72,15 +110,23 @@ export const RecoveryCancelDialog = ({
 }: RecoveryCancelDialogProps) => {
   const { name: owner, avatar } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
   const icons = useChainIcons(apiKey);
+  // Read only while the review is on screen: once a cancel was relayed, the outcome follows it.
+  const review = useCancelReview(problem || result ? null : ceremony, ownerKey, apiKey);
+  const relay = useRecoveryRelayStatus(result?.batchId, result?.chains ?? [], apiKey);
 
-  const cancellable = ceremony ? recoveryCancellableChainIds(ceremony) : [];
-  const canConfirm = cancellable.length > 0 && !isCancelling;
+  const included = review.state === 'ready' ? review.networks.filter((n) => n.status === 'cancel-requested') : [];
+  const canConfirm = included.length > 0 && !isCancelling;
   // An earlier cancel ended there without landing: the request is still live, and a new cancel
   // goes there too.
   const undelivered = ceremony
     ? ceremony.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED').map((chain) => chain.chainId)
     : [];
-  const paused = ceremony ? recoveryPausedChainIds(ceremony) : [];
+
+  const outcomes = result ? recoveryCancelOutcomes(result.networks, relay.chains, ceremony) : [];
+  const headline = recoveryCancelHeadline(outcomes);
+  const finish = () => {
+    if (result) onDone({ ...result, chains: relay.chains }, { cancelledEverywhere: headline === 'cancelled' });
+  };
 
   const header = (title: string) => (
     <div className="flex-none px-6 pt-6">
@@ -89,26 +135,58 @@ export const RecoveryCancelDialog = ({
     </div>
   );
 
-  const renderNothingToCancel = () => {
-    if (!ceremony) return null;
-    const stage = recoveryRequestStage(ceremony);
-    if (stage === 'collecting' || stage === 'held') {
-      const wait = ceremonyWait(ceremony);
+  const errorLine = error && (
+    <div className="bg-destructive/10 rounded-box p-3">
+      <p className="text-destructive dark:text-negative text-body">{error}</p>
+    </div>
+  );
+
+  const renderLoad = () => {
+    if (problem === 'not-found') {
       return (
-        <RecoveryNotice tone="warning" title="Nothing to cancel yet">
-          {stage === 'held'
-            ? 'Enough guardians approved, but the request is on hold and hasn’t reached any network. It goes out if a guardian approves again.'
-            : 'The request reaches the networks only once enough guardians approve.'}{' '}
-          Then you can cancel it here
-          {wait ? ` during the ${wait} wait` : ''}. If it wasn’t you, tell your guardians not to approve it
-          {stage === 'held' ? ' again' : ''}.
+        <RecoveryNotice tone="destructive" title="This request doesn’t exist or is no longer available">
+          Check the link you were given.
         </RecoveryNotice>
       );
     }
-    if (stage === 'paused') {
+    if (problem === 'unverified') {
       return (
-        <RecoveryNotice tone="info" title="Nothing to cancel right now">
-          {`Recovery is paused on ${chainNames(paused)}, so a cancel can’t reach the request there yet. Check again later.`}
+        <RecoveryNotice tone="destructive" title="This request couldn’t be verified">
+          What came back for it isn’t the request its link names, so nothing can be cancelled from here.
+        </RecoveryNotice>
+      );
+    }
+    if (failed) {
+      return (
+        <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
+          Check your connection. This screen tries again on its own.
+        </RecoveryNotice>
+      );
+    }
+    return (
+      <div className="flex min-h-[200px] items-center justify-center">
+        <Spinner className="size-5" />
+      </div>
+    );
+  };
+
+  const renderNothingToCancel = (request: Ceremony) => {
+    const stage = recoveryRequestStage(request);
+    if (stage === 'collecting' || stage === 'held') {
+      const delay = ceremonyDetailsKnown(request) ? minimumRecoveryDelay(request.guardians, request.threshold) : null;
+      const then =
+        delay === null
+          ? 'Then it waits before it can complete, and you can cancel it during that wait.'
+          : delay === 0
+            ? 'Then it can complete right away, with no time to cancel.'
+            : `Then it waits ${formatRecoveryDelay(delay)} before it can complete, and you can cancel it during that wait.`;
+      return (
+        <RecoveryNotice tone="warning" title="Nothing to cancel yet">
+          {stage === 'held'
+            ? 'Enough guardians approved, but a daily limit is holding the request, so it hasn’t reached any network. It goes out if a guardian approves again later today.'
+            : 'The request reaches the networks only once enough guardians approve.'}{' '}
+          {stage === 'held' ? '' : `${then} `}If it wasn’t you, tell your guardians not to approve it
+          {stage === 'held' ? ' again' : ''}.
         </RecoveryNotice>
       );
     }
@@ -116,10 +194,149 @@ export const RecoveryCancelDialog = ({
       <RecoveryNotice tone="info" title="Nothing to cancel">
         {stage === 'recovered'
           ? 'The recovery already went through.'
-          : stage === 'waiting'
-            ? null
-            : RECOVERY_REQUEST_ENDING_TEXT[stage].detail}
+          : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
+            ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
+            : null}
       </RecoveryNotice>
+    );
+  };
+
+  /**
+   * A network where the request can still complete while the cancel can't be sent there: said in
+   * red, with what the owner can do about it.
+   */
+  const stillOpenLine = (
+    request: Ceremony,
+    network: Extract<RecoveryCancelNetwork, { status: 'skipped' }>,
+    onChain: RecoveryRequestOnChain[]
+  ) => {
+    const chain = request.chains.find((entry) => entry.chainId === network.chainId);
+    if (!chain || network.reason === 'nothing-to-cancel') return null;
+    const { canComplete, executeAt } = recoveryCanComplete(
+      chain,
+      onChain.find((entry) => entry.chainId === network.chainId)
+    );
+    if (!canComplete) return null;
+    const name = chainName(network.chainId);
+    const next =
+      network.reason === 'not-owner'
+        ? `Sign in with a passkey that controls the account on ${name}, then cancel it there.`
+        : network.reason === 'switched-off'
+          ? 'Try again later.'
+          : 'Try again in a moment.';
+    return (
+      <RecoveryNotice key={network.chainId} tone="destructive">
+        {`This request can still complete on ${name} after ${
+          executeAt ? formatRecoveryDueAt(executeAt) : 'its waiting period'
+        }. A cancel can’t be sent there right now. ${next}`}
+      </RecoveryNotice>
+    );
+  };
+
+  const renderNetworks = (request: Ceremony) => {
+    if (review.state === 'checking') {
+      return (
+        <div className="text-muted-foreground text-body-sm flex items-center gap-2 px-3">
+          <Spinner className="size-3.5" />
+          Checking each network…
+        </div>
+      );
+    }
+    if (review.state === 'failed') {
+      return (
+        <RecoveryNotice
+          tone="warning"
+          title="We couldn’t check where this request stands"
+          action={
+            <Button
+              variant="secondary"
+              onClick={review.retry}
+              className="rounded-box text-button h-11 px-4 font-semibold"
+            >
+              Try again
+            </Button>
+          }
+        >
+          Nothing is cancelled until it can be checked. Try again.
+        </RecoveryNotice>
+      );
+    }
+
+    if (included.length === 0 && recoveryNothingToCancel(request, review.onChain)) {
+      return renderNothingToCancel(request);
+    }
+
+    const leftOut = review.networks.filter(
+      (network): network is Extract<RecoveryCancelNetwork, { status: 'skipped' }> => network.status === 'skipped'
+    );
+    const stillOpen = leftOut.map((network) => stillOpenLine(request, network, review.onChain)).filter(Boolean);
+    const unchecked = leftOut.filter((network) => network.reason === 'unreachable').map((network) => network.chainId);
+
+    return (
+      <>
+        <div className="flex flex-col gap-2">
+          <SectionHeading label="Networks" />
+          <div className="border-border rounded-box overflow-hidden border">
+            {included.length > 0 && (
+              <NetworkGroup
+                rows={included.map((network) => ({
+                  network,
+                  note: undelivered.includes(network.chainId) ? 'Earlier cancel didn’t go through' : undefined,
+                }))}
+                icons={icons}
+                status={<span className="text-foreground text-body-sm flex-none">Included</span>}
+              />
+            )}
+            {leftOut.map((network) => (
+              <NetworkGroup
+                key={network.chainId}
+                rows={[{ network, note: LEFT_OUT_TEXT[network.reason] }]}
+                icons={icons}
+                status={<Badge tone="warning">Not included</Badge>}
+              />
+            ))}
+            {included.length > 0 && <NetworkFeesRow />}
+          </div>
+        </div>
+
+        {stillOpen}
+
+        {unchecked.length > 0 && (
+          <RecoveryNotice
+            tone="warning"
+            title={`We couldn’t check ${chainNames(unchecked)}`}
+            action={
+              <Button
+                variant="secondary"
+                onClick={review.retry}
+                className="rounded-box text-button h-11 px-4 font-semibold"
+              >
+                Try again
+              </Button>
+            }
+          >
+            A cancel goes only where the request could be checked. Try again to check it there.
+          </RecoveryNotice>
+        )}
+
+        {included.length === 0 && stillOpen.length === 0 && unchecked.length === 0 && (
+          <RecoveryNotice
+            tone="warning"
+            title="A cancel can’t be sent right now"
+            action={
+              <Button
+                variant="secondary"
+                onClick={review.retry}
+                className="rounded-box text-button h-11 px-4 font-semibold"
+              >
+                Try again
+              </Button>
+            }
+          >
+            Where this request stands is changing. Try again in a moment.
+          </RecoveryNotice>
+        )}
+      </>
     );
   };
 
@@ -150,20 +367,16 @@ export const RecoveryCancelDialog = ({
           </div>
         }
       >
-        {!ceremony ? (
-          failed ? (
-            <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
-              Check your connection. This screen tries again on its own.
-            </RecoveryNotice>
-          ) : (
-            <div className="flex min-h-[200px] items-center justify-center">
-              <Spinner className="size-5" />
-            </div>
-          )
+        {!ceremony || problem ? (
+          renderLoad()
+        ) : recoveryRequestStage(ceremony) === 'unknown' ? (
+          <RecoveryNotice tone="destructive" title="This request couldn’t be loaded">
+            No network is listed for it. This screen tries again on its own.
+          </RecoveryNotice>
         ) : (
           <>
             <p className="text-muted-foreground text-body">
-              Someone asked to add a new passkey to {owner}. If it wasn’t you, cancel it. Your account stays as it is.
+              Someone asked to add a new passkey to {owner}. If it wasn’t you, cancel it.
             </p>
 
             <div className="flex flex-col gap-2">
@@ -198,35 +411,8 @@ export const RecoveryCancelDialog = ({
               </RecoveryNotice>
             )}
 
-            {cancellable.length > 0 ? (
-              <div className="flex flex-col gap-2">
-                <SectionHeading label="Networks" />
-                <div className="border-border rounded-box overflow-hidden border">
-                  <NetworkGroup
-                    rows={cancellable.map((chainId) => ({
-                      network: { chainId },
-                      note: undelivered.includes(chainId) ? 'Earlier cancel didn’t go through' : undefined,
-                    }))}
-                    icons={icons}
-                    status={<span className="text-foreground text-body-sm flex-none">Included</span>}
-                  />
-                  <NetworkFeesRow />
-                </div>
-                {paused.length > 0 && (
-                  <p className="text-muted-foreground text-body-sm">
-                    {`Recovery is paused on ${chainNames(paused)}, so this cancel can’t reach the request there yet.`}
-                  </p>
-                )}
-              </div>
-            ) : (
-              renderNothingToCancel()
-            )}
-
-            {error && (
-              <div className="bg-destructive/10 rounded-box p-3">
-                <p className="text-destructive dark:text-negative text-body">{error}</p>
-              </div>
-            )}
+            {renderNetworks(ceremony)}
+            {errorLine}
           </>
         )}
       </RecoveryScreen>
@@ -236,9 +422,13 @@ export const RecoveryCancelDialog = ({
   return (
     <ShellDialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        // Closing the outcome is Done: the cancel already happened.
+        if (!next && result) finish();
+        else onOpenChange(next);
+      }}
       dismissable={!isCancelling}
-      onClose={result ? () => onDone(result) : onCancel}
+      onClose={result ? finish : onCancel}
       contentClassName="min-h-[510px]"
     >
       {isCancelling ? (
@@ -250,7 +440,16 @@ export const RecoveryCancelDialog = ({
           subtitle="Confirm with your passkey"
         />
       ) : result ? (
-        <RecoveryCancelled result={result} header={header} apiKey={apiKey} onDone={onDone} />
+        <RecoveryCancelled
+          outcomes={outcomes}
+          headline={headline}
+          timedOut={relay.timedOut}
+          header={header}
+          apiKey={apiKey}
+          error={errorLine}
+          onCancelAgain={onConfirm}
+          onDone={finish}
+        />
       ) : (
         renderReview()
       )}
@@ -259,48 +458,143 @@ export const RecoveryCancelDialog = ({
 };
 
 /**
- * The outcome per network: the veto is relayed, so each network is polled until none is in
- * flight. Done is always enabled: the relay carries on in the background.
+ * The outcome per network. The cancel is relayed, so the relayer's status per network is polled,
+ * and the request itself is read again until every network that had it reads cancelled. Where it
+ * did not go through, "Cancel again" sends a new cancel to wherever it is still open.
  */
 function RecoveryCancelled({
-  result,
+  outcomes,
+  headline,
+  timedOut,
   header,
   apiKey,
+  error,
+  onCancelAgain,
   onDone,
 }: {
-  result: RecoverySetupResult;
+  outcomes: RecoveryCancelNetworkOutcome[];
+  headline: keyof typeof HEADLINE_TEXT;
+  timedOut: boolean;
   header: (title: string) => ReactNode;
   apiKey?: string;
-  onDone: (result: RecoverySetupResult) => void;
+  error?: ReactNode;
+  onCancelAgain: () => void;
+  onDone: () => void;
 }) {
-  const { chains, timedOut } = useRecoveryRelayStatus(result.batchId, result.chains, apiKey);
-  const failed = chains.some((chain) => recoveryRelayState(chain.status) === 'failed');
-  const paused = chains.filter((chain) => recoveryRelayState(chain.status) === 'paused').map((chain) => chain.chainId);
+  const icons = useChainIcons(apiKey);
+  const where = (...kinds: RecoveryCancelOutcome[]) =>
+    outcomes.filter((network) => kinds.includes(network.outcome)).map((network) => network.chainId);
+  const notSent = (reason: RecoveryCancelSkipReason) =>
+    outcomes.filter((network) => network.outcome === 'not-sent' && network.reason === reason).map((n) => n.chainId);
+
+  const stillOpen = where('not-cancelled', 'paused', 'not-sent');
+  const wentThrough = where('went-through');
+  const paused = [...where('paused'), ...notSent('switched-off')];
+  const notOwner = notSent('not-owner');
+  const retryable = [...where('not-cancelled'), ...notSent('unreachable')];
+  const canCancelAgain = retryable.length > 0 || paused.length > 0;
+
+  const lines: string[] = [];
+  if (headline === 'cancelled') {
+    lines.push(
+      'That new passkey can’t be added now. Anyone trying again has to start a new request, and your guardians would have to approve it again.'
+    );
+  } else if (headline === 'on-its-way') {
+    lines.push(
+      timedOut
+        ? 'Still on its way. This screen keeps checking while it’s open.'
+        : 'Your cancel is on its way. This screen updates as each network confirms it.'
+    );
+  } else if (headline === 'nothing') {
+    lines.push('There was no request left to cancel on any network.');
+  } else {
+    if (stillOpen.length > 0) {
+      lines.push(`It didn’t go through on ${chainNames(stillOpen)}. The request is still open there.`);
+    }
+    if (wentThrough.length > 0) lines.push(`The recovery already went through on ${chainNames(wentThrough)}.`);
+    if (retryable.length > 0) lines.push(`Cancel again now to stop it on ${chainNames(retryable)}.`);
+    if (paused.length > 0) lines.push(`Recovery is paused on ${chainNames(paused)}. Try again later.`);
+    if (notOwner.length > 0) {
+      lines.push(`To cancel it on ${chainNames(notOwner)}, sign in with a passkey that controls the account there.`);
+    }
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {header(failed || paused.length > 0 ? 'Not cancelled everywhere' : 'Recovery cancelled')}
+      {header(HEADLINE_TEXT[headline])}
 
       <RecoveryScreen
         footer={
-          <Button
-            onClick={() => onDone({ ...result, chains })}
-            className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1"
-          >
-            Done
-          </Button>
+          canCancelAgain ? (
+            <div className="flex gap-2">
+              <Button
+                variant="secondary"
+                onClick={onDone}
+                className="rounded-box text-button h-11 flex-[44] font-semibold focus-visible:ring-1"
+              >
+                Done
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={onCancelAgain}
+                className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
+              >
+                Cancel again
+              </Button>
+            </div>
+          ) : (
+            <Button onClick={onDone} className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1">
+              Done
+            </Button>
+          )
         }
       >
-        <NetworkStatusList chains={chains} apiKey={apiKey} labels={CANCEL_OUTCOME_TEXT} />
-        <p className="text-muted-foreground text-body-sm">
-          {failed
-            ? 'It didn’t go through on every network. Cancel again from this account before the wait ends.'
-            : paused.length > 0
-              ? `Recovery is paused on ${chainNames(paused)}, so the cancel hasn’t gone through there yet.`
-              : timedOut
-                ? 'Still updating in the background. Open the app again later to check.'
-                : 'That new passkey can’t be added now. Anyone trying again has to start a new request, and your guardians would have to approve it again.'}
-        </p>
+        <div className="border-border rounded-box overflow-hidden border">
+          {outcomes.map((network) => (
+            <div
+              key={network.chainId}
+              className="border-border/40 flex min-h-11 items-center justify-between gap-3 border-t px-3 py-2 first:border-t-0"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <NetworkIcon icon={icons[network.chainId]} />
+                <span className="flex min-w-0 flex-col">
+                  <span className="text-foreground text-body-sm font-medium">{chainName(network.chainId)}</span>
+                  {network.reason && (
+                    <span className="text-muted-foreground text-body-xs">{LEFT_OUT_TEXT[network.reason]}</span>
+                  )}
+                </span>
+              </span>
+              <span
+                className={cn(
+                  'text-body-sm flex flex-none items-center gap-1.5 font-medium',
+                  network.outcome === 'cancelled' || network.outcome === 'nothing-there'
+                    ? 'text-success'
+                    : network.outcome === 'on-its-way'
+                      ? 'text-muted-foreground'
+                      : network.outcome === 'paused'
+                        ? 'text-warning'
+                        : 'text-destructive dark:text-negative'
+                )}
+              >
+                {network.outcome === 'on-its-way' && <Spinner className="size-3.5" />}
+                {network.outcome === 'cancelled' && <SuccessCheck size={16} />}
+                {OUTCOME_TEXT[network.outcome]}
+              </span>
+            </div>
+          ))}
+        </div>
+        {lines.map((line) => (
+          <p
+            key={line}
+            className={cn(
+              'text-body-sm',
+              headline === 'not-everywhere' ? 'text-destructive dark:text-negative' : 'text-muted-foreground'
+            )}
+          >
+            {line}
+          </p>
+        ))}
+        {error}
       </RecoveryScreen>
     </div>
   );

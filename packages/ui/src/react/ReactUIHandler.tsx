@@ -38,6 +38,8 @@ import {
   type Chain,
   type SignInWithEthereumCapabilityRequest,
   type PaymasterConfig,
+  type Ceremony,
+  type RecoveryCancelResult,
   type RecoveryConfig,
   type RecoverySetupResult,
   type CreatedCeremony,
@@ -65,7 +67,7 @@ import { RecoveryDialog } from '../components/RecoveryDialog';
 import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
 import { RecoveryCancelDialog } from '../components/RecoveryCancelDialog';
-import { RecoveryWarning } from '../components/RecoveryWarning';
+import { RecoveryCheckFailed, RecoveryWarning } from '../components/RecoveryWarning';
 import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
 import { useGrantNote } from '../hooks/useGrantNote';
 import { useRefuseOnce } from '../hooks/useRefuseOnce';
@@ -91,9 +93,7 @@ import { usePermissionRevocation } from '../hooks/usePermissionRevocation';
 import { useRecoveryNetworks } from '../hooks/useRecoveryNetworks';
 import { useRecoveryRequest } from '../hooks/useRecoveryRequest';
 import { usePendingRecoveries } from '../hooks/usePendingRecoveries';
-import { useReverseIdentity } from '../hooks/useReverseIdentity';
-import { guardianApprovalBlock } from '../utils/recoveryRequest';
-import { formatAddress } from '../utils/formatAddress';
+import { guardianApprovalBlock, guardianApprovalRefusal, type GuardianApprovalBlock } from '../utils/recoveryRequest';
 import { recoveryActivationCalls, recoveryPlanStillHolds, recoveryUnavailable } from '../utils/recoverySetup';
 import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
 import { fetchTokenBalance, isNativeToken } from '../utils/tokenBalance';
@@ -120,9 +120,9 @@ const RECOVERY_OUTCOME_HOLD_MS = 5 * 60_000;
 // stops polling.
 const RECOVERY_STATUS_HOLD_MS = 30 * 60_000;
 
-// The guardians' page when the recovery starts from the connect screen's "Lost your passkey?" and
-// the SDK did not hand one over in `init` (`UIHandlerConfig.recoveryApproveUrl`): keys' own page,
-// core's default for the preference.
+// The guardians' page on the status a passkey a recovery added sees when it signs in before the
+// recovery finished, when the SDK handed none over in `init` (`UIHandlerConfig.recoveryApproveUrl`):
+// keys' own page, core's default for the preference. "Lost your passkey?" is not offered then.
 const DEFAULT_RECOVERY_APPROVE_URL = 'https://keys.jaw.id/recover/approve';
 
 // After the activation transaction lands, the networks are read again until one can take the
@@ -275,6 +275,8 @@ export class ReactUIHandler implements UIHandler {
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
   private dismissers = new Set<() => void>();
+  /** The developer was told once that the connect screen offers no recovery without a guardian page. */
+  private warnedNoRecoveryPage = false;
 
   constructor(options?: ReactUIHandlerOptions) {
     this.localTheme = options?.theme;
@@ -548,6 +550,14 @@ export class ReactUIHandler implements UIHandler {
   ): React.ReactElement {
     switch (request.type) {
       case 'wallet_connect':
+        // Without a page of the app's own, guardians have nowhere to approve a recovery started
+        // here, so the connect screen offers none, and the developer is told once what to set.
+        if (!this.config.recoveryApproveUrl && !this.warnedNoRecoveryPage) {
+          this.warnedNoRecoveryPage = true;
+          console.warn(
+            '[ReactUIHandler] "Lost your passkey?" is not shown: set the recoveryApproveUrl preference to the page of this app where guardians approve a recovery.'
+          );
+        }
         return (
           <OnboardingDialogWrapper
             key={request.id}
@@ -945,6 +955,14 @@ async function restoreStoredAccount(
 }
 
 /**
+ * The public key of a passkey stored on this device: what `restoreStoredAccount` signs with, so
+ * the key whose ownership a cancel review reads. Undefined when the device doesn't hold it.
+ */
+function storedPublicKeyOf(account: LocalStorageAccount, apiKey?: string): Hex | undefined {
+  return Account.getStoredAccounts(apiKey).find((entry) => entry.credentialId === account.credentialId)?.publicKey;
+}
+
+/**
  * The signed-in passkey's public key when it is the account at `address`; undefined when this
  * device does not know it. A known key that is none of a request's guardians is refused before
  * any prompt.
@@ -1200,7 +1218,10 @@ function OnboardingDialogWrapper({
   paymasters?: Record<number, PaymasterConfig>;
   ens?: string;
   serverUrl?: string;
-  /** The page guardians open, from `UIHandlerConfig`; keys' page when the SDK sent none. */
+  /**
+   * The page guardians open, from `UIHandlerConfig`. Absent, the app set no page of its own, and
+   * "Lost your passkey?" is not offered.
+   */
   recoveryApproveUrl?: string;
   expectedAccount?: string;
 }) {
@@ -1250,8 +1271,8 @@ function OnboardingDialogWrapper({
   const startingRecoveryRef = useRef(false);
 
   // The owner's warning: someone is recovering the account the welcome view offers. "Review and
-  // cancel" opens the veto for the newest request; a request vetoed here is not warned about
-  // again while its cancel is still landing.
+  // cancel" opens the cancel for the most pressing request. A request is not warned about again
+  // only once every network that had it reads cancelled; a check that failed says so, with a retry.
   const [cancelling, setCancelling] = useState<{ requestId: Hex; account: LocalStorageAccount } | null>(null);
   const [vetoed, setVetoed] = useState<Hex[]>([]);
   const welcomeAccount = useMemo(
@@ -1262,10 +1283,12 @@ function OnboardingDialogWrapper({
   const answersSilently = !!request.data.silent && !!Account.getAuthenticatedAddress(apiKey);
   const warnedAddress = answersSilently ? undefined : (welcomeAccount?.address as Address | undefined);
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
-  const warnedIdentity = useReverseIdentity(warnedAddress, 1, getMainnetRpcUrl(apiKey));
-  const newestPending = pendingRecoveries
-    ?.filter((entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase()))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
+  const openRequests =
+    pendingRecoveries.status === 'pending'
+      ? pendingRecoveries.requests.filter(
+          (entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase())
+        )
+      : [];
 
   // Get rpId from current domain
   const rpId = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
@@ -1728,14 +1751,17 @@ function OnboardingDialogWrapper({
       <RecoveryCancelFlow
         requestId={requestId}
         openAccount={() => restoreStoredAccount(account, { chainId: targetChainId, apiKey, paymasters, serverUrl })}
+        ownerKey={storedPublicKeyOf(account, apiKey)}
         apiKey={apiKey}
         appName={request.data.appName}
         appLogoUrl={request.data.appLogoUrl}
         // The connect is still open: Not now and Done go back to it, and a failure stays on screen.
         onClose={() => setCancelling(null)}
-        onDone={() => {
-          setVetoed((ids) => [...ids, requestId]);
+        onDone={(_, { cancelledEverywhere }) => {
+          // Not cancelled on every network that had it: the warning stays, read again.
+          if (cancelledEverywhere) setVetoed((ids) => [...ids, requestId]);
           setCancelling(null);
+          pendingRecoveries.retry();
         }}
       />
     );
@@ -1767,11 +1793,23 @@ function OnboardingDialogWrapper({
         onDone={handleCancel}
         onStartAgain={() => setRecovery((current) => ({ account: current?.account }))}
         onOpenAccount={handleImportAccount}
+        // Signing in with a passkey a recovery made shows where its request stands.
+        onSignIn={handleImportAccount}
         isOpeningAccount={isImporting}
         chainId={targetChainId}
       />
     );
   }
+
+  const notice =
+    welcomeAccount && openRequests.length > 0 ? (
+      <RecoveryWarning
+        requests={openRequests}
+        onReview={(requestId) => setCancelling({ requestId, account: welcomeAccount })}
+      />
+    ) : welcomeAccount && pendingRecoveries.status === 'failed' ? (
+      <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
+    ) : undefined;
 
   return (
     <DefaultDialogComponent
@@ -1798,16 +1836,8 @@ function OnboardingDialogWrapper({
         // The SAME handleCancel the outside-click dismiss above already calls — the X is only a
         // visible affordance for the existing decline path, not a second one.
         onClose={handleCancel}
-        onLostPasskey={() => setRecovery({})}
-        notice={
-          newestPending && welcomeAccount ? (
-            <RecoveryWarning
-              request={newestPending}
-              accountName={warnedIdentity.plainName ?? (welcomeAccount.username || formatAddress(warnedAddress ?? ''))}
-              onReview={() => setCancelling({ requestId: newestPending.requestId, account: welcomeAccount })}
-            />
-          ) : undefined
-        }
+        onLostPasskey={recoveryApproveUrl ? () => setRecovery({}) : undefined}
+        notice={notice}
         accounts={accounts}
         onAccountSelect={handleAccountSelect}
         loggingInAccount={loggingInAccount}
@@ -4403,11 +4433,13 @@ function RecoveryStartDialogWrapper({
 // warning
 //
 // Reads the request, signs the cancel of exactly that request id with the account `openAccount`
-// gives, and shows the outcome per network until Done. Where the account comes from, and what a
-// cancel, a failure and Done answer, is the caller's.
+// gives, and shows the outcome per network until Done, with "Cancel again" where it did not go
+// through. Where the account comes from, and what a cancel, a failure and Done answer, is the
+// caller's.
 function RecoveryCancelFlow({
   requestId,
   openAccount,
+  ownerKey,
   apiKey,
   appName,
   appLogoUrl,
@@ -4420,25 +4452,30 @@ function RecoveryCancelFlow({
   requestId: Hex;
   /** The owner's account, ready to sign; nothing prompts before the cancel is signed. */
   openAccount: () => Promise<Account>;
+  /** The key `openAccount` signs with, whose ownership per network the review reads. */
+  ownerKey: Hex | undefined;
   apiKey?: string;
   appName?: string;
   appLogoUrl?: string | null;
-  /** The cancel was relayed: answer now, while the outcome stays on screen. */
-  onCancelled?: (result: RecoverySetupResult) => void;
-  /** The cancel failed. Absent, the error stays on screen for another try. */
+  /** The first cancel was relayed: answer now, while the outcome stays on screen. */
+  onCancelled?: (result: RecoveryCancelResult) => void;
+  /** The first cancel failed. Absent, the error stays on screen for another try. */
   onFailed?: (error: unknown) => void;
   /** Not now, or the close button, before anything is signed. */
   onClose: () => void;
-  /** Done on the outcome screen, with the latest status per network. */
-  onDone: (result: RecoverySetupResult) => void;
+  /** Done on the outcome screen, with the latest status per network and whether it cancelled everywhere. */
+  onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
 }) {
   const [isCancelling, setIsCancelling] = useState(false);
-  const [result, setResult] = useState<RecoverySetupResult | null>(null);
+  const [result, setResult] = useState<RecoveryCancelResult | null>(null);
   const [error, setError] = useState('');
   // Synchronous re-entry guard: one tap, one signature.
   const submittingRef = useRef(false);
-  const { ceremony, failed } = useRecoveryRequest(requestId, apiKey);
+  // Set once a cancel was relayed: the caller has its answer, so a later "Cancel again" that
+  // fails stays on screen instead of answering again.
+  const answeredRef = useRef(false);
+  const { ceremony, failed, problem } = useRecoveryRequest(requestId, apiKey);
 
   const handleConfirm = async () => {
     if (submittingRef.current) return;
@@ -4449,14 +4486,15 @@ function RecoveryCancelFlow({
     try {
       const account = await openAccount();
       const cancelled = await account.cancelRecovery(requestId);
-      // Answered now, while the submission is still marked in flight: once the veto is relayed,
+      // Answered now, while the submission is still marked in flight: once the cancel is relayed,
       // nothing after it (closing the window, a crash on the outcome screen) may report a
       // rejection.
-      onCancelled?.(cancelled);
+      if (!answeredRef.current) onCancelled?.(cancelled);
+      answeredRef.current = true;
       setResult(cancelled);
     } catch (cancelError) {
       console.error('Recovery cancel failed:', cancelError);
-      if (onFailed) onFailed(cancelError);
+      if (onFailed && !answeredRef.current) onFailed(cancelError);
       else setError(`Error: ${cancelError instanceof Error ? cancelError.message : String(cancelError)}`);
     } finally {
       onSubmissionInFlight?.(false);
@@ -4467,10 +4505,11 @@ function RecoveryCancelFlow({
 
   const handleClose = () => {
     // The dismissable gate commits a render late: a same-tick close must not report "rejected"
-    // while the signed veto is being relayed.
+    // while the signed cancel is being relayed.
     if (submittingRef.current) return;
-    // Closing the outcome screen is Done: the veto already happened.
-    if (result) return onDone(result);
+    // Closing the outcome screen is Done: the cancel already happened. The dialog reports how it
+    // stands itself; reached here, nothing says it went through everywhere.
+    if (result) return onDone(result, { cancelledEverywhere: false });
     onClose();
   };
 
@@ -4487,6 +4526,8 @@ function RecoveryCancelFlow({
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       ceremony={ceremony}
       failed={failed}
+      problem={problem}
+      ownerKey={ownerKey}
       onConfirm={handleConfirm}
       isCancelling={isCancelling}
       result={result}
@@ -4514,7 +4555,7 @@ function RecoveryCancelDialogWrapper({
   appLogoUrl,
 }: {
   request: CancelRecoveryUIRequest;
-  onApprove: (data: RecoverySetupResult, holdMs?: number) => void;
+  onApprove: (data: RecoveryCancelResult, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
   apiKey?: string;
@@ -4524,11 +4565,14 @@ function RecoveryCancelDialogWrapper({
   appLogoUrl?: string | null;
 }) {
   const chainId = request.data.chainId || defaultChainId || 1;
+  // The signed-in passkey: the one `getAccountForSigning` signs the cancel with.
+  const ownerKey = useMemo(() => Account.getCurrentAccount(apiKey)?.publicKey, [apiKey]);
 
   return (
     <RecoveryCancelFlow
       requestId={request.data.requestId}
       openAccount={() => getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url)}
+      ownerKey={ownerKey}
       apiKey={apiKey}
       appName={appName}
       appLogoUrl={appLogoUrl}
@@ -4572,36 +4616,48 @@ function GuardianApproveDialogWrapper({
   const [open, setOpen] = useState(true);
   const [isApproving, setIsApproving] = useState(false);
   const [approval, setApproval] = useState<CeremonyApproval | null>(null);
-  // Core refused this key before any prompt (-32602): the screen says it isn't a guardian, and
+  // Core refused the approval before any prompt (-32602): the screen says why (not a guardian, the
+  // request expired, its guardians could not be read, or it is not the request its id names), and
   // closing answers with core's own error.
-  const [refusal, setRefusal] = useState<UIError | null>(null);
+  const [refusal, setRefusal] = useState<{ block: GuardianApprovalBlock; error: UIError } | null>(null);
+  // Anything else that failed (the network, say): said on screen, and Approve tries again.
+  const [failure, setFailure] = useState<UIError | null>(null);
   // Synchronous re-entry guard: one tap, one approval.
   const submittingRef = useRef(false);
 
   const chainId = request.data.chainId || defaultChainId || 1;
-  const { ceremony, failed } = useRecoveryRequest(request.data.requestId, apiKey);
-  const openRequests = usePendingRecoveries(ceremony?.account, apiKey);
+  const { ceremony, failed, problem } = useRecoveryRequest(request.data.requestId, apiKey);
+  const pending = usePendingRecoveries(ceremony?.account, apiKey);
   const guardianKey = useMemo(() => signedInKeyOf(request.data.address, apiKey), [request.data.address, apiKey]);
-  const block = refusal ? 'not-guardian' : ceremony ? guardianApprovalBlock(ceremony, guardianKey) : null;
+  const block = refusal ? refusal.block : ceremony ? guardianApprovalBlock(ceremony, guardianKey) : null;
+  // Guardians that could not be read may load on the next read of the request: that read decides
+  // again, as the screen says it will.
+  useEffect(() => {
+    setRefusal((current) => (current?.block === 'unreadable' ? null : current));
+  }, [ceremony]);
 
-  const handleApprove = async () => {
-    if (submittingRef.current || block) return;
+  // `shown` is the request the screen displays when Approve is pressed: it is what gets signed.
+  const handleApprove = async (shown: Ceremony) => {
+    if (submittingRef.current || block || problem) return;
     submittingRef.current = true;
     setIsApproving(true);
+    setFailure(null);
     onSubmissionInFlight?.(true);
     try {
       const account = await getAccountForSigning(apiKey, chainId, paymasters?.[chainId]?.url);
-      // Core reads the request by this id again and signs it: the id hashes from the account and
-      // the new passkey this screen shows, and core checks that before the prompt.
-      const result = await account.approveRecovery(request.data.requestId);
+      // Core signs this object as it is, after checking it against the request id and its expiry,
+      // and that this key is one of its guardians, before the prompt.
+      const result = await account.approveRecovery(request.data.requestId, shown);
       // Answered now: the approval is posted, so nothing after it may report a rejection.
       onApprove(result, RECOVERY_OUTCOME_HOLD_MS);
       setApproval(result);
     } catch (error) {
       console.error('Recovery approval failed:', error);
       const rejection = recoveryRejection(error);
-      if ((rejection.code as number) === standardErrorCodes.rpc.invalidParams) setRefusal(rejection);
-      else onReject(rejection);
+      const refused = guardianApprovalRefusal(error);
+      if ((rejection.code as number) === standardErrorCodes.provider.userRejectedRequest) onReject(rejection);
+      else if (refused) setRefusal({ block: refused, error: rejection });
+      else setFailure(rejection);
     } finally {
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
@@ -4621,19 +4677,27 @@ function GuardianApproveDialogWrapper({
     if (approval) return handleDone();
     setOpen(false);
     // A request this account can't approve answers with why, as core would.
-    if (refusal) return onReject(refusal);
-    if (block) {
+    if (refusal) return onReject(refusal.error);
+    if (problem || block) {
       return onReject(
         new UIError(
           standardErrorCodes.rpc.invalidParams as UIErrorCode,
-          block === 'not-guardian'
-            ? 'This account is not a guardian of this recovery request'
-            : block === 'unreadable'
-              ? 'The guardians of this recovery request could not be read; try again'
-              : 'This recovery request no longer takes approvals'
+          problem === 'not-found'
+            ? 'This recovery request does not exist'
+            : problem === 'unverified' || block === 'unverified'
+              ? 'This recovery request could not be verified'
+              : block === 'not-guardian'
+                ? 'This account is not a guardian of this recovery request'
+                : block === 'unreadable'
+                  ? 'The guardians of this recovery request could not be read; try again'
+                  : block === 'expired'
+                    ? 'This recovery request has expired'
+                    : 'This recovery request no longer takes approvals'
         )
       );
     }
+    // The last approval failed and nothing went through since: say so, not that the user declined.
+    if (failure) return onReject(failure);
     onReject(UIError.userRejected());
   };
 
@@ -4649,12 +4713,16 @@ function GuardianApproveDialogWrapper({
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       ceremony={ceremony}
       failed={failed}
-      openRequests={openRequests}
+      problem={problem}
+      openRequests={pending.status === 'pending' ? pending.requests : null}
       guardian={request.data.address}
       block={block}
       onApprove={handleApprove}
       isApproving={isApproving}
       approval={approval}
+      error={
+        failure ? 'Your approval couldn’t be sent. Check your connection and press Approve to try again.' : undefined
+      }
       onCancel={handleClose}
       onDone={handleDone}
     />

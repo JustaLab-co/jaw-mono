@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-// The owner's veto screen: the request someone opened, the networks a cancel reaches, the one
-// destructive button, and the outcome per network. Before enough guardians approve, nothing is on
-// any network to cancel, and the screen says so instead of offering a cancel that core refuses.
+// The owner's cancel screen: the request someone opened, every network of it as a cancel signed
+// now would treat it (in the cancel, or left out and why), a red line wherever the request can
+// still complete but the cancel can't be sent, and the outcome per network. The reads a cancel
+// makes before it signs (the manager per network, the config, the key's ownership) are the
+// network, stubbed here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,14 +11,33 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   type Ceremony,
   type CeremonyChain,
-  type RecoverySetupResult,
+  type RecoveryCancelResult,
+  type RecoveryChainConfig,
+  type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 
 const getAdminBatch = vi.fn();
+const readRecoveryRequestNetworks = vi.fn();
+const getRecoveryConfig = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getAdminBatch: (...args: unknown[]) => getAdminBatch(...args),
+  readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
+  getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
+}));
+/** Whether the signing key owns the account, by chain id: an Error is a read that failed. */
+const owners = new Map<number, boolean | Error>();
+const ownershipReads: Array<{ chainId: number; args: unknown }> = [];
+vi.mock('../../utils/publicClient', () => ({
+  getJawPublicClient: (chainId: number) => ({
+    readContract: async ({ args }: { args: unknown }) => {
+      ownershipReads.push({ chainId, args });
+      const owned = owners.get(chainId) ?? true;
+      if (owned instanceof Error) throw owned;
+      return owned;
+    },
+  }),
 }));
 vi.mock('../../hooks/useReverseIdentity', () => ({
   useReverseIdentity: (address?: string) => ({
@@ -33,6 +54,8 @@ const { RecoveryCancelDialog } = await import('./index');
 const HOUR = 3_600_000;
 const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
 const NEW_KEY = `0x04a1${'00'.repeat(60)}77c2` as Hex;
+const OWNER_KEY = `0x${'cc'.repeat(64)}` as Hex;
+const DUE = new Date(Date.now() + 47 * HOUR).toISOString();
 
 const chain = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null): CeremonyChain => ({
   chainId,
@@ -41,6 +64,14 @@ const chain = (chainId: number, status: CeremonyChain['status'], executeAt: stri
   requestTxHash: null,
   executeTxHash: null,
   reason: null,
+});
+const on = (chainId: number): RecoveryChainConfig => ({
+  chainId,
+  status: 'OK',
+  deployed: true,
+  enrolled: true,
+  threshold: 2,
+  recoveries: [],
 });
 
 function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
@@ -59,18 +90,38 @@ function ceremony(overrides: Partial<Ceremony> = {}): Ceremony {
       provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
       commitment: `0x${String(n).repeat(64)}` as Hex,
       delay: 172_800,
+      recognized: true,
       approvedAt: new Date().toISOString(),
     })),
-    chains: [chain(8453, 'REQUESTED', new Date(Date.now() + 47 * HOUR).toISOString()), chain(1, 'PENDING')],
+    chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'PENDING')],
     ...overrides,
   };
 }
+
+/** What each network's manager answers: holds the request until `DUE`, holds none, or no answer. */
+let manager: Record<number, 'held' | 'gone' | 'unread'> = {};
+const read = (chainId: number): RecoveryRequestOnChain => {
+  const answer = manager[chainId] ?? 'gone';
+  return {
+    chainId,
+    pending: answer === 'held' ? true : answer === 'gone' ? false : null,
+    executeAt: answer === 'held' ? DUE : null,
+  };
+};
 
 let container: HTMLDivElement;
 let root: Root;
 const callbacks = { onConfirm: vi.fn(), onCancel: vi.fn(), onDone: vi.fn() };
 
-async function show(props: { ceremony?: Ceremony; result?: RecoverySetupResult; error?: string } = {}) {
+async function show(
+  props: {
+    ceremony?: Ceremony;
+    result?: RecoveryCancelResult;
+    error?: string;
+    ownerKey?: Hex | null;
+    problem?: 'not-found' | 'unverified';
+  } = {}
+) {
   await act(async () =>
     root.render(
       <RecoveryCancelDialog
@@ -80,6 +131,8 @@ async function show(props: { ceremony?: Ceremony; result?: RecoverySetupResult; 
         appName="JAW Playground"
         mainnetRpcUrl="https://rpc"
         ceremony={props.ceremony ?? ceremony()}
+        problem={props.problem}
+        ownerKey={props.ownerKey === null ? undefined : (props.ownerKey ?? OWNER_KEY)}
         onConfirm={callbacks.onConfirm}
         isCancelling={false}
         result={props.result}
@@ -89,6 +142,8 @@ async function show(props: { ceremony?: Ceremony; result?: RecoverySetupResult; 
       />
     )
   );
+  // The review's reads land.
+  await act(async () => undefined);
   return container.textContent ?? '';
 }
 
@@ -103,6 +158,13 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   vi.clearAllMocks();
+  manager = { 8453: 'held', 1: 'gone' };
+  owners.clear();
+  ownershipReads.length = 0;
+  readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
+    request.chains.map((entry) => read(entry.chainId))
+  );
+  getRecoveryConfig.mockResolvedValue({ chains: [on(8453), on(1), on(10)] });
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -114,20 +176,55 @@ describe('reviewing the request', () => {
     const text = await show();
 
     expect(text).toContain('Cancel this recovery?');
-    expect(text).toContain('Someone asked to add a new passkey to angelo.justan.id.');
+    expect(text).toContain('Someone asked to add a new passkey to angelo.justan.id. If it wasn’t you, cancel it.');
+    expect(text).not.toContain('Your account stays as it is.');
     expect(text).toContain('RequestedToday,');
     expect(text).toContain('0x04a1...77c2');
     expect(text).toContain('Approvals2 of 2');
     expect(text).toContain('Could finish');
   });
 
-  it('lists the networks where the request waits, with the fees paid by JAW', async () => {
+  it('lists every network as the cancel will treat it, with the fees paid by JAW', async () => {
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'PENDING'), chain(10, 'EXECUTED')] }),
+    });
+
+    expect(text).toContain('BaseIncluded');
+    expect(text).toContain('EthereumIncluded');
+    expect(text).toContain('OP MainnetNothing to cancel hereNot included');
+    expect(text).not.toContain('OP MainnetIncluded');
+    expect(text).toContain('Paid by JAW');
+    // Ownership is read with the key that signs, where nothing else rules a network out.
+    expect(ownershipReads).toEqual([
+      { chainId: 8453, args: [OWNER_KEY] },
+      { chainId: 1, args: [OWNER_KEY] },
+    ]);
+  });
+
+  it('never lists as included a network where this passkey is not an owner, and says it can still complete there', async () => {
+    owners.set(1, false);
     const text = await show();
 
-    expect(text).toContain('Base');
-    expect(text).toContain('Ethereum');
-    expect(text).toContain('Included');
-    expect(text).toContain('Paid by JAW');
+    expect(text).toContain('BaseIncluded');
+    expect(text).toContain('EthereumThis passkey isn’t an owner hereNot included');
+    expect(text).not.toContain('EthereumIncluded');
+    expect(text).toContain(
+      'This request can still complete on Ethereum after its waiting period. A cancel can’t be sent there right now. Sign in with a passkey that controls the account on Ethereum, then cancel it there.'
+    );
+  });
+
+  it('says in red where recovery is paused but the request can still complete, and to try again later', async () => {
+    manager = { 8453: 'held', 1: 'held' };
+    getRecoveryConfig.mockResolvedValue({ chains: [on(8453)] });
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'DISABLED', DUE)] }),
+    });
+
+    expect(text).toContain('EthereumRecovery is paused hereNot included');
+    expect(text).toMatch(
+      /This request can still complete on Ethereum after .+ \(4[67]h \d+m left\)\. A cancel can’t be sent there right now\. Try again later\./
+    );
+    expect(button('Cancel recovery')?.disabled).toBe(false);
   });
 
   it('cancels on Cancel recovery, and Not now declines', async () => {
@@ -140,7 +237,50 @@ describe('reviewing the request', () => {
     expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('has nothing to cancel while the guardians are still approving, and says what to do', async () => {
+  it('includes a network the manager holds the request on though the backend says it failed there', async () => {
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'FAILED')] }) });
+
+    expect(text).toContain('BaseIncluded');
+    expect(text).not.toContain('Nothing to cancel');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
+  it('says a network could not be checked, with a retry, and never that there is nothing to cancel', async () => {
+    manager = { 8453: 'unread' };
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'FAILED')] }) });
+
+    expect(text).toContain('We couldn’t check Base');
+    expect(text).toContain('BaseCouldn’t be reachedNot included');
+    expect(text).not.toContain('Nothing to cancel');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+
+    manager = { 8453: 'held' };
+    await act(async () => button('Try again')?.click());
+    await act(async () => undefined);
+    expect(readRecoveryRequestNetworks).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('BaseIncluded');
+  });
+
+  it('says where the request stands could not be checked when the config read fails, and offers a retry', async () => {
+    getRecoveryConfig.mockRejectedValue(new Error('Network Error'));
+    const text = await show();
+
+    expect(text).toContain('We couldn’t check where this request stands');
+    expect(text).not.toContain('Included');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+    expect(button('Try again')).toBeDefined();
+  });
+
+  it('counts no network as owned when the device doesn’t know the signing key', async () => {
+    const text = await show({ ownerKey: null });
+
+    expect(text).not.toContain('BaseIncluded');
+    expect(text).toContain('BaseCouldn’t be reachedNot included');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('has nothing to cancel while the guardians are still approving, and says what the wait allows', async () => {
+    manager = {};
     const text = await show({
       ceremony: ceremony({ collected: 1, chains: [chain(8453, 'COLLECTING'), chain(1, 'COLLECTING')] }),
     });
@@ -148,52 +288,62 @@ describe('reviewing the request', () => {
     expect(text).toContain('Approvals1 of 2');
     expect(text).toContain('48h after the next approval');
     expect(text).toContain('Nothing to cancel yet');
+    expect(text).toContain('Then it waits 48h before it can complete, and you can cancel it during that wait.');
     expect(text).toContain('tell your guardians not to approve it');
     expect(text).not.toContain('Paid by JAW');
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
 
-  it('says where an earlier cancel did not go through and offers to cancel again', async () => {
+  it('says a request with no wait can complete with no time to cancel', async () => {
+    manager = {};
+    const instant = ceremony({ chains: [chain(8453, 'COLLECTING')] });
     const text = await show({
-      ceremony: ceremony({ chains: [chain(8453, 'CANCEL_NOT_DELIVERED'), chain(1, 'CANCELLED')] }),
+      ceremony: {
+        ...instant,
+        collected: 1,
+        guardians: (instant.guardians ?? []).map((guardian) => ({ ...guardian, delay: 0 })),
+      },
+    });
+
+    expect(text).toContain('Then it can complete right away, with no time to cancel.');
+  });
+
+  it('says an earlier cancel did not go through and offers to cancel again', async () => {
+    manager = { 8453: 'held' };
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'CANCEL_NOT_DELIVERED', DUE), chain(1, 'CANCELLED')] }),
     });
 
     expect(text).toContain('An earlier cancel didn’t go through on Base');
     expect(text).toContain('The request is still open there. Cancel again to stop it.');
-    expect(text).toContain('BaseEarlier cancel didn’t go through');
-    expect(text).not.toContain('Ethereum');
+    expect(text).toContain('BaseEarlier cancel didn’t go throughIncluded');
+    expect(text).toContain('EthereumNothing to cancel hereNot included');
     expect(button('Cancel again')?.disabled).toBe(false);
 
     await act(async () => button('Cancel again')?.click());
     expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it('says the cancel can’t reach a network where recovery is paused', async () => {
-    const text = await show({
-      ceremony: ceremony({
-        chains: [chain(8453, 'REQUESTED', new Date(Date.now() + 47 * HOUR).toISOString()), chain(1, 'DISABLED')],
-      }),
-    });
-
-    expect(text).toContain('Recovery is paused on Ethereum, so this cancel can’t reach the request there yet.');
-    expect(button('Cancel recovery')?.disabled).toBe(false);
-  });
-
-  it('has nothing to cancel while recovery is paused everywhere the request would move', async () => {
+  it('can’t send a cancel while recovery is paused everywhere the request would move, and says so', async () => {
+    manager = {};
+    getRecoveryConfig.mockResolvedValue({ chains: [] });
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'DISABLED')] }) });
 
-    expect(text).toContain('Nothing to cancel right now');
-    expect(text).toContain('Recovery is paused on Base, so a cancel can’t reach the request there yet.');
+    expect(text).toContain('BaseRecovery is paused hereNot included');
+    expect(text).toContain('A cancel can’t be sent right now');
+    expect(text).not.toContain('Nothing to cancel');
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
 
-  it('has nothing to cancel yet while the request is on hold, and says one more approval sends it', async () => {
+  it('has nothing to cancel yet while the request is on hold, and says when approving again can work', async () => {
+    manager = {};
     const text = await show({
       ceremony: ceremony({ chains: [chain(8453, 'QUEUE_BLOCKED'), chain(1, 'QUEUE_BLOCKED')] }),
     });
 
     expect(text).toContain('Nothing to cancel yet');
-    expect(text).toContain('the request is on hold and hasn’t reached any network');
+    expect(text).toContain('a daily limit is holding the request, so it hasn’t reached any network');
+    expect(text).toContain('It goes out if a guardian approves again later today.');
     expect(text).toContain('tell your guardians not to approve it again.');
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
@@ -216,50 +366,76 @@ describe('reviewing the request', () => {
   });
 
   it('has nothing to cancel once the request ended', async () => {
+    manager = {};
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'EXECUTED')] }) });
 
     expect(text).toContain('Nothing to cancel');
     expect(text).toContain('The recovery already went through.');
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
+
+  it.each([
+    ['not-found', 'This request doesn’t exist or is no longer available'],
+    ['unverified', 'This request couldn’t be verified'],
+  ] as const)('says when the request is %s, and offers no cancel', async (problem, title) => {
+    const text = await show({ problem });
+
+    expect(text).toContain(title);
+    expect(text).not.toContain('Approvals');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
 });
 
 describe('after cancelling', () => {
-  const result: RecoverySetupResult = {
+  const result: RecoveryCancelResult = {
     door: 'relay',
     batchId: `0x${'cd'.repeat(32)}`,
     chains: [
       { chainId: 8453, status: 'COMPLETED', txHash: null },
       { chainId: 1, status: 'PENDING', txHash: null },
     ],
+    networks: [
+      { chainId: 8453, status: 'cancel-requested' },
+      { chainId: 1, status: 'cancel-requested' },
+    ],
   };
 
-  it('shows each network’s outcome: cancelled where it landed, updating where it is on its way', async () => {
+  it('says the cancel is on its way, not that it is cancelled, while a network is still updating', async () => {
     const text = await show({ result });
 
-    expect(text).toContain('Recovery cancelled');
+    expect(text).toContain('Cancel on its way');
+    expect(text).not.toContain('Recovery cancelled');
     expect(text).toContain('BaseCancelled');
-    expect(text).toContain('EthereumUpdating…');
+    expect(text).toContain('EthereumOn its way…');
+    expect(text).toContain('Your cancel is on its way.');
+  });
+
+  it('says the recovery is cancelled once every network that had the request reads cancelled', async () => {
+    const text = await show({
+      result: { ...result, chains: result.chains.map((entry) => ({ ...entry, status: 'COMPLETED' as const })) },
+    });
+
+    expect(text).toContain('Recovery cancelled');
     expect(text).toContain('That new passkey can’t be added now.');
   });
 
-  it('ends on Done with the latest statuses', async () => {
+  it('takes the request’s own cancelled status for a network the relayer has not confirmed yet', async () => {
+    const text = await show({
+      result,
+      ceremony: ceremony({ chains: [chain(8453, 'CANCELLED'), chain(1, 'CANCELLED')] }),
+    });
+
+    expect(text).toContain('Recovery cancelled');
+  });
+
+  it('ends on Done with the latest statuses and whether it cancelled everywhere', async () => {
     await show({ result });
     await act(async () => button('Done')?.click());
 
-    expect(callbacks.onDone).toHaveBeenCalledWith(result);
+    expect(callbacks.onDone).toHaveBeenCalledWith(result, { cancelledEverywhere: false });
   });
 
-  it('says so when a network didn’t go through', async () => {
-    const text = await show({
-      result: { ...result, chains: [{ chainId: 8453, status: 'DEAD', txHash: null }] },
-    });
-
-    expect(text).toContain('Didn’t go through');
-    expect(text).toContain('It didn’t go through on every network.');
-  });
-
-  it('never says the cancel worked on a network it was not delivered to', async () => {
+  it('names a network the cancel did not go through on, and offers to cancel again there', async () => {
     const text = await show({
       result: {
         ...result,
@@ -273,12 +449,15 @@ describe('after cancelling', () => {
     expect(text).toContain('Not cancelled everywhere');
     expect(text).toContain('BaseCancelled');
     expect(text).toContain('EthereumDidn’t go through');
-    expect(text).toContain('Cancel again from this account before the wait ends.');
+    expect(text).toContain('It didn’t go through on Ethereum. The request is still open there.');
     expect(text).not.toContain('Recovery cancelled');
     expect(text).not.toContain('That new passkey can’t be added now.');
+
+    await act(async () => button('Cancel again')?.click());
+    expect(callbacks.onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it('says a paused network has not taken the cancel yet, and names it', async () => {
+  it('says a paused network has not taken the cancel yet, names it, and offers to cancel again', async () => {
     const text = await show({
       result: {
         ...result,
@@ -291,7 +470,25 @@ describe('after cancelling', () => {
 
     expect(text).toContain('Not cancelled everywhere');
     expect(text).toContain('EthereumPaused, not cancelled');
-    expect(text).toContain('Recovery is paused on Ethereum, so the cancel hasn’t gone through there yet.');
-    expect(text).not.toContain('That new passkey can’t be added now.');
+    expect(text).toContain('Recovery is paused on Ethereum. Try again later.');
+    expect(button('Cancel again')).toBeDefined();
+  });
+
+  it('says how to cancel where this passkey is not an owner, with no cancel again that could not help', async () => {
+    const text = await show({
+      result: {
+        ...result,
+        chains: [{ chainId: 8453, status: 'COMPLETED', txHash: null }],
+        networks: [
+          { chainId: 8453, status: 'cancel-requested' },
+          { chainId: 1, status: 'skipped', reason: 'not-owner' },
+        ],
+      },
+    });
+
+    expect(text).toContain('Not cancelled everywhere');
+    expect(text).toContain('EthereumThis passkey isn’t an owner hereNot sent');
+    expect(text).toContain('To cancel it on Ethereum, sign in with a passkey that controls the account there.');
+    expect(button('Cancel again')).toBeUndefined();
   });
 });

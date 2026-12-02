@@ -257,6 +257,8 @@ export function recoveryNetworkNote(network: RecoveryNetwork): string | null {
       return null;
     case 'unreachable':
       return 'Couldn’t be reached';
+    case 'behind':
+      return 'Not set up here yet';
     case 'out-of-sync':
       return 'Different guardians';
     case 'not-owner':
