@@ -15,7 +15,15 @@ import {
 import { KeyManager } from '../../key-manager/index.js';
 import { AppMetadata, ProviderEventCallback, RequestArguments } from '../../provider/index.js';
 import { store, SDKChain } from '../../store/index.js';
-import { decryptContent, encryptContent, exportKeyToHexString, importKeyFromHexString } from '../../utils/index.js';
+import {
+    decryptContent,
+    deriveSharedSecret,
+    encryptContent,
+    exportKeyToHexString,
+    generateKeyPair,
+    importKeyFromHexString,
+} from '../../utils/index.js';
+import type { NormalizedStartRecoveryParams } from '../../rpc/index.js';
 
 type ConstructorOptions = {
     metadata: AppMetadata;
@@ -105,6 +113,10 @@ export class CrossPlatformSigner extends JAWSigner {
         // correlation id (keyed on object identity) from the original.
         const correlationId = this.getCorrelationId(request);
 
+        if (normalized?.method === 'wallet_startRecovery') {
+            return this.startRecoveryInHandshake(request, normalized.params, correlationId);
+        }
+
         // Decode hex-encoded messages for personal_sign before sending to popup
         // (wagmi and other libraries hex-encode messages before sending)
         let processedRequest = decodePersonalSignRequest(request);
@@ -112,15 +124,9 @@ export class CrossPlatformSigner extends JAWSigner {
         // Forward the validated envelope, not the dapp's raw one: a chainId sent
         // as a number is hex by now, so the chain resolved below is the one the
         // dapp asked for instead of whichever chain we happen to be on. Keys
-        // then reads the same quantities validation approved. A recovery start
-        // also carries the page guardians open, which keys builds the shared
-        // link from.
+        // then reads the same quantities validation approved.
         if (normalized) {
-            const params =
-                normalized.method === 'wallet_startRecovery'
-                    ? { ...normalized.params, approveUrl: this.recoveryApproveUrl() }
-                    : normalized.params;
-            processedRequest = { ...processedRequest, params: [params] };
+            processedRequest = { ...processedRequest, params: [normalized.params] };
         }
 
         // wallet_revokePermissions needs chainId from relay (not in request params)
@@ -142,6 +148,62 @@ export class CrossPlatformSigner extends JAWSigner {
         }
 
         return this.sendRequestToPopup(processedRequest, resolvedChain, false, correlationId);
+    }
+
+    /**
+     * A recovery start, in one handshake round trip, as a connect travels.
+     *
+     * The handshake names the method, so the transport routes it the way it
+     * routes a connect: on Safari to the popup, where a passkey can be
+     * created, readied as the first await after the click. Keys answers the
+     * start screen in the handshake response, which needs no session for this
+     * origin: the person recovering has none.
+     *
+     * The handshake is signed with a key pair made for this request alone,
+     * and the answer is decrypted with the secret it shares with the key keys
+     * answers with. The stored session keys are never read or replaced, so a
+     * connected app keeps its session, and the start leaves nothing behind
+     * for a later request to use.
+     *
+     * The params carry the page guardians open, which keys builds the shared
+     * link from.
+     */
+    private async startRecoveryInHandshake(
+        request: RequestArguments,
+        params: NormalizedStartRecoveryParams,
+        correlationId: string | undefined
+    ): Promise<unknown> {
+        // Read before the transport is readied: a preference that is not a
+        // valid page refuses the request before any window opens.
+        const approveUrl = this.recoveryApproveUrl();
+        await this.communicator.waitForPopupLoaded?.('wallet_startRecovery');
+
+        const chains = store.getState().chains;
+        const chain = chains?.find((c) => c.id === this.chain.id) ?? this.chain;
+        const ownKeys = await generateKeyPair();
+
+        const message: RPCRequestMessage = {
+            id: crypto.randomUUID() as UUID,
+            correlationId,
+            sender: await exportKeyToHexString('public', ownKeys.publicKey),
+            content: {
+                handshake: { method: 'wallet_startRecovery', params: [{ ...params, approveUrl }] },
+                chain,
+            },
+            timestamp: new Date(),
+        };
+        const response: RPCResponseMessage = await this.communicator.postRequestAndWaitForResponse(message);
+
+        if ('failure' in response.content) {
+            throw response.content.failure;
+        }
+
+        const sharedSecret = await deriveSharedSecret(
+            ownKeys.privateKey,
+            await importKeyFromHexString('public', response.sender)
+        );
+        const decrypted: RPCResponse = await decryptContent(response.content.encrypted, sharedSecret);
+        return this.handleResponse(request, decrypted);
     }
 
     /**

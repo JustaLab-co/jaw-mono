@@ -225,14 +225,15 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                         const ephemeralSigner = this.initSigner(signerType);
                         // AppSpecific authenticates silently so the signing UI is the
                         // only dialog. CrossPlatform exchanges Diffie-Hellman session keys.
-                        // A recovery start goes straight to the UI handler in AppSpecific,
-                        // with no account to authenticate; CrossPlatform still needs the
-                        // session keys to encrypt it.
+                        // A recovery start has no account to authenticate and needs no
+                        // session: AppSpecific sends it straight to the UI handler, and
+                        // CrossPlatform sends it as its own handshake, keyed for that
+                        // request alone (CrossPlatformSigner.startRecoveryInHandshake).
                         const handshake =
-                            signerType === 'crossPlatform'
-                                ? { method: 'handshake' }
-                                : args.method === 'wallet_startRecovery'
-                                  ? null
+                            args.method === 'wallet_startRecovery'
+                                ? null
+                                : signerType === 'crossPlatform'
+                                  ? { method: 'handshake' }
                                   : { method: 'wallet_connect', params: [{ silent: true }] };
 
                         try {

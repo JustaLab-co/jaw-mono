@@ -71,14 +71,15 @@ function options(mode: ModeType): ConstructorOptions {
 
 // The provider branches on mode in the no-session paths: which signer type it
 // persists and restores, and how the throwaway signer authenticates. A method
-// with no account behind it authenticates nothing: CrossPlatform still
-// exchanges session keys, AppSpecific runs no handshake at all.
+// with no account behind it runs no handshake first in either mode: AppSpecific
+// sends it to the UI handler, and CrossPlatform sends it as a handshake of its
+// own, keyed for that request alone.
 const MODES = [
     {
         mode: Mode.CrossPlatform,
         signerType: 'crossPlatform',
         ephemeralHandshake: { method: 'handshake' },
-        accountlessHandshake: { method: 'handshake' },
+        accountlessHandshake: null,
     },
     {
         mode: Mode.AppSpecific,
@@ -135,8 +136,8 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // A guardian approves as an account, so it signs in first like the rest.
     wallet_approveRecovery: { kind: 'ephemeral' },
     // The user recovering has no account on this device, so nothing signs in
-    // first: the request goes to keys over fresh session keys, or straight to
-    // the UI handler.
+    // first: the request goes to keys as its own handshake, or straight to the
+    // UI handler.
     wallet_startRecovery: { kind: 'ephemeral', withoutAccount: true },
     // Signs nothing, but the receive screen has no address to show without an
     // account, so it resolves one through the same throwaway signer.

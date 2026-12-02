@@ -138,6 +138,45 @@ describe('wallet_startRecovery routing', () => {
         await router.acquire({});
         expect(iframeMock.reload).toHaveBeenCalledTimes(1);
     });
+
+    // A Cross-Platform start travels as a handshake that names its method, so the
+    // message itself carries what the router decides on: the transport readied
+    // by the method and the one the handshake is sent on are the same.
+    const startHandshake = {
+        id: 'start-1-1-1-1',
+        content: { handshake: { method: 'wallet_startRecovery', params: [{}] }, chain: { id: 1 } },
+    } as unknown as Message;
+
+    it.each([
+        ['with no account signed in before', false],
+        ['when an account signed in before', true],
+    ])('sends the start handshake on the popup it readied on Safari, %s', async (_, hasAccount) => {
+        const { router, popupMock, iframeMock } = createRouter({
+            mode: 'iframe',
+            safari: true,
+            iov2: false,
+            trusted: true,
+            hasAccount,
+        });
+
+        const readied = await router.acquire({ method: 'wallet_startRecovery' });
+        const sentOn = await router.acquire(getRouteContext(startHandshake));
+
+        expect(getRouteContext(startHandshake)).toEqual({ method: 'wallet_startRecovery' });
+        expect(readied).toBe(popupMock);
+        expect(sentOn).toBe(popupMock);
+        expect(iframeMock.ensureReady).not.toHaveBeenCalled();
+    });
+
+    it('sends the start handshake on the iframe it readied on other browsers', async () => {
+        const { router, iframeMock } = createRouter({ mode: 'iframe', safari: false });
+
+        const readied = await router.acquire({ method: 'wallet_startRecovery' });
+        const sentOn = await router.acquire(getRouteContext(startHandshake));
+
+        expect(readied).toBe(iframeMock);
+        expect(sentOn).toBe(iframeMock);
+    });
 });
 
 describe('TransportRouter.route', () => {

@@ -1,8 +1,8 @@
 /**
- * The recovery ceremony through the provider, driven by the real
- * AppSpecificSigner and the real store. Only the transport, the network and
- * the UI handler are faked, so a request takes the path a dapp would trigger:
- * which screens open, in which order, and what they are given.
+ * The recovery ceremony through the provider, driven by the real signers and
+ * the real store. Only the transport, the network and the UI handler are
+ * faked, so a request takes the path a dapp would trigger: which screens open,
+ * in which order, and what they are given.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -11,6 +11,15 @@ import { Mode, type JawProviderPreference } from './interface.js';
 import { store } from '../store/index.js';
 import { clearSignerType } from '../signer/index.js';
 import { restCall } from '../api/index.js';
+import { Communicator } from '../communicator/index.js';
+import {
+    deriveSharedSecret,
+    encryptContent,
+    exportKeyToHexString,
+    generateKeyPair,
+    importKeyFromHexString,
+} from '../utils/index.js';
+import type { RPCRequestMessage, RPCResponseMessage } from '../messages/index.js';
 import type { UIHandler, UIRequest } from '../ui/interface.js';
 
 vi.mock('../communicator/index.js');
@@ -166,5 +175,64 @@ describe('the recovery ceremony in AppSpecific mode', () => {
 
             expect(restCall).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('the recovery start in CrossPlatform mode', () => {
+    const CREATED = { requestId: REQUEST_ID, account: GUARDIAN };
+
+    /** keys, answering a start handshake with a key pair of its own; every message it is sent, in order. */
+    function keysAnswersStarts(): RPCRequestMessage[] {
+        const sent: RPCRequestMessage[] = [];
+        vi.mocked(Communicator.prototype.postRequestAndWaitForResponse).mockImplementation(async (message) => {
+            const request = message as RPCRequestMessage;
+            sent.push(request);
+            const keys = await generateKeyPair();
+            const secret = await deriveSharedSecret(
+                keys.privateKey,
+                await importKeyFromHexString('public', request.sender)
+            );
+            return {
+                id: crypto.randomUUID(),
+                requestId: request.id,
+                correlationId: request.correlationId,
+                sender: await exportKeyToHexString('public', keys.publicKey),
+                content: { encrypted: await encryptContent({ result: { value: CREATED } }, secret) },
+                timestamp: new Date(),
+            } as RPCResponseMessage as never;
+        });
+        return sent;
+    }
+
+    function newCrossPlatformProvider(): JAWProvider {
+        const preference = { mode: Mode.CrossPlatform };
+        store.config.set({ apiKey: API_KEY, preference });
+        return new JAWProvider({
+            metadata: { appName: 'Recovery', appLogoUrl: null, defaultChainId: 1 },
+            preference,
+            apiKey: API_KEY,
+        });
+    }
+
+    // An app that never connected has no session keys with keys to encrypt with,
+    // and the person recovering has nothing to sign in to: the start is a
+    // handshake of its own, which the transport routes by its method.
+    it('starts a recovery with no session as one handshake naming the method, and leaves no session behind', async () => {
+        const sent = keysAnswersStarts();
+        const provider = newCrossPlatformProvider();
+
+        await expect(provider.request({ method: 'wallet_startRecovery', params: [{}] })).resolves.toEqual(CREATED);
+
+        expect(sent.map((message) => message.content)).toEqual([
+            {
+                handshake: {
+                    method: 'wallet_startRecovery',
+                    params: [{ approveUrl: 'https://keys.jaw.id/recover/approve' }],
+                },
+                chain: { id: 1 },
+            },
+        ]);
+        expect(Communicator.prototype.waitForPopupLoaded).toHaveBeenCalledWith('wallet_startRecovery');
+        await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
     });
 });
