@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import { ConnectorNotConnectedError, type CreateConnectorFn, createConfig, createConnector, http } from '@wagmi/core';
 import { arbitrum, mainnet } from 'viem/chains';
 import { type EIP1193Parameters, type Hex, recoverTypedDataAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   type Ceremony,
+  RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
+  describeRecoveryError,
   computeRequestId,
   recoverTypedData,
   toOwnerBytes,
@@ -434,6 +436,232 @@ describe('approveRecovery with a wallet other than JAW', () => {
     ).rejects.toThrow(ConnectorNotConnectedError);
     expect(wallet.requests).toEqual([]);
     expect(sent).toEqual([]);
+  });
+});
+
+// ============================================================================
+// Recovery failures reach the app as the wallet sent them
+// ============================================================================
+
+describe('a recovery failure the wallet answers with', () => {
+  // What JAWProvider rejects with for a recovery backend refusal: the numeric code a JSON-RPC
+  // caller matches on, and what a screen reads as `data`.
+  const REFUSAL = {
+    code: -32005,
+    message: 'The recovery backend refused APPROVE_CEREMONY: quota_exceeded: account (HTTP 429)',
+    data: { code: 'quota_exceeded', status: 429, detail: 'account', retry: { kind: 'later' }, stored: false },
+  };
+
+  /** A config whose JAW wallet refuses every request with REFUSAL, connected or not */
+  function refusingConfig() {
+    const jaw = recordingConnector('jaw', ACCOUNT, () => Promise.reject(REFUSAL));
+    const refusing = createConfig({
+      chains: [mainnet, arbitrum],
+      connectors: [jaw.connectorFn],
+      transports: { [mainnet.id]: http(), [arbitrum.id]: http() },
+    });
+    const [connector] = refusing.connectors;
+    const connect = () =>
+      refusing.setState((x) => ({
+        ...x,
+        connections: new Map(x.connections).set(connector.uid, {
+          accounts: [ACCOUNT],
+          chainId: arbitrum.id,
+          connector,
+        }),
+        current: connector.uid,
+        status: 'connected',
+      }));
+    return { config: refusing, connector, requests: jaw.requests, connect };
+  }
+
+  /** The rejection of `run`, which must reject */
+  async function rejectionOf(run: () => Promise<unknown>): Promise<unknown> {
+    return await run().then(
+      () => {
+        throw new Error('expected the action to reject');
+      },
+      (error: unknown) => error
+    );
+  }
+
+  function expectRefusalPassedThrough(rejection: unknown) {
+    // The very object the wallet rejected with, not a wrapper around it.
+    expect(rejection).toBe(REFUSAL);
+    expect(describeRecoveryError(rejection)).toEqual({
+      kind: 'daily-limit',
+      bucket: 'account',
+      retry: { kind: 'later' },
+      stored: false,
+    });
+  }
+
+  test('setupRecovery rejects with what the connected wallet rejected with', async () => {
+    const { config: refusing, connect, requests } = refusingConfig();
+    connect();
+
+    const rejection = await rejectionOf(() =>
+      setupRecovery(refusing, { recoveries: [{ commitment: toOwnerBytes(GUARDIAN.address), delay: 60 }], threshold: 1 })
+    );
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_setupRecovery']);
+  });
+
+  test('setupRecovery rejects with what a connector it is given rejected with', async () => {
+    const { config: refusing, connect, connector, requests } = refusingConfig();
+    connect();
+
+    const rejection = await rejectionOf(() =>
+      setupRecovery(refusing, {
+        connector,
+        recoveries: [{ commitment: toOwnerBytes(GUARDIAN.address), delay: 60 }],
+        threshold: 1,
+      })
+    );
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests).toHaveLength(1);
+  });
+
+  test('cancelRecovery rejects with what the connected wallet rejected with', async () => {
+    const { config: refusing, connect, requests } = refusingConfig();
+    connect();
+
+    const rejection = await rejectionOf(() => cancelRecovery(refusing, { requestId: REQUEST_ID }));
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_cancelRecovery']);
+  });
+
+  test('getRecovery rejects with what the connected wallet rejected with', async () => {
+    const { config: refusing, connect, requests } = refusingConfig();
+    connect();
+
+    const rejection = await rejectionOf(() => getRecovery(refusing, { address: ACCOUNT }));
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_getRecovery']);
+  });
+
+  test('startRecovery rejects with what the JAW wallet rejected with', async () => {
+    const { config: refusing, requests } = refusingConfig();
+
+    const rejection = await rejectionOf(() => startRecovery(refusing, { account: ACCOUNT }));
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_startRecovery']);
+  });
+
+  test('getRecoveryStatus rejects with what the JAW wallet rejected with', async () => {
+    const { config: refusing, requests } = refusingConfig();
+
+    const rejection = await rejectionOf(() => getRecoveryStatus(refusing, { requestId: REQUEST_ID }));
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_getRecoveryStatus']);
+  });
+
+  test('approveRecovery with JAW rejects with what the JAW wallet rejected with', async () => {
+    const { config: refusing, requests } = refusingConfig();
+
+    const rejection = await rejectionOf(() => approveRecovery(refusing, { requestId: REQUEST_ID }));
+
+    expectRefusalPassedThrough(rejection);
+    expect(requests.map((r) => r.method)).toEqual(['wallet_approveRecovery']);
+  });
+
+  test('setupRecovery still refuses with no connection before anything is asked', async () => {
+    const { config: refusing, requests } = refusingConfig();
+
+    await expect(
+      setupRecovery(refusing, { recoveries: [{ commitment: toOwnerBytes(GUARDIAN.address), delay: 60 }], threshold: 1 })
+    ).rejects.toThrow(ConnectorNotConnectedError);
+    expect(requests).toEqual([]);
+  });
+});
+
+describe('approveRecovery with another wallet, when the backend refuses', () => {
+  const API_KEY = 'app-api-key';
+  const commitment = toOwnerBytes(GUARDIAN.address);
+  const ceremony: Ceremony = {
+    requestId: REQUEST_ID,
+    account: ACCOUNT,
+    subject: SUBJECT,
+    salt: SALT,
+    expiry: new Date(Date.now() + 20 * 86_400_000).toISOString(),
+    createdAt: new Date().toISOString(),
+    configChainId: 84_532,
+    threshold: 1,
+    collected: 0,
+    guardians: [
+      {
+        recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, commitment),
+        provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+        commitment,
+        delay: 60,
+        approvedAt: null,
+        recognized: true,
+      },
+    ],
+    chains: [],
+  };
+
+  const original = axios.defaults.adapter;
+
+  beforeEach(() => {
+    // The recovery backend at the network edge: the ceremony reads, and the approval is held by
+    // a daily limit after it was stored (429 in the backend's envelope).
+    axios.defaults.adapter = (async (request) => {
+      if (request.method === 'get') {
+        return {
+          data: { result: { data: ceremony, error: null } },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config: request,
+        };
+      }
+      const data = { statusCode: 429, result: { data: null, error: 'quota_exceeded: account' } };
+      throw new AxiosError(
+        'Request failed with status code 429',
+        AxiosError.ERR_BAD_REQUEST,
+        request,
+        {},
+        {
+          status: 429,
+          statusText: '',
+          headers: {},
+          config: request,
+          data,
+        }
+      );
+    }) as AxiosAdapter;
+  });
+
+  afterEach(() => {
+    axios.defaults.adapter = original;
+  });
+
+  test('rejects with the RecoveryBackendError core read, its fields intact', async () => {
+    const { config: wallets, wallet, connect } = ceremonyConfig();
+    connect(wallet.connector);
+
+    const rejection = await approveRecovery(wallets, { requestId: REQUEST_ID, apiKey: API_KEY }).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+
+    expect(rejection).toBeInstanceOf(RecoveryBackendError);
+    expect(rejection).toMatchObject({
+      code: 'quota_exceeded',
+      status: 429,
+      detail: 'account',
+      route: 'APPROVE_CEREMONY',
+      retry: { kind: 'later' },
+      stored: true,
+    });
+    expect(describeRecoveryError(rejection)).toMatchObject({ kind: 'already-approved-held', bucket: 'account' });
   });
 });
 

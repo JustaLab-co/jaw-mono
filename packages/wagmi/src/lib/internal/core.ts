@@ -291,6 +291,19 @@ export async function revokePermissions<config extends Config>(
   return result as revokePermissions.ReturnType;
 }
 
+/**
+ * The EIP-1193 provider of the connector a recovery method goes to: the one
+ * given, else the connected one. The request goes to it rather than to the
+ * viem client, which wraps a wallet's rejection in its own error class with the
+ * original only as `cause`, so the error's `data` (what a recovery screen reads
+ * with `describeRecoveryError`) reaches the app as the wallet sent it.
+ */
+async function recoveryProvider(config: Config, connector?: Connector): Promise<EIP1193Provider> {
+  const target = connector ?? connectedConnector(config);
+  if (!target) throw new ConnectorNotConnectedError();
+  return (await target.getProvider()) as EIP1193Provider;
+}
+
 // ============================================================================
 // setupRecovery
 // ============================================================================
@@ -342,13 +355,14 @@ export async function setupRecovery<config extends Config>(
 
   // Account-level: the wallet acts on the connected chain, so the connector is
   // never switched.
-  const client = await getConnectorClient(config, {
+  await getConnectorClient(config, {
     account: address,
     connector,
     assertChainId: false,
   });
 
-  const result = await client.request({
+  const provider = await recoveryProvider(config, connector);
+  const result = await provider.request({
     method: 'wallet_setupRecovery' as never,
     params: [{ recoveries, threshold, capabilities }] as never,
   });
@@ -391,13 +405,14 @@ export async function cancelRecovery<config extends Config>(
 
   // The veto is one signature relayed to every chain the request is pending
   // on, so the connector is never switched.
-  const client = await getConnectorClient(config, {
+  await getConnectorClient(config, {
     account: address,
     connector,
     assertChainId: false,
   });
 
-  const result = await client.request({
+  const provider = await recoveryProvider(config, connector);
+  const result = await provider.request({
     method: 'wallet_cancelRecovery' as never,
     params: [{ requestId, capabilities }] as never,
   });
@@ -431,13 +446,14 @@ export async function getRecovery<config extends Config>(
   const { address, connector } = parameters;
 
   // Account-level backend read, so there is no chain to be on.
-  const client = await getConnectorClient(config, {
+  await getConnectorClient(config, {
     account: address,
     connector,
     assertChainId: false,
   });
 
-  const result = await client.request({
+  const provider = await recoveryProvider(config, connector);
+  const result = await provider.request({
     method: 'wallet_getRecovery' as never,
     params: [{ address }] as never,
   });
