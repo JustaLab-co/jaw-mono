@@ -25,7 +25,7 @@ import {
   type RecoverySetupResult,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
-import { RecoveryErrorNotice, type RecoveryFailureView } from '@jaw.id/ui';
+import { RecoveryErrorNotice, recoverySyncOffer, type RecoveryFailureView } from '@jaw.id/ui';
 import { recoveryAnswer } from '../../lib/recovery-error';
 
 type DialogProps = Record<string, unknown> & {
@@ -42,6 +42,8 @@ type DialogProps = Record<string, unknown> & {
   onDone: (result: RecoverySetupResult) => void;
 };
 let dialog: DialogProps | null = null;
+/** What the fee estimate was last asked to price: the calls the activation shows a fee for. */
+let priced: { transactionCalls: unknown[] } | null = null;
 
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -51,17 +53,20 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       dialog = props;
       return null;
     },
-    useGasEstimation: () => ({
-      gasFee: '',
-      gasFeeLoading: false,
-      gasEstimationError: '',
-      tokenEstimates: [],
-      estimatingTokenCosts: false,
-      selectedFeeToken: null,
-      setSelectedFeeToken: () => undefined,
-      isPayingWithErc20: false,
-      refetch: () => undefined,
-    }),
+    useGasEstimation: (args: { transactionCalls: unknown[] }) => {
+      priced = args;
+      return {
+        gasFee: '',
+        gasFeeLoading: false,
+        gasEstimationError: '',
+        tokenEstimates: [],
+        estimatingTokenCosts: false,
+        selectedFeeToken: null,
+        setSelectedFeeToken: () => undefined,
+        isPayingWithErc20: false,
+        refetch: () => undefined,
+      };
+    },
   };
 });
 
@@ -204,6 +209,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   dialog = null;
+  priced = null;
   onChain = planOf([ALICE]);
   signed = [];
   vi.clearAllMocks();
@@ -231,6 +237,96 @@ describe('signing what the screen shows', () => {
     expect(signed).toHaveLength(1);
     expect(signed[0].ops).toEqual(diffRecoveryConfig(plan!.base!, rendered));
     expect(signed[0].chainIds).toEqual(readyIds(plan!));
+  });
+
+  it('hands core the config the screen rendered, once, and answers the request once with what was relayed', async () => {
+    await open();
+    const { config: rendered, plan } = shown();
+    if (!plan?.base) throw new Error('the screen shows no network to plan the change from');
+
+    await act(async () => {
+      shown().onConfirm();
+      shown().onConfirm();
+    });
+    const outcome = shown().result;
+    if (!outcome) throw new Error('the screen shows no outcome');
+    await act(async () => shown().onDone(outcome));
+    await act(async () => shown().onCancel());
+
+    expect(account.setupRecovery).toHaveBeenCalledTimes(1);
+    expect(account.setupRecovery.mock.calls[0][0]).toEqual(rendered);
+    expect(rendered).toEqual(DESIRED);
+    expect(signed).toEqual([{ ops: diffRecoveryConfig(plan.base, rendered), chainIds: readyIds(plan) }]);
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onSetUp).toHaveBeenCalledWith(RELAYED(readyIds(plan)));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('sends the activation calls the fee was shown for, once, and the request is answered only when it closes', async () => {
+    onChain = {
+      networks: [
+        {
+          chainId: 84_532,
+          status: 'not-deployed',
+          enabledByTransaction: true,
+          config: { chainId: 84_532, status: 'OK', deployed: false, enrolled: false, threshold: 1, recoveries: [] },
+        },
+      ],
+    };
+    await open();
+    // The calls the screen priced and showed a fee for.
+    const shownCalls = priced?.transactionCalls;
+    expect(shownCalls).toEqual([{ to: ACCOUNT, value: 0n, data: '0x' }]);
+    account.sendTransaction.mockImplementationOnce(async () => {
+      onChain = planOf([ALICE]);
+      return `0x${'7a'.repeat(32)}`;
+    });
+
+    await act(async () => {
+      shown().onActivate();
+      shown().onActivate();
+    });
+    await settle();
+
+    expect(account.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(account.sendTransaction.mock.calls[0][0]).toEqual(shownCalls);
+    // No paymaster: the screen showed a fee the account pays itself.
+    expect(account.sendTransaction.mock.calls[0].slice(1)).toEqual([undefined, undefined]);
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => shown().onCancel());
+    await act(async () => shown().onCancel());
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(answeredCode()).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
+
+  it('repairs exactly the networks the screen offered, one confirmation per group, and answers the request once on close', async () => {
+    onChain = {
+      base: config(84_532, [ALICE]),
+      networks: [
+        network('ready', config(84_532, [ALICE])),
+        network('behind', config(8453, [])),
+        network('out-of-sync', config(10, [BOB])),
+      ],
+    };
+    await open();
+    const plan = shown().plan;
+    const offer = plan ? recoverySyncOffer(plan) : null;
+    expect(offer?.groups).toHaveLength(2);
+
+    await act(async () => shown().onSync());
+
+    expect(account.syncRecovery.mock.calls).toEqual(
+      (offer?.groups ?? []).map((group) => [{ chainIds: group.chainIds }])
+    );
+    expect(onSetUp).not.toHaveBeenCalled();
+
+    await act(async () => shown().onCancel());
+    await act(async () => shown().onCancel());
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(answeredCode()).toBe(standardErrorCodes.provider.userRejectedRequest);
+    expect(onSetUp).not.toHaveBeenCalled();
   });
 
   it('shows the networks as they are now and signs nothing when they changed after the screen opened', async () => {

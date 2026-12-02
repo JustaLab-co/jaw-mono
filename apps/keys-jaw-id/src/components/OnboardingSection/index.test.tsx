@@ -73,11 +73,13 @@ const STORED: PasskeyAccount = {
 };
 const passkeyLogin = vi.fn();
 const restoreAccount = vi.fn();
+/** The passkeys stored on this device, as the connect screen first reads them. */
+let stored: PasskeyAccount[] = [STORED];
 /** The passkeys stored on this device, as a refetch after an import reads them. */
 let storedAfterImport: PasskeyAccount[] = [STORED];
 vi.mock('../../hooks', () => ({
   usePasskeys: () => ({
-    accounts: [STORED],
+    accounts: stored,
     accountsLoading: false,
     refetchAccounts: async () => ({ data: storedAfterImport }),
     restoreAccount,
@@ -163,6 +165,7 @@ beforeEach(() => {
   dialogs.onboarding = dialogs.start = dialogs.cancel = null;
   pending = null;
   retryPending.mockReset();
+  stored = [STORED];
   storedAfterImport = [STORED];
   listed = [];
   passkeyLogin.mockReset();
@@ -556,5 +559,15 @@ describe("the owner's warning", () => {
 
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(false);
     expect(container.textContent).not.toContain('We couldn’t check');
+  });
+
+  // A passkey stored before its address was kept with it: the address follows from its key, and
+  // the owner is warned on the first connect screen as on any other.
+  it.fails('shows for an account stored without its address, the first time the connect screen opens', async () => {
+    stored = [{ ...STORED, address: undefined }];
+    pending = [OPEN_REQUEST];
+    await render();
+
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(true);
   });
 });

@@ -48,22 +48,23 @@ async function sdkStart(params: unknown[] = PARAMS) {
 }
 
 let sent: RPCResponseMessage[];
-let refused: Array<[number, string]>;
+let refused: unknown[][];
 let order: string[];
+const METADATA = { appName: 'Dapp', appLogoUrl: 'https://dapp.example/logo.png' };
 
 async function open(request: RPCRequestMessage) {
   return startRecoveryHandshake({
     request,
     origin: ORIGIN,
-    metadata: { appName: 'Dapp', appLogoUrl: '' } as never,
+    metadata: METADATA as never,
     chain: CHAIN,
     send: (message) => {
       order.push('send');
       sent.push(message);
     },
-    refuse: (code, message) => {
+    refuse: (...args) => {
       order.push('refuse');
-      refused.push([code, message]);
+      refused.push(args);
     },
     release: () => order.push('release'),
   });
@@ -128,6 +129,49 @@ describe('a recovery start sent as its own handshake', () => {
     expect(order).toEqual(['release', 'refuse']);
     expect(refused).toEqual([[standardErrorCodes.provider.userRejectedRequest, 'User rejected the request']]);
     expect(sent).toEqual([]);
+  });
+
+  it('answers a refusal with its data, so the app reads why the start failed', async () => {
+    const { request } = await sdkStart();
+    const pending = await open(request);
+    const data = { code: 'chain_unreachable', status: 502, detail: '8453', retry: { kind: 'soon', afterMs: 2_000 } };
+
+    await pending.onReject('Base did not answer', standardErrorCodes.rpc.resourceUnavailable, data);
+
+    expect(order).toEqual(['release', 'refuse']);
+    expect(refused).toEqual([[standardErrorCodes.rpc.resourceUnavailable, 'Base did not answer', data]]);
+    expect(sent).toEqual([]);
+  });
+
+  it('names the app that sent it on the start screen', async () => {
+    const { request } = await sdkStart();
+
+    const pending = await open(request);
+
+    expect(pending.metadata).toEqual(METADATA);
+  });
+
+  it.each([
+    ['no params', undefined],
+    ['params that are not a list', { account: PARAMS[0].account }],
+  ])('opens the start screen with no params for a handshake with %s', async (_, params) => {
+    const { request } = await sdkStart();
+    const handshake = { method: 'wallet_startRecovery', params } as unknown as { method: string; params: unknown[] };
+
+    const pending = await open({ ...request, content: { handshake, chain: CHAIN } });
+
+    expect(pending.params).toEqual([]);
+    expect(pending.type).toBe(SDKRequestType.START_RECOVERY);
+  });
+
+  it('opens nothing and answers nothing when the key the SDK sent is not a P-256 public key', async () => {
+    const { request } = await sdkStart();
+
+    await expect(open({ ...request, sender: '0x1234' })).rejects.toThrow();
+
+    expect(order).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(refused).toEqual([]);
   });
 
   it('answers a refusal with no code as the user rejecting it', async () => {

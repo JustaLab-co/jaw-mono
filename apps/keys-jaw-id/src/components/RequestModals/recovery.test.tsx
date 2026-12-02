@@ -166,6 +166,8 @@ let onApprove: ReturnType<typeof vi.fn>;
 let onReject: ReturnType<typeof vi.fn>;
 let scheduleClose: ReturnType<typeof vi.fn>;
 let requestClose: ReturnType<typeof vi.fn>;
+let setPhase: ReturnType<typeof vi.fn>;
+let setError: ReturnType<typeof vi.fn>;
 
 /**
  * What the user reads in the failure a screen holds: the notice rendered as the dialog renders it,
@@ -210,8 +212,8 @@ async function open(
         apiKey="test-key"
         currentOrigin="https://dapp.example"
         txData={null}
-        setPhase={vi.fn()}
-        setError={vi.fn()}
+        setPhase={setPhase}
+        setError={setError}
         scheduleClose={scheduleClose}
         finishDeliveredFlow={vi.fn()}
         closeDelayMs={300}
@@ -242,6 +244,8 @@ beforeEach(() => {
   onReject = vi.fn(async () => undefined);
   scheduleClose = vi.fn();
   requestClose = vi.fn();
+  setPhase = vi.fn();
+  setError = vi.fn();
   getCeremony.mockReset();
   getCeremony.mockImplementation(async () => ceremony ?? COLLECTING);
   container = document.createElement('div');
@@ -488,6 +492,143 @@ describe('wallet_startRecovery', () => {
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
   });
+
+  it('refuses an account that is not an address with -32602, once, before anything shows', async () => {
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', [{ account: '0x1234' }]);
+
+    expect(dialogs.start).toBeNull();
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('answers nothing when the screen is closed while the passkey is being made, then answers the request once', async () => {
+    let finish: () => void = () => undefined;
+    vi.spyOn(Account, 'startRecovery').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+        })
+    );
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+
+    let started: Promise<void> = Promise.resolve();
+    await act(async () => {
+      started = (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth');
+      (dialogs.start?.onClose as () => void)();
+    });
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finish();
+      await started;
+    });
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith(CREATED);
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('closes once the passkey that signs in is for another account, offering nothing to remove', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+    passkeyLogin.mockResolvedValue({ address: '0x9999999999999999999999999999999999999999', credentialId: 'cred-x' });
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(restoreAccount).not.toHaveBeenCalled();
+    expect(dialogs.start?.oldPasskey).toBeUndefined();
+    expect(scheduleClose).toHaveBeenCalled();
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('leaves the status screen as it was when the passkey prompt to sign in is dismissed', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+    passkeyLogin.mockRejectedValue(notAllowed());
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(dialogs.start?.failure).toBeFalsy();
+    expect(dialogs.start?.isOpeningAccount).toBe(false);
+    expect(scheduleClose).not.toHaveBeenCalled();
+  });
+
+  // The offer is the SDK's own RemoveOldPasskey, rendered for real from what keys hands the screen.
+  it('removes the old passkey the screen shows as chosen, from the recovered account, and answers nothing more', async () => {
+    const OLD = `0x4f1a${'44'.repeat(60)}9c2e` as Hex;
+    const OLDER = `0x5b2c${'55'.repeat(60)}3d4f` as Hex;
+    const removeOwner = vi.fn().mockResolvedValue(`0x${'ef'.repeat(32)}`);
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+    passkeyLogin.mockResolvedValue({ address: ACCOUNT, credentialId: 'cred-new' });
+    refetchAccounts.mockResolvedValue({ data: [{ credentialId: 'cred-new', publicKey: SUBJECT }] });
+    restoreAccount.mockResolvedValue({
+      address: ACCOUNT,
+      listOwners: async () => [
+        { index: 0, ownerBytes: SUBJECT, kind: 'signer' },
+        { index: 1, ownerBytes: OLD, kind: 'other' },
+        { index: 2, ownerBytes: OLDER, kind: 'other' },
+      ],
+      removeOwner,
+    });
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const offer = createRoot(host);
+    await act(async () => offer.render(<>{dialogs.start?.oldPasskey}</>));
+    const press = async (label: string) =>
+      act(async () =>
+        [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)?.click()
+      );
+    await press('Remove old passkey');
+    // The second passkey, picked on screen.
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('[role="radio"]')[1]?.click());
+    const chosen = host.querySelector('[role="radio"][aria-checked="true"]');
+    expect(chosen?.textContent).toContain(`${OLDER.slice(0, 6)}…${OLDER.slice(-4)}`);
+    expect(host.textContent).toContain('This is a transaction on Base Sepolia with a network fee.');
+
+    await press('Remove passkey');
+    await press('Remove passkey');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(removeOwner).toHaveBeenCalledWith(OLDER);
+    // From the recovered account, restored on the request's network.
+    expect(restoreAccount.mock.calls[0][0]).toEqual(expect.objectContaining({ id: 84532 }));
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onReject).not.toHaveBeenCalled();
+    act(() => offer.unmount());
+    host.remove();
+  });
+});
+
+describe('answering a recovery request', () => {
+  it('marks the flow failed when its answer cannot reach the app, and answers nothing else', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+    onApprove.mockRejectedValue(new Error('the channel is closed'));
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', [{ account: ACCOUNT }]);
+
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(setError).toHaveBeenCalledWith('the channel is closed');
+    expect(setPhase).toHaveBeenCalledWith('failed');
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('still closes the window when the error answer cannot reach the app', async () => {
+    onReject.mockRejectedValue(new Error('the channel is closed'));
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', [{ account: ACCOUNT }]);
+
+    await act(async () => (dialogs.start?.onClose as () => void)());
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(requestClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('wallet_approveRecovery', () => {
@@ -672,6 +813,92 @@ describe('wallet_approveRecovery', () => {
     await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
 
     expect(dialogs.approve?.problem).toBe('not-found');
+  });
+
+  it('answers a request the backend no longer has as one that does not exist, once, on close', async () => {
+    approveRecovery.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0]).toEqual([
+      'This recovery request does not exist',
+      standardErrorCodes.rpc.invalidParams,
+    ]);
+  });
+
+  it.each([
+    ['expired', `Recovery request ${REQUEST_ID} expired at 2029-01-01`],
+    ['not-guardian', `This signer is not a guardian of recovery request ${REQUEST_ID}`],
+  ])("answers core's %s refusal with core's own error on close, once", async (block, message) => {
+    approveRecovery.mockRejectedValue(standardErrors.rpc.invalidParams({ message }));
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+    expect(dialogs.approve?.block).toBe(block);
+
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+    await act(async () => (dialogs.approve?.onCancel as () => void)());
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0]).toEqual([message, standardErrorCodes.rpc.invalidParams]);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('refuses a request id that is not 32 bytes with -32602, once, before anything shows', async () => {
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', [{ requestId: '0x1234' }]);
+
+    expect(dialogs.approve).toBeNull();
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.rpc.invalidParams);
+  });
+
+  it('answers nothing when the screen is closed while the approval is being signed, then answers it once', async () => {
+    let finish: () => void = () => undefined;
+    approveRecovery.mockImplementation(() => new Promise((resolve) => (finish = () => resolve(APPROVAL))));
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+
+    let approving: Promise<void> = Promise.resolve();
+    await act(async () => {
+      approving = (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING);
+      (dialogs.approve?.onCancel as () => void)();
+    });
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finish();
+      await approving;
+    });
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith(APPROVAL);
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('keeps the failure and its offer to look again when looking for the approval fails too', async () => {
+    approveRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'APPROVE_CEREMONY',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    getCeremony.mockRejectedValue(new Error('offline'));
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+
+    const failure = dialogs.approve?.failure as RecoveryFailureView;
+    expect(failure.copy.check).toBe(true);
+    expect(failure.onCheck).toBeDefined();
+    expect(failure.checking).toBe(false);
+    expect(dialogs.approve?.approval).toBeNull();
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(onReject).not.toHaveBeenCalled();
   });
 });
 

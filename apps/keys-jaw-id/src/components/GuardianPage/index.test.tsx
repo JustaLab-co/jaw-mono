@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 // The guardian page, rendered for real with the recovery backend faked at the network edge (core's
 // own client runs) and the browser wallet faked as an injected provider that signs with a real
-// key. The passkey path stubs only what WebAuthn would do: the stored account and its signature.
+// key. The passkey path stubs only what WebAuthn would do: the stored account and its signature;
+// where the passkey's own prompts are counted, core's Account runs for real on a passkey stored
+// here, and only the browser's passkey prompt is faked, answering with a real P-256 signature.
 // The page shows only the request its link names, and both ways to approve sign that request as
 // it is on screen.
+import { createHash, generateKeyPairSync, sign as signWithKey } from 'node:crypto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -20,7 +23,7 @@ import {
   type Ceremony,
   type CeremonyChain,
 } from '@jaw.id/core';
-import { recoverTypedDataAddress, type Address, type Hex } from 'viem';
+import { bytesToHex, hashTypedData, recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { GuardianPage } from './index';
 
@@ -92,13 +95,18 @@ let sent: InternalAxiosRequestConfig[];
 /** The backend's error answer for the request read, or for the approval post, when it gives one. */
 let ceremonyFailure: { status: number; error: string } | null;
 let approvalFailure: { status: number; error: string } | null;
+/** The account's open requests as the list answers them; the request on screen alone when null. */
+let listed: Ceremony[] | null;
 
 // The injected browser wallet: shares one account and signs typed data with its real key.
 let walletRequests: string[];
+/** What the wallet was asked to sign: the signer and the typed data, as the wallet receives them. */
+let walletSignRequests: [Address, string][];
 function installWallet(signer: ReturnType<typeof privateKeyToAccount>) {
   (window as unknown as { ethereum: unknown }).ethereum = {
     request: async ({ method, params }: { method: string; params?: unknown[] }) => {
       walletRequests.push(method);
+      if (method === 'eth_signTypedData_v4') walletSignRequests.push(params as [Address, string]);
       if (method === 'eth_requestAccounts') return [signer.address];
       if (method === 'eth_signTypedData_v4') return signer.signTypedData(JSON.parse((params as [Address, string])[1]));
       throw new Error(`unexpected ${method}`);
@@ -130,8 +138,10 @@ beforeEach(() => {
   served = ceremony();
   sent = [];
   walletRequests = [];
+  walletSignRequests = [];
   ceremonyFailure = null;
   approvalFailure = null;
+  listed = null;
   const backend: AxiosAdapter = async (request) => {
     sent.push(request);
     const reply = (data: unknown) => ({
@@ -155,7 +165,7 @@ beforeEach(() => {
       return ceremonyFailure ? refuse(ceremonyFailure) : reply(served);
     }
     if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
-      return reply({ ceremonies: [served], nextCursor: null });
+      return reply({ ceremonies: listed ?? [served], nextCursor: null });
     }
     if (request.method === 'post' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}/approvals`) {
       return approvalFailure ? refuse(approvalFailure) : reply(APPROVAL);
@@ -173,6 +183,8 @@ afterEach(() => {
   container.remove();
   axios.defaults.adapter = original;
   delete (window as unknown as { ethereum?: unknown }).ethereum;
+  delete (window.navigator as unknown as { credentials?: unknown }).credentials;
+  localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -201,6 +213,76 @@ function storedGuardian() {
 
 const reads = () => sent.filter((request) => request.method === 'get' && request.url?.endsWith(REQUEST_ID)).length;
 const posts = () => sent.filter((request) => request.method === 'post');
+
+/**
+ * A guardian's passkey stored on this device, with core's Account running for real on it. The
+ * browser's passkey prompt is the only thing faked: it answers with a real P-256 signature, and
+ * every prompt is recorded with the challenge it signed. The chain read restoring the account
+ * makes (the account's code) answers that it is not deployed; every other request fails.
+ */
+function devicePasskey() {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = publicKey.export({ format: 'jwk' }) as { x: string; y: string };
+  const key = `0x${Buffer.from(x, 'base64url').toString('hex')}${Buffer.from(y, 'base64url').toString('hex')}` as Hex;
+  const prompts: Hex[] = [];
+  const get = async (options: { publicKey: { challenge: Uint8Array } }) => {
+    const challenge = new Uint8Array(options.publicKey.challenge);
+    prompts.push(bytesToHex(challenge));
+    const clientDataJSON = Buffer.from(
+      JSON.stringify({
+        type: 'webauthn.get',
+        challenge: Buffer.from(challenge).toString('base64url'),
+        origin: window.location.origin,
+        crossOrigin: false,
+      })
+    );
+    const authenticatorData = Buffer.concat([
+      createHash('sha256').update(window.location.hostname).digest(),
+      Buffer.from([0x05, 0, 0, 0, 1]),
+    ]);
+    const signed = Buffer.concat([authenticatorData, createHash('sha256').update(clientDataJSON).digest()]);
+    return {
+      id: 'cred-guardian',
+      type: 'public-key',
+      response: { authenticatorData, clientDataJSON, signature: signWithKey('sha256', signed, privateKey) },
+    };
+  };
+  Object.defineProperty(window.navigator, 'credentials', { value: { get }, configurable: true });
+  localStorage.setItem(
+    'jaw:passkey:accounts',
+    JSON.stringify([
+      { username: 'guardian', credentialId: 'cred-guardian', publicKey: key, creationDate: EXPIRY, isImported: false },
+    ])
+  );
+  vi.stubGlobal('fetch', async (url: string, init?: { body?: string }) => {
+    const call = JSON.parse(init?.body ?? '{}') as { id: number; method: string };
+    if (!String(url).includes('chainId=84532') || call.method !== 'eth_getCode') throw new Error('offline');
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: call.id, result: '0x' }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+  });
+
+  const method = {
+    recoveryId: computeRecoveryId(ACCOUNT, SIGNATURE_RECOVERY_PROVIDER_ADDRESS, key),
+    provider: SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+    commitment: key,
+    delay: 172_800,
+    approvedAt: null,
+    recognized: true,
+  };
+  /** The request with this passkey as its second guardian. */
+  const request = (): Ceremony => ({ ...ceremony(), guardians: [WALLET_GUARDIAN_METHOD, method] });
+  return { key, prompts, method, request };
+}
+
+/** Signs in with the stored passkey, ticks both checks, and waits for "Approving as". */
+async function signInWithStoredPasskey() {
+  await show();
+  await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
+  await checkAll();
+  await act(async () => button('Approve with passkey')?.click());
+  await vi.waitFor(() => expect(text()).toContain('Approving as'));
+}
 
 describe('guardian page', () => {
   it('says recovery approval is unavailable when no key is configured, and reads nothing', async () => {
@@ -620,5 +702,275 @@ describe('guardian page', () => {
     );
     expect(text()).not.toContain('tries again on its own');
     expect(warn.mock.calls.filter(([line]) => String(line).includes('access_refused'))).toHaveLength(1);
+  });
+});
+
+describe('guardian page: what each way to approve signs', () => {
+  it('has the passkey sign the request exactly as the page rendered it, with one prompt and one approval posted', async () => {
+    const passkey = devicePasskey();
+    served = passkey.request();
+    const rendered = served;
+    await signInWithStoredPasskey();
+    // The backend now holds another expiry for the same request: what is signed is what was shown.
+    served = { ...served, expiry: LATER_EXPIRY };
+
+    const approve = button('Approve');
+    await act(async () => {
+      approve?.click();
+      approve?.click();
+    });
+
+    await vi.waitFor(() => expect(text()).toContain('You approved.'));
+    expect(passkey.prompts).toEqual([
+      hashTypedData(
+        recoverTypedData({
+          account: rendered.account,
+          subject: rendered.subject,
+          salt: rendered.salt,
+          expiry: rendered.expiry,
+        })
+      ),
+    ]);
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0].data as string).recoveryId).toBe(passkey.method.recoveryId);
+  });
+
+  it('asks the wallet to sign the request exactly as the page rendered it, and posts one approval', async () => {
+    installWallet(WALLET_GUARDIAN);
+    const rendered = served;
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+    served = { ...served, expiry: LATER_EXPIRY };
+
+    await act(async () => {
+      button('Approve with a wallet')?.click();
+      button('Approve with a wallet')?.click();
+    });
+
+    await vi.waitFor(() => expect(text()).toContain('You approved.'));
+    expect(walletSignRequests).toHaveLength(1);
+    const [signer, json] = walletSignRequests[0];
+    const asked = JSON.parse(json) as {
+      domain: Record<string, unknown>;
+      types: Record<string, unknown>;
+      primaryType: string;
+      message: Record<string, unknown>;
+    };
+    const expected = recoverTypedData({
+      account: rendered.account,
+      subject: rendered.subject,
+      salt: rendered.salt,
+      expiry: rendered.expiry,
+    });
+    expect(signer).toBe(WALLET_GUARDIAN.address);
+    // The five-field Recover struct, naming the manager, under the provider's domain.
+    expect(asked.primaryType).toBe('Recover');
+    expect(asked.types.Recover).toEqual(expected.types.Recover);
+    expect(asked.message).toEqual(
+      expect.objectContaining({
+        salt: rendered.salt,
+        subject: rendered.subject,
+        expiry: String(expected.message.expiry),
+      })
+    );
+    // The digest the wallet signs is the one of the request rendered, addresses in any case.
+    expect(
+      hashTypedData({
+        domain: asked.domain,
+        types: { Recover: asked.types.Recover },
+        primaryType: 'Recover',
+        message: { ...asked.message, expiry: BigInt(asked.message.expiry as string) },
+      } as unknown as Parameters<typeof hashTypedData>[0])
+    ).toBe(hashTypedData(expected));
+    expect(posts()).toHaveLength(1);
+  });
+
+  // Sending a passkey's approval again signs it again, so the passkey prompts a second time; a
+  // wallet's approval sent again posts the signature it already gave.
+  it.fails(
+    'sends a passkey approval that never reached the backend again without asking for the passkey again',
+    async () => {
+      const passkey = devicePasskey();
+      served = passkey.request();
+      await signInWithStoredPasskey();
+      // The post never reaches the backend, until it does.
+      const previous = axios.defaults.adapter as AxiosAdapter;
+      let reachable = false;
+      axios.defaults.adapter = async (request) => {
+        if (request.method === 'post' && !reachable) throw new AxiosError('Network Error', 'ERR_NETWORK', request);
+        return previous(request);
+      };
+
+      await act(async () => button('Approve')?.click());
+
+      await vi.waitFor(() => expect(text()).toContain('Your approval didn’t go through'), { timeout: 10_000 });
+      expect(passkey.prompts, 'the prompts before sending again').toHaveLength(1);
+
+      reachable = true;
+      await act(async () => button('Try again')?.click());
+      await vi.waitFor(() => expect(text()).toContain('You approved.'));
+      // One approval, one prompt: what was signed is posted again.
+      expect(passkey.prompts, 'the prompts after sending again').toHaveLength(1);
+      const proofs = posts().map((request) => JSON.parse(request.data as string).proof);
+      expect(new Set(proofs).size).toBe(1);
+    },
+    15_000
+  );
+});
+
+describe('guardian page: what it says when a step does not go through', () => {
+  /** A wallet that answers its account and its signature as `answers` says. */
+  function installAnsweringWallet(answers: { accounts?: () => unknown; sign?: () => unknown }) {
+    (window as unknown as { ethereum: unknown }).ethereum = {
+      request: async ({ method }: { method: string }) => {
+        walletRequests.push(method);
+        if (method === 'eth_requestAccounts') return answers.accounts ? answers.accounts() : [WALLET_GUARDIAN.address];
+        if (method === 'eth_signTypedData_v4' && answers.sign) return answers.sign();
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+  }
+
+  async function readyToApprove() {
+    await show();
+    await vi.waitFor(() => expect(button('Approve with a wallet')).toBeDefined());
+    await checkAll();
+  }
+
+  it('says a link whose id is not a request id is not valid, and reads nothing', async () => {
+    await act(async () => root.render(<GuardianPage requestId="0x1234" apiKey={API_KEY} />));
+
+    expect(text()).toContain('This link isn’t valid');
+    expect(text()).toContain('Ask for the link again.');
+    expect(button('Approve with passkey')).toBeUndefined();
+    expect(sent).toEqual([]);
+  });
+
+  it('says the request could not be loaded while its reads get no answer, with no way to approve', async () => {
+    const previous = axios.defaults.adapter as AxiosAdapter;
+    axios.defaults.adapter = async (request) => {
+      if (request.method === 'get' && request.url?.endsWith(REQUEST_ID)) {
+        throw new AxiosError('Network Error', 'ERR_NETWORK', request);
+      }
+      return previous(request);
+    };
+    await show();
+
+    await vi.waitFor(() => expect(text()).toContain('This request couldn’t be loaded'), { timeout: 10_000 });
+    expect(text()).toContain('Check your connection. This screen tries again on its own.');
+    expect(button('Approve with passkey')).toBeUndefined();
+    expect(button('Approve with a wallet')).toBeUndefined();
+  }, 15_000);
+
+  it('puts every open request of the account first, naming the one on screen, when more than one is open', async () => {
+    const otherSalt = `0x${'33'.repeat(32)}` as Hex;
+    const other = { ...ceremony(), requestId: computeRequestId(ACCOUNT, SUBJECT, otherSalt), salt: otherSalt };
+    listed = [other, served];
+    const previous = axios.defaults.adapter as AxiosAdapter;
+    axios.defaults.adapter = async (request) =>
+      request.method === 'get' && request.url === `/recovery/v2/ceremonies/${other.requestId}`
+        ? {
+            data: { result: { data: other, error: null } },
+            status: 200,
+            statusText: 'OK',
+            headers: {},
+            config: request,
+          }
+        : previous(request);
+    await show();
+
+    // The list is read with each request's state on its networks, which do not answer here.
+    await vi.waitFor(() => expect(text()).toContain('2 recovery requests are open for this account'), {
+      timeout: 10_000,
+    });
+    expect(text()).toContain(`This one: opened`);
+    expect(text()).toContain(`code ${recoveryRequestCode(REQUEST_ID)}`);
+    expect(text()).toContain(`code ${recoveryRequestCode(other.requestId)}`);
+    expect(text()).toContain('Only one of them can be the real one.');
+  }, 15_000);
+
+  it('leaves the page as it was when the wallet declines, saying nothing and posting nothing', async () => {
+    installAnsweringWallet({
+      sign: () => {
+        throw Object.assign(new Error('User rejected the request.'), { code: 4001 });
+      },
+    });
+    await readyToApprove();
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await vi.waitFor(() => expect(button('Approve with a wallet')?.disabled).toBe(false));
+    expect(text()).not.toContain('Try again');
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it('says the wallet shared no account, and asks it for no signature', async () => {
+    installAnsweringWallet({ accounts: () => [] });
+    await readyToApprove();
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await vi.waitFor(() => expect(text()).toContain('Your wallet didn’t share an account. Try again.'));
+    expect(walletRequests).toEqual(['eth_requestAccounts']);
+    expect(posts()).toEqual([]);
+  });
+
+  it('says the wallet could not sign when it fails before signing, and posts nothing', async () => {
+    installAnsweringWallet({
+      sign: () => {
+        throw new Error('the wallet is locked');
+      },
+    });
+    await readyToApprove();
+
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await vi.waitFor(() => expect(text()).toContain('Your wallet couldn’t sign the approval. Try again.'));
+    expect(text()).not.toContain('the wallet is locked');
+    expect(posts()).toEqual([]);
+    expect(button('Approve with a wallet')?.disabled).toBe(false);
+  });
+
+  it('says signing in with the passkey failed when it fails for a reason other than a dismissed prompt', async () => {
+    vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([]);
+    vi.spyOn(Account, 'import').mockRejectedValue(new Error('fetch failed'));
+    await readyToApprove();
+
+    await act(async () => button('Approve with passkey')?.click());
+
+    await vi.waitFor(() =>
+      expect(text()).toContain('Couldn’t sign in with this passkey. Check your connection and try again.')
+    );
+    expect(text()).not.toContain('fetch failed');
+    expect(button('Approve with passkey')?.disabled).toBe(false);
+  });
+
+  it('goes back from "Approving as" to both ways to approve, with nothing signed', async () => {
+    const { approveRecovery } = storedGuardian();
+    await readyToApprove();
+    await act(async () => button('Approve with passkey')?.click());
+    expect(text()).toContain('Approving as');
+
+    await act(async () => button('Back')?.click());
+
+    expect(text()).not.toContain('Approving as');
+    expect(button('Approve with passkey')).toBeDefined();
+    expect(button('Approve with a wallet')).toBeDefined();
+    expect(approveRecovery).not.toHaveBeenCalled();
+  });
+
+  it('says the link could not be copied when the browser refuses, so it is taken from the address bar', async () => {
+    vi.stubGlobal('navigator', {
+      ...navigator,
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    await readyToApprove();
+    await act(async () => button('Approve with a wallet')?.click());
+
+    await act(async () => button('Copy link')?.click());
+
+    expect(button('Couldn’t copy. Copy it from the address bar.')).toBeDefined();
   });
 });

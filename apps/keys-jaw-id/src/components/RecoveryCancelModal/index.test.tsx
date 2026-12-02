@@ -106,11 +106,11 @@ let container: HTMLDivElement;
 let onCancelled: ReturnType<typeof vi.fn>;
 let onError: ReturnType<typeof vi.fn>;
 
-async function open() {
+async function open(params: unknown = [{ requestId: REQUEST_ID }]) {
   await act(async () =>
     root.render(
       <RecoveryCancelModal
-        params={[{ requestId: REQUEST_ID }]}
+        params={params}
         chain={{ id: 8453, rpcUrl: 'https://rpc.example?api-key=test-key' }}
         apiKey="test-key"
         origin="https://dapp.example"
@@ -232,5 +232,41 @@ describe('the cancel review in keys', () => {
 
     expect(text).toContain('This request couldn’t be verified');
     expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('refuses a request id that is not 32 bytes with -32602, once, before anything shows', async () => {
+    const text = await open([{ requestId: '0x1234' }]);
+
+    expect(text).toBe('');
+    expect(getCeremony).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(recoveryAnswer(onError.mock.calls[0][0]).code).toBe(standardErrorCodes.rpc.invalidParams);
+  });
+
+  it('says a cancel whose answer never arrived went through when every network that had the request reads it cancelled', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    cancelRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    await open();
+    // Read again after the cancel: cancelled on both networks.
+    getCeremony.mockResolvedValue({ ...REQUEST, chains: [chain(8453, 'CANCELLED'), chain(1, 'CANCELLED')] });
+
+    await act(async () => button('Cancel recovery')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Your cancel went through');
+    expect(text).toContain('Every network that had the request reads it as cancelled. Nothing more to do.');
+    // Looked for, not signed again.
+    expect(cancelRecovery).toHaveBeenCalledTimes(1);
+    expect(onCancelled).not.toHaveBeenCalled();
   });
 });
