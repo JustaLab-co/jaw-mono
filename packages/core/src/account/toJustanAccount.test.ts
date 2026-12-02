@@ -801,6 +801,54 @@ describe('toJustanAccount unit tests', () => {
                 expect(signature).toBe(wrapTypedDataSignature({ ...typedData, signature: inner } as never));
             });
 
+            it('signs a Safe transaction with a declared EIP712Domain and a string chainId exactly as with a number', async () => {
+                // The account hashes and wraps typed data with the declared EIP712Domain, so a
+                // string chainId declared as uint256 signs the same Safe transaction. That is why
+                // readSafeTxTypedData must read such a request as a SafeTx.
+                const owner = {
+                    type: 'local' as const,
+                    address: MOCK_ADDRESS,
+                    sign: vi.fn(async ({ hash }: { hash: Hex }) => hash),
+                } as any;
+
+                const { readContract } = await import('viem/actions');
+                const { toSmartAccount } = await import('viem/account-abstraction');
+                vi.mocked(readContract).mockResolvedValue(MOCK_ADDRESS);
+                vi.mocked(toSmartAccount).mockImplementation((params: any) => ({ ...params }));
+
+                const account = await toJustanAccount({
+                    client: MOCK_PUBLIC_CLIENT,
+                    owners: [owner],
+                    factoryAddress: MOCK_FACTORY_ADDRESS,
+                });
+
+                const { SAFE_TX_TYPES, readSafeTxTypedData } = await import('../safe/safeTx.js');
+                const safe = '0xCebA5C17E9E57ac4DCbbc14d1304F4d98876bEF0';
+                const safeTx = (chainId: number | string) => ({
+                    domain: { chainId, verifyingContract: safe },
+                    types: SAFE_TX_TYPES,
+                    primaryType: 'SafeTx',
+                    message: {
+                        to: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+                        value: '0',
+                        data: '0x',
+                        operation: 0,
+                        safeTxGas: '0',
+                        baseGas: '0',
+                        gasPrice: '0',
+                        gasToken: '0x0000000000000000000000000000000000000000',
+                        refundReceiver: '0x0000000000000000000000000000000000000000',
+                        nonce: '3',
+                    },
+                });
+
+                const asNumber = await account.signTypedData(safeTx(84532) as never);
+                for (const chainId of ['84532', '0x14a34']) {
+                    expect(await account.signTypedData(safeTx(chainId) as never)).toBe(asNumber);
+                    expect(readSafeTxTypedData(safeTx(chainId))?.chainId).toBe(84532);
+                }
+            });
+
             it('should throw error for address-type owner', async () => {
                 const mockAddressOwner = MOCK_ADDRESS;
 
