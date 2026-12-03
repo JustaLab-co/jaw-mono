@@ -121,11 +121,11 @@ function SetUpRecoveryButton() {
 
 The guardian addresses in these examples are placeholders: replace them with your guardians' own addresses.
 
-The request is checked before any screen opens: an empty list, a repeated guardian, a threshold above the number of guardians, or a commitment the verifier could never accept fails with `-32602`. Leave `provider` out: the only verifier accepted is the default one. An address guardian must be a key: the setup refuses an address that holds a contract on a network the change goes to, and accepts an EIP-7702 delegated address.
+The request is checked before any screen opens: an empty list, a repeated guardian, a threshold above the number of guardians, or a commitment the verifier could never accept fails with `-32602`. Leave `provider` out: the only verifier accepted is the default one. An address guardian must be a key: the setup refuses an address that holds a contract on a network the change goes to, or the account's own address, and accepts an EIP-7702 delegated address.
 
 ### 2. Read the State
 
-`useRecovery` returns the account's config on every network that supports recovery, and its requests that can still complete. It reads the connected account, or any address you pass, with or without a connection.
+`useRecovery` returns the account's config on every network that supports recovery, and its requests in two groups: `pending`, open on some network, and `closedWithValidApprovals`, closed everywhere while the approvals collected for them have not expired. It reads the connected account, or any address you pass, with or without a connection, and always through the JAW wallet.
 
 ```tsx
 import { useRecovery } from '@jaw.id/wagmi';
@@ -154,14 +154,14 @@ A network that did not answer has `status: 'UNREACHABLE'` and `null` fields: che
 
 The screens on keys.jaw.id, in order:
 
-| Step       | Screen                                                                                                                                                                                                                                                  |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Setup      | "Set up recovery" (or "Update recovery" for an edit): the guardians, marked added or removed, the waiting period and the networks the change goes to. Nothing on it is editable. The user confirms with their passkey and sees the outcome per network. |
-| Activation | When no network can take the change yet, for example because the account is not deployed, the setup screen first offers one ordinary transaction on the connected network, paid like any other.                                                         |
-| Start      | "Recover your account.": the user types the account's name or address, reviews it ("New key, same account."), and presses "Create new passkey".                                                                                                         |
-| Request    | "Ask your guardians.": the guardians and their approvals, the link under "Link for your guardians", and "Your request code: XXX-XXX".                                                                                                                   |
-| Owner      | On the connect screen, for the account it offers: "Someone is recovering this account" with "Review and cancel".                                                                                                                                        |
-| Finish     | "Open my account" signs in with the new passkey. "You're back in." offers to remove the old passkey on that network.                                                                                                                                    |
+| Step       | Screen                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setup      | "Set up recovery" (or "Update recovery" for an edit): the guardians, marked added or removed, the waiting period and the networks the change goes to, as core plans the change it will sign. Nothing on it is editable. The user confirms with their passkey and sees the outcome per network. When the change planned at signing differs from the one shown, nothing is signed and the screen shows the new change. |
+| Activation | When no network can take the change yet, for example because the account is not deployed, the setup screen first offers one ordinary transaction on the connected network, paid like any other.                                                                                                                                                                                                                      |
+| Start      | "Recover your account.": the user types the account's name or address, reviews it ("New key, same account."), and presses "Create new passkey".                                                                                                                                                                                                                                                                      |
+| Request    | "Ask your guardians.": the guardians and their approvals, the link under "Link for your guardians", and "Your request code: XXX-XXX".                                                                                                                                                                                                                                                                                |
+| Owner      | On the connect screen, for the account it offers: "Someone is recovering this account" with "Review and cancel".                                                                                                                                                                                                                                                                                                     |
+| Finish     | "Open my account" signs in with the new passkey. "You're back in." offers to remove the old passkey on that network.                                                                                                                                                                                                                                                                                                 |
 
 ### 4. Start a Recovery
 
@@ -315,7 +315,7 @@ export const config = createConfig({
 });
 ```
 
-`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. The guardian link is that URL with the request id appended as a path segment: `https://myapp.com/recover/approve/0x...`.
+`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. It has no user name or password, and its host is written in plain ASCII (an internationalized name in its `xn--` form). `isRecoveryApproveUrl` from `@jaw.id/core` applies this rule. The guardian link is that URL with the request id appended as a path segment: `https://myapp.com/recover/approve/0x...`.
 
 :::warning
 Without `recoveryApproveUrl`, `useStartRecovery` fails with `-32602` before any screen opens, so no passkey is created. `ReactUIHandler` also hides "Lost your passkey?" on the connect screen and logs a warning once in the console.
@@ -447,7 +447,7 @@ The SDK checks only that the request is the one its id names, that it has not ex
 
 - The account is one your service guards, and its owner asked you for this recovery through a channel you already trust for them, such as a signed-in session or your support process.
 - The request code the owner reads to you matches `recoveryRequestCode(requestId)`.
-- The account has no other open request you were not told about: `listAllCeremonies(account, { pending: true }, apiKey)` from `@jaw.id/core` lists them.
+- The account has no other open request you were not told about: `readRecoveryRequests(account, chains, apiKey)` from `@jaw.id/core` lists them in `pending`, with `chains` from `getRecoveryConfig(account, apiKey)`. It includes a request the recovery service reports as closed while a network still holds it.
 
 ## After Setup: Networks Without the Guardians
 
@@ -465,12 +465,15 @@ On the outcome screen, the wallet offers to copy the guardians to the networks t
 A network where the account is not deployed (`not-deployed`) or where recovery is not yet an owner of the account (`not-available`) cannot take a relayed change. With the headless `Account` class, [`getRecoveryNetworks`](/account/getRecoveryNetworks) marks the ones one ordinary transaction from the account there would fix with `enabledByTransaction`, and [`syncRecovery`](/account/syncRecovery) copies the guardians to networks that are `behind` or `out-of-sync`:
 
 ```typescript
-const { networks } = await account.getRecoveryNetworks();
+// Show this repair to the owner first, then sign exactly it
+const plan = await account.getRecoverySyncPlan();
 
-if (networks.some((network) => network.status === 'behind' || network.status === 'out-of-sync')) {
-  const { batches, skipped } = await account.syncRecovery();
+if (plan.groups.length > 0 && (plan.openableRequests ?? []).length === 0) {
+  const { batches, skipped } = await account.syncRecovery({ expected: plan });
 }
 ```
+
+A setup or a repair that would add guardians on a network where a cancelled request's approvals, still valid until its expiry, could then open it is refused until the owner chooses: wait for that date, change the guardians, or go ahead with `acknowledgeOpenableRequests: true`. The plan lists such requests in `openableRequests`. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
 
 ## After a Recovery
 

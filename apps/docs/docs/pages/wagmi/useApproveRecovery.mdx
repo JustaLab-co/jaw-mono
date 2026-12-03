@@ -90,7 +90,7 @@ The wallet to approve with. Defaults to the connected connector, else the JAW co
 1. **With the JAW connector** (the one given, else the connected one, else the one in the config), it calls `wallet_approveRecovery`. The wallet signs the guardian in when needed, shows the request and its request code, and approves with the guardian's passkey. No connection is needed
 2. **With another wallet**, that wallet must be connected. It signs the request's typed data, and the approval is posted with `apiKey`. Without `apiKey`, it throws before anything is signed
 3. **Checked before any signing prompt**: the request must match its id, its expiry must not have passed, and the signer must be one of its guardians. Otherwise it fails with `-32602`
-4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`) and the `useRecoveryStatus` query of that request (`getRecoveryStatusQueryKey({ requestId })`)
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`) and the `useRecoveryStatus` query of that request (`getRecoveryStatusQueryKey({ requestId })`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
 
 :::warning
 With a wallet other than JAW, no JAW screen shows the request: the guardian sees only their wallet's signing prompt. Show the account, the request code (`recoveryRequestCode` from `@jaw.id/core`) and the expiry on your page, and ask the guardian to confirm the code with the owner before they press approve. See [Host the guardian page](/guides/account-recovery#7-host-the-guardian-page).

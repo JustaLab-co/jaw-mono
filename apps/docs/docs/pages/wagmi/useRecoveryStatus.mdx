@@ -136,7 +136,7 @@ getRecoveryStatusQueryKey({ requestId });
 // ['recoveryStatus', { requestId }]
 ```
 
-The key carries only the request id: the request is the same whichever connector reads it. `useApproveRecovery` invalidates the key of the request it approved when it succeeds. The other recovery mutations do not.
+The key carries only the request id: the request is the same whichever connector reads it. `useApproveRecovery` and `useCancelRecovery` invalidate the key of the request they approved or cancelled when they succeed, or fail in a way that says the change was kept or cannot tell. The other recovery mutations do not.
 
 ## Behavior
 

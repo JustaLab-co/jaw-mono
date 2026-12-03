@@ -27,7 +27,7 @@ A guardian is one of two kinds of key:
 - **A wallet address.** An ordinary key, such as a browser wallet or a server key. It approves by signing typed data (EIP-712): on the guardian page with a browser wallet, or in code with the `approveRecovery` function of `@jaw.id/core` and a viem `LocalAccount`.
 - **A passkey.** The 64-byte public key of a passkey. Its holder approves by signing with that passkey, for example a JAW account approving with [`account.approveRecovery()`](/account/approveRecovery), which signs with the account's own passkey.
 
-An approval from a wallet address is checked with plain `ecrecover`, which a contract cannot produce. So a smart account cannot be a guardian by its address: before anything is signed, a change that adds an address with contract code on one of its networks is refused with `-32602`. An address delegated with EIP-7702 is still a key and is accepted. To make a JAW account a guardian, add the public key of its passkey instead of its address.
+An approval from a wallet address is checked with plain `ecrecover`, which a contract cannot produce. So a smart account cannot be a guardian by its address: before anything is signed, a change that adds an address with contract code on one of its networks, or the account's own address, is refused with `-32602`. An address delegated with EIP-7702 is still a key and is accepted. To make a JAW account a guardian, add the public key of its passkey instead of its address.
 
 ## Threshold and Waiting Time
 
@@ -68,17 +68,17 @@ The code proves nothing about who opened the request. Anyone who has the request
 
 ## How the Owner Cancels
 
-**Where the owner sees a request.** While a request can still complete, the connect screen shows a warning, "Someone is recovering this account", with a "Review and cancel" button. In Cross-Platform mode this is the keys.jaw.id screen; in App-Specific mode it is the app's own connect dialog, which `ReactUIHandler` provides. This warning is the only place the owner is told: JAW sends no other message. An app can also read the open requests itself with [`wallet_getRecovery`](/api-reference/wallet_getRecovery), which returns them in `pending`.
+**Where the owner sees a request.** While a request is open on some network, the connect screen shows a warning, "Someone is recovering this account", with a "Review and cancel" button. In Cross-Platform mode this is the keys.jaw.id screen; in App-Specific mode it is the app's own connect dialog, which `ReactUIHandler` provides. This warning is the only place the owner is told: JAW sends no other message. An app can also read the open requests itself with [`wallet_getRecovery`](/api-reference/wallet_getRecovery), which returns them in `pending`.
 
 **When.** A request can be cancelled once it has been sent to a network, which happens when the approvals reach the threshold. While guardians are still approving, there is nothing on any network to cancel yet: the cancel screen says so, and [`account.cancelRecovery()`](/account/cancelRecovery) fails with `-32602`.
 
-**How.** The owner signs once with their passkey. JAW relays the cancel to the networks where the request is pending or may still land and the cancel can be sent, and the signed cancel stays valid for a day less ten minutes. The result lists every network of the request, as either `cancel-requested` or `skipped` with the reason. If a cancel does not land on a network, the owner signs a new one.
+**How.** The owner signs once with their passkey. JAW relays the cancel to the networks where the request is pending or may still land and the cancel can be sent, and the signed cancel stays valid for a day less ten minutes. The result lists every network of the request, as either `cancel-requested` or `skipped` with the reason. If a cancel does not land on a network, the owner signs a new one. Where the request is still held but the relayed cancel cannot go, because recovery is paused on that network or the request was not listed for it, the owner can cancel it with an ordinary transaction from the account on that network, with a network fee: [`account.cancelRecoveryOnNetwork()`](/account/cancelRecoveryOnNetwork).
 
 ## Networks
 
 Recovery is set up, requested and completed network by network.
 
-**Setting up.** A setup or an edit is one signature with the owner's key, which JAW relays to every network that can take it: the account is deployed there, the recovery manager and the signing key are owners there, and the network holds the same guardians and threshold as the network the change is planned from. Networks that do not match are left as they are and listed in the result's `skipped`, with the reason.
+**Setting up.** A setup or an edit is one signature with the owner's key, which JAW relays to every network that can take it: the account is deployed there, the recovery manager and the signing key are owners there, and the network holds the same guardians and threshold as the network the change is planned from. That base network is the one whose guardians and threshold most of the account's networks share; the connected network is the base only when it holds that setup, or wins a tie. Networks that do not match are left as they are and listed in the result's `skipped`, with the reason. Before signing, the SDK reads the guardians on every network the change goes to and refuses the change when they are not the ones the recovery service answered.
 
 **A network that lacks the guardians.** A network the account starts using after setup holds no guardians yet (`behind`), and one that holds different guardians or a different threshold is `out-of-sync`. [`account.syncRecovery()`](/account/syncRecovery) copies the guardians and the threshold of the base network there, with one signature for each group of networks that need the same change. [`account.getRecoveryNetworks()`](/account/getRecoveryNetworks) shows the status of every network before anything is signed, and marks a network that one ordinary transaction from the account would prepare (for example by deploying the account there) with `enabledByTransaction`.
 
@@ -121,7 +121,7 @@ Without `recoveryApproveUrl` in App-Specific mode:
 - `wallet_startRecovery` fails with `-32602` before any screen opens, so no passkey is created.
 - `ReactUIHandler` does not show "Lost your passkey?" on the connect screen, and logs a console warning once.
 
-In both modes the value must be an absolute `https` URL (`http` is accepted only on `localhost` and `127.0.0.1`, for development). Any other value makes `wallet_startRecovery` fail with `-32602`.
+In both modes the value must be an absolute `https` URL (`http` is accepted only on `localhost` and `127.0.0.1`, for development), with no user name or password, and with its host written in plain ASCII: an internationalized name in its `xn--` form. Any other value makes `wallet_startRecovery` fail with `-32602`. `isRecoveryApproveUrl(value)` from `@jaw.id/core` applies this rule, and `recoveryApproveUrlHost(value)` returns the host as a screen shows it, in its ASCII form with the port when it has one.
 
 ## What Recovery Does Not Do
 
@@ -132,6 +132,7 @@ In both modes the value must be an absolute `https` URL (`http` is accepted only
 - **It depends on JAW's hosted services.** Requests, approvals, setup and cancels go through JAW's recovery service at `api.justaname.id`, which relays them to the networks. It cannot be self-hosted.
 - **It relays one request per network.** A request can complete on some networks and not on others.
 - **The new passkey works only where the recovery completed.** On every other network it is not an owner of the account.
+- **Cancelling a request does not end its approvals.** The approvals guardians gave a request stay valid until the request's expiry, even after it is cancelled. So, until then, the SDK asks before a change adds the same guardians on another network, and the owner can wait for that date or choose other guardians.
 
 ## Related
 

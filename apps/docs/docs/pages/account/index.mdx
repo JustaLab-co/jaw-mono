@@ -115,14 +115,17 @@ Utility methods:
 
 ### Recovery (preview)
 
-| Method                                                | Description                                            |
-| ----------------------------------------------------- | ------------------------------------------------------ |
-| [setupRecovery()](/account/setupRecovery)             | Set up or change the guardians                         |
-| [getRecovery()](/account/getRecovery)                 | Get the recovery setup and the open requests           |
-| [getRecoveryNetworks()](/account/getRecoveryNetworks) | Get where a recovery change would go                   |
-| [syncRecovery()](/account/syncRecovery)               | Bring the other networks in line with the base network |
-| [cancelRecovery()](/account/cancelRecovery)           | Cancel a recovery request                              |
-| [approveRecovery()](/account/approveRecovery)         | Approve a recovery request as a guardian               |
+| Method                                                                | Description                                                           |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| [setupRecovery()](/account/setupRecovery)                             | Set up or change the guardians                                        |
+| [getRecovery()](/account/getRecovery)                                 | Get the recovery setup and the open requests                          |
+| [getRecoveryNetworks()](/account/getRecoveryNetworks)                 | Get where a recovery change would go                                  |
+| [getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) | Get what a setup would sign, without signing                          |
+| [syncRecovery()](/account/syncRecovery)                               | Bring the other networks in line with the base network                |
+| [getRecoverySyncPlan()](/account/syncRecovery#plan-without-signing)   | Get what a repair would sign, without signing                         |
+| [cancelRecovery()](/account/cancelRecovery)                           | Cancel a recovery request                                             |
+| [cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork)         | Cancel a recovery request on the connected network with a transaction |
+| [approveRecovery()](/account/approveRecovery)                         | Approve a recovery request as a guardian                              |
 
 ### Owners
 

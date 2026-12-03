@@ -127,22 +127,25 @@ When the account already holds this configuration, nothing is signed and the res
 
 ## Behavior
 
-- Opens the recovery screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the account's current guardians, the changes, and the networks the change reaches
+- Opens the recovery screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the account's current guardians, the changes, and the networks the change reaches, as [account.getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) plans them, and signs that same plan: when the change planned at signing differs from the one shown, nothing is signed, and the screen shows the new change and asks again
+- The change is planned from the base network, the setup most of the account's networks share (see [getRecoveryNetworks()](/account/getRecoveryNetworks#behavior)). When that is not the connected network and the connected network holds other guardians, or none, the screen says the connected network has a different list, and offers to bring it in line like any other network
 - The user confirms with one passkey signature. JAW relays that one signature to every network that can take the change: the account is deployed there, the recovery manager is one of its owners, the signing passkey is an owner, and its guardians match the network the change is planned from. The relayed change is not a transaction from the account, so no network fee is paid from it
 - Only those networks take the change. The others keep what they had: the ones the app should mention are listed in `skipped`, and a network where the account is not deployed, or where the recovery manager is not yet an owner, is not changed
 - When no network can take the change yet and one ordinary transaction on the connected network would fix that (it deploys the account, or adds the recovery manager as an owner), the screen offers that transaction first. It is paid like any transaction, with `capabilities.paymasterService` when you send one. The user then confirms the change itself
-- A guardian being added by address must be a key: an address that holds contract code on a network the change goes to is refused before anything is signed. An EIP-7702 delegated address is accepted
+- A guardian being added by address must be a key: an address that holds contract code on a network the change goes to, or the account's own address, is refused before anything is signed. An EIP-7702 delegated address is accepted
+- Before signing, the guardians and threshold on every network the change goes to are read on chain and must be the ones the recovery service answered; otherwise nothing is signed
+- Approvals given for a cancelled request stay valid until that request's expiry. When the change would add guardians on a network where those approvals could then open that request, the screen says so before anything is signed, with when the approvals expire, and goes ahead only when the user chooses to add the guardians anyway. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid)
 - One signed change carries at most 16 operations and reaches at most 32 networks; a larger one is refused before anything is signed
 - The request answers as soon as the change is relayed. The screen stays open to show each network's progress. A change that fails stays on screen with the reason, and the app gets that error when the user closes the screen
 
 ## Errors
 
-| Code   | Description                                                                                                                                                                                                         |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4001   | User rejected the request                                                                                                                                                                                           |
-| -32602 | Invalid params (see [Refused params](#refused-params)), a guardian address that is a contract, a change over the limits above, or no network can take the change                                                    |
-| -32603 | A network's owners or the code at a guardian's address could not be read; in AppSpecific mode, also the guardians changed while the screen was open (on keys.jaw.id the screen shows the new change and asks again) |
-| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                                                                                                    |
+| Code   | Description                                                                                                                                                                               |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                                                                                                                                 |
+| -32602 | Invalid params (see [Refused params](#refused-params)), a guardian address that is a contract, a change over the limits above, or no network can take the change                          |
+| -32603 | The guardians on a network or the code at a guardian's address could not be read, or a network's guardians are not the ones the recovery service answered (`RecoveryConfigMismatchError`) |
+| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                                                                          |
 
 ## Example
 

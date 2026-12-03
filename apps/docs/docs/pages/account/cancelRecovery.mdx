@@ -57,6 +57,8 @@ Each `reason` is described under [wallet_cancelRecovery](/api-reference/wallet_c
 
 While the guardians are still approving, the request is on no network yet, so there is nothing to cancel.
 
+A network marked `switched-off`, where recovery is paused, can still hold the request, and so can a network the request was never listed for, which [getRecovery()](/account/getRecovery) shows in `onChain`. The relayed cancel does not reach either. Cancel it there with [cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork), connected on that network: an ordinary transaction from the account, with a network fee.
+
 Throws, with nothing signed:
 
 - `-32602` when the request does not match `requestId` or is not for this account, it is pending on no network, or no network where it is can take the cancel. In that last case the error's `data.networks` says why for each network
@@ -94,5 +96,6 @@ if (held) {
 ## Related
 
 - [account.getRecovery()](/account/getRecovery) - Find the open requests
+- [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) - Cancel on one network with a transaction, where the relayed cancel cannot reach
 - [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - The same cancel through the provider, with the wallet's screen
 - [account.removeOwner()](/account/removeOwner) - Remove an owner on one network

@@ -142,7 +142,7 @@ A paymaster service (`paymasterService`) for a transaction the setup screen send
 1. **Needs a connection**: the setup is for the connected account.
 2. **Account-level**: there is no `chainId`. The change goes to every network where the account can take it, whatever chain is connected.
 3. **Checked before any screen opens**: an empty list, a repeated guardian, a `threshold` above the number of guardians, a `provider` other than the default, or a commitment the verifier could never accept fails with `-32602`.
-4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`).
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`).
 
 ## Action (Non-React)
 

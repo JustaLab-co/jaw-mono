@@ -59,12 +59,12 @@ Returns the relayed cancel and what was done on every network of the request.
 
 Each entry of `networks` is `{ chainId, status: 'cancel-requested' }` or `{ chainId, status: 'skipped', reason }`:
 
-| Reason              | Meaning                                                                                                                                |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `not-owner`         | This passkey is not an owner of the account on that network, so the recovery manager there would refuse its signature                  |
-| `switched-off`      | Recovery is switched off on that network, so the cancel cannot be sent there. A request there can still complete once its delay passes |
-| `nothing-to-cancel` | That network holds no request by this id, and none can still land there                                                                |
-| `unreachable`       | A read needed to decide did not answer; try again                                                                                      |
+| Reason              | Meaning                                                                                                                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-owner`         | This passkey is not an owner of the account on that network, so the recovery manager there would refuse its signature                                                                     |
+| `switched-off`      | Recovery is switched off on that network, so the cancel cannot be sent there. A request there can still complete once its delay passes; cancel it there with a transaction (see Behavior) |
+| `nothing-to-cancel` | That network holds no request by this id, and none can still land there                                                                                                                   |
+| `unreachable`       | A read needed to decide did not answer; try again                                                                                                                                         |
 
 ## Behavior
 
@@ -73,7 +73,8 @@ Each entry of `networks` is `{ chainId, status: 'cancel-requested' }` or `{ chai
 - While the guardians are still approving, nothing is on any network yet, so there is nothing to cancel
 - A failed read never counts as nothing to cancel. When a network's recovery manager cannot be read, the network still needs the cancel if the service reports the request pending there, and is `unreachable` otherwise
 - The signed cancel stays valid for a day less ten minutes (85,800 seconds), so it can still land on a network that is slow to take it
-- The request answers as soon as the cancel is relayed. The screen stays open with each network's progress, and offers to cancel again where it did not go through
+- The request answers as soon as the cancel is relayed. The screen stays open with each network's progress, and offers to cancel again where a relayed cancel can be sent now
+- On a network where the request is still held but the relayed cancel cannot go, because recovery is paused there or the request was not listed for that network, the screen offers to cancel it with an ordinary transaction from the account on that network, which has a network fee. When the screen cannot act on that network, it says to connect there to cancel it. [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) sends the same transaction from the headless `Account`
 - A cancel stops this one request. It does not remove any passkey, and it does not stop someone who holds a working passkey for the account
 
 ## Errors
@@ -93,7 +94,7 @@ import { JAW, type RecoveryCancelResult, type RecoveryState } from '@jaw.id/core
 
 const jaw = JAW.create({ apiKey: 'your-api-key' });
 
-// The connected account's requests that can still complete
+// The connected account's requests that are open somewhere
 const { pending } = (await jaw.provider.request({ method: 'wallet_getRecovery' })) as RecoveryState;
 
 if (pending.length > 0) {
@@ -133,4 +134,5 @@ const result = (await jaw.provider.request({
 - [wallet_getRecovery](/api-reference/wallet_getRecovery) - Find the open requests
 - [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Follow a request on each network
 - [account.cancelRecovery()](/account/cancelRecovery) - The same cancel from the headless `Account`
+- [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) - Cancel on one network with a transaction
 - [Account recovery](/concepts/recovery) - How recovery works

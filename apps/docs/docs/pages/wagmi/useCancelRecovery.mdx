@@ -126,7 +126,7 @@ Optional request capabilities, sent to the wallet with the request. The cancel i
 1. **Needs a connection**, with a passkey that is an owner of the account
 2. **Only where there is something to cancel**: a network gets the cancel when the request is queued there or its recovery manager holds it, waiting out its delay. While the request is still collecting approvals, nothing is on any network yet: the screen reads "Nothing to cancel yet" and tells the owner to ask their guardians not to approve it
 3. **One signature** for every network of the request, relayed by JAW
-4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`). It does not invalidate `useRecoveryStatus`
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`) and the `useRecoveryStatus` query of that request (`getRecoveryStatusQueryKey({ requestId })`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
 
 ## Action (Non-React)
 

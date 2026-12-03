@@ -27,6 +27,8 @@ type RecoveryNetworksPlan = {
   /** The config a change is planned from; absent when no network is ready */
   base?: ReachableRecoveryChainConfig;
   networks: RecoveryNetwork[];
+  /** Set when there is a base: whether it is the connected network */
+  connectedIsBase?: boolean;
 };
 
 type RecoveryNetwork = {
@@ -60,21 +62,24 @@ type RecoveryNetworkStatus =
 | `not-owner`     | This account's key is not an owner here                                                                                                                                                                      |
 | `behind`        | The network holds no guardians while the base network holds some, as a network the account started using after setup does                                                                                    |
 | `out-of-sync`   | Its guardians or threshold differ from the base network's, so the same change would not apply here                                                                                                           |
-| `unreachable`   | The network did not answer, so nothing about the account here is known; a change is not relayed here                                                                                                         |
+| `unreachable`   | The network did not answer the setup read, or whether this key is an owner here could not be read, so a change is not relayed here                                                                           |
 
 `behind` and `out-of-sync` networks are what [syncRecovery()](/account/syncRecovery) repairs.
 
 ## Behavior
 
 1. Reads the account's recovery setup on every network that supports recovery, and whether this account's key is an owner on each network where the account is deployed and the recovery manager is an owner
-2. Marks a network `ready` only when a relayed change would pass there: the account is deployed, the recovery manager and this key are owners, and the guardians match the base network. A network that did not answer is `unreachable`, never assumed to be undeployed
-3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among the candidates, the base is the connected network, else the one whose setup the most others share, else the lowest chain id
-4. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
+2. Marks a network `ready` only when a relayed change would pass there: the account is deployed, the recovery manager and this key are owners, and the guardians match the base network. A network that did not answer the setup read, or whose owner read failed, is `unreachable`, never assumed to be undeployed or not owned; the other networks are still read and planned
+3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among those with guardians (or among all of them when none has any), the base is the setup the most of them share. The connected network wins only a tie, then the lowest chain id. A repair then copies the setup most networks hold, never the one the connected network happens to hold
+4. Sets `connectedIsBase`, so a screen can say when the change is planned from another network than the connected one, and why the connected one is then listed as `behind`, `out-of-sync` or unable to take it
+5. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
 
-Throws `RecoveryBackendError` when the setup cannot be read, and `-32603` when the owners of the account on a network cannot be read.
+Throws `RecoveryBackendError` when the setup cannot be read, and `RecoveryConfigMismatchError` (`-32603`) when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment.
+
+`planRecoveryNetworks(chains, signerIsOwner, connectedChainId)` from `@jaw.id/core` makes the same plan from a setup read and the ownership per network, offline. In `signerIsOwner`, `null` marks a network whose owner read failed.
 
 :::info
-To show what a repair would do before anything is signed, pass this result to `planRecoverySync(plan, chainIds?)` from `@jaw.id/core`. See [account.syncRecovery()](/account/syncRecovery#plan-without-signing).
+To show what a change or a repair would do before anything is signed, use [getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) and [getRecoverySyncPlan()](/account/syncRecovery#plan-without-signing).
 :::
 
 ## Example
@@ -87,7 +92,7 @@ const account = await Account.get({
   apiKey: 'your-api-key',
 });
 
-const { base, networks } = await account.getRecoveryNetworks();
+const { base, networks, connectedIsBase } = await account.getRecoveryNetworks();
 
 if (!base) {
   const fixable = networks.filter((network) => network.enabledByTransaction);
@@ -96,7 +101,7 @@ if (!base) {
     fixable.map((n) => n.chainId)
   );
 } else {
-  console.log('Planned from', base.chainId);
+  console.log('Planned from', base.chainId, connectedIsBase ? '(the connected network)' : '(another network)');
   console.log(
     'Goes to',
     networks.filter((network) => network.status === 'ready').map((n) => n.chainId)

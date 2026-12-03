@@ -4,7 +4,7 @@
 **Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
 :::
 
-Hook to get the recovery state of an account: its guardians on every network that supports recovery, and its recovery requests that can still complete. Reads the connected account, or any address given.
+Hook to get the recovery state of an account: its guardians on every network that supports recovery, and its recovery requests in two groups, those open somewhere and those closed everywhere whose guardian approvals have not expired yet. Reads the connected account, or any address given, always through the JAW wallet.
 
 **Type:** `hook`
 
@@ -37,7 +37,7 @@ The account to read. Any address is read as given, whichever account is connecte
 
 Type: `Connector` (optional)
 
-Specific connector to use. Defaults to the active connector, else the JAW connector in the config.
+Specific connector to use. Defaults to the connected connector when it is JAW's, else the JAW connector in the config. Another wallet's connector is never asked: only the JAW wallet serves `wallet_getRecovery`. With no JAW connector in the config and none given, the query stays off.
 
 ### config
 
@@ -49,21 +49,21 @@ Wagmi config. If not provided, uses the config from `WagmiProvider`.
 
 Type: `UseQueryParameters` (optional)
 
-TanStack React Query options (excluding `gcTime` and `staleTime` which are managed internally).
+TanStack React Query options (excluding `gcTime` and `staleTime` which are managed internally). `query.enabled` may be a boolean or a function of the query.
 
 ## Returns
 
 Returns a TanStack React Query result:
 
-| Property     | Type            | Description                             |
-| ------------ | --------------- | --------------------------------------- |
-| `data`       | `RecoveryState` | Guardians per network and open requests |
-| `isLoading`  | `boolean`       | Whether initial load is in progress     |
-| `isFetching` | `boolean`       | Whether any fetch is in progress        |
-| `isSuccess`  | `boolean`       | Whether query succeeded                 |
-| `isError`    | `boolean`       | Whether query failed                    |
-| `error`      | `Error`         | Error if query failed                   |
-| `refetch`    | `function`      | Manually refetch the state              |
+| Property     | Type            | Description                            |
+| ------------ | --------------- | -------------------------------------- |
+| `data`       | `RecoveryState` | Guardians per network and the requests |
+| `isLoading`  | `boolean`       | Whether initial load is in progress    |
+| `isFetching` | `boolean`       | Whether any fetch is in progress       |
+| `isSuccess`  | `boolean`       | Whether query succeeded                |
+| `isError`    | `boolean`       | Whether query failed                   |
+| `error`      | `Error`         | Error if query failed                  |
+| `refetch`    | `function`      | Manually refetch the state             |
 
 ### data
 
@@ -73,8 +73,10 @@ When successful, `data` contains:
 type RecoveryState = {
   /** The account's recovery config on every network that supports recovery */
   chains: RecoveryChainConfig[];
-  /** The account's requests that can still complete, newest first */
+  /** The account's requests open somewhere, newest first */
   pending: PendingRecoveryRequest[];
+  /** The account's requests closed everywhere whose approvals have not expired, newest first */
+  closedWithValidApprovals?: ClosedRecoveryRequest[];
 };
 
 /** Narrow on `status` before reading the other fields */
@@ -130,9 +132,16 @@ type PendingRecoveryRequest = {
   /** The request as each network's chain holds it; pending: null where the read failed */
   onChain?: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
 };
+
+/** The same fields, closed on every network, while its approvals stay valid until `expiry` */
+type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain'> & {
+  onChain: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  /** Whether the approvals reached the threshold, as the recovery service's statuses show it; null when they do not say */
+  thresholdReached: boolean | null;
+};
 ```
 
-A request that can still complete is one collecting approvals, waiting out its delay, or with a cancel that did not land, on at least one network. See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
+A request in `pending` is open somewhere: collecting approvals, waiting out its delay, or with a cancel that did not land on a network, or held by a network's recovery manager whatever the recovery service reports. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
 
 ## Query Key
 
@@ -143,13 +152,14 @@ getRecoveryQueryKey({ address, connector });
 // ['recovery', { address, connectorUid }]
 ```
 
-The key carries no `chainId`: recovery is account-level, so switching chains does not refetch. `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery` and `useApproveRecovery` invalidate every query under `['recovery']` when they succeed.
+The key carries no `chainId`: recovery is account-level, so switching chains does not refetch. `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery` and `useApproveRecovery` invalidate every query under `['recovery']` when they succeed, and when they fail in a way that says the change was kept or cannot tell whether it was.
 
 ## Behavior
 
-1. **Enabled** when a wallet is connected, or when an `address` is given and there is a connector to read with: the one given, the connected one, or the JAW connector in the config
-2. **Not polled**: `staleTime` is 30 seconds and `gcTime` is 0, both set by the hook. A request someone else opens shows on the next fetch; set `query.refetchInterval` to poll
-3. **Refreshed** after any recovery mutation from this package succeeds
+1. **Reads through the JAW wallet only**: the connector given, else the connected one when it is JAW's, else the JAW connector in the config
+2. **Enabled** when there is such a connector and either an account is connected (or reconnecting from storage), or an `address` is given; then, as `query.enabled` says
+3. **Not polled**: `staleTime` is 30 seconds and `gcTime` is 0, both set by the hook. A request someone else opens shows on the next fetch; set `query.refetchInterval` to poll
+4. **Refreshed** after any recovery mutation from this package succeeds, or fails in a way that says the change was kept or cannot tell
 
 ## Action (Non-React)
 
@@ -159,7 +169,7 @@ import { getRecovery } from '@jaw.id/wagmi';
 const recovery = await getRecovery(config, { address: '0x1111111111111111111111111111111111111111' });
 ```
 
-Without `address`, it reads the connected account and needs a connection. With `address`, it reads that account through the connector given, else the connected one.
+Without `address`, it reads the connected account and needs a connection. With `address`, it reads that account as it is, whichever account is connected and even when none is, including while a connection restored from storage waits for `reconnect()`. Either way it asks the connector given, else the connected one when it is JAW's, else the JAW connector in the config, and never another wallet. With no JAW connector in the config and none given, it throws.
 
 ## Examples
 

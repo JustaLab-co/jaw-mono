@@ -347,6 +347,10 @@ export default defineConfig({
               },
               { text: 'syncRecovery()', link: '/account/syncRecovery' },
               { text: 'cancelRecovery()', link: '/account/cancelRecovery' },
+              {
+                text: 'cancelRecoveryOnNetwork()',
+                link: '/account/cancelRecoveryOnNetwork',
+              },
               { text: 'startRecovery()', link: '/account/startRecovery' },
               { text: 'approveRecovery()', link: '/account/approveRecovery' },
             ],

@@ -4,23 +4,43 @@
 **Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
 :::
 
-Bring the networks that are `behind` or `out-of-sync` in line with the base network: copy its guardians and threshold there, and nothing else. Only the owner starts it; [setupRecovery()](/account/setupRecovery) never does.
+Bring the networks that are `behind` or `out-of-sync` in line with the base network: copy its guardians and threshold there, and nothing else. Only the owner starts it; [setupRecovery()](/account/setupRecovery) never does. [getRecoverySyncPlan()](#plan-without-signing) returns the same repair without signing, for a screen to show first.
 
 **Type:** `instance async`
 
 ## Signature
 
 ```typescript
-async syncRecovery(options?: { chainIds?: number[] }): Promise<RecoverySyncResult>
+async syncRecovery(options?: RecoverySyncOptions): Promise<RecoverySyncResult>
 ```
 
 ## Parameters
+
+```typescript
+type RecoverySyncOptions = {
+  chainIds?: number[];
+  expected?: { groups: readonly RecoveryShownBatch[] };
+  acknowledgeOpenableRequests?: boolean;
+};
+```
 
 ### options.chainIds (optional)
 
 Type: `number[]`
 
 The networks to repair. When omitted, every network that differs from the base network.
+
+### options.expected (optional)
+
+Type: `{ groups: readonly RecoveryShownBatch[] }`
+
+The repair a screen showed, as [getRecoverySyncPlan()](#plan-without-signing) returned it. The repair is planned again when it is signed; when its groups, in order, differ from the ones shown (each group's operations in order and its networks), it is refused with `-32602` and nothing is signed. `RecoveryShownBatch` is described under [account.setupRecovery()](/account/setupRecovery#optionsexpected-optional).
+
+### options.acknowledgeOpenableRequests (optional)
+
+Type: `boolean`
+
+Go ahead although the plan's `openableRequests` is not empty, once a screen has shown those requests and when their approvals expire. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
 
 ## Returns
 
@@ -43,28 +63,43 @@ type RecoverySyncResult = {
 
 ## Behavior
 
-1. Reads the networks, as [getRecoveryNetworks()](/account/getRecoveryNetworks) returns them, and plans the repair with `planRecoverySync`
+1. Reads the networks, as [getRecoveryNetworks()](/account/getRecoveryNetworks) returns them, and plans the repair with `planRecoverySync`. With `options.expected`, refuses when the groups planned now are not the ones shown
 2. Each network needs the operations that take its own setup to the base network's. Networks that need the same operations share one group, and a group of more than 32 networks is split
-3. Reads every address guardian a group adds on every network it goes to, and refuses one that holds contract code there, before anything is signed
-4. Signs and relays one group at a time: one owner signature per group. If a later signature is refused or fails, the groups before it are already relayed
-5. Leaves a network where this key is not an owner, or that did not answer, as it is, and lists it in `skipped`
+3. When there is a repair, reads the account's requests closed everywhere whose guardian approvals have not expired, and refuses a repair that would let one be opened on a network it writes to, unless `options.acknowledgeOpenableRequests` is set
+4. Reads the guardians and threshold the recovery manager holds at the base network and on every network repaired, and refuses with `RecoveryConfigMismatchError` when they are not the ones the recovery service answered
+5. Reads every address guardian a group adds on every network it goes to, and refuses one that holds contract code there, or that is this account's own address, before anything is signed
+6. Signs and relays one group at a time: one owner signature per group. If a later signature is refused or fails, the groups before it are already relayed, and the error is a `RecoverySyncIncompleteError` whose `sent` lists them
+7. Leaves a network where this key is not an owner, or that did not answer, as it is, and lists it in `skipped`
 
 Every rule of [setupRecovery()](/account/setupRecovery) holds: the base network's guardians must use `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` with commitments it can check, and no batch has more than 16 operations or 32 networks.
 
 Throws, with nothing signed:
 
-- `-32602` when the base network's setup cannot be copied, a network needs more than 16 operations, or an address guardian added is a contract on a network it goes to
-- `-32603` when a network's owners, or the code at a guardian's address, cannot be read
-- `RecoveryBackendError` when the setup cannot be read
+- `-32602` when the base network's setup cannot be copied, a network needs more than 16 operations, an address guardian added is a contract or this account on a network it goes to, the repair changed since it was shown, or it would let a request be opened while its approvals are valid (with the requests in `data.openableRequests`)
+- `-32603` when the guardians on a network, or the code at a guardian's address, cannot be read
+- `RecoveryConfigMismatchError` (`-32603`) when a network's recovery manager holds other guardians or another threshold than the recovery service answered
+- `RecoveryBackendError` when the setup or the account's requests cannot be read
 
-After signing, a `RecoveryBackendError` means the recovery service refused a batch or did not answer. See [Recovery errors](/advanced/recovery-errors).
+After signing, a `RecoveryBackendError` means the recovery service refused the first batch or did not answer, and a [`RecoverySyncIncompleteError`](/advanced/recovery-errors#recoverysyncincompleteerror) means a later group was refused or failed after the groups in its `sent` were relayed. See [Recovery errors](/advanced/recovery-errors).
 
 ## Plan without signing
 
-`planRecoverySync(plan, chainIds?)` from `@jaw.id/core` returns the same groups without signing anything, so a screen can show what each signature does and how many it takes. Pass it the result of `getRecoveryNetworks()`.
+`account.getRecoverySyncPlan(options?)` returns what `syncRecovery` would sign, group by group, without signing anything, so a screen can show what each signature does and how many it takes. It also lists, in `openableRequests`, the requests closed everywhere whose still valid approvals the repair would let be opened on a network it writes to. Pass the result back as `options.expected`.
 
 ```typescript
-function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan;
+async getRecoverySyncPlan(options?: { chainIds?: number[] }): Promise<RecoverySyncPlan>
+```
+
+It throws `-32602` when the base network's setup cannot be copied or a network needs more than 16 operations to match it, and `RecoveryBackendError` when the setup or the account's requests cannot be read.
+
+`planRecoverySync(plan, chainIds?, approvals?)` from `@jaw.id/core` makes the same groups from a `getRecoveryNetworks()` result, offline. Without `approvals` it leaves `openableRequests` unset.
+
+```typescript
+function planRecoverySync(
+  plan: RecoveryNetworksPlan,
+  chainIds?: readonly number[],
+  approvals?: readonly RecoveryApprovalsInForce[]
+): RecoverySyncPlan;
 ```
 
 ```typescript
@@ -75,6 +110,8 @@ type RecoverySyncPlan = {
   groups: RecoverySyncGroup[];
   /** The networks asked about that a relayed repair cannot reach: not-owner or unreachable */
   skipped: RecoverySkippedNetwork[];
+  /** Set when the plan was given the approvals in force: the requests the repair would let be opened */
+  openableRequests?: RecoveryOpenableRequest[];
 };
 
 type RecoverySyncGroup = {
@@ -92,33 +129,43 @@ type RecoveryChange =
   | { kind: 'threshold'; threshold: number };
 ```
 
-It throws `-32602` when the base network's setup cannot be copied or a network needs more than 16 operations to match it.
+`planRecoverySync` throws `-32602` when the base network's setup cannot be copied or a network needs more than 16 operations to match it. `RecoveryOpenableRequest` is described under [account.setupRecovery()](/account/setupRecovery#plan-without-signing).
 
 ## Example
 
 ```typescript
-import { Account, planRecoverySync } from '@jaw.id/core';
+import { Account, RecoverySyncIncompleteError } from '@jaw.id/core';
 
 const account = await Account.get({
   chainId: 84532,
   apiKey: 'your-api-key',
 });
 
-const networks = await account.getRecoveryNetworks();
-const plan = planRecoverySync(networks);
+// Show this repair to the owner before anything is signed
+const plan = await account.getRecoverySyncPlan();
 
-if (plan.groups.length > 0) {
+if (plan.groups.length > 0 && (plan.openableRequests ?? []).length === 0) {
   console.log(`The repair takes ${plan.groups.length} signature(s)`);
   for (const group of plan.groups) {
     console.log(group.chainIds, group.changes);
   }
 
-  const { batches, skipped } = await account.syncRecovery();
-  console.log(
-    'Relayed:',
-    batches.map((batch) => batch.batchId)
-  );
-  console.log('Left as they are:', skipped);
+  try {
+    const { batches, skipped } = await account.syncRecovery({ expected: plan });
+    console.log(
+      'Relayed:',
+      batches.map((batch) => batch.batchId)
+    );
+    console.log('Left as they are:', skipped);
+  } catch (error) {
+    if (error instanceof RecoverySyncIncompleteError) {
+      console.log(
+        'Relayed before it stopped:',
+        error.sent.map((batch) => batch.chainIds)
+      );
+    }
+    throw error;
+  }
 }
 ```
 

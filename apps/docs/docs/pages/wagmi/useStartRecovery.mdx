@@ -90,7 +90,7 @@ The JAW connector to use. Defaults to the connected connector when it is JAW, el
 2. **The wallet's screens**: find the account, review it, create the new passkey, then the status with the link for the guardians and the request code. The screens stay up after the hook resolves, so the user can copy the link
 3. **Refused before any passkey is created** when recovery is not set up for the account on any network
 4. **App-Specific mode needs `recoveryApproveUrl`**: without it, the start fails with `-32602` before the screen opens
-5. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`)
+5. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
 
 ## Guardian Link
 

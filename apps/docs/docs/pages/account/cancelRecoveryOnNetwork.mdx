@@ -1,0 +1,66 @@
+# account.cancelRecoveryOnNetwork()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Cancel a recovery request on the connected network only, from the account itself. It is an ordinary transaction from the account on this one network, paid like any other. It is for a network the relayed cancel of [cancelRecovery()](/account/cancelRecovery) cannot reach: recovery is paused there, or the request was never listed for that network.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async cancelRecoveryOnNetwork(requestId: Hex): Promise<Hash>
+```
+
+## Parameters
+
+### requestId
+
+Type: `Hex`
+
+The request's id, the same on every network. The `requestId` of an entry in `pending` from [getRecovery()](/account/getRecovery). A value that is not 32 bytes of hex is refused with `-32602`.
+
+## Returns
+
+`Promise<Hash>` - The transaction hash, once the transaction landed.
+
+## Behavior
+
+1. Reads the request from the recovery manager on the connected network. Throws `-32603` when it cannot be read
+2. Refuses, with `-32602` and nothing sent, when the manager on this network holds no request by this id, or holds one for another account
+3. Sends one transaction through [sendTransaction()](/account/sendTransaction), in which the account calls the recovery manager's `cancelRecoveryRequest` with the request id. It is paid like any other transaction from the account: by the account's paymaster when it has one
+4. Returns once the transaction landed
+
+It changes the connected network only. To cancel the request on another network this way, use an `Account` for that network. Where the relayed cancel reaches, use [cancelRecovery()](/account/cancelRecovery) instead: one signature for every network, relayed by JAW, with no transaction from the account.
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+// Connected on the network where the request is still held
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const { pending } = await account.getRecovery();
+
+// A request this network's recovery manager holds
+const held = pending.find((request) =>
+  request.onChain?.some((network) => network.chainId === account.chainId && network.pending === true)
+);
+
+if (held) {
+  const hash = await account.cancelRecoveryOnNetwork(held.requestId);
+  console.log(`Cancelled on chain ${account.chainId}:`, hash);
+}
+```
+
+## Related
+
+- [account.cancelRecovery()](/account/cancelRecovery) - Cancel a request on every network it reaches, relayed by JAW
+- [account.getRecovery()](/account/getRecovery) - Find the open requests and where each is held
+- [account.sendTransaction()](/account/sendTransaction) - How the transaction is sent and paid
