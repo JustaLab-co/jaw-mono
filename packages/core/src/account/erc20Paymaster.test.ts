@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fc from 'fast-check';
-import { RpcRequestError, decodeFunctionData, encodeAbiParameters, erc20Abi, type Address, type Hex } from 'viem';
+import {
+    HttpRequestError,
+    RpcRequestError,
+    decodeFunctionData,
+    encodeAbiParameters,
+    erc20Abi,
+    type Address,
+    type Hex,
+} from 'viem';
 import { entryPoint08Abi, entryPoint08Address, type SmartAccount } from 'viem/account-abstraction';
 import { setDappOrigin } from '../dappOrigin.js';
 import { JAW_PAYMASTER_URL, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
@@ -334,6 +342,52 @@ describe('fetchTokenQuotes and the calling dApp', () => {
         await expect(fetchTokenQuotes(`${JAW_PAYMASTER_URL}?chainId=8453`, 8453, ['0xabc'])).rejects.toThrow(
             'jaw_getTokenQuotes failed with 500: {"statusCode":500,"message":"Internal server error"}'
         );
+    });
+
+    // A caller tells a failure worth retrying from one that answers the same every time by the
+    // status or code, so the error carries them where viem's own errors do.
+    it('keeps the status of an error answer as an HttpRequestError cause, with no api key in its url', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response('upstream unavailable', { status: 503 }))
+        );
+
+        const error = await fetchTokenQuotes(`${JAW_PAYMASTER_URL}?chainId=8453&api-key=secret`, 8453, ['0xabc']).catch(
+            (e: unknown) => e
+        );
+
+        expect((error as Error).message).toBe('jaw_getTokenQuotes failed with 503: upstream unavailable');
+        const cause = (error as Error).cause;
+        expect(cause).toBeInstanceOf(HttpRequestError);
+        expect((cause as HttpRequestError).status).toBe(503);
+        expect((cause as HttpRequestError).url).not.toContain('secret');
+    });
+
+    it('keeps the code of a JSON-RPC error as an RpcRequestError cause', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(
+                async () =>
+                    new Response(
+                        JSON.stringify({
+                            jsonrpc: '2.0',
+                            id: 1,
+                            error: { code: -32000, message: 'the fee balance check could not run: try again' },
+                        })
+                    )
+            )
+        );
+
+        const error = await fetchTokenQuotes(`${JAW_PAYMASTER_URL}?chainId=8453`, 8453, ['0xabc']).catch(
+            (e: unknown) => e
+        );
+
+        expect((error as Error).message).toBe(
+            'jaw_getTokenQuotes error: the fee balance check could not run: try again'
+        );
+        const cause = (error as Error).cause;
+        expect(cause).toBeInstanceOf(RpcRequestError);
+        expect((cause as RpcRequestError).code).toBe(-32000);
     });
 });
 
