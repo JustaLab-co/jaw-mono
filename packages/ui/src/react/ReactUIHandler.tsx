@@ -153,6 +153,10 @@ const RECOVERY_STATUS_HOLD_MS = 30 * 60_000;
 const RECOVERY_ACTIVATION_READS = 5;
 const RECOVERY_ACTIVATION_READ_INTERVAL_MS = 2_000;
 
+// The dialogs that answered and are still showing: a "Signed" tick, a recovery status or outcome.
+// Module-wide, as the sweep in `cleanup` finds dialogs page-wide.
+const answeredDialogs = new WeakSet<Element>();
+
 // ============================================================================
 // Chain Utilities
 // ============================================================================
@@ -463,7 +467,9 @@ export class ReactUIHandler implements UIHandler {
           if (holdMs > 0) {
             // Signing dialogs: resolve the dApp first, then defer teardown so the tick
             // shows. Registered on the handler so the next request can flush it instead
-            // of letting it fire underneath a newer dialog.
+            // of letting it fire underneath a newer dialog. Marked answered before the
+            // dApp hears back, so the `cleanup` that may follow the answer leaves it up.
+            answeredDialogs.add(container);
             settle({ id: request.id, approved: true, data });
             this.pendingTeardown = cleanup;
             if (holdTimer) clearTimeout(holdTimer);
@@ -565,10 +571,20 @@ export class ReactUIHandler implements UIHandler {
     [...this.dismissers].forEach((dismiss) => dismiss());
   }
 
+  /**
+   * Removes the dialogs left on the page, except one that already answered and is still showing (a
+   * "Signed" tick, a recovery status or outcome). That one stays until the user closes it, its hold
+   * ends or the next request replaces it, and is torn down then.
+   *
+   * The SDK calls this when a signer is done with the handler: on disconnect, and as soon as the app
+   * has the answer to a request served without a session. Removing an answered dialog then would
+   * take away a screen the user still reads or acts on, such as the link a recovering user sends to
+   * their guardians.
+   */
   async cleanup(): Promise<void> {
-    // Cleanup any remaining modals
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {
+      if (answeredDialogs.has(container)) return;
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }

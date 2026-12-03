@@ -11,6 +11,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import {
+  JAW,
+  Mode,
   RecoveryBackendError,
   describeRecoveryError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
@@ -110,6 +112,7 @@ vi.mock('../components/RecoveryStartDialog', () => ({
 
 type OnboardingProps = {
   onLostPasskey?: () => void;
+  onAccountSelect?: (account: { credentialId: string; username: string }) => Promise<void>;
   notice?: ReactNode;
   switchPasskey?: boolean;
   expectedAccount?: string;
@@ -877,6 +880,100 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
     });
     await act(async () => cancelDialog?.onCancel?.());
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
+  });
+});
+
+describe('wallet_approveRecovery and wallet_cancelRecovery through an App-Specific provider', () => {
+  // With no session, the provider serves each with a signer of its own and cleans it up as soon as
+  // the app has its answer. The outcome is still the user's to read, and "Cancel again" to press.
+  const APPROVAL: CeremonyApproval = { collected: 1, threshold: 2, queued: false };
+  const RESULT: RecoveryCancelResult = {
+    door: 'relay',
+    batchId: `0x${'cd'.repeat(32)}`,
+    chains: [{ chainId: 84_532, status: 'PENDING', txHash: null }],
+    networks: [{ chainId: 84_532, status: 'cancel-requested' }],
+  };
+  const containers = () => document.querySelectorAll('[data-jaw-modal-container]');
+
+  function appProvider() {
+    return JAW.create({
+      apiKey: 'test-key',
+      defaultChainId: 84_532,
+      preference: { mode: Mode.AppSpecific, uiHandler: new ReactUIHandler() },
+    }).provider;
+  }
+
+  /** Sends `method` from the app and returns its pending answer. */
+  async function fromApp(provider: ReturnType<typeof appProvider>, method: string, params: unknown[]) {
+    let answer!: Promise<unknown>;
+    await act(async () => {
+      answer = provider.request({ method, params });
+    });
+    // Wrapped: an async function returning the pending answer would wait for it to settle.
+    return { answer };
+  }
+
+  afterEach(() => localStorage.clear());
+
+  it('approves for an app with no session, and keeps the count on screen after the app has it, until Done', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockResolvedValue(APPROVAL);
+    const provider = appProvider();
+    const { answer } = await fromApp(provider, 'wallet_approveRecovery', [{ requestId: REQUEST_ID }]);
+    // The guardian is signed in without a screen, then reviews the request.
+    await vi.waitFor(() => expect(approveDialog?.ceremony?.requestId).toBe(REQUEST_ID));
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    await expect(answer).resolves.toEqual(APPROVAL);
+    expect(approveDialog?.approval).toEqual(APPROVAL);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => approveDialog?.onDone?.());
+    expect(containers()).toHaveLength(0);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+  });
+
+  it('cancels for an app with no session, and keeps the outcome and "Cancel again" on screen after the app has it, until Done', async () => {
+    signedInOwner();
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    cancelRecovery.mockResolvedValue(RESULT);
+    const provider = appProvider();
+    const { answer } = await fromApp(provider, 'wallet_cancelRecovery', [{ requestId: REQUEST_ID }]);
+    await vi.waitFor(() => expect(cancelDialog?.ceremony?.requestId).toBe(REQUEST_ID));
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    await expect(answer).resolves.toEqual(RESULT);
+    expect(cancelDialog?.result).toEqual(RESULT);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => cancelDialog?.onConfirm?.());
+    expect(cancelRecovery).toHaveBeenCalledTimes(2);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => cancelDialog?.onDone?.(RESULT, { cancelledEverywhere: true }));
+    expect(containers()).toHaveLength(0);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+  });
+
+  it('keeps the count on screen for a connected guardian as well, and keeps the session', async () => {
+    signedInAs(GUARDIAN_KEY);
+    approveRecovery.mockResolvedValue(APPROVAL);
+    const provider = appProvider();
+    const { answer: connected } = await fromApp(provider, 'eth_requestAccounts', []);
+    await vi.waitFor(() => expect(onboarding?.onAccountSelect).toBeDefined());
+    await act(async () => onboarding?.onAccountSelect?.({ credentialId: 'guardian', username: 'ghadi' }));
+    await expect(connected).resolves.toEqual([GUARDIAN]);
+
+    const { answer } = await fromApp(provider, 'wallet_approveRecovery', [{ requestId: REQUEST_ID }]);
+    await vi.waitFor(() => expect(approveDialog?.ceremony?.requestId).toBe(REQUEST_ID));
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    await expect(answer).resolves.toEqual(APPROVAL);
+    expect(containers()).toHaveLength(1);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([GUARDIAN]);
+
+    await act(async () => approveDialog?.onDone?.());
+    expect(containers()).toHaveLength(0);
   });
 });
 

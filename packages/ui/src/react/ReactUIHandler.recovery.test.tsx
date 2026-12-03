@@ -10,6 +10,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import {
+  JAW,
+  Mode,
   RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   describeRecoveryError,
@@ -702,5 +704,63 @@ describe('ReactUIHandler brings networks into line only when the user confirms',
 
     expect(syncRecovery).not.toHaveBeenCalled();
     expect(dialogProps.status).toMatch(/changed since this screen opened/);
+  });
+});
+
+describe('wallet_setupRecovery through an App-Specific provider with no session', () => {
+  // The provider serves the setup with a signer of its own and cleans it up as soon as the app has
+  // its answer. The outcome per network, the repair it offers and the old passkey step are still
+  // the user's to read and act on.
+  const WITH_ONE_BEHIND: RecoveryNetworksPlan = {
+    base: ENROLLED,
+    networks: [
+      { chainId: 84_532, status: 'ready', config: ENROLLED },
+      { chainId: 8453, status: 'behind', config: { ...EMPTY, chainId: 8453 } },
+    ],
+  };
+  const REPAIRED = {
+    batches: [{ batchId: `0x${'8453'.padStart(64, '0')}`, chainIds: [8453], chains: [] }],
+    skipped: [],
+  };
+  const containers = () => document.querySelectorAll('[data-jaw-modal-container]');
+
+  beforeEach(() => {
+    // Chain icons go to the network; nothing here depends on them.
+    vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+    getRecoveryNetworks.mockResolvedValue(WITH_ONE_BEHIND);
+    syncRecovery.mockResolvedValue(REPAIRED);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it('answers the app once the change is relayed, and keeps the outcome, its repair and the old passkey step until Done', async () => {
+    const { provider } = JAW.create({
+      apiKey: 'test-key',
+      defaultChainId: 84_532,
+      preference: { mode: Mode.AppSpecific, uiHandler: new ReactUIHandler() },
+    });
+    let answer!: Promise<unknown>;
+    await act(async () => {
+      answer = provider.request({ method: 'wallet_setupRecovery', params: [CONFIG] });
+    });
+    // The owner signs in without a screen, then reviews the change.
+    await vi.waitFor(() => expect(dialogProps.plan).toEqual(WITH_ONE_BEHIND));
+    await act(async () => dialogProps.onConfirm?.());
+
+    await expect(answer).resolves.toEqual(LANDED);
+    expect(dialogProps.result).toEqual(LANDED);
+    expect((dialogProps.ownersSection?.props.account as { address?: string } | undefined)?.address).toBe(ACCOUNT);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => dialogProps.onSync?.([8453]));
+    expect(syncRecovery.mock.calls).toEqual([[{ chainIds: [8453] }]]);
+    expect(dialogProps.syncOutcome?.batches).toEqual(REPAIRED.batches);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => dialogProps.onSyncDone?.());
+    expect(containers()).toHaveLength(0);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
   });
 });

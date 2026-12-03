@@ -10,6 +10,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import {
+  JAW,
+  Mode,
   RecoveryBackendError,
   RecoveryNotFinishedError,
   RecoveryPasskeyNotLinkedError,
@@ -429,6 +431,99 @@ describe('ReactUIHandler signs in with a recovered passkey', () => {
 
     expect(startDialog?.requestId).toBe(REQUEST_ID);
     expect(startDialog?.approveUrl).toBeUndefined();
+  });
+});
+
+describe('wallet_startRecovery through an App-Specific provider with no session', () => {
+  // The provider serves the start with a signer of its own and cleans it up as soon as the app has
+  // its answer. The status is what the user sends their guardians, so it must outlive that answer.
+  const CREATED = {
+    requestId: STARTED.requestId,
+    account: STARTED.account,
+    subject: STARTED.subject,
+    salt: STARTED.salt,
+    expiry: STARTED.expiry,
+  };
+  const containers = () => document.querySelectorAll('[data-jaw-modal-container]');
+
+  function appWithNoSession() {
+    return JAW.create({
+      apiKey: 'test-key',
+      defaultChainId: 84_532,
+      preference: { mode: Mode.AppSpecific, uiHandler: new ReactUIHandler(), recoveryApproveUrl: GUARDIAN_PAGE },
+    }).provider;
+  }
+
+  /** Sends wallet_startRecovery from the app and waits for its screen. */
+  async function startFromApp(provider: ReturnType<typeof appWithNoSession>) {
+    startDialog = null;
+    let answer!: Promise<unknown>;
+    await act(async () => {
+      answer = provider.request({ method: 'wallet_startRecovery', params: [{ account: ACCOUNT }] });
+    });
+    await vi.waitFor(() => expect(startDialog?.onStart).toBeDefined());
+    // Wrapped: an async function returning the pending answer would wait for it to settle.
+    return { answer };
+  }
+
+  afterEach(() => localStorage.clear());
+
+  it('answers the app with the request and keeps the status on screen until Done', async () => {
+    const provider = appWithNoSession();
+    const { answer } = await startFromApp(provider);
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+
+    await expect(answer).resolves.toEqual(CREATED);
+    expect(startDialog?.requestId).toBe(REQUEST_ID);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => startDialog?.onDone?.());
+    expect(containers()).toHaveLength(0);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+  });
+
+  it('keeps the old passkey step on screen after the answer, and closes on Continue', async () => {
+    const recovered = { address: ACCOUNT, getMetadata: () => ({ username: 'alice.justan.id' }) };
+    importAccount.mockResolvedValue(recovered);
+    const provider = appWithNoSession();
+    const { answer } = await startFromApp(provider);
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    await expect(answer).resolves.toEqual(CREATED);
+
+    await act(async () => startDialog?.onOpenAccount?.());
+    expect(startDialog?.oldPasskey?.props.account).toBe(recovered);
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => startDialog?.onContinue?.());
+    expect(containers()).toHaveLength(0);
+  });
+
+  it('puts a later request’s screen in place of the status, and keeps that one up after its own answer', async () => {
+    const provider = appWithNoSession();
+    const { answer: first } = await startFromApp(provider);
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    await expect(first).resolves.toEqual(CREATED);
+
+    const { answer: second } = await startFromApp(provider);
+    expect(startDialog?.requestId).toBeNull();
+    expect(containers()).toHaveLength(1);
+
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+    await expect(second).resolves.toEqual(CREATED);
+    expect(startDialog?.requestId).toBe(REQUEST_ID);
+    expect(containers()).toHaveLength(1);
+  });
+
+  it('rejects with 4001 when closed before anything started, with the screen gone and no session kept', async () => {
+    const provider = appWithNoSession();
+    const { answer } = await startFromApp(provider);
+    // Expected before the close, which rejects the answer at once.
+    const rejected = expect(answer).rejects.toMatchObject({ code: 4001 });
+    await act(async () => startDialog?.onClose?.());
+
+    await rejected;
+    expect(containers()).toHaveLength(0);
+    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
   });
 });
 
