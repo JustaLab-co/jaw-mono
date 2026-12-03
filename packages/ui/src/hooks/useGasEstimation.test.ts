@@ -2009,6 +2009,10 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
             })
           ),
       ],
+      [
+        'a request that got no response',
+        () => new Erc20EstimationError('quote', new HttpRequestError({ url: 'https://paymaster.test' })),
+      ],
       ['a bare network error', () => new Error('fetch failed')],
     ];
 
@@ -2035,6 +2039,46 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
 
       expect(hook.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostFormatted: '0.02' });
       expect(hook.isPayingWithErc20).toBe(true);
+    });
+
+    // A failure that answers the same way on every retry is a verdict on the token for now.
+    it.each([
+      [
+        'a -32602 from the paymaster that is not the fee refusal',
+        () =>
+          new Erc20EstimationError(
+            'userOp',
+            new RpcRequestError({
+              body: {},
+              error: { code: -32602, message: 'callData calls executeUserOp, the paymaster does not sign it' },
+              url: 'https://paymaster.test',
+            })
+          ),
+      ],
+      [
+        'a 400 from the quote',
+        () => new Erc20EstimationError('quote', new HttpRequestError({ status: 400, url: 'https://paymaster.test' })),
+      ],
+      [
+        'a paymaster validation error',
+        () => new Erc20EstimationError('userOp', bundlerError(-32501, 'paymaster validation failed')),
+      ],
+    ])('hands the pick back to the preselection on %s', async (_, error) => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
+      act(() => hook.setSelectedFeeToken(usdc()));
+
+      const failure = error();
+      expect((failure as Erc20EstimationError).token).toBeUndefined();
+      erc20Mock.mockRejectedValueOnce(failure);
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(usdc().gasCostFormatted).toBe('Estimation failed');
+      expect(hook.selectedFeeToken?.isNative).toBe(true);
+      expect(blockNow()).toBeNull();
     });
 
     it('never renders the old priced quote once the list reads the failure', async () => {

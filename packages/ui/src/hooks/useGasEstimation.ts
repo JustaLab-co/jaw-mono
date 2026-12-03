@@ -134,6 +134,25 @@ function describeFailure(error: unknown): string {
 }
 
 /**
+ * Whether sending the same estimate again may answer differently: a timeout, a network error, a
+ * 5xx or no response, or a -32000 from a check that could not run. Read by name along the cause
+ * chain, as `isRevert` does.
+ */
+function isTransient(error: unknown): boolean {
+  const seen = new Set<Error>();
+  for (let e = error; e instanceof Error && !seen.has(e); e = e.cause) {
+    seen.add(e);
+    if (e.name === 'TimeoutError') return true;
+    if (e.name === 'HttpRequestError') {
+      const { status } = e as { status?: number };
+      return status === undefined || status >= 500;
+    }
+    if (e.name === 'RpcRequestError') return (e as { code?: number }).code === -32000;
+  }
+  return /fetch failed|failed to fetch/i.test(messageOf(error));
+}
+
+/**
  * The fee token the paymaster refused because the calls would leave it short, if `error` is that.
  * Core names a token only on that refusal.
  */
@@ -548,7 +567,7 @@ export function useGasEstimation({
         if (isInsufficientBalance) {
           // This is an expected case - user doesn't have enough ERC-20 tokens
           // Don't log as error, just mark tokens as insufficient
-          updatedFeeTokens = currentFeeTokens.map((token) => {
+          const marked = currentFeeTokens.map((token) => {
             if (token.isNative) return token;
 
             if (token.balance === 0n) return unpriced(token);
@@ -563,6 +582,7 @@ export function useGasEstimation({
 
             return { ...unpriced(token), gasCostFormatted };
           });
+          updatedFeeTokens = marked;
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
@@ -579,7 +599,8 @@ export function useGasEstimation({
         ethEstimatedForRef.current = ethInputsKey;
         // Under a permission the granter sends the value, not the account paying the fee.
         const sent = permissionId ? 0n : callsWithBigIntValue.reduce((sum, call) => sum + (call.value ?? 0n), 0n);
-        handleEthSuccess(ethResult.value, updatedFeeTokens, sent);
+        const retryable = erc20Result.status === 'rejected' && isTransient(erc20Result.reason);
+        handleEthSuccess(ethResult.value, updatedFeeTokens, sent, retryable);
       } else if (ethInsufficientFunds) {
         // Defensive: this branch only runs when the ETH leg was actually measured, so the key is
         // already stale — but a fallback fee must never become reusable if that ever changes.
@@ -652,25 +673,30 @@ export function useGasEstimation({
    * ERC-20 the paymaster proved. A coin that falls short is the shortfall a prefund error
    * reports, whatever ends up selected. An empty list means fee tokens are not offered at all.
    */
-  const handleEthSuccess = useCallback((gasPrice: string, updatedFeeTokens: FeeTokenOption[], sent: bigint) => {
-    setGasFee(gasPrice);
-    if (updatedFeeTokens.length === 0) {
-      setGasEstimationError('');
-      return;
-    }
+  const handleEthSuccess = useCallback(
+    (gasPrice: string, updatedFeeTokens: FeeTokenOption[], sent: bigint, retryable: boolean) => {
+      setGasFee(gasPrice);
+      if (updatedFeeTokens.length === 0) {
+        setGasEstimationError('');
+        return;
+      }
 
-    const pick = preselectFeeToken(updatedFeeTokens, parseEther(gasPrice) + sent);
-    setGasEstimationError(pick?.isNative ? '' : INSUFFICIENT_FUNDS_ERROR);
-    setSelectedFeeToken((prev) => {
-      const owner = ownerPickRef.current;
-      if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
-      // The owner's pick stays while it can pay, or while its estimate failed for a reason a retry
-      // can fix. Otherwise the dialog moves to the preselection, so the owner sees the new token
-      // and fee before Confirm.
-      const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
-      return ownerToken && (ownerToken.isSelectable || failedToEstimate(ownerToken)) ? ownerToken : pick;
-    });
-  }, []);
+      const pick = preselectFeeToken(updatedFeeTokens, parseEther(gasPrice) + sent);
+      setGasEstimationError(pick?.isNative ? '' : INSUFFICIENT_FUNDS_ERROR);
+      setSelectedFeeToken((prev) => {
+        const owner = ownerPickRef.current;
+        if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
+        // The owner's pick stays while it can pay, or while its estimate failed for a reason a retry
+        // can fix. Otherwise the dialog moves to the preselection, so the owner sees the new token
+        // and fee before Confirm.
+        const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
+        return ownerToken && (ownerToken.isSelectable || (retryable && failedToEstimate(ownerToken)))
+          ? ownerToken
+          : pick;
+      });
+    },
+    []
+  );
 
   /**
    * Handle ETH insufficient funds - try to fallback to ERC-20
