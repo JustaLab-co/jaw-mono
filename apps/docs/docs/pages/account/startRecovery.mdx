@@ -76,14 +76,14 @@ type StartedRecovery = {
 
 After it returns:
 
-- Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment, and follow it with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`
+- Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment: `buildRecoveryApproveLink(approveUrl, requestId)` from `@jaw.id/core` builds it, and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses. Follow the request with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`
 - The new passkey becomes an owner only after enough guardians approve and the wait has passed, and only on the networks where the request completes. Until then, signing in with it throws `RecoveryNotFinishedError`. On a network where the account has no code, it throws `AccountNotOnNetworkError`; sign in on a network where the account is deployed
 - Recovery covers only the networks where it was set up. The lost passkey stays an owner until it is removed with [removeOwner()](/account/removeOwner), one network at a time, as a paid transaction
 
 ## Example
 
 ```typescript
-import { Account, recoveryRequestCode } from '@jaw.id/core';
+import { Account, buildRecoveryApproveLink, recoveryRequestCode } from '@jaw.id/core';
 
 const started = await Account.startRecovery(
   { chainId: 84532, apiKey: 'your-api-key' },
@@ -91,7 +91,7 @@ const started = await Account.startRecovery(
 );
 
 // Guardians open your guardian page with the request id as its last segment
-const link = `https://example.com/recover/approve/${started.requestId}`;
+const link = buildRecoveryApproveLink('https://example.com/recover/approve', started.requestId);
 
 // Both people read this code to each other to confirm it is the same request
 console.log(link, recoveryRequestCode(started.requestId));

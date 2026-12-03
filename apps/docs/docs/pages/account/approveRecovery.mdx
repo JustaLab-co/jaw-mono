@@ -135,7 +135,7 @@ const approval = await approveRecovery({
 
 ## Build your own guardian page
 
-In AppSpecific mode a guardian's passkey belongs to your app's domain, so guardians approve on a page of your app: the `recoveryApproveUrl` preference, which the request id is appended to (see [wallet_startRecovery](/api-reference/wallet_startRecovery#the-guardian-page)). Two helpers from `@jaw.id/core` belong on that page:
+In AppSpecific mode a guardian's passkey belongs to your app's domain, so guardians approve on a page of your app: the `recoveryApproveUrl` preference, which the request id is appended to as the last path segment, as `buildRecoveryApproveLink(recoveryApproveUrl, requestId)` builds the link (see [wallet_startRecovery](/api-reference/wallet_startRecovery#the-guardian-page)). Two helpers from `@jaw.id/core` belong on that page:
 
 - `assertCeremonyForRequest(ceremony, requestId)` throws `-32602` when a request you fetched is not the one `requestId` names: its id must hash from its own account, subject and salt, and match `requestId`. Call it on every request you fetch, before you show it, so what the guardian reads is what the id in the link commits to
 - `recoveryRequestCode(requestId)` returns a short code such as `TZJ-8CM`, the same on every screen that shows the request. Show it so the guardian and the person recovering can read it to each other and confirm they are looking at the same request. It is derived from the request id alone, so it says nothing about who opened the request
@@ -148,8 +148,8 @@ import type { Hex } from 'viem';
 
 const apiKey = 'your-api-key';
 
-// https://example.com/recover/approve/<requestId>
-const requestId = window.location.pathname.split('/').pop() as Hex;
+// The link buildRecoveryApproveLink built: https://example.com/recover/approve/<requestId>
+const requestId = decodeURIComponent(window.location.pathname.split('/').pop() ?? '') as Hex;
 
 const ceremony = await getCeremony(requestId, apiKey);
 assertCeremonyForRequest(ceremony, requestId); // Throws when it is not the request the link names

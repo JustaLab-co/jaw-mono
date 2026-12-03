@@ -11,12 +11,16 @@ Get where a recovery change would be relayed, and why each other network would n
 ## Signature
 
 ```typescript
-async getRecoveryNetworks(): Promise<RecoveryNetworksPlan>
+async getRecoveryNetworks(options?: { baseChainId?: number }): Promise<RecoveryNetworksPlan>
 ```
 
 ## Parameters
 
-None.
+### options.baseChainId (optional)
+
+Type: `number`
+
+The network to plan from instead of the one most networks share. It must be a network that can take a change and holds guardians, such as one in `baseOptions`; any other is refused with `-32602`. The other networks are then marked against its guardians and threshold.
 
 ## Returns
 
@@ -29,6 +33,24 @@ type RecoveryNetworksPlan = {
   networks: RecoveryNetwork[];
   /** Set when there is a base: whether it is the connected network */
   connectedIsBase?: boolean;
+  /** Set when there is a base: how it was picked */
+  baseChoice?: RecoveryBaseChoice;
+  /** Set when there is a base: every setup the base can be, held by the most networks first */
+  baseOptions?: RecoveryBaseOption[];
+};
+
+/**
+ * majority: more of the networks it is picked among hold its setup than hold any other
+ * tie: another setup is held by as many of them
+ * chosen: the caller named it with baseChainId
+ */
+type RecoveryBaseChoice = 'majority' | 'tie' | 'chosen';
+
+type RecoveryBaseOption = {
+  /** The networks that can take a change and hold this setup, ascending */
+  chainIds: number[];
+  /** The setup of the lowest of them */
+  config: ReachableRecoveryChainConfig;
 };
 
 type RecoveryNetwork = {
@@ -70,13 +92,14 @@ type RecoveryNetworkStatus =
 
 1. Reads the account's recovery setup on every network that supports recovery, and whether this account's key is an owner on each network where the account is deployed and the recovery manager is an owner
 2. Marks a network `ready` only when a relayed change would pass there: the account is deployed, the recovery manager and this key are owners, and the guardians match the base network. A network that did not answer the setup read, or whose owner read failed, is `unreachable`, never assumed to be undeployed or not owned; the other networks are still read and planned
-3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among those with guardians (or among all of them when none has any), the base is the setup the most of them share. The connected network wins only a tie, then the lowest chain id. A repair then copies the setup most networks hold, never the one the connected network happens to hold
-4. Sets `connectedIsBase`, so a screen can say when the change is planned from another network than the connected one, and why the connected one is then listed as `behind`, `out-of-sync` or unable to take it
-5. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
+3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among those with guardians (or among all of them when none has any), the base is the setup the most of them share. The connected network wins only a tie, then the lowest chain id. A repair then copies the setup most networks hold, never the one the connected network happens to hold. With `options.baseChainId`, the base is that network instead
+4. Sets `baseChoice`: `majority` when more networks hold the base's setup than any other setup (every one of them included), `tie` when another setup is held by as many, so a screen can ask the owner which one to keep, and `chosen` with `options.baseChainId`. Sets `baseOptions` to every distinct setup among those networks, held by the most networks first, then by the lowest chain id. Pass a chain id of one of them as `baseChainId` to plan from it
+5. Sets `connectedIsBase`, so a screen can say when the change is planned from another network than the connected one, and why the connected one is then listed as `behind`, `out-of-sync` or unable to take it
+6. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
 
-Throws `RecoveryBackendError` when the setup cannot be read, and `RecoveryConfigMismatchError` (`-32603`) when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment.
+Throws `-32602` when `options.baseChainId` names a network that cannot take a change or holds no guardians, `RecoveryBackendError` when the setup cannot be read, and `RecoveryConfigMismatchError` (`-32603`) when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment.
 
-`planRecoveryNetworks(chains, signerIsOwner, connectedChainId)` from `@jaw.id/core` makes the same plan from a setup read and the ownership per network, offline. In `signerIsOwner`, `null` marks a network whose owner read failed.
+`planRecoveryNetworks(chains, signerIsOwner, connectedChainId, baseChainId?)` from `@jaw.id/core` makes the same plan from a setup read and the ownership per network, offline. In `signerIsOwner`, `null` marks a network whose owner read failed.
 
 :::info
 To show what a change or a repair would do before anything is signed, use [getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) and [getRecoverySyncPlan()](/account/syncRecovery#plan-without-signing).
@@ -106,6 +129,23 @@ if (!base) {
     'Goes to',
     networks.filter((network) => network.status === 'ready').map((n) => n.chainId)
   );
+}
+```
+
+When `baseChoice` is `tie`, let the owner pick which setup to keep, then plan from a network that holds it:
+
+```typescript
+const plan = await account.getRecoveryNetworks();
+
+if (plan.baseChoice === 'tie' && plan.baseOptions) {
+  for (const option of plan.baseOptions) {
+    console.log(option.chainIds, `${option.config.threshold} of ${option.config.recoveries.length} guardians`);
+  }
+
+  // The owner picked the second setup listed
+  const baseChainId = plan.baseOptions[1].chainIds[0];
+  const repair = await account.getRecoverySyncPlan({ baseChainId });
+  console.log(repair.groups);
 }
 ```
 

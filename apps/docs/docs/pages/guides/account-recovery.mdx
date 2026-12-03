@@ -169,7 +169,7 @@ The user can start from the "Lost your passkey?" link on the connect screen, wit
 
 ```tsx
 import { useStartRecovery } from '@jaw.id/wagmi';
-import { recoveryRequestCode } from '@jaw.id/core';
+import { buildRecoveryApproveLink, recoveryRequestCode } from '@jaw.id/core';
 import type { Address } from 'viem';
 
 function LostPasskey({ account }: { account?: Address }) {
@@ -178,7 +178,10 @@ function LostPasskey({ account }: { account?: Address }) {
   if (data) {
     return (
       <div>
-        <p>Send this link to your guardians: https://keys.jaw.id/recover/approve/{data.requestId}</p>
+        <p>
+          Send this link to your guardians:{' '}
+          {buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', data.requestId)}
+        </p>
         <p>Your request code: {recoveryRequestCode(data.requestId)}. Read it to each guardian who contacts you.</p>
       </div>
     );
@@ -315,7 +318,7 @@ export const config = createConfig({
 });
 ```
 
-`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. It has no user name or password, and its host is written in plain ASCII (an internationalized name in its `xn--` form). `isRecoveryApproveUrl` from `@jaw.id/core` applies this rule. The guardian link is that URL with the request id appended as a path segment: `https://myapp.com/recover/approve/0x...`.
+`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. It has no user name or password, no query string or fragment, and its host is written in plain ASCII (an internationalized name in its `xn--` form). `isRecoveryApproveUrl` from `@jaw.id/core` applies this rule. The guardian link is that URL with the request id appended as a path segment, such as `https://myapp.com/recover/approve/0x...`: build it with `buildRecoveryApproveLink(recoveryApproveUrl, requestId)` from `@jaw.id/core`, which throws `-32602` for a URL `isRecoveryApproveUrl` refuses.
 
 :::warning
 Without `recoveryApproveUrl`, `useStartRecovery` fails with `-32602` before any screen opens, so no passkey is created. `ReactUIHandler` also hides "Lost your passkey?" on the connect screen and logs a warning once in the console.
@@ -323,7 +326,7 @@ Without `recoveryApproveUrl`, `useStartRecovery` fails with `-32602` before any 
 
 ### Steps 1 to 6
 
-Setup, reading, starting, following and cancelling use the same hooks and code as in [Cross-Platform](#cross-platform-with-wagmi). The dialogs are your app's: the setup review, the start screens with the request code and the link to your page, the owner's warning on the connect screen, and the cancel review. In your own UI, build the guardian link from `recoveryApproveUrl` instead of keys.jaw.id.
+Setup, reading, starting, following and cancelling use the same hooks and code as in [Cross-Platform](#cross-platform-with-wagmi). The dialogs are your app's: the setup review, the start screens with the request code and the link to your page, the owner's warning on the connect screen, and the cancel review. In your own UI, build the guardian link with `buildRecoveryApproveLink` from `recoveryApproveUrl` instead of keys.jaw.id.
 
 ### 7. Host the Guardian Page
 
@@ -447,7 +450,7 @@ The SDK checks only that the request is the one its id names, that it has not ex
 
 - The account is one your service guards, and its owner asked you for this recovery through a channel you already trust for them, such as a signed-in session or your support process.
 - The request code the owner reads to you matches `recoveryRequestCode(requestId)`.
-- The account has no other open request you were not told about: `readRecoveryRequests(account, chains, apiKey)` from `@jaw.id/core` lists them in `pending`, with `chains` from `getRecoveryConfig(account, apiKey)`. It includes a request the recovery service reports as closed while a network still holds it.
+- The account has no other open request you were not told about: `readRecoveryRequests(account, chains, apiKey)` from `@jaw.id/core` lists them in `pending`, with `chains` from `getRecoveryConfig(account, apiKey)`. It reads every request the recovery service lists as pending, and the requests opened in the last 30 days whatever the service reports, so it includes a recent request the service reports as closed while a network still holds it. Its `recentIncomplete` is `true` when the recent requests could not all be read.
 
 ## After Setup: Networks Without the Guardians
 
@@ -467,13 +470,14 @@ A network where the account is not deployed (`not-deployed`) or where recovery i
 ```typescript
 // Show this repair to the owner first, then sign exactly it
 const plan = await account.getRecoverySyncPlan();
+const nothingToAcknowledge = (plan.openableRequests ?? []).length === 0 && !plan.unreadRequests;
 
-if (plan.groups.length > 0 && (plan.openableRequests ?? []).length === 0) {
+if (plan.groups.length > 0 && nothingToAcknowledge) {
   const { batches, skipped } = await account.syncRecovery({ expected: plan });
 }
 ```
 
-A setup or a repair that would add guardians on a network where a cancelled request's approvals, still valid until its expiry, could then open it is refused until the owner chooses: wait for that date, change the guardians, or go ahead with `acknowledgeOpenableRequests: true`. The plan lists such requests in `openableRequests`. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
+A setup or a repair that would let a request be opened on a network it writes to, while the request's guardian approvals are still valid, is refused until the owner chooses: wait until those approvals expire, change the guardians, or go ahead once a screen has shown the requests, passing the id of each in `acknowledgeOpenableRequests`. The plan lists such requests in `openableRequests`, and sets `unreadRequests` when some requests could not be read and the change adds a guardian or lowers a threshold; then the list also needs `'unread-requests'`. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
 
 ## After a Recovery
 

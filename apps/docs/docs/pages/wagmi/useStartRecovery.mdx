@@ -94,10 +94,12 @@ The JAW connector to use. Defaults to the connected connector when it is JAW, el
 
 ## Guardian Link
 
-The link guardians open is the `recoveryApproveUrl` preference with the request id appended as a path segment. In Cross-Platform mode the default is `https://keys.jaw.id/recover/approve`:
+The link guardians open is the `recoveryApproveUrl` preference with the request id appended as a path segment. In Cross-Platform mode the default is `https://keys.jaw.id/recover/approve`. Build it with `buildRecoveryApproveLink` from `@jaw.id/core`, which encodes the id as one path segment and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses:
 
 ```typescript
-const link = `https://keys.jaw.id/recover/approve/${data.requestId}`;
+import { buildRecoveryApproveLink } from '@jaw.id/core';
+
+const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', data.requestId);
 ```
 
 ## Action (Non-React)
@@ -116,7 +118,7 @@ Takes the same variables as `mutate()` and returns a `CreatedCeremony`.
 
 ```tsx
 import { useStartRecovery } from '@jaw.id/wagmi';
-import { recoveryRequestCode } from '@jaw.id/core';
+import { buildRecoveryApproveLink, recoveryRequestCode } from '@jaw.id/core';
 
 function LostPasskey() {
   const { mutate: startRecovery, data, isPending } = useStartRecovery();
@@ -124,7 +126,10 @@ function LostPasskey() {
   if (data) {
     return (
       <div>
-        <p>Send this link to your guardians: https://keys.jaw.id/recover/approve/{data.requestId}</p>
+        <p>
+          Send this link to your guardians:{' '}
+          {buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', data.requestId)}
+        </p>
         <p>Your request code: {recoveryRequestCode(data.requestId)}</p>
       </div>
     );

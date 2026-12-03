@@ -4,7 +4,7 @@
 **Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
 :::
 
-Read an account's recovery setup on every network that supports recovery, and its recovery requests in two groups: those still open on some network, and those closed everywhere whose guardian approvals have not expired yet. It is silent: no screen opens and nothing is signed.
+Read an account's recovery setup on every network that supports recovery, and its recovery requests in two groups: those still open on some network, and those closed everywhere whose guardian approvals have not expired yet, with `recentIncomplete` saying whether the second group was read in full. It is silent: no screen opens and nothing is signed.
 
 **Authentication Required:** No (if address provided)
 
@@ -121,7 +121,8 @@ Returns the account's recovery state.
       ],
       "thresholdReached": true
     }
-  ]
+  ],
+  "recentIncomplete": false
 }
 ```
 
@@ -150,17 +151,18 @@ Each guardian in `recoveries`:
 
 ### pending
 
-The account's requests that are open somewhere, newest first. A request is here when the recovery service lists it as pending on a network (still collecting approvals, waiting out its delay, or with a cancel that did not land), when a network's recovery manager holds it whatever the service reports, or when it landed on a network the service has not seen it leave and that network could not be read.
+The account's requests that are open somewhere, newest first, among the requests read: every request the recovery service lists as pending, and the recent ones (see [Behavior](#behavior)). A request is here when the service lists it as pending on a network (collecting approvals, held back by a daily limit, queued, waiting out its delay, on a network where recovery is switched off, or with a cancel that did not land), when a network's recovery manager holds it whatever the service reports, or when a network where the manager may hold it could not be read. A manager may hold a request on a network where it landed and the service has not seen it leave, and on a network where it was never opened while its approvals may be valid and may have reached the threshold. Every page of the requests the service lists as pending is read: the call fails rather than return part of them.
 
-| Field       | Type          | Description                                                                                                                                                                                                                    |
-| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `requestId` | `0x${string}` | The request's id, the same on every network                                                                                                                                                                                    |
-| `account`   | `0x${string}` | The account being recovered                                                                                                                                                                                                    |
-| `subject`   | `0x${string}` | The new owner the guardians approve: a 64-byte passkey public key, or a 32-byte padded address                                                                                                                                 |
-| `expiry`    | `string`      | The expiry each guardian's approval is signed over (ISO 8601)                                                                                                                                                                  |
-| `createdAt` | `string`      | When it was opened (ISO 8601)                                                                                                                                                                                                  |
-| `chains`    | `array`       | The request on each network, as the recovery service tracks it: `chainId`, `status`, `executeAt`, `requestTxHash`, `executeTxHash`, `reason`. See [request statuses](/api-reference/wallet_getRecoveryStatus#request-statuses) |
-| `onChain`   | `array`       | The request as each network's recovery manager holds it: every network of `chains`, then every other network of the account's recovery setup (see below)                                                                       |
+| Field               | Type          | Description                                                                                                                                                                                                                    |
+| ------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `requestId`         | `0x${string}` | The request's id, the same on every network                                                                                                                                                                                    |
+| `account`           | `0x${string}` | The account being recovered                                                                                                                                                                                                    |
+| `subject`           | `0x${string}` | The new owner the guardians approve: a 64-byte passkey public key, or a 32-byte padded address                                                                                                                                 |
+| `expiry`            | `string`      | The expiry each guardian's approval is signed over (ISO 8601)                                                                                                                                                                  |
+| `createdAt`         | `string`      | When it was opened (ISO 8601)                                                                                                                                                                                                  |
+| `chains`            | `array`       | The request on each network, as the recovery service tracks it: `chainId`, `status`, `executeAt`, `requestTxHash`, `executeTxHash`, `reason`. See [request statuses](/api-reference/wallet_getRecoveryStatus#request-statuses) |
+| `onChain`           | `array`       | The request as each network's recovery manager holds it: every network of `chains`, then every other network of the account's recovery setup (see below)                                                                       |
+| `uncheckedChainIds` | `number[]`    | Present only when not empty: the networks where the manager may hold the request and could not be read, ascending. Their `onChain` entries say `pending: null`, and the request counts as open while any is listed             |
 
 Each entry of `onChain`:
 
@@ -180,14 +182,20 @@ The account's requests that are closed on every network, by the recovery service
 | ------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `thresholdReached` | `boolean \| null` | Whether the approvals reached the threshold, as the service's statuses show it: `true` once the request was queued on a network; `null` when they do not say |
 
-Approvals stay valid until the request's `expiry`, even after the request is cancelled. Until then they could open the request on a network whose recovery manager holds enough of the same guardians and where it was never opened. This is why the [wallet_setupRecovery](/api-reference/wallet_setupRecovery) screen asks before such a change, and [account.setupRecovery()](/account/setupRecovery) refuses it unless the caller acknowledges it. A request whose approvals expired, that no network holds and none may still hold, is in neither group.
+This group is read from the account's recent requests: newest first, up to the first request whose approvals have expired, for at most 4 pages. A request no network holds whose `expiry` cannot be read is kept here. A request whose approvals expired, that no network holds and none may still hold, is in neither group.
+
+A request's approvals count until its `expiry`. Before a recovery change is signed, [account.setupRecovery()](/account/setupRecovery) and [account.syncRecovery()](/account/syncRecovery) list each request of either group whose approvals would reach the threshold the change writes to a network where the request was never opened, and do not reach the threshold that network holds now, and refuse the change with `-32602` until the caller passes that request's id in `acknowledgeOpenableRequests`. The [wallet_setupRecovery](/api-reference/wallet_setupRecovery) screen shows such requests before the owner signs.
+
+### recentIncomplete
+
+`true` when the account's recent requests could not be read in full: a page could not be read, or the list was still paging after 4 pages (`MAX_RECENT_REQUEST_PAGES`). `closedWithValidApprovals` may then be missing requests whose approvals are still valid. `pending` is read on its own and is complete either way. A failed read of the recent requests never fails the call.
 
 ## Behavior
 
 - Silent: never opens a screen or prompts, connected or not
 - Reads the address you send, else the connected account
-- Reads every page of the account's request list, whatever status the recovery service gives each request: a request it reports as failed, cancelled, skipped or not included can still be held by a network, and its approvals stay valid until its expiry. When the list cannot be read in full, the call fails with `-32603` rather than return part of it or an empty list
-- `onChain` is read from each network directly, one batched read per network, so a request a network holds shows in `pending` even when the recovery service reports otherwise
+- Reads the account's requests in two reads, side by side. The open requests: every page of those the recovery service lists as pending; when this list cannot be read in full, the call fails rather than return part of it or an empty list. The recent requests: the whole list, newest first, whatever status the recovery service gives each request, up to the first whose approvals have expired, for at most 4 pages; when this read fails or stops at the cap, the call still answers, with `recentIncomplete: true`. A recent request the service reports as failed, cancelled, skipped or not included is still read on chain, since a network can still hold it
+- `onChain` is read from each network directly, so a request a network holds shows in `pending` even when the recovery service reports otherwise. The reads on one network go out together, as one Multicall3 call where the network has Multicall3, else as one call per request
 - Checks every guardian's `recoveryId` against the account, its provider and its commitment, and fails with `RecoveryConfigMismatchError` (`-32603`) when one does not match
 - Nothing tells the owner about a pending request on its own: JAW sends no email, push message or other alert. The connect screen shows a warning, and your app can show one from this read
 
@@ -196,7 +204,7 @@ Approvals stay valid until the request's `expiry`, even after the request is can
 | Code   | Description                                                                                                              |
 | ------ | ------------------------------------------------------------------------------------------------------------------------ |
 | -32602 | Invalid params (address required when no account is connected, not a 20-byte address, or params that are not one object) |
-| -32603 | The request list could not be read in full, or a guardian's id does not match it                                         |
+| -32603 | The open requests could not be read in full, or a guardian's id does not match it                                        |
 | Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                         |
 
 ## Example
@@ -220,6 +228,9 @@ if (held.length > 0) {
 
 for (const closed of recovery.closedWithValidApprovals ?? []) {
   console.log('Closed, with approvals valid until', closed.expiry, closed.requestId);
+}
+if (recovery.recentIncomplete) {
+  console.log('Not every recent request could be read: the closed list may be missing some');
 }
 ```
 

@@ -11,7 +11,7 @@ Cancel a recovery request on the connected network only, from the account itself
 ## Signature
 
 ```typescript
-async cancelRecoveryOnNetwork(requestId: Hex): Promise<Hash>
+async cancelRecoveryOnNetwork(requestId: Hex): Promise<RecoveryNetworkCancelResult>
 ```
 
 ## Parameters
@@ -24,21 +24,37 @@ The request's id, the same on every network. The `requestId` of an entry in `pen
 
 ## Returns
 
-`Promise<Hash>` - The transaction hash, once the transaction landed.
+`Promise<RecoveryNetworkCancelResult>` - The transaction, once it succeeded, and the request as the manager on this network holds it afterwards.
+
+```typescript
+type RecoveryNetworkCancelResult = {
+  /** The connected network */
+  chainId: number;
+  /** The transaction that carried the cancel */
+  transactionHash: Hex;
+  /** Read again after the transaction: true when the manager holds no request by this id, false when it still does, null when the read failed */
+  gone: boolean | null;
+};
+```
 
 ## Behavior
 
-1. Reads the request from the recovery manager on the connected network. Throws `-32603` when it cannot be read
+1. Reads the request from the recovery manager on the connected network. Throws `-32603`, with nothing sent, when it cannot be read
 2. Refuses, with `-32602` and nothing sent, when the manager on this network holds no request by this id, or holds one for another account
-3. Sends one transaction through [sendTransaction()](/account/sendTransaction), in which the account calls the recovery manager's `cancelRecoveryRequest` with the request id. It is paid like any other transaction from the account: by the account's paymaster when it has one
-4. Returns once the transaction landed
+3. Sends one transaction in which the account calls the recovery manager's `cancelRecoveryRequest` with the request id. It is paid like any other transaction from the account: by the account's paymaster when it has one
+4. Waits for the transaction's result. When the transaction reverted, it throws [`RecoveryNetworkCancelError`](/advanced/recovery-errors#recoverynetworkcancelerror) (`-32003`): the cancel did not take effect, and the request is as it was
+5. Once the transaction succeeded, reads the request again on this network and returns `gone`
+
+When the transaction cannot be sent, or was sent and no result came back, it throws what [sendTransaction()](/account/sendTransaction) throws. Read the request again with [getRecovery()](/account/getRecovery) before trying again.
+
+To show the fee before sending, build the call with `buildCancelRecoveryRequestCall(requestId)` from `@jaw.id/core` and pass it to `account.calculateGasCost()`, which returns the cost in ETH as a string, or to [estimateGas()](/account/estimateGas), which returns the gas.
 
 It changes the connected network only. To cancel the request on another network this way, use an `Account` for that network. Where the relayed cancel reaches, use [cancelRecovery()](/account/cancelRecovery) instead: one signature for every network, relayed by JAW, with no transaction from the account.
 
 ## Example
 
 ```typescript
-import { Account } from '@jaw.id/core';
+import { Account, RecoveryNetworkCancelError, buildCancelRecoveryRequestCall } from '@jaw.id/core';
 
 // Connected on the network where the request is still held
 const account = await Account.get({
@@ -54,8 +70,21 @@ const held = pending.find((request) =>
 );
 
 if (held) {
-  const hash = await account.cancelRecoveryOnNetwork(held.requestId);
-  console.log(`Cancelled on chain ${account.chainId}:`, hash);
+  // Show the fee before the owner confirms
+  const fee = await account.calculateGasCost([buildCancelRecoveryRequestCall(held.requestId)]);
+  console.log(`Cancelling costs about ${fee} ETH`);
+
+  try {
+    const { transactionHash, gone } = await account.cancelRecoveryOnNetwork(held.requestId);
+    console.log(`Cancel on chain ${account.chainId}:`, transactionHash);
+    if (gone === false) console.log('The recovery manager still holds the request');
+    if (gone === null) console.log('Read the request again to confirm it is gone');
+  } catch (error) {
+    if (error instanceof RecoveryNetworkCancelError) {
+      console.log('The cancel reverted and the request is as it was:', error.transactionHash);
+    }
+    throw error;
+  }
 }
 ```
 
@@ -64,3 +93,4 @@ if (held) {
 - [account.cancelRecovery()](/account/cancelRecovery) - Cancel a request on every network it reaches, relayed by JAW
 - [account.getRecovery()](/account/getRecovery) - Find the open requests and where each is held
 - [account.sendTransaction()](/account/sendTransaction) - How the transaction is sent and paid
+- [Recovery errors](/advanced/recovery-errors#recoverynetworkcancelerror) - `RecoveryNetworkCancelError`

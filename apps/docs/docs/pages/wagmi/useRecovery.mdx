@@ -77,6 +77,8 @@ type RecoveryState = {
   pending: PendingRecoveryRequest[];
   /** The account's requests closed everywhere whose approvals have not expired, newest first */
   closedWithValidApprovals?: ClosedRecoveryRequest[];
+  /** True when the account's recent requests could not be read in full: closedWithValidApprovals may be missing some */
+  recentIncomplete?: boolean;
 };
 
 /** Narrow on `status` before reading the other fields */
@@ -131,17 +133,19 @@ type PendingRecoveryRequest = {
   }>;
   /** The request as each network's chain holds it; pending: null where the read failed */
   onChain?: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  /** Present when not empty: the networks where the manager may hold the request and could not be read */
+  uncheckedChainIds?: number[];
 };
 
 /** The same fields, closed on every network, while its approvals stay valid until `expiry` */
-type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain'> & {
+type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain' | 'uncheckedChainIds'> & {
   onChain: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
   /** Whether the approvals reached the threshold, as the recovery service's statuses show it; null when they do not say */
   thresholdReached: boolean | null;
 };
 ```
 
-A request in `pending` is open somewhere: collecting approvals, waiting out its delay, or with a cancel that did not land on a network, or held by a network's recovery manager whatever the recovery service reports. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
+A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). `pending` is read from every page of the requests the service lists as pending, and the query fails when that list cannot be read in full. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
 
 ## Query Key
 
