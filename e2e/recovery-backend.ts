@@ -8,6 +8,7 @@ import {
   getAddress,
   keccak256,
   pad,
+  size,
   toHex,
   type Address,
   type Hex,
@@ -282,11 +283,15 @@ export class RecoveryBackend {
     }
   }
 
-  /** Recovery on, on `chainIds`: `guardians` registered with `delay`, `threshold` of them to approve. */
-  setUp(chainIds: number[], guardians: Address[], threshold: number, delay = TWO_DAYS) {
+  /**
+   * Recovery on, on `chainIds`: `guardians` registered with `delay`, `threshold` of them to approve.
+   * A guardian is an address, registered padded to 32 bytes, or a passkey's key as its account
+   * holds it, registered as it is.
+   */
+  setUp(chainIds: number[], guardians: (Address | Hex)[], threshold: number, delay = TWO_DAYS) {
     this.readyForSetup(chainIds);
     const recoveries = guardians.map((guardian) => {
-      const commitment = pad(guardian);
+      const commitment = size(guardian) === 20 ? pad(guardian) : guardian;
       return {
         recoveryId: recoveryIdOf(this.account, commitment),
         provider: SIGNATURE_RECOVERY_PROVIDER,

@@ -14,7 +14,7 @@ import {
 } from 'viem';
 import type { BrowserContext, Page } from '@playwright/test';
 
-import { Dapp, expect, HTTPS, KEYS_URL, keys, test as base, type Dialog, type Passkey } from './fixtures';
+import { Dapp, expect, HTTPS, KEYS_URL, keys, Network, Passkey, test as base, type Dialog } from './fixtures';
 import {
   AdminOp,
   BASE_SEPOLIA,
@@ -405,6 +405,82 @@ test.describe('guardian page', () => {
     await expect(page.getByText(/The request is on hold because a daily limit was reached/)).toBeVisible();
     // Sent once: a held approval is where the request stands, not something to send again.
     expect(recovery.received.approvals).toHaveLength(1);
+  });
+});
+
+test.describe('App-Specific guardian page', () => {
+  test('a recovery started in the playground links to its own approve page, where a passkey guardian approves', async ({
+    browser,
+    page,
+    context,
+    passkey,
+  }) => {
+    // The account being recovered lost its passkey; the test's passkey is one of its two guardians.
+    const lost = new Passkey();
+    const recovery = new RecoveryBackend(lost.account, lost.publicKey);
+    await recovery.install(context);
+    recovery.setUp([BASE_SEPOLIA], [passkey.publicKey, BOB], 2);
+
+    // The recovering user starts from the playground's own sign-in screen.
+    const dapp = new Dapp(page, context);
+    await page.goto('/core?mode=app-specific');
+    await expect(page.getByRole('button', { name: /^Execute/ }).last()).toBeEnabled();
+    await dapp.executeWithoutDialog();
+    await page.getByRole('button', { name: 'Lost your passkey?' }).first().click();
+
+    await expect(page.getByText('Recover your account.')).toBeVisible({ timeout: SETTLES });
+    const field = page.getByPlaceholder('Name or address');
+    await field.fill(lost.account);
+    await field.press('Enter');
+    await expect(page.getByText('Recovery on', { exact: true })).toBeVisible({ timeout: SETTLES });
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(page.getByText('New key, same account.')).toBeVisible();
+    await page.getByRole('button', { name: 'Create new passkey' }).click();
+
+    await expect(page.getByText('Ask your guardians.')).toBeVisible({ timeout: SETTLES });
+    expect(recovery.received.ceremonies).toHaveLength(1);
+    const [opened] = recovery.received.ceremonies;
+    expect(getAddress(opened.account)).toBe(lost.account);
+    const requestId = requestIdOf(opened.account, opened.subject, opened.salt);
+    // The link opens the playground's own page, on the origin the recovery started from.
+    const link = `${PLAYGROUND_URL}/recover/approve/${requestId}`;
+    await expect(page.getByText(link.replace(/^https?:\/\//, ''), { exact: true })).toBeVisible();
+
+    // The guardian opens it in a browser of their own, where the playground holds their passkey.
+    const guardianContext = await browser.newContext();
+    try {
+      await new Network().install(guardianContext);
+      await recovery.install(guardianContext);
+      guardianContext.on('page', (tab) => passkey.watch(guardianContext, tab));
+      await seedPlayground(guardianContext, passkey);
+
+      const guardian = await guardianContext.newPage();
+      await guardian.goto(link);
+      await expect(guardian.getByText(requestId, { exact: true })).toBeVisible({ timeout: SETTLES });
+      await guardian.getByRole('button', { name: 'Review and approve' }).click();
+      await keys.account(guardian).click();
+
+      await expect(guardian.getByRole('heading', { name: /^Approve a new passkey for/ })).toBeVisible({
+        timeout: SETTLES,
+      });
+      await expect(guardian.getByText(requestCode(requestId))).toBeVisible();
+      await guardian.getByText(/I contacted .* myself/).click();
+      await guardian.getByText('No one is rushing me.', { exact: false }).click();
+      await guardian.getByRole('button', { name: 'Approve', exact: true }).click();
+
+      // The page shows what wallet_approveRecovery answered.
+      await expect(guardian.locator('main pre')).toHaveText(/^OK/, { timeout: SETTLES });
+      await expect(guardian.locator('main pre')).toContainText('"collected": 1');
+      expect(recovery.received.approvals).toHaveLength(1);
+      const [approval] = recovery.received.approvals;
+      expect(approval.requestId).toBe(requestId);
+      expect(approval.recoveryId).toBe(recoveryIdOf(lost.account, passkey.publicKey));
+      const ceremony = recovery.ceremony(requestId);
+      if (!ceremony) throw new Error('the backend holds no request under the link’s id');
+      expect(passkeySigned(passkey, hashTypedData(recoverTypedData(ceremony)), approval.proof)).toBe(true);
+    } finally {
+      await guardianContext.close();
+    }
   });
 });
 
