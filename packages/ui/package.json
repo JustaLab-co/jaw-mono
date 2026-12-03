@@ -68,6 +68,24 @@
           "parallel": false
         }
       },
+      "typecheck": {
+        "dependsOn": [
+          "build",
+          "^typecheck"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/**/*.d.ts",
+          "{projectRoot}/dist/**/*.d.ts.map",
+          "{projectRoot}/dist/tsconfig.lib.tsbuildinfo",
+          "{workspaceRoot}/packages/core/dist/**/*.d.ts",
+          "{workspaceRoot}/packages/core/dist/**/*.d.ts.map",
+          "{workspaceRoot}/packages/core/dist/tsconfig.lib.tsbuildinfo"
+        ],
+        "options": {
+          "cwd": "{projectRoot}",
+          "command": "tsc --build --emitDeclarationOnly && node scripts/strip-css-imports.mjs"
+        }
+      },
       "test": {
         "cache": true,
         "dependsOn": [
