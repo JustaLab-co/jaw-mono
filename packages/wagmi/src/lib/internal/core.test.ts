@@ -873,6 +873,101 @@ describe('a connection restored from storage, before reconnect() runs', () => {
   });
 });
 
+describe('two JAW connectors and a connection restored from storage, before reconnect() runs', () => {
+  const TWO_JAW = /^More than one JAW connector is configured and none matches the connection/;
+  const RECOVERIES = { recoveries: [{ commitment: toOwnerBytes(GUARDIAN.address), delay: 60 }], threshold: 1 };
+
+  /** A config holding two JAW connectors, as an app offering two JAW wallets has, neither connected */
+  function twoJawConfig() {
+    const first = recordingConnector('jaw', ACCOUNT, () => WALLET_ANSWER);
+    const second = recordingConnector('jaw', ACCOUNT, () => WALLET_ANSWER);
+    const twoJaw = createConfig({
+      chains: [mainnet, arbitrum],
+      connectors: [first.connectorFn, second.connectorFn],
+      transports: { [mainnet.id]: http(), [arbitrum.id]: http() },
+    });
+    const [firstConnector, secondConnector] = twoJaw.connectors;
+
+    /** Leaves the state as storage restores it: a copy of the JAW connector under `uid`, with no methods */
+    const restore = (uid: string) =>
+      twoJaw.setState((x) => ({
+        ...x,
+        connections: new Map([
+          [
+            uid,
+            {
+              accounts: [ACCOUNT],
+              chainId: arbitrum.id,
+              connector: { id: 'jaw', name: 'JAW', type: 'jaw', uid } as never,
+            },
+          ],
+        ]),
+        current: uid,
+      }));
+
+    return {
+      config: twoJaw,
+      first: { connector: firstConnector, requests: first.requests },
+      second: { connector: secondConnector, requests: second.requests },
+      restore,
+    };
+  }
+
+  test('every recovery method goes to the one whose uid the connection carries, never to the first', async () => {
+    const { config: twoJaw, first, second, restore } = twoJawConfig();
+    restore(second.connector.uid);
+
+    await setupRecovery(twoJaw, RECOVERIES);
+    await cancelRecovery(twoJaw, { requestId: REQUEST_ID });
+    await getRecovery(twoJaw);
+    await startRecovery(twoJaw, { account: ACCOUNT });
+    await getRecoveryStatus(twoJaw, { requestId: REQUEST_ID });
+    await approveRecovery(twoJaw, { requestId: REQUEST_ID });
+
+    expect(second.requests.map(({ method }) => method)).toEqual([
+      'wallet_setupRecovery',
+      'wallet_cancelRecovery',
+      'wallet_getRecovery',
+      'wallet_startRecovery',
+      'wallet_getRecoveryStatus',
+      'wallet_approveRecovery',
+    ]);
+    expect(first.requests).toEqual([]);
+  });
+
+  test('every recovery method refuses, before either is asked, when the uid matches neither', async () => {
+    const { config: twoJaw, first, second, restore } = twoJawConfig();
+    restore('uid-from-the-last-page-load');
+
+    await expect(setupRecovery(twoJaw, RECOVERIES)).rejects.toThrow(TWO_JAW);
+    await expect(cancelRecovery(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
+    await expect(getRecovery(twoJaw)).rejects.toThrow(TWO_JAW);
+    await expect(getRecovery(twoJaw, { address: OTHER })).rejects.toThrow(TWO_JAW);
+    await expect(startRecovery(twoJaw, { account: ACCOUNT })).rejects.toThrow(TWO_JAW);
+    await expect(getRecoveryStatus(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
+    await expect(approveRecovery(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
+
+    expect(first.requests).toEqual([]);
+    expect(second.requests).toEqual([]);
+  });
+
+  test('a recovery method goes to the JAW connector it is given when the uid matches neither', async () => {
+    const { config: twoJaw, first, second, restore } = twoJawConfig();
+    restore('uid-from-the-last-page-load');
+
+    await setupRecovery(twoJaw, { ...RECOVERIES, connector: second.connector });
+    await startRecovery(twoJaw, { account: ACCOUNT, connector: second.connector });
+    await approveRecovery(twoJaw, { requestId: REQUEST_ID, connector: second.connector });
+
+    expect(second.requests.map(({ method }) => method)).toEqual([
+      'wallet_setupRecovery',
+      'wallet_startRecovery',
+      'wallet_approveRecovery',
+    ]);
+    expect(first.requests).toEqual([]);
+  });
+});
+
 test('the ceremony methods fail when the config holds no JAW connector and none is given', async () => {
   const wallet = recordingConnector('injected', GUARDIAN.address, () => WALLET_ANSWER);
   const withoutJaw = createConfig({

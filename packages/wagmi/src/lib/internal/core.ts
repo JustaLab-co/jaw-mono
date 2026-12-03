@@ -498,15 +498,22 @@ export async function getRecovery<config extends Config>(
  * restored from storage holds, until `reconnect()` runs, a plain copy of its
  * connector (its id, name, type and uid) with no methods, while the config's
  * connector list holds the instances. Matched by uid, then by id: a copy saved
- * on an earlier page load carries a uid no instance of this one has.
+ * on an earlier page load carries a uid no instance of this one has. When the
+ * uid matches none and more than one instance has the id, which one the
+ * connection was made with cannot be told, so this throws.
  */
 function liveConnector(config: Config, connector: Connector | undefined): Connector | undefined {
   if (!connector) return undefined;
   if (typeof connector.getProvider === 'function') return connector;
-  return (
-    config.connectors.find((candidate) => candidate.uid === connector.uid) ??
-    config.connectors.find((candidate) => candidate.id === connector.id)
-  );
+  const byUid = config.connectors.find((candidate) => candidate.uid === connector.uid);
+  if (byUid) return byUid;
+  const byId = config.connectors.filter((candidate) => candidate.id === connector.id);
+  if (byId.length > 1) {
+    throw new Error(
+      `More than one ${connector.name} connector is configured and none matches the connection; pass the one to use as \`connector\``
+    );
+  }
+  return byId[0];
 }
 
 /**
@@ -532,10 +539,9 @@ function connectedConnector(config: Config): Connector | undefined {
  * no connection.
  */
 function jawConnector(config: Config, connector?: Connector): Connector {
+  if (connector) return liveConnector(config, connector) ?? connector;
   const connected = connectedConnector(config);
-  const resolved =
-    (connector ? (liveConnector(config, connector) ?? connector) : undefined) ??
-    (connected?.id === 'jaw' ? connected : config.connectors.find((c) => c.id === 'jaw'));
+  const resolved = connected?.id === 'jaw' ? connected : config.connectors.find((c) => c.id === 'jaw');
   if (!resolved) throw new Error('No JAW connector in the wagmi config');
   return resolved;
 }

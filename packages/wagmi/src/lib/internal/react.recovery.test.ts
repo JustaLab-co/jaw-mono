@@ -29,8 +29,10 @@ import {
   type RecoveryCancelResult,
   type RecoverySetupResult,
   type RecoveryState,
+  RecoverySyncIncompleteError,
   computeRequestId,
   describeRecoveryError,
+  serializeError,
 } from '@jaw.id/core';
 
 import {
@@ -830,6 +832,31 @@ describe('a recovery change whose failure says it may have landed', () => {
     await until(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read after the failure');
 
     expect(hook().setup.error).toBe(refusal);
+  });
+
+  it('reads the recovery state again when a repair stops on a declined signature after relaying a batch', async () => {
+    connect(jaw, ACCOUNT);
+    jaw.refused.add('wallet_setupRecovery');
+    // What JAWProvider rejects with when the user declines the second group's signature: the
+    // repair's error, serialized as JSON-RPC, its first group already relayed.
+    const declined = Object.assign(new Error('User rejected the request'), { code: 4001 });
+    const stopped = new RecoverySyncIncompleteError(
+      [{ batchId: SETUP.batchId as Hex, chainIds: [84_532], chains: SETUP.chains }],
+      declined
+    );
+    refusal = JSON.parse(JSON.stringify(serializeError(stopped)));
+    const failed: unknown[] = [];
+    const hook = await render(() => ({
+      recovery: useRecovery(),
+      setup: useSetupRecovery({ mutation: { onError: (error) => void failed.push(error) } }),
+    }));
+    await until(() => hook().recovery.isSuccess, 'the first read');
+
+    act(() => hook().setup.mutate({ recoveries: [{ commitment: COMMITMENT, delay: 60 }], threshold: 1 }));
+    await until(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read after the failure');
+
+    expect(hook().setup.error).toMatchObject({ code: 4001, data: { name: 'RecoverySyncIncompleteError' } });
+    expect(failed).toEqual([refusal]);
   });
 
   it('reads the request’s status and the recovery state again when a cancel fails saying it cannot tell', async () => {
