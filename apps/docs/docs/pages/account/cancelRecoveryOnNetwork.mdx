@@ -32,7 +32,7 @@ type RecoveryNetworkCancelResult = {
   chainId: number;
   /** The transaction that carried the cancel */
   transactionHash: Hex;
-  /** Read again after the transaction: true when the manager holds no request by this id, false when it still does, null when the read failed */
+  /** Read again at the block the transaction landed in: true when the manager holds no request by this id, false when it still does, null when the read failed */
   gone: boolean | null;
 };
 ```
@@ -43,11 +43,11 @@ type RecoveryNetworkCancelResult = {
 2. Refuses, with `-32602` and nothing sent, when the manager on this network holds no request by this id, or holds one for another account
 3. Sends one transaction in which the account calls the recovery manager's `cancelRecoveryRequest` with the request id. It is paid like any other transaction from the account: by the account's paymaster when it has one
 4. Waits for the transaction's result. When the transaction reverted, it throws [`RecoveryNetworkCancelError`](/advanced/recovery-errors#recoverynetworkcancelerror) (`-32003`): the cancel did not take effect, and the request is as it was
-5. Once the transaction succeeded, reads the request again on this network and returns `gone`
+5. Once the transaction succeeded, reads the request again on this network, at the block the transaction landed in, and returns `gone`. A node that has not reached that block fails the read, so `gone` is then `null`, never the state before the transaction
 
 When the transaction cannot be sent, or was sent and no result came back, it throws what [sendTransaction()](/account/sendTransaction) throws. Read the request again with [getRecovery()](/account/getRecovery) before trying again.
 
-To show the fee before sending, build the call with `buildCancelRecoveryRequestCall(requestId)` from `@jaw.id/core` and pass it to `account.calculateGasCost()`, which returns the cost in ETH as a string, or to [estimateGas()](/account/estimateGas), which returns the gas.
+To show the fee before sending, build the call with `buildCancelRecoveryRequestCall(requestId)` from `@jaw.id/core` and pass it to `account.calculateGasCost()`, which returns the cost as a string in the network's own coin, with 18 decimals, or to [estimateGas()](/account/estimateGas), which returns the gas.
 
 It changes the connected network only. To cancel the request on another network this way, use an `Account` for that network. Where the relayed cancel reaches, use [cancelRecovery()](/account/cancelRecovery) instead: one signature for every network, relayed by JAW, with no transaction from the account.
 
@@ -72,7 +72,7 @@ const held = pending.find((request) =>
 if (held) {
   // Show the fee before the owner confirms
   const fee = await account.calculateGasCost([buildCancelRecoveryRequestCall(held.requestId)]);
-  console.log(`Cancelling costs about ${fee} ETH`);
+  console.log(`Cancelling costs about ${fee} in this network's coin`);
 
   try {
     const { transactionHash, gone } = await account.cancelRecoveryOnNetwork(held.requestId);

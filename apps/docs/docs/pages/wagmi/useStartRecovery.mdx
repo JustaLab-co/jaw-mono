@@ -94,7 +94,7 @@ The JAW connector to use. Defaults to the connected connector when it is JAW, el
 
 ## Guardian Link
 
-The link guardians open is the `recoveryApproveUrl` preference with the request id appended as a path segment. In Cross-Platform mode the default is `https://keys.jaw.id/recover/approve`. Build it with `buildRecoveryApproveLink` from `@jaw.id/core`, which encodes the id as one path segment and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses:
+The link guardians open is the `recoveryApproveUrl` preference with the request id appended as a path segment. In Cross-Platform mode the default is `https://keys.jaw.id/recover/approve`. Build it with `buildRecoveryApproveLink` from `@jaw.id/core`, which adds the id as the last path segment and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses or whose path already ends with a request id, a request id that is not 32 bytes of hex, and a link longer than 2,048 characters:
 
 ```typescript
 import { buildRecoveryApproveLink } from '@jaw.id/core';

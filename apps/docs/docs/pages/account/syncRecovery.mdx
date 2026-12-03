@@ -47,7 +47,7 @@ What a screen showed and the owner accepted: the `requestId` of each request of 
 
 Type: `number`
 
-The network whose guardians and threshold the repair copies, instead of the one most networks share. It must be a network that can take a change and holds guardians, such as one listed in `baseOptions` by [getRecoveryNetworks()](/account/getRecoveryNetworks); any other is refused with `-32602` and nothing is signed. Pass the same value to [getRecoverySyncPlan()](#plan-without-signing), so the repair shown is the one signed.
+The network whose guardians and threshold the repair copies, instead of the one most networks share. It must be a network that can take a change and holds guardians: any network listed in `baseOptions` by [getRecoveryNetworks()](/account/getRecoveryNetworks) is one; any other is refused with `-32602` and nothing is signed. Pass the same value to [getRecoverySyncPlan()](#plan-without-signing), so the repair shown is the one signed.
 
 ## Returns
 
@@ -72,7 +72,7 @@ type RecoverySyncResult = {
 
 1. Reads the networks, as [getRecoveryNetworks()](/account/getRecoveryNetworks) returns them, with `options.baseChainId` when it is given, and plans the repair with `planRecoverySync`. With `options.expected`, refuses when the groups planned now are not the ones shown
 2. Each network needs the operations that take its own setup to the base network's. Networks that need the same operations share one group, and a group of more than 32 networks is split
-3. When there is a repair, reads the account's requests whose guardian approvals have not expired, open somewhere or closed everywhere, and refuses a repair that would let one be opened on a network it writes to unless its id is in `options.acknowledgeOpenableRequests`, which must also hold `'unread-requests'` when the plan's `unreadRequests` is `true`
+3. When the repair adds a guardian or lowers the threshold on a network it writes to, reads the account's requests whose guardian approvals have not expired, open somewhere or closed everywhere, as [setupRecovery()](/account/setupRecovery#approvals-that-are-still-valid) reads them. A repair that does neither (removing guardians, raising the threshold, changing a wait) reads no requests. It refuses a repair that would let one be opened on a network it writes to unless its id is in `options.acknowledgeOpenableRequests`, which must also hold `'unread-requests'` when the plan's `unreadRequests` is `true`
 4. Reads the guardians and threshold the recovery manager holds at the base network and on every network repaired, and refuses with `RecoveryConfigMismatchError` when they are not the ones the recovery service answered
 5. Reads every address guardian a group adds on every network it goes to, and refuses one that holds contract code there, or that is this account's own address, before anything is signed
 6. Signs and relays one group at a time: one owner signature per group. If a later signature is refused or fails, the groups before it are already relayed, and the error is a `RecoverySyncIncompleteError` whose `sent` lists them
@@ -85,8 +85,7 @@ Throws, with nothing signed:
 - `-32602` when the base network's setup cannot be copied, `options.baseChainId` names a network that cannot take a change or holds no guardians, a network needs more than 16 operations, an address guardian added is a contract or this account on a network it goes to, the repair changed since it was shown, or it would let a request be opened while its approvals are valid and that request, or `'unread-requests'`, is not acknowledged (with the plan's requests in `data.openableRequests` and its `unreadRequests` in `data.unreadRequests`)
 - `-32603` when the guardians on a network, or the code at a guardian's address, cannot be read
 - `RecoveryConfigMismatchError` (`-32603`) when a network's recovery manager holds other guardians or another threshold than the recovery service answered
-- `RecoveryListIncompleteError` (`-32603`) when the account's open requests are still paging after 20 pages
-- `RecoveryBackendError` when the setup or the account's open requests cannot be read
+- `RecoveryBackendError` when the setup cannot be read
 
 After signing, a `RecoveryBackendError` means the recovery service refused the first batch or did not answer, and a [`RecoverySyncIncompleteError`](/advanced/recovery-errors#recoverysyncincompleteerror) means a later group was refused or failed after the groups in its `sent` were relayed. See [Recovery errors](/advanced/recovery-errors).
 
@@ -98,7 +97,7 @@ After signing, a `RecoveryBackendError` means the recovery service refused the f
 async getRecoverySyncPlan(options?: { chainIds?: number[]; baseChainId?: number }): Promise<RecoverySyncPlan>
 ```
 
-It throws `-32602` when the base network's setup cannot be copied, `options.baseChainId` names a network that cannot take a change or holds no guardians, or a network needs more than 16 operations to match it, `RecoveryListIncompleteError` when the account's open requests are still paging after 20 pages, and `RecoveryBackendError` when the setup or the account's open requests cannot be read.
+It throws `-32602` when the base network's setup cannot be copied, `options.baseChainId` names a network that cannot take a change or holds no guardians, or a network needs more than 16 operations to match it, and `RecoveryBackendError` when the setup cannot be read.
 
 `planRecoverySync(plan, chainIds?, approvals?, approvalsIncomplete?)` from `@jaw.id/core` makes the same groups from a `getRecoveryNetworks()` result, offline. Without `approvals` it leaves `openableRequests` and `unreadRequests` unset.
 

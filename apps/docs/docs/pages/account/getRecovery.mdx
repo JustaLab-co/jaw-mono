@@ -30,7 +30,9 @@ type RecoveryState = {
   pending: PendingRecoveryRequest[];
   /** The requests closed everywhere whose approvals have not expired, newest first */
   closedWithValidApprovals?: ClosedRecoveryRequest[];
-  /** True when the account's recent requests could not be read in full: closedWithValidApprovals may be missing some */
+  /** True when the requests the service lists as pending could not all be read: pending holds the ones read */
+  pendingIncomplete?: boolean;
+  /** True when the account's recent requests could not be read in full */
   recentIncomplete?: boolean;
 };
 
@@ -115,14 +117,17 @@ Every field and every status is described under [wallet_getRecovery](/api-refere
 ## Behavior
 
 1. Reads the recovery setup on every network that supports recovery, and the account's requests in two reads that go out side by side:
-   - **Open requests**: every page of the requests the recovery service lists as pending. This list is never returned in part: a page that cannot be read throws `RecoveryBackendError`, and a list still paging after 20 pages throws `RecoveryListIncompleteError` (`-32603`)
-   - **Recent requests**: the whole list, newest first, whatever status the recovery service gives each one, up to the first request whose approvals have expired, for at most 4 pages (`MAX_RECENT_REQUEST_PAGES`). This read never throws: when a page cannot be read, or the list is still paging after 4 pages, it keeps what it read and sets `recentIncomplete: true`
+   - **Open requests**: the requests the recovery service lists as pending, whatever their age, 50 to a page for at most 20 pages (`MAX_CEREMONY_LIST_PAGES`). The service looks through at most 500 of the account's requests for each page. A page that cannot be read throws `RecoveryBackendError`. A list still paging after 20 pages is cut there: the requests read are kept and `pendingIncomplete` is `true`
+   - **Recent requests**: the requests opened within the last 30 days (`RECOVERY_APPROVAL_LIFETIME_SECONDS`, the time their guardian approvals stay valid), whatever status the recovery service gives each one, newest first, 50 to a page for at most 4 pages (`MAX_RECENT_REQUEST_PAGES`). The read stops at the first request whose approvals have expired. It never throws: when a page cannot be read, or the list is still paging after 4 pages, it keeps what it read and sets `recentIncomplete: true`
 2. Reads each request from the recovery manager on each of its networks and on every other network of the account's recovery setup, into `onChain`. The reads on one network go out together, as one Multicall3 call where the network has Multicall3, else as one call per request. A network that could not be read says `pending: null`
-3. Sorts the requests into `pending` and `closedWithValidApprovals`, each newest first. A request is in `pending` when the service lists it as pending, a network's manager holds it whatever the service reports, or a network where the manager may hold it could not be read; those networks are listed in its `uncheckedChainIds`. A request no network holds is in `closedWithValidApprovals` while its approvals have not expired, or when its `expiry` cannot be read. A request whose approvals expired, that no network holds or may still hold, is left out
+3. Sorts the requests read into `pending` and `closedWithValidApprovals`, each newest first. A request is in `pending` when the service lists it as pending, a network's manager holds it whatever the service reports, or a network where the manager may hold it could not be read; those networks are listed in its `uncheckedChainIds`. A request no network holds is in `closedWithValidApprovals` while its approvals have not expired, or when its `expiry` cannot be read
 
-`pending` is complete whatever `recentIncomplete` says. When `recentIncomplete` is `true`, `closedWithValidApprovals` may be missing requests whose approvals are still valid.
+So `pending` holds the requests the service lists as pending, and the recent requests a network's manager holds or may hold. A request the service lists as closed (executed, cancelled, failed, skipped, expired or not included on each of its networks) is read only while it is recent, so one a manager still holds after its 30 days is not in the result.
 
-Throws `RecoveryBackendError` when the setup or a page of the open requests cannot be read, `RecoveryListIncompleteError` when the open requests are still paging after 20 pages, and `RecoveryConfigMismatchError` when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment. See [Recovery errors](/advanced/recovery-errors).
+- `pendingIncomplete: true`: the service's list of pending requests was cut after 20 pages. `pending` holds the ones read, and there may be more.
+- `recentIncomplete: true`: the recent requests could not be read in full. `closedWithValidApprovals` may be missing requests whose approvals are still valid, and `pending` may be missing a recent request the service lists as closed that a manager holds.
+
+Throws `RecoveryBackendError` when the setup or a page of the open requests cannot be read, and `RecoveryConfigMismatchError` when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment. See [Recovery errors](/advanced/recovery-errors).
 
 A request in `closedWithValidApprovals` is closed on every network, but its approvals stay valid until its `expiry`. In that time, [setupRecovery()](/account/setupRecovery) and [syncRecovery()](/account/syncRecovery) refuse a change that would let it be opened on another network, unless the caller passes its `requestId` in `acknowledgeOpenableRequests`. They apply the same rule to a request in `pending` whose approvals have not expired.
 
@@ -138,7 +143,13 @@ const account = await Account.get({
   apiKey: 'your-api-key',
 });
 
-const { chains, pending, closedWithValidApprovals = [], recentIncomplete } = await account.getRecovery();
+const {
+  chains,
+  pending,
+  closedWithValidApprovals = [],
+  pendingIncomplete,
+  recentIncomplete,
+} = await account.getRecovery();
 
 for (const chain of chains) {
   if (chain.status === 'OK') {
@@ -160,8 +171,11 @@ for (const request of pending) {
 for (const request of closedWithValidApprovals) {
   console.log(request.requestId, 'closed, approvals valid until', request.expiry);
 }
+if (pendingIncomplete) {
+  console.log('There may be more open requests than were read');
+}
 if (recentIncomplete) {
-  console.log('Not every recent request could be read: the closed list may be missing some');
+  console.log('Not every recent request could be read');
 }
 ```
 

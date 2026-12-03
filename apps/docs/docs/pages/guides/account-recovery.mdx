@@ -318,7 +318,7 @@ export const config = createConfig({
 });
 ```
 
-`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. It has no user name or password, no query string or fragment, and its host is written in plain ASCII (an internationalized name in its `xn--` form). `isRecoveryApproveUrl` from `@jaw.id/core` applies this rule. The guardian link is that URL with the request id appended as a path segment, such as `https://myapp.com/recover/approve/0x...`: build it with `buildRecoveryApproveLink(recoveryApproveUrl, requestId)` from `@jaw.id/core`, which throws `-32602` for a URL `isRecoveryApproveUrl` refuses.
+`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. It has no user name or password, no query string or fragment, its host is written in plain ASCII (an internationalized name in its `xn--` form) with no empty label and no trailing dot, and it is at most 2,048 characters long. `isRecoveryApproveUrl` from `@jaw.id/core` applies this rule. The guardian link is that URL with the request id appended as a path segment, such as `https://myapp.com/recover/approve/0x...`: build it with `buildRecoveryApproveLink(recoveryApproveUrl, requestId)` from `@jaw.id/core`, which throws `-32602` for a URL `isRecoveryApproveUrl` refuses or whose path already ends with a request id, for a request id that is not 32 bytes of hex, and for a link longer than 2,048 characters.
 
 :::warning
 Without `recoveryApproveUrl`, `useStartRecovery` fails with `-32602` before any screen opens, so no passkey is created. `ReactUIHandler` also hides "Lost your passkey?" on the connect screen and logs a warning once in the console.
@@ -450,7 +450,7 @@ The SDK checks only that the request is the one its id names, that it has not ex
 
 - The account is one your service guards, and its owner asked you for this recovery through a channel you already trust for them, such as a signed-in session or your support process.
 - The request code the owner reads to you matches `recoveryRequestCode(requestId)`.
-- The account has no other open request you were not told about: `readRecoveryRequests(account, chains, apiKey)` from `@jaw.id/core` lists them in `pending`, with `chains` from `getRecoveryConfig(account, apiKey)`. It reads every request the recovery service lists as pending, and the requests opened in the last 30 days whatever the service reports, so it includes a recent request the service reports as closed while a network still holds it. Its `recentIncomplete` is `true` when the recent requests could not all be read.
+- The account has no other open request you were not told about: `readRecoveryRequests(account, chains, apiKey)` from `@jaw.id/core` lists them in `pending`, with `chains` from `getRecoveryConfig(account, apiKey)`. It reads the requests the recovery service lists as pending, for at most 20 pages, and the requests opened in the last 30 days whatever the service reports, so it includes a recent request the service reports as closed while a network still holds it. A request the service lists as closed is read only while it is that recent. Its `pendingIncomplete` is `true` when the pending list was cut after 20 pages, and its `recentIncomplete` when the recent requests could not all be read: treat either as not knowing every open request.
 
 ## After Setup: Networks Without the Guardians
 
@@ -477,7 +477,7 @@ if (plan.groups.length > 0 && nothingToAcknowledge) {
 }
 ```
 
-A setup or a repair that would let a request be opened on a network it writes to, while the request's guardian approvals are still valid, is refused until the owner chooses: wait until those approvals expire, change the guardians, or go ahead once a screen has shown the requests, passing the id of each in `acknowledgeOpenableRequests`. The plan lists such requests in `openableRequests`, and sets `unreadRequests` when some requests could not be read and the change adds a guardian or lowers a threshold; then the list also needs `'unread-requests'`. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
+A setup or a repair that would let a request be opened on a network it writes to, while the request's guardian approvals are still valid, is refused until the owner chooses: wait until those approvals expire, change the guardians, or go ahead once a screen has shown the requests, passing the id of each in `acknowledgeOpenableRequests`. The plan lists such requests in `openableRequests`, and sets `unreadRequests` when some requests could not be read and the change adds a guardian or lowers a threshold; then the list also needs `'unread-requests'`. A change that neither adds a guardian nor lowers a threshold anywhere reads no requests, so it goes ahead when they cannot be read. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
 
 ## After a Recovery
 

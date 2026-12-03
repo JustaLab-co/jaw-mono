@@ -76,7 +76,7 @@ type StartedRecovery = {
 
 After it returns:
 
-- Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment: `buildRecoveryApproveLink(approveUrl, requestId)` from `@jaw.id/core` builds it, and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses. Follow the request with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`
+- Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment: `buildRecoveryApproveLink(approveUrl, requestId)` from `@jaw.id/core` builds it, and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses or whose path already ends with a request id, and a link longer than 2,048 characters. Follow the request with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`
 - The new passkey becomes an owner only after enough guardians approve and the wait has passed, and only on the networks where the request completes. Until then, signing in with it throws `RecoveryNotFinishedError`. On a network where the account has no code, it throws `AccountNotOnNetworkError`; sign in on a network where the account is deployed
 - Recovery covers only the networks where it was set up. The lost passkey stays an owner until it is removed with [removeOwner()](/account/removeOwner), one network at a time, as a paid transaction
 

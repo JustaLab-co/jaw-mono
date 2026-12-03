@@ -4,7 +4,7 @@
 **Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
 :::
 
-Read an account's recovery setup on every network that supports recovery, and its recovery requests in two groups: those still open on some network, and those closed everywhere whose guardian approvals have not expired yet, with `recentIncomplete` saying whether the second group was read in full. It is silent: no screen opens and nothing is signed.
+Read an account's recovery setup on every network that supports recovery, and its recovery requests in two groups: those still open on some network, and those closed everywhere whose guardian approvals have not expired yet, with `pendingIncomplete` and `recentIncomplete` saying when the requests could not all be read. It is silent: no screen opens and nothing is signed.
 
 **Authentication Required:** No (if address provided)
 
@@ -122,6 +122,7 @@ Returns the account's recovery state.
       "thresholdReached": true
     }
   ],
+  "pendingIncomplete": false,
   "recentIncomplete": false
 }
 ```
@@ -151,7 +152,9 @@ Each guardian in `recoveries`:
 
 ### pending
 
-The account's requests that are open somewhere, newest first, among the requests read: every request the recovery service lists as pending, and the recent ones (see [Behavior](#behavior)). A request is here when the service lists it as pending on a network (collecting approvals, held back by a daily limit, queued, waiting out its delay, on a network where recovery is switched off, or with a cancel that did not land), when a network's recovery manager holds it whatever the service reports, or when a network where the manager may hold it could not be read. A manager may hold a request on a network where it landed and the service has not seen it leave, and on a network where it was never opened while its approvals may be valid and may have reached the threshold. Every page of the requests the service lists as pending is read: the call fails rather than return part of them.
+The account's requests that are open somewhere, newest first, among the requests read: the requests the recovery service lists as pending, and the recent ones (see [Behavior](#behavior)). A request is here when the service lists it as pending on a network (collecting approvals, held back by a daily limit, queued, waiting out its delay, on a network where recovery is switched off, or with a cancel that did not land), when a network's recovery manager holds it whatever the service reports, or when a network where the manager may hold it could not be read. A manager may hold a request on a network where it landed and the service has not seen it leave, and on a network where it was never opened while its approvals may be valid and may have reached the threshold.
+
+A request the service lists as closed on each of its networks (executed, cancelled, failed, skipped, expired or not included) is read only while it is recent: opened within the last 30 days, the time its approvals stay valid. One a manager still holds after that is not in `pending`.
 
 | Field               | Type          | Description                                                                                                                                                                                                                    |
 | ------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -182,19 +185,23 @@ The account's requests that are closed on every network, by the recovery service
 | ------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `thresholdReached` | `boolean \| null` | Whether the approvals reached the threshold, as the service's statuses show it: `true` once the request was queued on a network; `null` when they do not say |
 
-This group is read from the account's recent requests: newest first, up to the first request whose approvals have expired, for at most 4 pages. A request no network holds whose `expiry` cannot be read is kept here. A request whose approvals expired, that no network holds and none may still hold, is in neither group.
+This group is read from the account's recent requests: newest first, up to the first request whose approvals have expired, for at most 4 pages of 50. A request no network holds whose `expiry` cannot be read is kept here.
 
 A request's approvals count until its `expiry`. Before a recovery change is signed, [account.setupRecovery()](/account/setupRecovery) and [account.syncRecovery()](/account/syncRecovery) list each request of either group whose approvals would reach the threshold the change writes to a network where the request was never opened, and do not reach the threshold that network holds now, and refuse the change with `-32602` until the caller passes that request's id in `acknowledgeOpenableRequests`. The [wallet_setupRecovery](/api-reference/wallet_setupRecovery) screen shows such requests before the owner signs.
 
+### pendingIncomplete
+
+`true` when the requests the recovery service lists as pending could not all be read: the list was still paging after 20 pages (`MAX_CEREMONY_LIST_PAGES`). `pending` then holds the ones read, and there may be more. The call still answers.
+
 ### recentIncomplete
 
-`true` when the account's recent requests could not be read in full: a page could not be read, or the list was still paging after 4 pages (`MAX_RECENT_REQUEST_PAGES`). `closedWithValidApprovals` may then be missing requests whose approvals are still valid. `pending` is read on its own and is complete either way. A failed read of the recent requests never fails the call.
+`true` when the account's recent requests could not be read in full: a page could not be read, or the list was still paging after 4 pages (`MAX_RECENT_REQUEST_PAGES`). `closedWithValidApprovals` may then be missing requests whose approvals are still valid, and `pending` may be missing a recent request the service lists as closed that a manager holds. A failed read of the recent requests never fails the call.
 
 ## Behavior
 
 - Silent: never opens a screen or prompts, connected or not
 - Reads the address you send, else the connected account
-- Reads the account's requests in two reads, side by side. The open requests: every page of those the recovery service lists as pending; when this list cannot be read in full, the call fails rather than return part of it or an empty list. The recent requests: the whole list, newest first, whatever status the recovery service gives each request, up to the first whose approvals have expired, for at most 4 pages; when this read fails or stops at the cap, the call still answers, with `recentIncomplete: true`. A recent request the service reports as failed, cancelled, skipped or not included is still read on chain, since a network can still hold it
+- Reads the account's requests in two reads, side by side. The open requests: those the recovery service lists as pending, whatever their age, 50 to a page for at most 20 pages, the service looking through at most 500 of the account's requests for each page; a page that cannot be read fails the call, and a list still paging after 20 pages is cut there, with `pendingIncomplete: true`. The recent requests: those opened within the last 30 days (`RECOVERY_APPROVAL_LIFETIME_SECONDS`), newest first, whatever status the recovery service gives each request, up to the first whose approvals have expired, for at most 4 pages of 50; when this read fails or stops at the cap, the call still answers, with `recentIncomplete: true`. A recent request the service reports as failed, cancelled, skipped or not included is still read on chain; one opened longer ago is not read
 - `onChain` is read from each network directly, so a request a network holds shows in `pending` even when the recovery service reports otherwise. The reads on one network go out together, as one Multicall3 call where the network has Multicall3, else as one call per request
 - Checks every guardian's `recoveryId` against the account, its provider and its commitment, and fails with `RecoveryConfigMismatchError` (`-32603`) when one does not match
 - Nothing tells the owner about a pending request on its own: JAW sends no email, push message or other alert. The connect screen shows a warning, and your app can show one from this read
@@ -204,7 +211,7 @@ A request's approvals count until its `expiry`. Before a recovery change is sign
 | Code   | Description                                                                                                              |
 | ------ | ------------------------------------------------------------------------------------------------------------------------ |
 | -32602 | Invalid params (address required when no account is connected, not a 20-byte address, or params that are not one object) |
-| -32603 | The open requests could not be read in full, or a guardian's id does not match it                                        |
+| -32603 | A guardian's id does not match it                                                                                        |
 | Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                         |
 
 ## Example
@@ -229,8 +236,11 @@ if (held.length > 0) {
 for (const closed of recovery.closedWithValidApprovals ?? []) {
   console.log('Closed, with approvals valid until', closed.expiry, closed.requestId);
 }
+if (recovery.pendingIncomplete) {
+  console.log('There may be more open requests than were read');
+}
 if (recovery.recentIncomplete) {
-  console.log('Not every recent request could be read: the closed list may be missing some');
+  console.log('Not every recent request could be read');
 }
 ```
 

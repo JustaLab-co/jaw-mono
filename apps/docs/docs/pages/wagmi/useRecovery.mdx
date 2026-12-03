@@ -77,7 +77,9 @@ type RecoveryState = {
   pending: PendingRecoveryRequest[];
   /** The account's requests closed everywhere whose approvals have not expired, newest first */
   closedWithValidApprovals?: ClosedRecoveryRequest[];
-  /** True when the account's recent requests could not be read in full: closedWithValidApprovals may be missing some */
+  /** True when the requests the recovery service lists as pending could not all be read: pending holds the ones read */
+  pendingIncomplete?: boolean;
+  /** True when the account's recent requests could not be read in full */
   recentIncomplete?: boolean;
 };
 
@@ -145,7 +147,7 @@ type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain' | 'unchecked
 };
 ```
 
-A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). `pending` is read from every page of the requests the service lists as pending, and the query fails when that list cannot be read in full. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
+A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). `pending` is read from the requests the service lists as pending, for at most 20 pages, with `pendingIncomplete: true` when that list was cut there, and from the account's recent requests, those opened in the last 30 days. A request the service lists as closed is read only while it is that recent. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
 
 ## Query Key
 
@@ -212,18 +214,24 @@ import { useRecovery } from '@jaw.id/wagmi';
 import { recoveryRequestCode } from '@jaw.id/core';
 
 function OpenRequests() {
-  const { data: recovery } = useRecovery({ query: { refetchInterval: 60_000 } });
+  const { data: recovery, refetch } = useRecovery({ query: { refetchInterval: 60_000 } });
 
-  if (!recovery?.pending.length) return null;
+  const incomplete = !!recovery?.pendingIncomplete || !!recovery?.recentIncomplete;
+  if (!recovery || (!recovery.pending.length && !incomplete)) return null;
 
   return (
     <div>
-      <p>Someone is recovering this account.</p>
+      {recovery.pending.length > 0 && <p>Someone is recovering this account.</p>}
       {recovery.pending.map((request) => (
         <p key={request.requestId}>
           Request code {recoveryRequestCode(request.requestId)}, opened {new Date(request.createdAt).toLocaleString()}
         </p>
       ))}
+      {incomplete && (
+        <p>
+          Not every recovery request could be read. <button onClick={() => refetch()}>Try again</button>
+        </p>
+      )}
     </div>
   );
 }
