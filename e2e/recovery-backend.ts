@@ -128,6 +128,30 @@ const multicallAbi = [
 const managerAbi = [
   {
     type: 'function',
+    name: 'getRecoveries',
+    stateMutability: 'view',
+    inputs: [{ name: 'account', type: 'address' }],
+    outputs: [
+      {
+        name: 'recoveries',
+        type: 'tuple[]',
+        components: [
+          { name: 'provider', type: 'address' },
+          { name: 'commitment', type: 'bytes' },
+          { name: 'delay', type: 'uint32' },
+        ],
+      },
+    ],
+  },
+  {
+    type: 'function',
+    name: 'recoveryThreshold',
+    stateMutability: 'view',
+    inputs: [{ name: 'account', type: 'address' }],
+    outputs: [{ name: '', type: 'uint256' }],
+  },
+  {
+    type: 'function',
     name: 'recoveryRequest',
     stateMutability: 'view',
     inputs: [{ name: 'requestId', type: 'bytes32' }],
@@ -563,6 +587,12 @@ export class RecoveryBackend {
 
   private call(call: { method: string; params?: unknown[] }, chainId: number): unknown {
     if (call.method === 'eth_chainId') return toHex(chainId);
+    // A guardian added by address is read for code before a change is signed: the browser
+    // wallet's address holds none.
+    if (call.method === 'eth_getCode') {
+      const [address] = call.params as [Address];
+      return getAddress(address) === this.account ? '0x01' : '0x';
+    }
     if (call.method !== 'eth_call') return undefined;
     const [{ to, data }] = call.params as [{ to: Address; data: Hex }];
     if (getAddress(to) !== MULTICALL3) return this.read(to, data, chainId);
@@ -611,7 +641,28 @@ export class RecoveryBackend {
     }
     if (getAddress(to) === RECOVERY_MANAGER) {
       try {
-        const { args } = decodeFunctionData({ abi: managerAbi, data });
+        const decoded = decodeFunctionData({ abi: managerAbi, data });
+        // The guardians and the threshold the manager holds: the ones the configs read answers,
+        // which the SDK checks before it signs a change.
+        if (decoded.functionName === 'getRecoveries' || decoded.functionName === 'recoveryThreshold') {
+          const config = getAddress(decoded.args[0]) === this.account ? this.configs.get(chainId) : undefined;
+          return decoded.functionName === 'getRecoveries'
+            ? encodeFunctionResult({
+                abi: managerAbi,
+                functionName: 'getRecoveries',
+                result: (config?.recoveries ?? []).map(({ provider, commitment, delay }) => ({
+                  provider,
+                  commitment,
+                  delay,
+                })),
+              })
+            : encodeFunctionResult({
+                abi: managerAbi,
+                functionName: 'recoveryThreshold',
+                result: BigInt(config?.threshold ?? 0),
+              });
+        }
+        const { args } = decoded;
         const held = this.requestsOn(chainId).get(args[0].toLowerCase());
         return encodeFunctionResult({
           abi: managerAbi,

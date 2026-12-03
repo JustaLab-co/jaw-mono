@@ -25,20 +25,39 @@ const EMBEDDED = 'dialog[data-jaw]';
 const CONTRACT_READ = '0x00000000000000000000000000000000000e2e01';
 const CHAIN_ID = '0xaa36a7';
 
+/** The factory the passkey's account was created with, and its owners after the passkey. */
+const ACCOUNT_FACTORY: Address = '0x5803c076563C85799989d42Fc00292A8aE52fa9E';
+const PERMISSIONS_MANAGER_OWNER = pad('0xf1b40E3D5701C04d86F7828f0EB367B9C90901D8');
+
 /**
  * The smart account a passkey creates: the factory's CREATE2 address for owners
  * [publicKey, permission manager] and nonce 0. Written out here rather than
  * taken from the SDK, so the test checks the SDK against the recipe.
  */
 function accountOf(publicKey: Hex): Address {
-  const owners = [publicKey, pad('0xf1b40E3D5701C04d86F7828f0EB367B9C90901D8')];
+  const owners = [publicKey, PERMISSIONS_MANAGER_OWNER];
   const salt = keccak256(encodeAbiParameters([{ type: 'bytes[]' }, { type: 'uint256' }], [owners, 0n]));
   return getContractAddress({
     opcode: 'CREATE2',
-    from: '0x5803c076563C85799989d42Fc00292A8aE52fa9E',
+    from: ACCOUNT_FACTORY,
     salt,
     bytecodeHash: '0x66e5c494c913cf25a974791c8b932da3b3e54d43bb638e7a6421c64db20696e4',
   });
+}
+
+/**
+ * The passkey service's record of the account a passkey created, as the wallet
+ * reads it for a stored passkey that kept no address: the recipe above, in
+ * the record's own fields.
+ */
+function recordOf(publicKey: Hex) {
+  return {
+    address: accountOf(publicKey),
+    version: 1,
+    factory: ACCOUNT_FACTORY,
+    owners: [publicKey.toLowerCase(), PERMISSIONS_MANAGER_OWNER.toLowerCase()],
+    nonce: '0',
+  };
 }
 
 /**
@@ -133,10 +152,20 @@ export class Network {
   rpcDown = false;
   /** RPC calls answered with an error while rpcDown was set. */
   rpcFailures = 0;
+  /** The public key of each passkey the passkey service knows, by credential id. */
+  readonly passkeys = new Map<string, Hex>();
 
   async install(context: BrowserContext) {
     await context.route('https://api.justaname.id/**', async (route) => {
       const request = route.request();
+      const url = new URL(request.url());
+      // The passkey service's record of the account a credential signs for.
+      if (url.pathname.endsWith('/wallet/v2/accounts') && request.method() === 'GET') {
+        const publicKey = this.passkeys.get(url.searchParams.get('credentialId') ?? '');
+        return publicKey
+          ? route.fulfill({ json: { statusCode: 200, result: { data: recordOf(publicKey), error: null } } })
+          : route.fulfill({ status: 404, json: {} });
+      }
       if (!request.url().includes('/rpc') || request.method() !== 'POST') {
         return route.fulfill({ status: 404, json: {} });
       }
@@ -349,8 +378,9 @@ export const test = base.extend<{ network: Network; passkey: Passkey; dapp: Dapp
     { auto: true },
   ],
   passkey: [
-    async ({ context }, use) => {
+    async ({ context, network }, use) => {
       const passkey = new Passkey();
+      network.passkeys.set(passkey.credentialId, passkey.publicKey);
       context.on('page', (page) => passkey.watch(context, page));
       await seedAccount(context, passkey);
       await use(passkey);

@@ -322,9 +322,11 @@ test.describe('start a recovery', () => {
       expect.objectContaining({ address: passkey.account, publicKey: opened.subject }),
     ]);
     await expect(dialog.getByText(requestCode(requestId))).toBeVisible();
+    // The link as the browser normalizes it, with its host on the line above.
     await expect(
-      dialog.getByText(`${new URL(KEYS_URL).host}/recover/approve/${requestId}`, { exact: true })
+      dialog.getByText(new URL(`${KEYS_URL}/recover/approve/${requestId}`).href, { exact: true })
     ).toBeVisible();
+    await expect(dialog.getByText(`This link opens a page on ${new URL(KEYS_URL).host}.`)).toBeVisible();
 
     await dialog.getByRole('button', { name: 'Done for now' }).click();
     await expect(dapp.result()).toHaveText(/^Error/, { timeout: SETTLES });
@@ -381,7 +383,8 @@ test.describe('start a recovery', () => {
     await expect(page.getByText('Ask your guardians.')).toBeVisible();
     await expect(page.getByText(requestCode(requestId))).toBeVisible();
     const link = `${PLAYGROUND_URL}/recover/approve/${requestId}`;
-    await expect(page.getByText(link.replace(/^https?:\/\//, ''), { exact: true })).toBeVisible();
+    await expect(page.getByText(new URL(link).href, { exact: true })).toBeVisible();
+    await expect(page.getByText(`This link opens a page on ${new URL(PLAYGROUND_URL).host}.`)).toBeVisible();
 
     await page.getByRole('button', { name: 'Done for now' }).click();
     await expect(page.getByText('Ask your guardians.')).toHaveCount(0);
@@ -522,12 +525,15 @@ test.describe('App-Specific guardian page', () => {
     const requestId = requestIdOf(opened.account, opened.subject, opened.salt);
     // The link opens the playground's own page, on the origin the recovery started from.
     const link = `${PLAYGROUND_URL}/recover/approve/${requestId}`;
-    await expect(page.getByText(link.replace(/^https?:\/\//, ''), { exact: true })).toBeVisible();
+    await expect(page.getByText(new URL(link).href, { exact: true })).toBeVisible();
 
     // The guardian opens it in a browser of their own, where the playground holds their passkey.
     const guardianContext = await browser.newContext();
     try {
-      await new Network().install(guardianContext);
+      // The passkey service knows the guardian's passkey there too, by the key the playground stored.
+      const guardianNetwork = new Network();
+      guardianNetwork.passkeys.set(passkey.credentialId, guardianKey);
+      await guardianNetwork.install(guardianContext);
       await recovery.install(guardianContext);
       guardianContext.on('page', (tab) => passkey.watch(guardianContext, tab));
       await seedPlayground(guardianContext, passkey, guardianKey);
