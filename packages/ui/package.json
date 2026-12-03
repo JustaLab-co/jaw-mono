@@ -1,7 +1,7 @@
 {
   "name": "@jaw.id/ui",
   "description": "Pre-built React dialogs for JAW.id",
-  "version": "1.22.0",
+  "version": "1.22.1",
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": [
@@ -68,6 +68,24 @@
           "parallel": false
         }
       },
+      "typecheck": {
+        "dependsOn": [
+          "build",
+          "^typecheck"
+        ],
+        "outputs": [
+          "{projectRoot}/dist/**/*.d.ts",
+          "{projectRoot}/dist/**/*.d.ts.map",
+          "{projectRoot}/dist/tsconfig.lib.tsbuildinfo",
+          "{workspaceRoot}/packages/core/dist/**/*.d.ts",
+          "{workspaceRoot}/packages/core/dist/**/*.d.ts.map",
+          "{workspaceRoot}/packages/core/dist/tsconfig.lib.tsbuildinfo"
+        ],
+        "options": {
+          "cwd": "{projectRoot}",
+          "command": "tsc --build --emitDeclarationOnly && node scripts/strip-css-imports.mjs"
+        }
+      },
       "test": {
         "cache": true,
         "dependsOn": [
@@ -92,7 +110,7 @@
     "react-dom": ">=18.0.0"
   },
   "dependencies": {
-    "@jaw.id/core": "1.17.0",
+    "@jaw.id/core": "1.17.1",
     "@hookform/resolvers": "^5.2.2",
     "@justaname.id/sdk": "^0.3.0",
     "@radix-ui/react-accordion": "^1.2.12",
