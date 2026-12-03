@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { decodeFunctionData, encodeFunctionData, parseAbi, type Hex } from 'viem';
 import type { ReactNode } from 'react';
 import { identityKey } from '../../utils';
 import { BRIDGE_CHAINS } from '../../utils/bridgeCalls/contracts';
@@ -251,5 +252,39 @@ describe('TransactionDialog with a LI.FI call it cannot read', () => {
     const root = await render([unread]);
 
     expect(confirm(root)?.disabled).toBe(true);
+  });
+});
+
+// A deposit that can leave relayers less than ten minutes to fill it does not read, so Confirm stays closed.
+describe('TransactionDialog with a LI.FI Across bridge that leaves relayers too little time to fill it', () => {
+  const abi = parseAbi([
+    'struct SwapData { address callTo; address approveTo; address sendingAssetId; address receivingAssetId; uint256 fromAmount; bytes callData; bool requiresDeposit; }',
+    'struct BridgeData { bytes32 transactionId; string bridge; string integrator; address referrer; address sendingAssetId; address receiver; uint256 minAmount; uint256 destinationChainId; bool hasSourceSwaps; bool hasDestinationCall; }',
+    'struct AcrossV4Data { bytes32 receiverAddress; bytes32 refundAddress; bytes32 sendingAssetId; bytes32 receivingAssetId; uint256 outputAmount; uint128 outputAmountMultiplier; bytes32 exclusiveRelayer; uint32 quoteTimestamp; uint32 fillDeadline; uint32 exclusivityParameter; bytes message; }',
+    'function swapAndStartBridgeTokensViaAcrossV4(BridgeData bridgeData, SwapData[] swapData, AcrossV4Data acrossData)',
+  ]);
+  const f = baseSepoliaSepoliaAcross;
+  const withDeadline = (seconds: number): BridgeCall => {
+    const { args } = decodeFunctionData({ abi, data: f.data as Hex });
+    const [bridge, steps, terms] = args;
+    const data = encodeFunctionData({
+      abi,
+      functionName: 'swapAndStartBridgeTokensViaAcrossV4',
+      args: [bridge, steps, { ...terms, fillDeadline: terms.quoteTimestamp + seconds, exclusivityParameter: 0 }],
+    });
+    return { ...swap(f), data };
+  };
+
+  it('keeps Confirm disabled and says why next to it', async () => {
+    const root = await render([approve(f), withDeadline(4199)], { walletAddress: f.receiver });
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+    expect(visible(root)).not.toContain('Fill by');
+  });
+
+  it('lets the account confirm the same bridge with ten minutes more', async () => {
+    const root = await render([approve(f), withDeadline(4200)], { walletAddress: f.receiver });
+    expect(confirm(root)?.disabled).toBe(false);
+    expect(visible(root)).not.toContain(BLOCKED);
   });
 });

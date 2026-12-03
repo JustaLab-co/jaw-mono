@@ -524,6 +524,40 @@ describe('TransactionDialog notices around a bridge deposit', () => {
   });
 });
 
+// A deposit that can leave relayers less than ten minutes to fill it does not read. On a direct Across
+// call that keeps Confirm open, as for any Across call this screen cannot read.
+describe('TransactionDialog with an Across deposit that leaves relayers too little time to fill it', () => {
+  const confirmOf = (root: HTMLElement) =>
+    [...root.querySelectorAll('button')].find((button) => button.textContent === 'Confirm');
+  // The terms sit folded under Details.
+  const unfolded = async (calls: BridgeCall[]) => {
+    const root = await renderLive(calls);
+    const details = [...root.querySelectorAll('button')].find((b) => b.textContent === 'Details');
+    if (details) await act(async () => details.click());
+    return root;
+  };
+  const withDeadline = (seconds: number) =>
+    nofeeWith((a) => {
+      a[9] = (a[8] as number) + seconds;
+      a[10] = 0;
+    });
+
+  it('shows the header icon and no Fill by row, and leaves Confirm open', async () => {
+    const root = await unfolded([approve(SPOKE_POOL), withDeadline(4199)]);
+    expect(headerIcons(root).map((e) => e.getAttribute('aria-label'))).toEqual([UNREADABLE]);
+    expect(root.textContent).not.toContain('Fill by');
+    expect(root.textContent).not.toContain('You get');
+    expect(confirmOf(root)?.disabled).toBe(false);
+  });
+
+  it('reads the same deposit with ten minutes more, with its Fill by row', async () => {
+    const root = await unfolded([approve(SPOKE_POOL), withDeadline(4200)]);
+    expect(headerIcons(root)).toHaveLength(0);
+    expect(root.textContent).toContain('Fill by');
+    expect(confirmOf(root)?.disabled).toBe(false);
+  });
+});
+
 describe('TransactionDialog with a destination swap that pays the JAW fee', () => {
   it.each([
     ['Uniswap', ACROSS_CALLS.usdcToNvdaFee, '≥ 12801829359864708 base units'],

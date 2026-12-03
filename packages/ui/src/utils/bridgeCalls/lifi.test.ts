@@ -293,18 +293,57 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
     }
   );
 
-  it('given an Across fill deadline one second past the relative range and an hour past the quote, then it shows it', () => {
+  it('given an Across fill deadline one second past the relative range, an hour and ten minutes past the quote, then it shows it', () => {
     const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
-    const quoteTimestamp = fillDeadline - 3600;
-    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({ terms: { ...a.terms, quoteTimestamp, fillDeadline } }));
+    const quoteTimestamp = fillDeadline - 4200;
+    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({
+      terms: { ...a.terms, quoteTimestamp, fillDeadline, exclusivityParameter: 0 },
+    }));
     expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit', fillDeadline });
   });
 
-  it('given an Across fill deadline an hour past the quote, then it shows it', () => {
-    const call = rebridge(baseArbitrumAcrossMcp, (a) => ({
-      terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 3600 },
-    }));
-    expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'deposit' });
+  // The SpokePool takes the deposit up to an hour after the quote, and only the exclusive relayer
+  // fills before the exclusivity deadline. Any relayer must keep ten minutes.
+  describe('given the time an Across deposit leaves relayers to fill it', () => {
+    const q = 1_800_000_000;
+    const R = MAX_RELATIVE_TIME_SECONDS;
+    const read = (fillDeadline: number, exclusivityParameter: number) =>
+      readLifiCall(
+        contracts,
+        rebridge(baseArbitrumAcrossMcp, (a) => ({
+          terms: { ...a.terms, quoteTimestamp: q, fillDeadline, exclusivityParameter },
+        }))
+      );
+
+    it('then a deadline one second short of an hour and ten minutes past the quote is unreadable, and one at it reads', () => {
+      for (const seconds of [3600, 3601, 4199]) expect(read(q + seconds, 0)).toEqual(UNREADABLE);
+      expect(read(q + 4200, 0)).toMatchObject({ kind: 'deposit', fillDeadline: q + 4200 });
+    });
+
+    it('then an exclusivity offset that ends one second inside the last ten minutes is unreadable', () => {
+      expect(read(q + 7200, 3000)).toMatchObject({ kind: 'deposit' });
+      expect(read(q + 7200, 3001)).toEqual(UNREADABLE);
+    });
+
+    it('then an exclusivity date that ends one second inside the last ten minutes is unreadable', () => {
+      expect(read(q + 7200, q + 6600)).toMatchObject({ kind: 'deposit' });
+      expect(read(q + 7200, q + 6601)).toEqual(UNREADABLE);
+      expect(read(q + 4199, R + 1)).toEqual(UNREADABLE);
+      expect(read(q + 4200, R + 1)).toMatchObject({ kind: 'deposit' });
+    });
+
+    it('then a year of exclusivity is an offset and one second more is a date', () => {
+      expect(read(q + 7200, R)).toEqual(UNREADABLE);
+      expect(read(q + 7200, R + 1)).toMatchObject({ kind: 'deposit' });
+    });
+
+    it('then a refused call keeps Confirm closed', () => {
+      const call = rebridge(baseArbitrumAcrossMcp, (a) => ({
+        terms: { ...a.terms, quoteTimestamp: q, fillDeadline: q + 4199 },
+      }));
+      expect(lifiBlocks(contracts, [call])).toBe(true);
+      expect(lifiBlocks(contracts, [callOf(baseArbitrumAcrossMcp)])).toBe(false);
+    });
   });
 
   it('given the Across call, then it carries the fill deadline and Polymer none', () => {
@@ -392,6 +431,11 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       'an Across fill deadline one second short of an hour past the quote',
       across,
       (a: Args) => ({ terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 3599 } }),
+    ],
+    [
+      'an Across fill deadline an hour past the quote, which can leave no time to fill',
+      across,
+      (a: Args) => ({ terms: { ...a.terms, fillDeadline: (a.terms.quoteTimestamp as number) + 3600 } }),
     ],
     ['a swap that ends in another token than the bridged one', across, swappedTo(OTHER)],
     ['no step it pulls', across, (a: Args) => ({ steps: a.steps.map((s) => ({ ...s, requiresDeposit: false })) })],
