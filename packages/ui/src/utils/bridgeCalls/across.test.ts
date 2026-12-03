@@ -632,7 +632,7 @@ describe('given a periphery call sent to the periphery Across lists instead of t
           a[11] = 0;
         })
       );
-    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 4200, 31_536_001))).toEqual(unreadable);
     expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_200))).toEqual(unreadable);
     expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_201))).toMatchObject({
       kind: 'deposit',
@@ -861,7 +861,7 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
       }),
       to: PERIPHERY,
     });
-    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 4200, 31_536_001))).toEqual(unreadable);
     expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_200))).toEqual(unreadable);
     expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_201))).toMatchObject({
       kind: 'deposit',
@@ -1478,23 +1478,25 @@ describe('given a destination swap that pays the JAW app fee in the bought token
 // relayer keeps ten minutes to fill it, wherever in that hour it lands.
 describe('given the time a deposit leaves relayers to fill it', () => {
   const R = 31_536_000;
-  type Terms = { q: number; f: number; p: number };
+  type Terms = { q: number; f: number; p: number; x: Hex };
   const paths: [string, BridgeCall, (call: BridgeCall, t: Partial<Terms>) => BridgeCall][] = [
     ['SpokePool.deposit', ACROSS_CALLS.prod, (call, t) => withTerms(call, 8, t)],
     ['periphery depositNative', ACROSS_CALLS.nativeEth, (call, t) => withTerms(call, 9, t)],
     [
       'periphery swapAndBridge',
       ACROSS_CALLS.usdcToWeth,
-      (call, { q, f, p }) =>
+      (call, { q, f, p, x }) =>
         withSwap(call, (d) => {
+          if (x !== undefined) d.depositData.exclusiveRelayer = x;
           if (q !== undefined) d.depositData.quoteTimestamp = q;
           if (f !== undefined) d.depositData.fillDeadline = f;
           if (p !== undefined) d.depositData.exclusivityParameter = p;
         }),
     ],
   ];
-  function withTerms(call: BridgeCall, at: number, { q, f, p }: Partial<Terms>): BridgeCall {
+  function withTerms(call: BridgeCall, at: number, { q, f, p, x }: Partial<Terms>): BridgeCall {
     return withArgs(call, (a) => {
+      if (x !== undefined) a[at - 1] = x;
       if (q !== undefined) a[at] = q;
       if (f !== undefined) a[at + 1] = f;
       if (p !== undefined) a[at + 2] = p;
@@ -1537,6 +1539,15 @@ describe('given the time a deposit leaves relayers to fill it', () => {
     it('then a year of exclusivity is an offset and one second more is a date', () => {
       expect(read({ f: q + 7200, p: R })).toEqual(unreadable);
       expect(read({ f: q + 7200, p: R + 1 })).toMatchObject({ kind: 'deposit' });
+    });
+
+    // The pool reverts an exclusivity period with no exclusive relayer, so the period still counts.
+    it('then a zero exclusive relayer leaves the exclusivity period counted', () => {
+      const x = pad('0x00', { size: 32 });
+      expect(read({ f: q + 7200, p: 3000, x })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f: q + 7200, p: 3001, x })).toEqual(unreadable);
+      expect(read({ f: q + 7200, p: q + 6601, x })).toEqual(unreadable);
+      expect(read({ f: q + 4200, p: 0, x })).toMatchObject({ kind: 'deposit' });
     });
 
     it('then a quote near the top of uint32, where no deadline can be late enough, is unreadable', () => {

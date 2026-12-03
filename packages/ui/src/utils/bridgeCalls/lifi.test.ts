@@ -400,7 +400,7 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       (a: Args) => ({
         terms: {
           ...a.terms,
-          quoteTimestamp: MAX_RELATIVE_TIME_SECONDS - 3600,
+          quoteTimestamp: MAX_RELATIVE_TIME_SECONDS - 4200,
           fillDeadline: MAX_RELATIVE_TIME_SECONDS,
         },
       }),
