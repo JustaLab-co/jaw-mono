@@ -1,3 +1,13 @@
+## 1.16.1 (2026-12-03)
+
+### 🩹 Fixes
+
+- **repo:** rebuild after bump and strip css from types ([#710](https://github.com/JustaLab-co/jaw-mono/pull/710))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.16.0 (2026-12-02)
 
 ### 🚀 Features
