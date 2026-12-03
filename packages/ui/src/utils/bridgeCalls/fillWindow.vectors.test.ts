@@ -15,7 +15,7 @@ const parseRow = (line: string) => {
   return { q: Number(q), f: Number(f), p: Number(p), readable: readable === 'true' };
 };
 
-const parseVectors = (text: string) => text.trim().split('\n').map(parseRow);
+const parseVectors = (text: string) => text.trim().split(/\r?\n/).map(parseRow);
 
 const vectors = parseVectors(readFileSync(new URL('./fillWindow.vectors.txt', import.meta.url), 'utf8'));
 
@@ -38,5 +38,12 @@ describe('leavesFillWindow, against the Lean model', () => {
     ['a verdict other than true or false', '31531800 31536001 0 yes'],
   ])('then the parser refuses %s', (_, row) => {
     expect(() => parseVectors(row)).toThrow(row);
+  });
+
+  it('then the parser reads rows that end in CRLF, as a checkout with core.autocrlf writes them', () => {
+    expect(parseVectors('31531800 0 0 false\r\n31531800 31536001 0 true\r\n')).toEqual([
+      { q: 31531800, f: 0, p: 0, readable: false },
+      { q: 31531800, f: 31536001, p: 0, readable: true },
+    ]);
   });
 });
