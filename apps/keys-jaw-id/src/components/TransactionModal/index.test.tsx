@@ -173,7 +173,7 @@ describe('TransactionModal keeps the asset preview out of the fee', () => {
     expect(dialog.assetsOut).toBe(OUT);
   });
 
-  it('does not hold an ERC-20 fee while the preview loads', async () => {
+  it('adds no fee hold of its own while the preview loads', async () => {
     payingWithErc20 = true;
     previewSimulated = false;
     await open(request());

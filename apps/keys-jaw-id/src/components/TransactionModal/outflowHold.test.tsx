@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The real asset preview and gas estimate, with only the simulation and the paymaster mocked.
-// Whether a fee token can pay is the fee estimate's call (`feeAfterCalls`). The asset preview is
-// display only: it never starts an estimate, holds the fee or changes the selected token.
+// Whether a fee token can pay is the fee estimate's call (`feeAfterCalls`). The modal treats the
+// asset preview as display only: it never starts an estimate, adds a fee hold of its own or
+// changes the selected token. The dialog's own hold while the preview loads is not tested here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, useLayoutEffect } from 'react';
@@ -129,6 +130,9 @@ const short: TokenEstimate = {
   feeAfterCalls: { status: 'short', balanceAfter: 0n },
 };
 
+// The estimate could not replay the calls (no eth_simulateV1, a timeout, a 7702 sender).
+const unchecked: TokenEstimate = { ...usdcEstimate, feeAfterCalls: { status: 'unchecked' } };
+
 // A transfer of the whole USDC balance.
 const DRAIN = {
   deltas: [{ address: USDC, decimals: 6, diff: -BALANCE, direction: 'out', amountFormatted: '10', isNative: false }],
@@ -199,7 +203,7 @@ describe('TransactionModal leaves fee payability to the estimate, not the asset 
   });
 
   it.each(Object.entries(PREVIEW))(
-    'with the preview %s, a USDC the estimate covers is selected and its fee is not held',
+    'with the preview %s, a USDC the estimate covers is selected and the modal adds no fee hold',
     async (state, preview) => {
       estimateErc20.mockResolvedValue([covered]);
       await open();
@@ -231,4 +235,18 @@ describe('TransactionModal leaves fee payability to the estimate, not the asset 
       expect(last?.gasEstimationError).toBe('Insufficient funds');
     }
   );
+
+  // Fail open: with no verdict the balance before the calls decides, and the paymaster refuses
+  // the token at signing, before the passkey prompt, if the calls leave it short.
+  it('a USDC the estimate could not check stays offered, even when the preview shows a drain', async () => {
+    estimateErc20.mockResolvedValue([unchecked]);
+    await open();
+    simulation.resolve(DRAIN);
+    await flush();
+
+    const last = commits.at(-1);
+    expect(last?.assetPreviewLoading).toBe(false);
+    expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true });
+    expect(last?.estimatingTokenCosts).toBe(false);
+  });
 });

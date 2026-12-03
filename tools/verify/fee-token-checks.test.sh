@@ -37,7 +37,7 @@ git -C "$root" checkout -- "$probe"
 
 # A failing keys test must fail the script and point at the keys log.
 printf '\nit("probe", () => { expect(1).toBe(2); });\n' >> "$keys_probe"
-if out="$("$script" 2>&1)"; then
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)"; then
   echo "FAIL      passes with a failing keys test"; fail=1
 elif grep -q "keys      FAILED" <<<"$out" && grep -q "Tests  1 failed" <<<"$out"; then
   echo "ok        reports a failing keys test"
