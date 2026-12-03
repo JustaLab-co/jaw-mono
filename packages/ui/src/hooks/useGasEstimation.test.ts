@@ -2081,6 +2081,40 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(blockNow()).toBeNull();
     });
 
+    it('keeps the pick through a transient failure when the ETH leg is short of the prefund', async () => {
+      erc20Mock.mockResolvedValue([covered]);
+      await mount(
+        makeAccount(async () => {
+          throw new Error("AA21 didn't pay prefund");
+        }),
+        [nativeEth(5n), token({})]
+      );
+      act(() => hook.setSelectedFeeToken(usdc()));
+      expect(hook.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true });
+
+      erc20Mock.mockRejectedValueOnce(
+        new Erc20EstimationError('quote', new TimeoutError({ body: {}, url: 'https://paymaster.test' }))
+      );
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(hook.selectedFeeToken).toMatchObject({
+        symbol: 'USDC',
+        isSelectable: false,
+        gasCostFormatted: 'Estimation failed',
+      });
+
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(hook.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostFormatted: '0.02' });
+      expect(blockNow()).toBeNull();
+    });
+
     it('keeps a token refused at send used by the transaction through a prefund failure', async () => {
       erc20Mock.mockResolvedValue([covered, usdtEstimate]);
       await mount(passingEth(), [nativeEth(10n ** 18n), token({}), token({ symbol: 'USDT', address: USDT })]);
