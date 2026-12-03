@@ -1,3 +1,13 @@
+## 1.17.0 (2026-12-03)
+
+### 🚀 Features
+
+- **core:** check each fee token after the calls ([#711](https://github.com/JustaLab-co/jaw-mono/pull/711))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.16.1 (2026-12-03)
 
 ### 🩹 Fixes

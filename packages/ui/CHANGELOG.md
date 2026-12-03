@@ -1,3 +1,21 @@
+## 1.22.0 (2026-12-03)
+
+### 🚀 Features
+
+- **core:** check each fee token after the calls ([#711](https://github.com/JustaLab-co/jaw-mono/pull/711))
+
+### 🩹 Fixes
+
+- **ui:** drop the robinhood relay solver relay removed ([#719](https://github.com/JustaLab-co/jaw-mono/pull/719))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.17.0
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.21.1 (2026-12-03)
 
 ### 🩹 Fixes
