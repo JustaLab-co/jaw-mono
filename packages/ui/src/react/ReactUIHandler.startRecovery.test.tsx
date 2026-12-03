@@ -466,7 +466,19 @@ describe('wallet_startRecovery through an App-Specific provider with no session'
     return { answer };
   }
 
-  afterEach(() => localStorage.clear());
+  // Building the provider reads the keys app's list of trusted hosts. It names none here, and any
+  // other request is refused.
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/trusted-hosts') return Response.json({ hosts: [] });
+      throw new Error(`${url} is not part of this test`);
+    });
+  });
+  afterEach(() => {
+    vi.mocked(globalThis.fetch).mockRestore();
+    localStorage.clear();
+  });
 
   it('answers the app with the request and keeps the status on screen until Done', async () => {
     const provider = appWithNoSession();

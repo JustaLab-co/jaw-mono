@@ -1138,7 +1138,19 @@ describe('wallet_approveRecovery and wallet_cancelRecovery through an App-Specif
     return { answer };
   }
 
-  afterEach(() => localStorage.clear());
+  // Building the provider reads the keys app's list of trusted hosts. It names none here, and any
+  // other request is refused.
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/trusted-hosts') return Response.json({ hosts: [] });
+      throw new Error(`${url} is not part of this test`);
+    });
+  });
+  afterEach(() => {
+    vi.mocked(globalThis.fetch).mockRestore();
+    localStorage.clear();
+  });
 
   it('approves for an app with no session, and keeps the count on screen after the app has it, until Done', async () => {
     signedInAs(GUARDIAN_KEY);

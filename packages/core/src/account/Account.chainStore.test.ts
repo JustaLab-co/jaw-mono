@@ -6,6 +6,13 @@ import { store, ChainClients, getClient, type Chain } from '../store/index.js';
 import { JAW_RPC_URL } from '../constants.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
 
+// The backend is offline like the chain. A stored entry without its address asks
+// the passkey service for its account record, and that read fails here.
+vi.mock('../api/index.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../api/index.js')>()),
+    restCall: vi.fn().mockRejectedValue(new Error('offline')),
+}));
+
 // `buildChainConfig` is private and writes the shared chain store as a side effect,
 // which is the behaviour under test here.
 const buildChainConfig = (
