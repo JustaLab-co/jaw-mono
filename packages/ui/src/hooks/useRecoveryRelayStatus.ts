@@ -15,7 +15,7 @@ export const RECOVERY_RELAY_POLL_MS = 3_000;
 export const RECOVERY_RELAY_POLL_MAX_MS = 60_000;
 export const RECOVERY_RELAY_POLL_TIMEOUT_MS = 300_000;
 
-/** One relayed batch: its id (none for the account door) and the statuses the submit answered with. */
+/** One relayed batch: its id (none when nothing was sent) and the statuses the submit answered with. */
 export interface RelayedBatch {
   batchId?: Hex;
   chains: AdminBatchChain[];
@@ -154,7 +154,7 @@ export function useRecoveryRelayBatches(batches: RelayedBatch[], apiKey?: string
 /**
  * Polls one relayed admin batch: `useRecoveryRelayBatches` for a single batch.
  *
- * @param batchId - The batch to poll; nothing is polled without one (the account door has none)
+ * @param batchId - The batch to poll; nothing is polled without one (a change that sent nothing has none)
  * @param initial - The statuses the submit answered with, shown until the first poll lands
  */
 export function useRecoveryRelayStatus(

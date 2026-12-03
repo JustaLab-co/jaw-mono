@@ -174,6 +174,23 @@ describe('a network that did not answer the read', () => {
   });
 });
 
+describe('an account nothing turns recovery on for', () => {
+  // Says why in terms of the account itself, never a date.
+  it('tells the owner it was created without recovery support and can’t turn recovery on', () => {
+    const notAvailable: RecoveryNetwork = {
+      chainId: 84_532,
+      status: 'not-available',
+      config: { chainId: 84_532, status: 'OK', deployed: true, enrolled: false, threshold: 1, recoveries: [] },
+    };
+
+    expect(recoveryUnavailable({ networks: [notAvailable] }, 84_532)).toBe('not-available');
+    expect(RECOVERY_UNAVAILABLE_TEXT['not-available'].text).toBe('Recovery isn’t available for this account');
+    expect(RECOVERY_UNAVAILABLE_TEXT['not-available'].detail('Base Sepolia')).toBe(
+      'This account was created without recovery support, so it can’t turn recovery on.'
+    );
+  });
+});
+
 describe('recoveryGuardianRows', () => {
   const current: ReachableRecoveryChainConfig = {
     chainId: 84_532,

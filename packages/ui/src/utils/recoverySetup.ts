@@ -308,7 +308,7 @@ export const RECOVERY_UNAVAILABLE_TEXT: Record<
   },
   'not-available': {
     text: 'Recovery isn’t available for this account',
-    detail: () => 'Only accounts created since recovery launched can turn it on.',
+    detail: () => 'This account was created without recovery support, so it can’t turn recovery on.',
   },
   unreachable: {
     text: 'Some recovery settings couldn’t be read',
