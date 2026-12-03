@@ -272,6 +272,9 @@ export async function toJustanAccount(parameters: ToJustanAccountParameters): Pr
                 },
             });
 
+            const unsignable = unsignableReason(primaryType, types);
+            if (unsignable) throw new BaseError(`Cannot sign typed data: ${unsignable}.`);
+
             if (owner.type === 'address') throw new Error('owner cannot sign');
 
             const signature = await sign({ owner, hash: nestedHash });
@@ -485,6 +488,76 @@ export function wrapSignature(parameters: { ownerIndex?: number | undefined; sig
         ]
     );
 }
+
+/**
+ * Whether a signature over typed data with this primary type can validate.
+ * Solady's ERC1271 corrupts the hash of a contents name that starts with a-z,
+ * and viem's ERC-7739 hash reads a type name only up to its first non-word
+ * character, so it signs a different hash than the contract rebuilds. With
+ * EIP712Domain as the primary type the app's hash leaves the struct out, so it
+ * never matches the contents the envelope carries.
+ */
+export function isSignablePrimaryType(name: string): boolean {
+    return name !== 'EIP712Domain' && /^(?![a-z])\w+$/.test(name);
+}
+
+/**
+ * Why no signature over this typed data could validate, or undefined when one
+ * can. Besides the primary type, viem's type string follows a field type only
+ * up to its first non-word character, so it leaves out a struct named otherwise
+ * that its hash still reads, alone or as an array, and that hash then is not
+ * the EIP-712 hash. And the envelope sorts the contents
+ * type by splitting it after each ')', so a ')' in a field of a type the
+ * primary type reaches can reorder it, and the contract then rebuilds another
+ * type. Only those types are read, and viem's hash has already checked that
+ * each of their fields has a type, though not a name.
+ */
+export function unsignableReason(
+    primaryType: string,
+    types: Record<string, readonly { name: string; type: string }[]>
+): string | undefined {
+    if (!isSignablePrimaryType(primaryType)) {
+        return `the primary type ${JSON.stringify(primaryType)} must be made of ASCII letters, digits and underscores, not start with a lowercase letter, and not be EIP712Domain`;
+    }
+    const reached = [...TypedDataOx.findTypeDependencies({ primaryType, types: types as TypedData })].sort();
+    const struct = reached
+        .flatMap((t) => types[t].flatMap((f) => structRead(f.type, types) ?? []))
+        .find((t) => !/^\w+$/.test(t));
+    if (struct !== undefined) {
+        return `the struct name ${JSON.stringify(struct)} must be made of ASCII letters, digits and underscores`;
+    }
+    // EIP-712 order, the one the signed hash encodes the contents types in.
+    const eip712 = reached.map((t) => `${t}(${types[t].map((f) => `${f.type} ${f.name}`).join(',')})`).join('');
+    if (sortContentsType(TypedDataOx.encodeType({ primaryType, types: types as TypedData })) === eip712) {
+        return undefined;
+    }
+    const paren = reached
+        .flatMap((t) => types[t].flatMap((f) => [f.name, f.type]))
+        .find((s) => typeof s === 'string' && s.includes(')'));
+    if (paren === undefined) return 'a ")" in the types reorders the contents type';
+    return `${JSON.stringify(paren)} in the types contains a ")" that reorders the contents type`;
+}
+
+/**
+ * The struct viem's hash reads a field type as, if any. Like its `encodeField`, a
+ * type that is a key of types is that struct, and otherwise a type ending in ']'
+ * is an array of what comes before its last '['.
+ */
+function structRead(type: string, types: Record<string, unknown>): string | undefined {
+    for (let t = type; ; t = t.slice(0, t.lastIndexOf('['))) {
+        if (Object.hasOwn(types, t)) return t;
+        if (!t.endsWith(']')) return undefined;
+    }
+}
+
+/** How the envelope sorts the contents type, the way the contract reads it back. */
+function sortContentsType(contentsType: string): string {
+    return contentsType
+        .split(/(?<=\))/)
+        .sort()
+        .join('');
+}
+
 /**
  * ERC-7739 `TypedDataSign` signature. The contract rebuilds the signed type as
  * `TypedDataSign(...)` plus the contents type we send, so the contents types
@@ -494,15 +567,14 @@ export function wrapSignature(parameters: { ownerIndex?: number | undefined; sig
  * is hashed with the declared `EIP712Domain`, if any, as the signed hash is.
  * Every piece comes from ox, so the type string and the hashes cannot disagree.
  */
-function wrapTypedDataSignature(parameters: TypedDataDefinition<Record<string, unknown>, string> & { signature: Hex }) {
+export function wrapTypedDataSignature(
+    parameters: TypedDataDefinition<Record<string, unknown>, string> & { signature: Hex }
+) {
     const { domain = {}, message, primaryType, signature } = parameters;
     const types = parameters.types as TypedData;
 
     const contentsType = TypedDataOx.encodeType({ primaryType, types });
-    const sorted = contentsType
-        .split(/(?<=\))/)
-        .sort()
-        .join('');
+    const sorted = sortContentsType(contentsType);
     const contentsDescription = stringToHex(sorted === contentsType ? contentsType : sorted + primaryType);
 
     return encodePacked(
