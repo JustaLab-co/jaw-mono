@@ -1,3 +1,25 @@
+## 1.22.3 (2026-12-03)
+
+### 🩹 Fixes
+
+- **ui:** require a minimum open fill window on across deposits ([#723](https://github.com/JustaLab-co/jaw-mono/pull/723))
+- **ui:** retry rate limits and browser network errors ([eff714f7](https://github.com/JustaLab-co/jaw-mono/commit/eff714f7))
+- **ui:** keep fee refusal labels through a prefund failure ([638b40eb](https://github.com/JustaLab-co/jaw-mono/commit/638b40eb))
+- **ui:** keep the owner's fee pick only through retryable failures ([0bd0ba77](https://github.com/JustaLab-co/jaw-mono/commit/0bd0ba77))
+- **ui:** offer a refused fee token again after a top-up ([37a44ae3](https://github.com/JustaLab-co/jaw-mono/commit/37a44ae3))
+- **ui:** keep the owner's fee pick through transient estimate failures ([f9f1748c](https://github.com/JustaLab-co/jaw-mono/commit/f9f1748c))
+- **ui:** mark a fee token the calls drain as used ([175d2da1](https://github.com/JustaLab-co/jaw-mono/commit/175d2da1))
+- **ui:** hand a short owner pick back before confirm ([eeee27e7](https://github.com/JustaLab-co/jaw-mono/commit/eeee27e7))
+- **ui:** mark a fee token short after the calls unpayable ([a4efdbbd](https://github.com/JustaLab-co/jaw-mono/commit/a4efdbbd))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.18.0
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.22.2 (2026-12-03)
 
 ### 🩹 Fixes
