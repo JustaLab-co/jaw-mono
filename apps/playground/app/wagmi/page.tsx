@@ -35,9 +35,13 @@ import {
   useGrantPermissions,
   useRevokePermissions,
   useSetupRecovery,
+  useCancelRecovery,
+  useStartRecovery,
+  useApproveRecovery,
   useAddFunds,
   usePermissions,
   useRecovery,
+  useRecoveryStatus,
   useGetAssets,
   useCapabilities,
   useSign,
@@ -67,6 +71,9 @@ const NEEDS_PASSKEY_APPROVAL: ReadonlySet<WagmiMethod['hookType']> = new Set([
   'useGrantPermissions',
   'useRevokePermissions',
   'useSetupRecovery',
+  'useCancelRecovery',
+  'useStartRecovery',
+  'useApproveRecovery',
 ]);
 
 interface WagmiPageContentProps {
@@ -104,6 +111,9 @@ function WagmiPageContent({
   const { mutateAsync: grantPermissions } = useGrantPermissions();
   const { mutateAsync: revokePermissions } = useRevokePermissions();
   const { mutateAsync: setupRecovery } = useSetupRecovery();
+  const { mutateAsync: cancelRecovery } = useCancelRecovery();
+  const { mutateAsync: startRecovery } = useStartRecovery();
+  const { mutateAsync: approveRecovery } = useApproveRecovery();
   const { mutateAsync: addFunds } = useAddFunds();
   const { mutateAsync: sign } = useSign();
 
@@ -119,6 +129,11 @@ function WagmiPageContent({
   });
   const { refetch: refetchRecovery } = useRecovery({
     address: (recoveryAddress || address) as Address | undefined,
+  });
+  const [recoveryRequestId, setRecoveryRequestId] = useState<string | undefined>();
+  const { refetch: refetchRecoveryStatus } = useRecoveryStatus({
+    requestId: recoveryRequestId as `0x${string}` | undefined,
+    query: { retry: false },
   });
   const { data: assets, refetch: refetchAssets } = useGetAssets({
     address: (assetsAddress || address) as Address | undefined,
@@ -314,6 +329,24 @@ function WagmiPageContent({
             result = await setupRecovery(params as Parameters<typeof setupRecovery>[0]);
             break;
 
+          case 'useCancelRecovery':
+            result = await cancelRecovery({
+              requestId: params.requestId as `0x${string}`,
+            });
+            break;
+
+          case 'useStartRecovery':
+            result = await startRecovery({
+              account: params.account as Address | undefined,
+            });
+            break;
+
+          case 'useApproveRecovery':
+            result = await approveRecovery({
+              requestId: params.requestId as `0x${string}`,
+            });
+            break;
+
           case 'useAddFunds':
             // Resolves null: the screen closing is the whole outcome.
             result = await addFunds({
@@ -338,6 +371,13 @@ function WagmiPageContent({
               flushSync(() => setRecoveryAddress(targetAddress));
             }
             const { data } = await refetchRecovery();
+            result = data;
+            break;
+          }
+
+          case 'useRecoveryStatus': {
+            flushSync(() => setRecoveryRequestId(params.requestId as string));
+            const { data } = await refetchRecoveryStatus({ throwOnError: true });
             result = data;
             break;
           }
@@ -457,11 +497,16 @@ function WagmiPageContent({
       grantPermissions,
       revokePermissions,
       setupRecovery,
+      cancelRecovery,
+      startRecovery,
+      approveRecovery,
       setPermissionsAddress,
       refetchPermissions,
       permissions,
       setRecoveryAddress,
       refetchRecovery,
+      setRecoveryRequestId,
+      refetchRecoveryStatus,
       setAssetsAddress,
       refetchAssets,
       assets,

@@ -4,6 +4,7 @@ import { jaw } from '@jaw.id/wagmi';
 import { Mode, SUPPORTED_CHAINS, type PaymasterConfig, type JawTheme } from '@jaw.id/core';
 import { ReactUIHandler } from '@jaw.id/ui';
 import { resolveKeysUrl } from '../../lib/keys-url';
+import { playgroundRecoveryApproveUrl } from '../../lib/recovery-approve';
 
 export type ModeType = (typeof Mode)[keyof typeof Mode];
 
@@ -40,6 +41,8 @@ export function createWagmiConfig(
           mode: mode,
           ...(transportMode && { transportMode }),
           uiHandler: mode === Mode.AppSpecific ? new ReactUIHandler({ theme }) : undefined,
+          // App-Specific passkeys belong to this domain, so its guardians approve on a page of its own.
+          ...(mode === Mode.AppSpecific && { recoveryApproveUrl: playgroundRecoveryApproveUrl() }),
         },
         ens: process.env.NEXT_PUBLIC_ENS || 'justan.id',
         paymasters,

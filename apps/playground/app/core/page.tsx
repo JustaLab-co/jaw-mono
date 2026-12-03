@@ -21,6 +21,7 @@ import { RPC_METHODS, type RpcMethod } from '../../lib/rpc-methods';
 import { activePresetLabel } from '../../lib/jaw-theme-presets';
 import { reverseResolveEnsName } from '../../lib/ens-resolver';
 import { resolveKeysUrl } from '../../lib/keys-url';
+import { playgroundRecoveryApproveUrl } from '../../lib/recovery-approve';
 import { getAnalyticsClient } from '../../analytics';
 import type { ModeName } from '../../analytics/events/types';
 
@@ -53,6 +54,8 @@ function buildSdk(
       mode,
       ...(transportMode && { transportMode }),
       uiHandler: mode === Mode.AppSpecific ? uiHandler : undefined,
+      // App-Specific passkeys belong to this domain, so its guardians approve on a page of its own.
+      ...(mode === Mode.AppSpecific && { recoveryApproveUrl: playgroundRecoveryApproveUrl() }),
     },
     apiKey: process.env.NEXT_PUBLIC_API_KEY || '',
     ens: process.env.NEXT_PUBLIC_ENS_NAME,

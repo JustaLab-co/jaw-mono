@@ -147,8 +147,8 @@ export const ASSET_TYPE_FILTER_OPTIONS = [
 ];
 
 // ===== Recovery setup presets =====
-// The recovery demo's guardian EOAs (keys in jaw-mono/.claude/scratch/headless-recovery-state.json),
-// so the same guardians can approve a real ceremony later.
+// Fixed guardian EOAs, so every setup made from these presets names the same guardians and a
+// ceremony started later can be approved with their keys.
 const ALICE = '0xc26C6b8C5732DFEe34819b636292Cd12f2529d51';
 const BOB = '0xfD3b04671d74f3FAF68fA3F8cf3e04ace827964e';
 const CAROL = '0xB90456De316ed6F08783A9060CA0c6447dBbA04F';
@@ -212,6 +212,15 @@ export function recoverySetupParams(params: Record<string, string>): Record<stri
   if (params.threshold?.trim()) result.threshold = Number(params.threshold);
   return result;
 }
+
+/** The request a cancel, an approval or a status read is about: the id is the same on every chain. */
+export const RECOVERY_REQUEST_ID_PARAMETER: ParameterDefinition = {
+  name: 'requestId',
+  type: 'hex',
+  label: 'Request ID',
+  description: 'The recovery request id (32 bytes): the last segment of the link for the guardians',
+  required: true,
+};
 
 export const RPC_METHODS: RpcMethod[] = [
   // ===== Account Methods =====
@@ -1153,7 +1162,7 @@ console.log('Recovery setup:', result);`,
     name: 'wallet_getRecovery',
     method: 'wallet_getRecovery',
     category: 'recovery',
-    description: 'Recovery config on every supported chain, and the ceremonies not executed anywhere',
+    description: 'Recovery config on every supported chain, and the requests that can still complete',
     requiresConnection: false,
     parameters: [
       {
@@ -1180,6 +1189,22 @@ console.log('Recovery:', recovery);`,
     ],
   },
   {
+    id: 'wallet_cancelRecovery',
+    name: 'wallet_cancelRecovery',
+    method: 'wallet_cancelRecovery',
+    category: 'recovery',
+    description: 'Ask the owner to cancel a recovery request on every chain where it is queued or waiting',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `const result = await jaw.provider.request({
+  method: 'wallet_cancelRecovery',
+  params: [{ requestId: '${params.requestId || '0x...'}' }],
+});
+
+console.log('Recovery cancel:', result);`,
+    buildParams: (params) => [{ requestId: params.requestId }],
+  },
+  {
     id: 'wallet_startRecovery',
     name: 'wallet_startRecovery',
     method: 'wallet_startRecovery',
@@ -1203,6 +1228,38 @@ console.log('Recovery:', recovery);`,
 
 console.log('Recovery started:', started);`,
     buildParams: (params) => [params.account ? { account: params.account } : {}],
+  },
+  {
+    id: 'wallet_getRecoveryStatus',
+    name: 'wallet_getRecoveryStatus',
+    method: 'wallet_getRecoveryStatus',
+    category: 'recovery',
+    description: 'One recovery request: its guardians, the approvals collected and its state on every chain',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `const ceremony = await jaw.provider.request({
+  method: 'wallet_getRecoveryStatus',
+  params: [{ requestId: '${params.requestId || '0x...'}' }],
+});
+
+console.log('Recovery request:', ceremony);`,
+    buildParams: (params) => [{ requestId: params.requestId }],
+  },
+  {
+    id: 'wallet_approveRecovery',
+    name: 'wallet_approveRecovery',
+    method: 'wallet_approveRecovery',
+    category: 'recovery',
+    description: 'Open the wallet’s screen for a guardian: review a recovery request and approve it',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `const approval = await jaw.provider.request({
+  method: 'wallet_approveRecovery',
+  params: [{ requestId: '${params.requestId || '0x...'}' }],
+});
+
+console.log('Approvals:', approval.collected, 'of', approval.threshold);`,
+    buildParams: (params) => [{ requestId: params.requestId }],
   },
 
   // ===== Asset Methods =====

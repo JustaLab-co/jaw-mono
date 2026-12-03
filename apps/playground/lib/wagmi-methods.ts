@@ -9,6 +9,7 @@ import { SUPPORTED_CHAINS } from '@jaw.id/core';
 // sentinels differ, but this pair has no such split.
 import {
   DEPOSIT_CHAINS_EXAMPLE,
+  RECOVERY_REQUEST_ID_PARAMETER,
   RECOVERY_SETUP_PARAMETERS,
   parseDepositChains,
   recoverySetupParams,
@@ -129,6 +130,10 @@ export type WagmiHookType =
   | 'usePermissions'
   | 'useSetupRecovery'
   | 'useRecovery'
+  | 'useCancelRecovery'
+  | 'useStartRecovery'
+  | 'useRecoveryStatus'
+  | 'useApproveRecovery'
   | 'useGetAssets'
   | 'useCapabilities'
   | 'useGetCallsHistory'
@@ -1070,7 +1075,7 @@ setupRecovery(${JSON.stringify(recoverySetupParams(params), null, 2)});`,
     method: 'wallet_getRecovery',
     hookType: 'useRecovery',
     category: 'recovery',
-    description: 'Recovery config on every supported chain, and the ceremonies not executed anywhere',
+    description: 'Recovery config on every supported chain, and the requests that can still complete',
     requiresConnection: false,
     parameters: [
       {
@@ -1096,6 +1101,94 @@ const { data: recovery, isLoading, refetch } = useRecovery(${
 console.log('Recovery:', recovery);`,
     buildParams: (params) => ({
       address: params.address || undefined,
+    }),
+  },
+  {
+    id: 'wallet_cancelRecovery',
+    name: 'useCancelRecovery',
+    method: 'wallet_cancelRecovery',
+    hookType: 'useCancelRecovery',
+    category: 'recovery',
+    description: 'Ask the owner to cancel a recovery request on every chain where it is queued or waiting',
+    requiresConnection: true,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useCancelRecovery } from '@jaw.id/wagmi';
+
+const { mutate: cancelRecovery } = useCancelRecovery();
+
+cancelRecovery({
+  requestId: '${params.requestId || '0x...'}',
+});`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
+    }),
+  },
+  {
+    id: 'wallet_startRecovery',
+    name: 'useStartRecovery',
+    method: 'wallet_startRecovery',
+    hookType: 'useStartRecovery',
+    category: 'recovery',
+    description:
+      'Open the wallet’s screen for a lost passkey: find the account, create a new passkey, ask the guardians',
+    requiresConnection: false,
+    parameters: [
+      {
+        name: 'account',
+        type: 'address',
+        label: 'Account',
+        description: 'The account to recover (optional: the wallet asks when it is left empty)',
+        required: false,
+      },
+    ],
+    getCodeSnippet: (params) => `import { useStartRecovery } from '@jaw.id/wagmi';
+
+// Needs no connection: the user lost the passkey they would connect with
+const { mutate: startRecovery } = useStartRecovery();
+
+startRecovery(${params.account ? `{ account: '${params.account}' }` : '{}'});`,
+    buildParams: (params) => (params.account ? { account: params.account } : {}),
+  },
+  {
+    id: 'wallet_getRecoveryStatus',
+    name: 'useRecoveryStatus',
+    method: 'wallet_getRecoveryStatus',
+    hookType: 'useRecoveryStatus',
+    category: 'recovery',
+    description: 'One recovery request: its guardians, the approvals collected and its state on every chain',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useRecoveryStatus } from '@jaw.id/wagmi';
+
+// Works without wallet connection
+const { data: ceremony, refetch } = useRecoveryStatus({
+  requestId: '${params.requestId || '0x...'}',
+});
+
+console.log('Recovery request:', ceremony);`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
+    }),
+  },
+  {
+    id: 'wallet_approveRecovery',
+    name: 'useApproveRecovery',
+    method: 'wallet_approveRecovery',
+    hookType: 'useApproveRecovery',
+    category: 'recovery',
+    description: 'Open the wallet’s screen for a guardian: review a recovery request and approve it',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useApproveRecovery } from '@jaw.id/wagmi';
+
+// With the JAW connector, the wallet signs the guardian in: no connection needed
+const { mutate: approveRecovery } = useApproveRecovery();
+
+approveRecovery({
+  requestId: '${params.requestId || '0x...'}',
+});`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
     }),
   },
 
