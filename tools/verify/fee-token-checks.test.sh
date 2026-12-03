@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # fee-token-checks.sh must pass on a checkout where core's generated sdk-info.ts is missing,
-# as on a fresh clone, and must name the vitest failure when a test fails.
+# as on a fresh clone, and must name the vitest failure when a test fails. Colours are forced, as
+# CI or FORCE_COLOR set them, so the summary must still print plain.
 set -uo pipefail
 root="$(git rev-parse --show-toplevel)"
 script="$root/tools/verify/fee-token-checks.sh"
@@ -15,7 +16,7 @@ for f in "$probe" "$keys_probe"; do
 done
 
 rm -f "$root/packages/core/src/sdk-info.ts"
-if out="$("$script" 2>&1)" && grep -q "Test Files  4 passed (4)" <<<"$out" \
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  4 passed (4)" <<<"$out" \
   && grep -q "Test Files  1 passed (1)" <<<"$out"; then
   echo "ok        passes without sdk-info.ts, all 4 ui test files and the keys one run"
 else
@@ -25,7 +26,7 @@ fi
 # A failing test must fail the script and point at the vitest log.
 trap 'git -C "$root" checkout -- "$probe" "$keys_probe"' EXIT
 printf '\nit("probe", () => { expect(1).toBe(2); });\n' >> "$probe"
-if out="$("$script" 2>&1)"; then
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)"; then
   echo "FAIL      passes with a failing test"; fail=1
 elif grep -q "vitest    FAILED" <<<"$out" && grep -q "Tests  1 failed" <<<"$out"; then
   echo "ok        reports a failing test"

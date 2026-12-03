@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import type { Chain } from '@jaw.id/core';
 import type { TransactionRequestData } from './index';
+import { refusingAccount } from '../../testing/refusing-account';
 
 /** What the modal handed the gas estimate as the batch's outflow, on the last render. */
 let estimatedAssetsOut: unknown = 'never called';
@@ -328,6 +329,21 @@ describe('TransactionModal reports a failed send with the code a dApp expects', 
     expect(onError).toHaveBeenCalledWith(error, code);
     expect(onSuccess).not.toHaveBeenCalled();
   });
+
+  // The cases above hand the modal the error ox throws. These let a real
+  // Account and ox build it, so a layer in between that drops `cause` fails here.
+  it.each(['wallet_sendCalls', 'eth_sendTransaction'] as const)(
+    'a passkey prompt dismissed under %s, through a real account',
+    async (method) => {
+      const refusing = await refusingAccount();
+      account = refusing.account;
+      await open({ ...request(), method, from: refusing.account.address });
+      await confirm();
+
+      expect(refusing.prompt).toHaveBeenCalledOnce();
+      expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+    }
+  );
 
   it('a thrown non-error is wrapped and reported as internal', async () => {
     sendCalls.mockRejectedValue('boom');

@@ -1354,6 +1354,42 @@ describe('the fee balance after the calls', () => {
             expect(byToken(estimates, USDT).hasSufficientBalance).toBe(true);
         });
 
+        it('asks the paymaster nothing about a token read as 0 after the calls', async () => {
+            const USDT = '0x3333333333333333333333333333333333333333' as const;
+            stubNetwork({
+                after: { [USDC]: 0n },
+                refuse: [USDC, DAI],
+                quotes: { quotes: [...QUOTES.quotes, { ...QUOTES.quotes[0], token: USDT }] },
+            });
+
+            const estimates = await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, [
+                ...tokens,
+                { address: USDT, symbol: 'USDT', decimals: 6, balance: 10n ** 12n },
+            ]);
+
+            expect(tokensAskedOf('pm_getPaymasterStubData')).toEqual([DAI.toLowerCase(), USDT.toLowerCase()]);
+            expect(byToken(estimates, USDC).feeAfterCalls).toEqual({ status: 'short', balanceAfter: 0n });
+            expect(byToken(estimates, DAI).feeAfterCalls).toEqual({ status: 'short' });
+            expect(byToken(estimates, USDT).hasSufficientBalance).toBe(true);
+        });
+
+        it('asks the paymaster once when every token reads 0 after the calls, and throws its refusal', async () => {
+            const USDT = '0x3333333333333333333333333333333333333333' as const;
+            stubNetwork({
+                after: { [USDC]: 0n, [DAI]: 0n, [USDT]: 0n },
+                refuse: [USDC, DAI, USDT],
+                quotes: { quotes: [...QUOTES.quotes, { ...QUOTES.quotes[0], token: USDT }] },
+            });
+
+            const result = estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, [
+                ...tokens,
+                { address: USDT, symbol: 'USDT', decimals: 6, balance: 10n ** 12n },
+            ]);
+
+            await expect(result).rejects.toMatchObject({ reason: 'fee-not-payable-after-calls', token: USDC });
+            expect(tokensAskedOf('pm_getPaymasterStubData')).toEqual([USDC.toLowerCase()]);
+        });
+
         it('does not retry a refusal when there is no other quote', async () => {
             stubNetwork({ after: {}, refuse: [USDC], quotes: { quotes: [QUOTES.quotes[0]] } });
 

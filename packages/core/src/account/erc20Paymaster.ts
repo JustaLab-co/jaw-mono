@@ -470,8 +470,10 @@ export async function estimateErc20PaymasterCosts(
     // A token the paymaster refuses after the calls is tried no further: the
     // estimate is made again with the best of the others, until one is accepted,
     // and the refused ones are reported short. The first refusal is thrown when
-    // every quote is refused.
-    let left = quotes;
+    // every quote is refused. A token read as 0 after the calls cannot pay a fee
+    // and already reads short, so it is not tried unless every token reads 0.
+    const payable = quotes.filter((q) => balanceAfter(balancesAfter, q.tokenAddress) !== 0n);
+    let left = payable.length > 0 ? payable : quotes.slice(0, 1);
     const refused: Address[] = [];
     let firstRefusal: unknown;
     let userOp: Awaited<ReturnType<typeof prepareWith>> | undefined;
