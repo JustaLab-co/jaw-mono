@@ -9,7 +9,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import { isFillableDeadline, isPinnedHandler } from './across';
+import { isPinnedHandler, leavesFillWindow } from './across';
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
@@ -155,9 +155,8 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     // Across pays the swapped amount, at least `minAmount`, times the multiplier.
     const floor = (bridge.minAmount * across.outputAmountMultiplier) / 10n ** 18n;
     if (!output || !refundTo || !deposited || !receiver || across.message !== '0x' || floor === 0n) return undefined;
-    // The SpokePool takes a deadline already past and no relayer can fill it: the tokens come back
-    // only after it expires.
-    if (!isFillableDeadline(across.quoteTimestamp, across.fillDeadline)) return undefined;
+    // The SpokePool takes a deposit no relayer has time to fill: the tokens come back only after it expires.
+    if (!leavesFillWindow(across)) return undefined;
     if (!isAddressEqual(deposited, bridge.sendingAssetId) || !isAddressEqual(receiver, bridge.receiver)) {
       return undefined;
     }

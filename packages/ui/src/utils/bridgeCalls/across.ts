@@ -83,6 +83,8 @@ export const MAX_RELATIVE_TIME_SECONDS = 31_536_000;
 // A SpokePool takes a deposit up to depositQuoteTimeBuffer after its quote time and puts no floor
 // on the fill deadline, so a deadline closer to the quote than that can be past when it lands.
 const DEPOSIT_QUOTE_TIME_BUFFER = 3600;
+// The least time any relayer, not only an exclusive one, has to fill a deposit that reads.
+const MIN_FILL_WINDOW = 600;
 // Solidity ignores calldata after the arguments, where Across and other front ends append their tags.
 const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;
@@ -216,8 +218,8 @@ function fieldsOf(
   if (decoded.functionName === 'deposit') {
     if (!toPool) return undefined;
     const [depositor, recipient, inputToken, outputToken, inputAmount, outputAmount, destinationChainId] = decoded.args;
-    const { 8: quoteTimestamp, 9: fillDeadline, 11: message } = decoded.args;
-    if (!isFillableDeadline(quoteTimestamp, fillDeadline)) return undefined;
+    const { 8: quoteTimestamp, 9: fillDeadline, 10: exclusivityParameter, 11: message } = decoded.args;
+    if (!leavesFillWindow({ quoteTimestamp, fillDeadline, exclusivityParameter })) return undefined;
     const native = value !== 0n;
     if (native && !wrapsValue(inputToken, inputAmount, value, required(origin.wrappedNative))) return undefined;
     return {
@@ -237,10 +239,10 @@ function fieldsOf(
   if (decoded.functionName === 'depositNative') {
     const [spokePool, depositor, recipient, inputToken, inputAmount, outputToken, outputAmount, destinationChainId] =
       decoded.args;
-    const { 9: quoteTimestamp, 10: fillDeadline, 12: message } = decoded.args;
+    const { 9: quoteTimestamp, 10: fillDeadline, 11: exclusivityParameter, 12: message } = decoded.args;
     if (!isAddressEqual(spokePool, origin.spokePool) || value !== inputAmount) return undefined;
     if (!isAddressEqual(inputToken, required(origin.wrappedNative))) return undefined;
-    if (!isPeripheryDeadline(quoteTimestamp, fillDeadline)) return undefined;
+    if (!isPeripheryDeadline({ quoteTimestamp, fillDeadline, exclusivityParameter })) return undefined;
     return {
       depositor: getAddress(depositor),
       recipient: addressOf(recipient),
@@ -257,7 +259,7 @@ function fieldsOf(
   const [{ submissionFees, depositData, swapToken, swapTokenAmount, minExpectedInputTokenAmount, spokePool }] =
     decoded.args;
   if (!isAddressEqual(spokePool, origin.spokePool) || submissionFees.amount !== 0n) return undefined;
-  if (!isPeripheryDeadline(depositData.quoteTimestamp, depositData.fillDeadline)) return undefined;
+  if (!isPeripheryDeadline(depositData)) return undefined;
   // The periphery deposits whatever the exchange returns and only checks it against
   // minExpectedInputTokenAmount, so that floor must cover the output the screen shows.
   if (!floorCoversOutput(contracts, call.chainId, depositData, minExpectedInputTokenAmount)) return undefined;
@@ -349,17 +351,25 @@ export function isPinnedHandler(contracts: BridgeContracts, address: Address): b
   );
 }
 
+type FillTerms = { quoteTimestamp: number; fillDeadline: number; exclusivityParameter: number };
+
 /**
- * A deadline given as a date rather than an offset, and not yet past at the latest time the SpokePool takes
- * the deposit. It sets no fill window: a deposit mined at the end of the quote buffer can leave relayers no
- * time to fill it.
+ * True when the deadline is a date and any relayer keeps MIN_FILL_WINDOW to fill, wherever in the quote
+ * buffer the deposit lands. Exclusivity ends at the landing time plus an exclusivityParameter of up to
+ * MAX_RELATIVE_TIME_SECONDS, or at the parameter itself above that. The pool reverts a nonzero parameter
+ * with no exclusive relayer, so the relayer is not read.
  */
-export function isFillableDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
-  return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
+export function leavesFillWindow({ quoteTimestamp, fillDeadline, exclusivityParameter }: FillTerms): boolean {
+  const landsBy = quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
+  const exclusiveUntil =
+    exclusivityParameter > MAX_RELATIVE_TIME_SECONDS
+      ? Math.max(landsBy, exclusivityParameter)
+      : landsBy + exclusivityParameter;
+  return fillDeadline > MAX_RELATIVE_TIME_SECONDS && fillDeadline >= exclusiveUntil + MIN_FILL_WINDOW;
 }
 
-function isPeripheryDeadline(quoteTimestamp: number, fillDeadline: number): boolean {
-  return quoteTimestamp > MAX_RELATIVE_TIME_SECONDS && isFillableDeadline(quoteTimestamp, fillDeadline);
+function isPeripheryDeadline(terms: FillTerms): boolean {
+  return terms.quoteTimestamp > MAX_RELATIVE_TIME_SECONDS && leavesFillWindow(terms);
 }
 
 function addressOf(word: Hex): Address {

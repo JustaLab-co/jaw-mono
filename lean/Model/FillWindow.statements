@@ -1,0 +1,203 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.FillWindow",
+  "declarations": [
+    {
+      "name": "FillWindow.BUFFER",
+      "kind": "definition",
+      "type": "Nat",
+      "typeHash": "d38ea4c0b755428100ea00487f1413e32d3d5dd05a51e0e78c9de5d27dd99e38",
+      "valueHash": "86c315c5f44df1721aa75ac7fa5d2f270932eeaca79adc62b7e3ceb7076e9095"
+    },
+    {
+      "name": "FillWindow.BUFFER.eq_1",
+      "kind": "theorem",
+      "type": "FillWindow.BUFFER = 3600",
+      "typeHash": "19fd41d19af56d49739f54b34b6166124128dee7df3e3f9705127a5d8e6108a8",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.MIN_FILL_WINDOW",
+      "kind": "definition",
+      "type": "Nat",
+      "typeHash": "d38ea4c0b755428100ea00487f1413e32d3d5dd05a51e0e78c9de5d27dd99e38",
+      "valueHash": "7f286f50cca801d8a5e199f0f8b267a813d09a8deb286d9b975d191a59b58612"
+    },
+    {
+      "name": "FillWindow.RELATIVE",
+      "kind": "definition",
+      "type": "Nat",
+      "typeHash": "d38ea4c0b755428100ea00487f1413e32d3d5dd05a51e0e78c9de5d27dd99e38",
+      "valueHash": "e4680d60aee383e8b0a76baacc08725b1e0a31df856a846d3d95f20142bcfddd"
+    },
+    {
+      "name": "FillWindow.RELATIVE.eq_1",
+      "kind": "theorem",
+      "type": "FillWindow.RELATIVE = 31536000",
+      "typeHash": "21fe72cbd9d916d17501b31f34082f22aa77c2c5c622b1156657a9488415d299",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.cases",
+      "kind": "definition",
+      "type": "List (Nat × Nat × Nat)",
+      "typeHash": "6af7935ec7e0bfb761bda01786cb141911e1959f37acfab1c603b60db7e59124",
+      "valueHash": "01f3088f3fb3d0e0811e0dd4376fc67269fb4d34b9df1c17ef78b8a573582894"
+    },
+    {
+      "name": "FillWindow.deadlines",
+      "kind": "definition",
+      "type": "Nat → List Nat",
+      "typeHash": "df4f571ae9969c515aa51ea424c15ae185313d2c311cf92c327a160b2494dbcd",
+      "valueHash": "86deec812ce65fe64f7850a92397d5a6b1bb75307c5cdb460a22e787765eacf9"
+    },
+    {
+      "name": "FillWindow.exclusivityDeadline",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat",
+      "typeHash": "13364a6a7a6bd86dd726ab8c19c3121edca9477a02f8807c40d7a0605c40a594",
+      "valueHash": "d6c7c1b40ce8829d08fc7e0bc9f941327b82ce9e58e39ea8df40511dd8dbf301"
+    },
+    {
+      "name": "FillWindow.exclusivityDeadline_le",
+      "kind": "theorem",
+      "type": "∀ (q t p : Nat), FillWindow.lands q t → FillWindow.exclusivityDeadline t p ≤ if p > FillWindow.RELATIVE then max (q + FillWindow.BUFFER) p else q + FillWindow.BUFFER + p",
+      "typeHash": "93f0128a262fe555e17be0f67c55ee775705d0d2e041d246a30a0cbbe38dd107",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.instDecidableLands",
+      "kind": "definition",
+      "type": "(q t : Nat) → Decidable (FillWindow.lands q t)",
+      "typeHash": "736b018922acee36d8c568906ad7a06187b0f11d17134ccfb5b1a55c8f5fb0aa",
+      "valueHash": "c9d804b63be1d8381f597628dbbc89781a07f535b2614d54d9b795f1ea89ae4d"
+    },
+    {
+      "name": "FillWindow.instDecidableOthersFill",
+      "kind": "definition",
+      "type": "(t f p now : Nat) → Decidable (FillWindow.othersFill t f p now)",
+      "typeHash": "b83b0413601e54900656c30bcdbba3d62d29adf30fecf44187fb360e65536147",
+      "valueHash": "088ac0c0026dbf8a1d61a9601a3ddd1511acee378cdd7e786c6830ed8da89fad"
+    },
+    {
+      "name": "FillWindow.isPeripheryDeadline",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat → Bool",
+      "typeHash": "6c492c7ede8a3d5b7ae13e48f3c2056c5ab94073b47497a6101897f5f8333ce4",
+      "valueHash": "688f75523ddba79c4a83dbfe752c25c680cda70532d56613f24fc643d763240e"
+    },
+    {
+      "name": "FillWindow.isPeripheryDeadline.eq_1",
+      "kind": "theorem",
+      "type": "∀ (q f p : Nat), FillWindow.isPeripheryDeadline q f p = (decide (q > FillWindow.RELATIVE) && FillWindow.leavesFillWindow q f p)",
+      "typeHash": "c0ef0da315a28781756d1d5c7a9af9c43241e780d985373ea94904be49d443a7",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.ks",
+      "kind": "definition",
+      "type": "List Nat",
+      "typeHash": "80b301ef6c9d59c7d03cad6e3c50ce9efd0b17f8713597f3eed7c178ee58ff1a",
+      "valueHash": "aa6f5626430385075608ef66eb466e5d2b357a39c8dcd895e810d621b5948939"
+    },
+    {
+      "name": "FillWindow.landings",
+      "kind": "definition",
+      "type": "Nat → List Nat",
+      "typeHash": "df4f571ae9969c515aa51ea424c15ae185313d2c311cf92c327a160b2494dbcd",
+      "valueHash": "b9a72d8f8630a2b9e467e4948e02c46c2529ffab58274db5e197fb21274f4713"
+    },
+    {
+      "name": "FillWindow.lands",
+      "kind": "definition",
+      "type": "Nat → Nat → Prop",
+      "typeHash": "17350f6b060219997a22706deb16c59807be15f6466209478bf0ef5782106b5d",
+      "valueHash": "530402104ed951e4feba24a40cd0bf443beb402fc5b61435a255d10a93dac2d7"
+    },
+    {
+      "name": "FillWindow.leavesFillWindow",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat → Bool",
+      "typeHash": "6c492c7ede8a3d5b7ae13e48f3c2056c5ab94073b47497a6101897f5f8333ce4",
+      "valueHash": "6b6e30262f7307a9e30b686fd48fc2ab8f4fda50072abe9af23ecb2fbb36eef1"
+    },
+    {
+      "name": "FillWindow.needlessRefusals",
+      "kind": "definition",
+      "type": "List (Nat × Nat × Nat)",
+      "typeHash": "6af7935ec7e0bfb761bda01786cb141911e1959f37acfab1c603b60db7e59124",
+      "valueHash": "111b885cacc6d012fe015d5529f07ab68ed4bb8fb8bcde7f5448ec0937546956"
+    },
+    {
+      "name": "FillWindow.othersFill",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat → Nat → Prop",
+      "typeHash": "8e2692da9c48a7785ebf2f3020031859563c6f610cc9a3b23bc0d9a3fed682c9",
+      "valueHash": "4a52be0882fba3269add25940f604f13e7eee845007ea97e58b1ffd014f3455c"
+    },
+    {
+      "name": "FillWindow.params",
+      "kind": "definition",
+      "type": "Nat → Nat → List Nat",
+      "typeHash": "489a689bfd64a6e53cfbd3493db30ba5673a0102e835a2b890c37804a856901f",
+      "valueHash": "27fa0284203a4eb979c987b121dc1fe45467e6dff6a5d39da312205a890a1193"
+    },
+    {
+      "name": "FillWindow.periphery_reads",
+      "kind": "theorem",
+      "type": "∀ (q f p : Nat), FillWindow.isPeripheryDeadline q f p = true ↔ q > FillWindow.RELATIVE ∧ FillWindow.leavesFillWindow q f p = true",
+      "typeHash": "eec21c351f88c67cdd19611b08bb85f2a4dc4ede1a35cdd85a7655b85822e550",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.quotes",
+      "kind": "definition",
+      "type": "List Nat",
+      "typeHash": "80b301ef6c9d59c7d03cad6e3c50ce9efd0b17f8713597f3eed7c178ee58ff1a",
+      "valueHash": "f78d57862c8413e947e2cc218a48f28370f3e14db4575d19a35ff94ecfd03854"
+    },
+    {
+      "name": "FillWindow.reads_leave_window",
+      "kind": "theorem",
+      "type": "∀ (q f p t : Nat), FillWindow.leavesFillWindow q f p = true → FillWindow.lands q t → f > FillWindow.RELATIVE ∧ FillWindow.windowOpen t f p",
+      "typeHash": "b71abd3365697499adb38e919c36d6109793c0a66c4b6f933e8c067a31f6fe9b",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.refusals_needed",
+      "kind": "theorem",
+      "type": "∀ (q f p : Nat), FillWindow.leavesFillWindow q f p = false → f ≤ FillWindow.RELATIVE ∨ ¬(q + FillWindow.BUFFER + FillWindow.MIN_FILL_WINDOW ≤ f ∧ FillWindow.exclusivityDeadline (q + FillWindow.BUFFER) p + FillWindow.MIN_FILL_WINDOW ≤ f)",
+      "typeHash": "14ab73a8bf73b949d426b3db0487c765c7664807ac69b1d70a9c508feba5b586",
+      "valueHash": null
+    },
+    {
+      "name": "FillWindow.unsafeReads",
+      "kind": "definition",
+      "type": "List (Nat × Nat × Nat)",
+      "typeHash": "6af7935ec7e0bfb761bda01786cb141911e1959f37acfab1c603b60db7e59124",
+      "valueHash": "3fb7ee737f12e3cd4f72384fcf6970c7a334a86eb30b3f8174337598c906d7ff"
+    },
+    {
+      "name": "FillWindow.unsafeReads.match_1",
+      "kind": "definition",
+      "type": "(motive : Nat × Nat × Nat → Sort u_1) → (x : Nat × Nat × Nat) → ((q f p : Nat) → motive (q, f, p)) → motive x",
+      "typeHash": "f6171dce3aa32bba64a28d7b04dc8ef6dba8a22dc5feb29995e98e5518f75fe1",
+      "valueHash": "6be8941687c133cf08a33fc01f2a14c6277ca529fbf1907c77382bbf5d2d0ff0"
+    },
+    {
+      "name": "FillWindow.vectors",
+      "kind": "definition",
+      "type": "List (Nat × Nat × Nat × Bool)",
+      "typeHash": "4f00850e17ac1f8964bf4013d0919f9853f55899742d631f7e5ec3eb0354f641",
+      "valueHash": "b4cf1b8bdafcb5d559c8cf593fd53ab0b55efb2904b90f9791afc65e66f9120b"
+    },
+    {
+      "name": "FillWindow.windowOpen",
+      "kind": "definition",
+      "type": "Nat → Nat → Nat → Prop",
+      "typeHash": "294ecaa86646eb03211ff4b3ff5d72657620417bef7681469fcf3442a8081f9d",
+      "valueHash": "790a9134d21050875b536baeb7cedb8ca2d1f894bc9aa193ed555ed395940425"
+    }
+  ]
+}
