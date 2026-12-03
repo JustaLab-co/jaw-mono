@@ -80,11 +80,11 @@ mutation skip the struct name check, the rule before this round
 +   true &&
 
 mutation accept an empty struct name
--   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
-+   ts.all fun (k, _) => k.all isWord || !fieldTypes.any (names · k)
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names ts · k)
++   ts.all fun (k, _) => k.all isWord || !fieldTypes.any (names ts · k)
 
 mutation refuse a struct named outside \w+ even when no field names it
--   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
+-   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names ts · k)
 +   ts.all fun (k, _) => (!k.isEmpty && k.all isWord)
 
 mutation check only the primary type's own fields
@@ -92,24 +92,32 @@ mutation check only the primary type's own fields
 +   let fieldTypes := [p].flatMap fun t => ((lookup ts t).getD []).map (·.type)
 
 mutation match a struct only by its exact name, not an array of it
-- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
-+ def names (ft k : List Nat) : Bool := ft == k
+- def names (ts : Types) (ft k : List Nat) : Bool := structRead ts ft.length ft == some k
++ def names (ts : Types) (ft k : List Nat) : Bool := ft == k
 
 mutation match a struct only as an array
-- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
-+ def names (ft k : List Nat) : Bool := (k ++ [91]).isPrefixOf ft
+- def names (ts : Types) (ft k : List Nat) : Bool := structRead ts ft.length ft == some k
++ def names (ts : Types) (ft k : List Nat) : Bool := (k ++ [91]).isPrefixOf ft
 
 mutation match any field type that starts with the name
-- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
-+ def names (ft k : List Nat) : Bool := k.isPrefixOf ft
+- def names (ts : Types) (ft k : List Nat) : Bool := structRead ts ft.length ft == some k
++ def names (ts : Types) (ft k : List Nat) : Bool := k.isPrefixOf ft
 
-mutation match a struct by its exact name or a name then '[', the rule before this round
-- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
-+ def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+mutation match a struct by its exact name or a name then '[', the rule two rounds ago
+- def names (ts : Types) (ft k : List Nat) : Bool := structRead ts ft.length ft == some k
++ def names (ts : Types) (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+
+mutation unwrap past a type that is a key, the rule before this round
+-     if (lookup ts t).isSome then some t
++     if t.getLast? != some 93 && (lookup ts t).isSome then some t
+
+mutation give up on the last round without looking the type up
+-   | 0, t => if (lookup ts t).isSome then some t else none
++   | 0, t => none
 
 mutation unwrap an array only once
--   | fuel + 1, t => if t.getLast? == some 93 then arrayBase fuel (unwrap t) else t
-+   | fuel + 1, t => if t.getLast? == some 93 then unwrap t else t
+-     else if t.getLast? == some 93 then structRead ts fuel (unwrap t) else none
++     else if t.getLast? == some 93 then (if (lookup ts (unwrap t)).isSome then some (unwrap t) else none) else none
 
 mutation keep the whole type when it has no '['
 -   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t.dropLast

@@ -520,8 +520,9 @@ export function unsignableReason(
         return `the primary type ${JSON.stringify(primaryType)} must be made of ASCII letters, digits and underscores, not start with a lowercase letter, and not be EIP712Domain`;
     }
     const reached = [...TypedDataOx.findTypeDependencies({ primaryType, types: types as TypedData })].sort();
-    const fieldTypes = reached.flatMap((t) => types[t].map((f) => f.type));
-    const struct = Object.keys(types).find((t) => !/^\w+$/.test(t) && fieldTypes.some((f) => arrayBase(f) === t));
+    const struct = reached
+        .flatMap((t) => types[t].flatMap((f) => structRead(f.type, types) ?? []))
+        .find((t) => !/^\w+$/.test(t));
     if (struct !== undefined) {
         return `the struct name ${JSON.stringify(struct)} must be made of ASCII letters, digits and underscores`;
     }
@@ -537,11 +538,16 @@ export function unsignableReason(
     return `${JSON.stringify(paren)} in the types contains a ")" that reorders the contents type`;
 }
 
-/** The type viem's hash reads an array of: a type ending in ']' is cut at its last '['. */
-function arrayBase(type: string): string {
-    let base = type;
-    while (base.endsWith(']')) base = base.slice(0, base.lastIndexOf('['));
-    return base;
+/**
+ * The struct viem's hash reads a field type as, if any. Like its `encodeField`, a
+ * type that is a key of types is that struct, and otherwise a type ending in ']'
+ * is an array of what comes before its last '['.
+ */
+function structRead(type: string, types: Record<string, unknown>): string | undefined {
+    for (let t = type; ; t = t.slice(0, t.lastIndexOf('['))) {
+        if (Object.hasOwn(types, t)) return t;
+        if (!t.endsWith(']')) return undefined;
+    }
 }
 
 /** How the envelope sorts the contents type, the way the contract reads it back. */

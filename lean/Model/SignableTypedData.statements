@@ -123,20 +123,6 @@
       "valueHash": null
     },
     {
-      "name": "SignableTypedData.arrayBase",
-      "kind": "definition",
-      "type": "Nat → List Nat → List Nat",
-      "typeHash": "fa1762b48784e318ed7044d0ce6b0c65e15fb757085cfa13c7572a30c8eb7836",
-      "valueHash": "0ad758e52d6641684c67411a8e9dac5eef9e272ff6839b0ceafa903da99646f0"
-    },
-    {
-      "name": "SignableTypedData.arrayBase.match_1",
-      "kind": "definition",
-      "type": "(motive : Nat → List Nat → Sort u_1) → (x : Nat) → (x_1 : List Nat) → ((t : List Nat) → motive 0 t) → ((fuel : Nat) → (t : List Nat) → motive fuel.succ t) → motive x x_1",
-      "typeHash": "7041eb6ccc3e3b1ae26fc36f7a2bdb47df56c722417e740101a7ca6b4bcebcaf",
-      "valueHash": "0d393d6d486cdc90de8ce00bc7509cb4df11521f8b8ac48f5eb28865af57201e"
-    },
-    {
       "name": "SignableTypedData.bodyMask",
       "kind": "definition",
       "type": "Nat",
@@ -328,9 +314,9 @@
     {
       "name": "SignableTypedData.names",
       "kind": "definition",
-      "type": "List Nat → List Nat → Bool",
-      "typeHash": "62fc0380c9815438c1a31ab0977b8beb6dc0e787f5b85b62b4ebc01fa29d54d1",
-      "valueHash": "31b742889d0a331a41e6be1fa96d7549fbefc91e61232fc9c65357fe910ff904"
+      "type": "SignableTypedData.Types → List Nat → List Nat → Bool",
+      "typeHash": "0eba68a23bbc23fb816e9926ad618e5f700f97cafa68a018b7bd53cf5d7500b3",
+      "valueHash": "dfc803ed2ea60f555fe411a349f492156977ab671b987c9e9f934d8e6a1a5bd1"
     },
     {
       "name": "SignableTypedData.permit",
@@ -449,14 +435,28 @@
       "kind": "definition",
       "type": "List Nat → SignableTypedData.Types → Bool",
       "typeHash": "9a6c50b86efe5558f87f2ebe9163dc23d8a611229d3f639f9db0249dc4d5db16",
-      "valueHash": "0bf67356655ef9e657032ada74988078e50955db20959865fe933bf4a1020897"
+      "valueHash": "b5bccd5587cf9ddcdc6d8345ffd02c7e833a9b6e1c5b6a6d0abf2778f4edfa67"
     },
     {
       "name": "SignableTypedData.structNamesWord.match_1",
       "kind": "definition",
       "type": "(motive : List Nat × List SignableTypedData.Field → Sort u_1) → (x : List Nat × List SignableTypedData.Field) → ((k : List Nat) → (snd : List SignableTypedData.Field) → motive (k, snd)) → motive x",
       "typeHash": "79f555e0b01b4cfb1a5f39629e67b8c0b0a702d48f316ac4294fa295d5e1e814",
-      "valueHash": "3bae3cb45e1e4229e3eb67f05fe5b0add03888b9c306bb930d56d5e174f07117"
+      "valueHash": "67b4d4977c38b5bb8eb40b2faa2f71274472c1405bc9e739b4ad03954902bd60"
+    },
+    {
+      "name": "SignableTypedData.structRead",
+      "kind": "definition",
+      "type": "SignableTypedData.Types → Nat → List Nat → Option (List Nat)",
+      "typeHash": "755ec4ad90d33db3de4bc71eae92f8b3d2aa4c9f5d57f9d764a0bbf7c8659818",
+      "valueHash": "1f2d2efb039aa1da43e5ed5e5e286a6280772afb202cc93dc99d803a5bdaea60"
+    },
+    {
+      "name": "SignableTypedData.structRead.match_1",
+      "kind": "definition",
+      "type": "(motive : Nat → List Nat → Sort u_1) → (x : Nat) → (x_1 : List Nat) → ((t : List Nat) → motive 0 t) → ((fuel : Nat) → (t : List Nat) → motive fuel.succ t) → motive x x_1",
+      "typeHash": "914bc2cdfdd50052562ea7311292fa1bec07e6d64fc13e1590a3cc25830bf093",
+      "valueHash": "953c6e8ff5d5860178361d0eb394db73acfeec43f3833cc63f4c98c96e1bf8bf"
     },
     {
       "name": "SignableTypedData.text",

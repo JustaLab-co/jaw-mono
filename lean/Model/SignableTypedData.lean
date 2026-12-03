@@ -111,21 +111,24 @@ or of the type less its last character when it has no '['. -/
 def unwrap (t : List Nat) : List Nat :=
   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t.dropLast
 
-/-- The type viem's hash reads an array of, unwrapping while the type ends in ']'. Each step
-drops a character, so `t.length` rounds reach it. -/
-def arrayBase : Nat → List Nat → List Nat
-  | 0, t => t
-  | fuel + 1, t => if t.getLast? == some 93 then arrayBase fuel (unwrap t) else t
+/-- The struct viem's hash reads a field type as, if any. Like its `encodeField`, a type that
+is a key of `ts` is that struct, and otherwise a type ending in ']' is an array of `unwrap` of it.
+Each step drops a character, so `t.length` rounds reach the end. -/
+def structRead (ts : Types) : Nat → List Nat → Option (List Nat)
+  | 0, t => if (lookup ts t).isSome then some t else none
+  | fuel + 1, t =>
+    if (lookup ts t).isSome then some t
+    else if t.getLast? == some 93 then structRead ts fuel (unwrap t) else none
 
 /-- A field type names the type `k`, or an array of it, the way viem's hash reads it. -/
-def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
+def names (ts : Types) (ft k : List Nat) : Bool := structRead ts ft.length ft == some k
 
 /-- toJustanAccount.ts `unsignableReason`: no type named outside \w+ is named by a field type
 of a reached type. ox follows a field type only up to its first non-word character, so it would
 leave such a struct out of the hash, which then is not EIP-712. -/
 def structNamesWord (p : List Nat) (ts : Types) : Bool :=
   let fieldTypes := (reached p ts).flatMap fun t => ((lookup ts t).getD []).map (·.type)
-  ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names · k)
+  ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names ts · k)
 
 /-- toJustanAccount.ts `unsignableReason` returns undefined. -/
 def signable (primary : List Nat) (types : Types) : Bool :=
@@ -166,6 +169,9 @@ def mail (field dep : String) : Types :=
 #guard !signable (codes "Mail") (mail "a" "Per$son")
 #guard ["Per$son[2][]", "Per$son[x]", "Per$son]", "Per$son]]", "Per$son[2]x]"].all fun t => !signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Per$son", [⟨codes "n", codes "string"⟩])]
+-- viem hashes a type that is a key as that struct before it reads the type as an array.
+#guard ["Foo]", "Foo][]"].all fun t => !signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Foo]", [⟨codes "n", codes "string"⟩])]
 #guard !signable (codes "Mail") (mail "a" "")
 #guard !signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes "Person"⟩]), (codes "Person", [⟨codes "q", codes "Per$son"⟩]),

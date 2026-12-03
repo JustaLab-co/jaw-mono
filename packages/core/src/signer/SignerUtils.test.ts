@@ -468,6 +468,24 @@ describe('assertSignableTypedData', () => {
             '"Per$son"',
         ],
         [
+            'a dependency named "Foo]", a key viem hashes as a struct before reading it as an array',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Foo]' }], 'Foo]': [{ name: 'n', type: 'string' }] },
+                message: { p: { n: 'x' } },
+            },
+            '"Foo]"',
+        ],
+        [
+            'an array of a dependency named "Foo]"',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Foo][]' }], 'Foo]': [{ name: 'n', type: 'string' }] },
+                message: { p: [{ n: 'x' }] },
+            },
+            '"Foo]"',
+        ],
+        [
             'a field name that is not a string, whose closing paren reorders the contents type',
             {
                 primaryType: 'Permit',

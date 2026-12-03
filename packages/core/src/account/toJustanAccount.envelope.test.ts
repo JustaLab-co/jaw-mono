@@ -297,10 +297,29 @@ describe('a signature the account agrees to make', () => {
         expect(await onChain(request('n'))).toBe('refused');
     });
 
+    // viem hashes a type that is itself a key of types as that struct before it reads
+    // the type as an array, so a struct named "Foo]" is followed, never defined.
+    it.each([
+        ['Foo]', { n: 'x' }],
+        ['Foo][]', [{ n: 'x' }]],
+    ])('refuses a struct named "Foo]" that the hash reaches through %j', async (type, p) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], 'Foo]': [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p },
+        };
+        expect(TypedDataOx.encodeType(r as never)).toBe(`Mail(${type} p)`);
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
     it.each([
         ['Per$son[2][]', 'Per$son'],
         ['Per$son[x]', 'Per$son'],
         ['Per$son]', 'Per$son'],
+        ['Foo]', 'Foo]'],
+        ['Foo][]', 'Foo]'],
         ['A[1]$', 'A[1]$'],
     ])('names the struct the field type %j refers to', (type, struct) => {
         const types = { Mail: [{ name: 'p', type }], [struct]: [{ name: 'n', type: 'string' }] };
