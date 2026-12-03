@@ -309,7 +309,7 @@ describe('listAllCeremonies', () => {
 });
 
 describe('handleGetRecoveryRequest past the page cap', () => {
-    it('rejects with RecoveryListIncompleteError rather than answer with no pending request', async () => {
+    it('answers with what it read and says the open requests could not all be read, never that none is pending', async () => {
         vi.mocked(restCall).mockReset();
         vi.mocked(restCall).mockImplementation((async (route: string) =>
             route === 'GET_RECOVERY_CONFIG'
@@ -318,7 +318,11 @@ describe('handleGetRecoveryRequest past the page cap', () => {
 
         await expect(
             handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }, KEY)
-        ).rejects.toBeInstanceOf(RecoveryListIncompleteError);
+        ).resolves.toMatchObject({ pending: [], pendingIncomplete: true, recentIncomplete: true });
+        const filtered = vi
+            .mocked(restCall)
+            .mock.calls.filter((call) => (call[2] as { pending?: string }).pending === 'true');
+        expect(filtered).toHaveLength(MAX_CEREMONY_LIST_PAGES);
     });
 });
 
@@ -789,6 +793,7 @@ describe('handleGetRecoveryRequest', () => {
             chains: [CHAIN],
             pending: [{ ...PENDING, onChain: [NOT_HELD] }],
             closedWithValidApprovals: [],
+            pendingIncomplete: false,
             recentIncomplete: false,
         });
         // The open requests come through the backend's own filter, so how many were ever opened

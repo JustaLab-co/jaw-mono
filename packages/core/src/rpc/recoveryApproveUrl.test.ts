@@ -36,10 +36,26 @@ describe('isRecoveryApproveUrl', () => {
         ['an empty query string', 'https://keys.jaw.id/recover/approve?'],
         ['a fragment', 'https://keys.jaw.id/recover/approve#x'],
         ['an empty fragment', 'https://keys.jaw.id/recover/approve#'],
+        ['a host with a trailing dot', 'https://keys.jaw.id./recover/approve'],
+        ['a host with an empty label', 'https://keys..jaw.id/recover/approve'],
+        ['a host that starts with a dot', 'https://.keys.jaw.id/recover/approve'],
+        ['a URL longer than 2,048 characters', `https://keys.jaw.id/${'a'.repeat(2_048)}`],
         ['not text', 42],
     ])('refuses %s', (_, url) => {
         expect(isRecoveryApproveUrl(url)).toBe(false);
         expect(recoveryApproveUrlHost(url)).toBeUndefined();
+    });
+});
+
+describe('isRecoveryApproveUrl, by length', () => {
+    const page = (length: number) => {
+        const start = 'https://keys.jaw.id/';
+        return `${start}${'a'.repeat(length - start.length)}`;
+    };
+
+    it('takes a URL of 2,048 characters and refuses one of 2,049', () => {
+        expect(isRecoveryApproveUrl(page(2_048))).toBe(true);
+        expect(isRecoveryApproveUrl(page(2_049))).toBe(false);
     });
 });
 
@@ -103,30 +119,57 @@ describe('buildRecoveryApproveLink', () => {
         expect(() => buildRecoveryApproveLink(url, ID)).toThrow(expect.objectContaining({ code: -32602 }));
     });
 
-    it('escapes a slash in the id, so the whole id is the last segment of the path', () => {
-        const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', '0xab/cd');
-
-        expect(link).toBe('https://keys.jaw.id/recover/approve/0xab%2Fcd');
-        expect(lastSegment(link)).toBe('0xab/cd');
-    });
-
-    it('escapes an id that already holds an encoded slash, so it reads back as it was given', () => {
-        const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', '0xab%2Fcd');
-
-        expect(link).toBe('https://keys.jaw.id/recover/approve/0xab%252Fcd');
-        expect(lastSegment(link)).toBe('0xab%2Fcd');
-    });
-
-    it.each(['', '.', '..'])('refuses, with -32602, the request id %j, which no path segment can carry', (id) => {
+    it.each([
+        ['empty', ''],
+        ['a path segment that resolves away', '.'],
+        ['a path segment that resolves to the parent', '..'],
+        ['holding a slash', '0xab/cd'],
+        ['holding an encoded slash', '0xab%2Fcd'],
+        ['31 bytes', `0x${'ab'.repeat(31)}`],
+        ['33 bytes', `0x${'ab'.repeat(33)}`],
+        ['without its 0x', 'ab'.repeat(32)],
+        ['holding a letter that is not hex', `0x${'ab'.repeat(31)}zz`],
+    ])('refuses, with -32602, a request id that is %s, as only 32 bytes of hex is one', (_, id) => {
         expect(() => buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', id)).toThrow(
             expect.objectContaining({ code: -32602 })
         );
     });
 
-    it('builds, for any page it takes and any id, a link on the same host whose last path segment is the id', () => {
+    it('keeps the request id as it is given, capitals included', () => {
+        const upper = `0x${'AB'.repeat(32)}`;
+
+        expect(buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', upper)).toBe(
+            `https://keys.jaw.id/recover/approve/${upper}`
+        );
+    });
+
+    it.each([
+        ['a request id', `https://keys.jaw.id/recover/approve/${ID}`],
+        ['a request id and a slash', `https://keys.jaw.id/recover/approve/${ID}/`],
+        ['a request id in capitals', `https://keys.jaw.id/recover/approve/0x${'AB'.repeat(32)}`],
+    ])('refuses, with -32602, a guardian page whose path already ends with %s: the page, not a link', (_, page) => {
+        expect(() => buildRecoveryApproveLink(page, ID)).toThrow(expect.objectContaining({ code: -32602 }));
+    });
+
+    it('takes a guardian page whose last path segment is hex of another length', () => {
+        expect(buildRecoveryApproveLink(`https://keys.jaw.id/0x${'ab'.repeat(20)}`, ID)).toBe(
+            `https://keys.jaw.id/0x${'ab'.repeat(20)}/${ID}`
+        );
+    });
+
+    it('refuses, with -32602, a link that would be longer than 2,048 characters', () => {
+        const start = 'https://keys.jaw.id/';
+        const page = `${start}${'a'.repeat(2_048 - start.length)}`;
+        expect(isRecoveryApproveUrl(page)).toBe(true);
+
+        expect(() => buildRecoveryApproveLink(page, ID)).toThrow(expect.objectContaining({ code: -32602 }));
+    });
+
+    it('builds, for any page it takes and any request id, a link on the same host whose last path segment is the id', () => {
         fc.assert(
-            fc.property(fc.webUrl(), fc.string({ minLength: 1 }), (url, id) => {
-                if (!isRecoveryApproveUrl(url) || id === '.' || id === '..') return;
+            fc.property(fc.webUrl(), fc.uint8Array({ minLength: 32, maxLength: 32 }), (url, bytes) => {
+                if (!isRecoveryApproveUrl(url)) return;
+                const id = `0x${Buffer.from(bytes).toString('hex')}`;
                 const link = buildRecoveryApproveLink(url, id);
                 expect(isRecoveryApproveUrl(link)).toBe(true);
                 expect(recoveryApproveUrlHost(link)).toBe(recoveryApproveUrlHost(url));

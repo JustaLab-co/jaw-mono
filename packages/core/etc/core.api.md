@@ -2359,7 +2359,7 @@ export interface RecoveryBackendErrorInit {
 }
 
 // @public
-export type RecoveryBaseChoice = 'majority' | 'tie' | 'chosen';
+export type RecoveryBaseChoice = 'majority' | 'plurality' | 'tie' | 'chosen';
 
 // @public
 export type RecoveryBaseOption = {
@@ -2638,6 +2638,7 @@ export type RecoveryRequestOnChain = {
 export type RecoveryRequests = {
     pending: PendingRecoveryRequest[];
     closedWithValidApprovals: ClosedRecoveryRequest[];
+    pendingIncomplete: boolean;
     recentIncomplete: boolean;
 };
 
@@ -2707,6 +2708,7 @@ export type RecoveryState = {
     chains: RecoveryChainConfig[];
     pending: PendingRecoveryRequest[];
     closedWithValidApprovals?: ClosedRecoveryRequest[];
+    pendingIncomplete?: boolean;
     recentIncomplete?: boolean;
 };
 

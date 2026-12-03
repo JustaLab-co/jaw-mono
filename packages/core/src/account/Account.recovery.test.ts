@@ -41,7 +41,6 @@ import {
     MAX_RECOVERY_APPROVER_READS,
     normalizeSetupRecoveryParams,
     readRecoveryRequestNetworks,
-    RecoveryListIncompleteError,
     RecoveryConfigMismatchError,
     RecoverySyncIncompleteError,
     RecoveryNetworkCancelError,
@@ -108,7 +107,9 @@ const { ownerReads, codeReads, requestReads, slotReads, managerReads } = vi.hois
     requestReads: {
         /** By chain id: when the request the manager holds there executes, or a failed read; none pending when unset */
         held: new Map<number, bigint | Error>(),
-        asked: [] as Array<{ chainId: number; address: string; args: unknown }>,
+        /** The newest block the node has; a read at a later block fails, as on a node behind it */
+        head: undefined as bigint | undefined,
+        asked: [] as Array<{ chainId: number; address: string; args: unknown; blockNumber?: bigint }>,
     },
     slotReads: {
         /** `ownerAtIndex` for each slot of the connected network, '0x' for a removed one */
@@ -141,10 +142,12 @@ vi.mock('viem', async (importOriginal) => {
                 address,
                 functionName,
                 args,
+                blockNumber,
             }: {
                 address: string;
                 functionName: string;
                 args: unknown;
+                blockNumber?: bigint;
             }) => {
                 switch (functionName) {
                     case 'isOwnerBytes': {
@@ -154,7 +157,19 @@ vi.mock('viem', async (importOriginal) => {
                         return owned;
                     }
                     case 'recoveryRequest': {
-                        requestReads.asked.push({ chainId: chain.id, address, args });
+                        requestReads.asked.push({
+                            chainId: chain.id,
+                            address,
+                            args,
+                            ...(blockNumber === undefined ? {} : { blockNumber }),
+                        });
+                        if (
+                            blockNumber !== undefined &&
+                            requestReads.head !== undefined &&
+                            blockNumber > requestReads.head
+                        ) {
+                            throw new Error('header not found');
+                        }
                         const held = requestReads.held.get(chain.id);
                         if (held instanceof Error) throw held;
                         return held === undefined
@@ -211,6 +226,8 @@ const REQUEST_ID = computeRequestId(ACCOUNT, G2, CEREMONY_SALT);
 const EXECUTE_AT = 1_793_577_600n;
 const BATCH_ID = `0x${'11'.repeat(32)}` as const;
 const CONNECTED = 84_532;
+/** The block a transaction sent from the account lands in */
+const RECEIPT_BLOCK = 1_000n;
 
 function method(commitment: Hex, delay = 60) {
     return {
@@ -275,6 +292,44 @@ const BACKEND_PENDING: readonly CeremonyChainStatus[] = [
     'CANCEL_NOT_DELIVERED',
 ];
 
+/**
+ * One page of `all`, newest first, as the backend's list route pages it: it reads on from the
+ * cursor 50 requests at a time, keeps those the `pending` filter keeps, and ends once it keeps 50
+ * or has read 500, with a cursor while any are left.
+ */
+function listPageOf(
+    all: readonly CeremonyListEntry[],
+    { before, pending }: { before?: string; pending?: string }
+): { ceremonies: CeremonyListEntry[]; nextCursor: string | null } {
+    const keeps = (entry: CeremonyListEntry) =>
+        pending === undefined ||
+        entry.chains.some((chain) => BACKEND_PENDING.includes(chain.status)) === (pending === 'true');
+    const ceremonies: CeremonyListEntry[] = [];
+    let from = before === undefined ? 0 : Number(before);
+    for (let scanned = 50; ; scanned += 50) {
+        const chunk = all.slice(from, from + 50);
+        for (const [i, entry] of chunk.entries()) {
+            if (keeps(entry)) ceremonies.push(entry);
+            if (ceremonies.length === 50) {
+                const next = from + i + 1;
+                return { ceremonies, nextCursor: next < all.length ? String(next) : null };
+            }
+        }
+        from += chunk.length;
+        if (from >= all.length) return { ceremonies, nextCursor: null };
+        if (scanned >= 500) return { ceremonies, nextCursor: String(from) };
+    }
+}
+
+/** The account's whole list, newest first, served as the backend's list route serves it. */
+function holdsList(all: readonly CeremonyListEntry[]) {
+    const served = vi.mocked(restCall).getMockImplementation();
+    vi.mocked(restCall).mockImplementation((async (...args: Parameters<typeof restCall>) =>
+        args[0] === 'LIST_CEREMONIES'
+            ? listPageOf(all, args[2] as { before?: string; pending?: string })
+            : await served?.(...args)) as typeof restCall);
+}
+
 /** What the backend holds for the account, and what it received. */
 let backend: {
     chains: RecoveryChainConfig[];
@@ -309,6 +364,7 @@ beforeEach(() => {
     codeReads.asked = [];
     // The request landed on the connected network, which the backend reports as REQUESTED.
     requestReads.held = new Map([[CONNECTED, EXECUTE_AT]]);
+    requestReads.head = undefined;
     requestReads.asked = [];
     slotReads.slots = [];
     slotReads.error = undefined;
@@ -321,7 +377,7 @@ beforeEach(() => {
     vi.mocked(sendTransactionForResult).mockReset();
     vi.mocked(sendTransactionForResult).mockImplementation(async () => {
         requestReads.held.delete(CONNECTED);
-        return { transactionHash: TX_HASH, success: true };
+        return { transactionHash: TX_HASH, success: true, blockNumber: RECEIPT_BLOCK };
     });
     vi.mocked(restCall).mockReset();
     vi.mocked(restCall).mockImplementation((async (route: string, _method: string, request: unknown) => {
@@ -1421,6 +1477,7 @@ describe('getRecovery', () => {
                 },
             ],
             closedWithValidApprovals: [],
+            pendingIncomplete: false,
             recentIncomplete: false,
         });
         // The open requests through the backend's filter, and the recent ones whatever their status.
@@ -1429,13 +1486,17 @@ describe('getRecovery', () => {
     });
 
     it('follows nextCursor through every page of the pending list', async () => {
-        const second = { ...backend.ceremony, requestId: `0x${'ef'.repeat(32)}` as Hex };
-        const third = { ...backend.ceremony, requestId: `0x${'ab'.repeat(32)}` as Hex };
-        backend.pages = [[backend.ceremony], [second], [third]];
+        const created = Date.parse(backend.ceremony.createdAt);
+        const open = Array.from({ length: 60 }, (_, i) => ({
+            ...backend.ceremony,
+            requestId: `0x${(i + 1).toString(16).padStart(64, '0')}` as Hex,
+            createdAt: new Date(created - i * 60_000).toISOString(),
+        }));
+        holdsList(open);
 
         const { pending } = await (await account()).getRecovery();
 
-        expect(pending.map(({ requestId }) => requestId)).toEqual([REQUEST_ID, second.requestId, third.requestId]);
+        expect(pending.map(({ requestId }) => requestId)).toEqual(open.map(({ requestId }) => requestId));
         const lists = vi
             .mocked(restCall)
             .mock.calls.filter(
@@ -1443,18 +1504,31 @@ describe('getRecovery', () => {
             );
         expect(lists.map((call) => call[2])).toEqual([
             { account: ACCOUNT, pending: 'true' },
-            { account: ACCOUNT, pending: 'true', before: '1' },
-            { account: ACCOUNT, pending: 'true', before: '2' },
+            { account: ACCOUNT, pending: 'true', before: '50' },
         ]);
     });
 
-    it('rejects with RecoveryListIncompleteError when the list runs past the page cap, rather than answer with part of it', async () => {
-        backend.pages = Array.from({ length: MAX_CEREMONY_LIST_PAGES + 1 }, () => []);
+    it('lists the open requests it read, and says there may be more, when the list runs past the page cap', async () => {
+        // The pending filter reads 500 requests a page, so the cap ends it after 10,000.
+        const created = Date.parse(backend.ceremony.createdAt);
+        const ended = Array.from({ length: 500 * MAX_CEREMONY_LIST_PAGES + 20 }, (_, i) => ({
+            ...ceremony([[CONNECTED, 'EXPIRED']]),
+            requestId: `0x${(i + 1).toString(16).padStart(64, '0')}` as Hex,
+            createdAt: new Date(created - (i + 1) * 60_000).toISOString(),
+        }));
+        holdsList([backend.ceremony, ...ended]);
 
-        const error = await (await account()).getRecovery().catch((e: unknown) => e);
+        const state = await (await account()).getRecovery();
 
-        expect(error).toBeInstanceOf(RecoveryListIncompleteError);
-        expect((error as RecoveryListIncompleteError).account).toBe(ACCOUNT);
+        expect(state.pending.map(({ requestId }) => requestId)).toEqual([REQUEST_ID]);
+        expect(state.pendingIncomplete).toBe(true);
+        expect(state.recentIncomplete).toBe(false);
+        const filtered = vi
+            .mocked(restCall)
+            .mock.calls.filter(
+                (call) => call[0] === 'LIST_CEREMONIES' && (call[2] as { pending?: string }).pending === 'true'
+            );
+        expect(filtered).toHaveLength(MAX_CEREMONY_LIST_PAGES);
     });
 
     it('marks the networks where the manager holds the request, whatever the backend reports there', async () => {
@@ -2061,8 +2135,7 @@ function closedRequest(approvers: Hex[]): Ceremony {
 }
 
 describe('getRecovery, in two groups', () => {
-    it('lists as open a request the backend calls failed while a manager holds it', async () => {
-        // Opened within the approvals' lifetime, so the read of recent requests reaches it.
+    it('lists as open a request the backend calls failed while a manager holds it, opened within the approval lifetime', async () => {
         backend.ceremony = {
             ...ceremony([[CONNECTED, 'FAILED']]),
             createdAt: new Date(Date.now() - 86_400_000).toISOString(),
@@ -2079,6 +2152,17 @@ describe('getRecovery, in two groups', () => {
             executeAt: '2026-11-02T00:00:00.000Z',
         });
         expect(closedWithValidApprovals).toEqual([]);
+    });
+
+    // A request the backend lists as closed is read only while it is recent.
+    it.fails('lists as open a request a network still holds after its approvals expired', async () => {
+        // Opened on 2026-10-31, its approvals expired on 2026-11-01; the backend calls it failed.
+        backend.ceremony = ceremony([[CONNECTED, 'FAILED']]);
+        requestReads.held = new Map([[10, EXECUTE_AT]]);
+
+        const { pending } = await (await account()).getRecovery();
+
+        expect(pending.map(({ requestId }) => requestId)).toEqual([REQUEST_ID]);
     });
 
     it('lists a cancelled request whose approvals have not expired as closed with valid approvals', async () => {
@@ -2414,10 +2498,15 @@ describe('cancelRecoveryOnNetwork', () => {
         const result = await (await account()).cancelRecoveryOnNetwork(REQUEST_ID);
 
         expect(result).toEqual({ chainId: CONNECTED, transactionHash: TX_HASH, gone: true });
-        // Read before sending, and again once the transaction succeeded.
+        // Read before sending, and again once the transaction succeeded, at the block it landed in.
         expect(requestReads.asked).toEqual([
             { chainId: CONNECTED, address: getAddress(RECOVERY_MANAGER_ADDRESS), args: [REQUEST_ID] },
-            { chainId: CONNECTED, address: getAddress(RECOVERY_MANAGER_ADDRESS), args: [REQUEST_ID] },
+            {
+                chainId: CONNECTED,
+                address: getAddress(RECOVERY_MANAGER_ADDRESS),
+                args: [REQUEST_ID],
+                blockNumber: RECEIPT_BLOCK,
+            },
         ]);
         const [, calls, chain] = vi.mocked(sendTransactionForResult).mock.calls[0];
         expect(calls).toEqual([expect.objectContaining(buildCancelRecoveryRequestCall(REQUEST_ID))]);
@@ -2430,6 +2519,7 @@ describe('cancelRecoveryOnNetwork', () => {
         vi.mocked(sendTransactionForResult).mockImplementation(async () => ({
             transactionHash: TX_HASH,
             success: false,
+            blockNumber: RECEIPT_BLOCK,
         }));
 
         const error = await (await account()).cancelRecoveryOnNetwork(REQUEST_ID).catch((e: unknown) => e);
@@ -2454,6 +2544,7 @@ describe('cancelRecoveryOnNetwork', () => {
         vi.mocked(sendTransactionForResult).mockImplementation(async () => ({
             transactionHash: TX_HASH,
             success: true,
+            blockNumber: RECEIPT_BLOCK,
         }));
 
         expect(await (await account()).cancelRecoveryOnNetwork(REQUEST_ID)).toEqual({
@@ -2463,11 +2554,24 @@ describe('cancelRecoveryOnNetwork', () => {
         });
     });
 
+    it('says nothing is known of the request, never that it is still there, when the node has not reached the block the transaction landed in', async () => {
+        requestReads.held = new Map([[CONNECTED, EXECUTE_AT]]);
+        // The node answers the state before the transaction: it is one block behind it.
+        requestReads.head = RECEIPT_BLOCK - 1n;
+        vi.mocked(sendTransactionForResult).mockImplementation(async () => ({
+            transactionHash: TX_HASH,
+            success: true,
+            blockNumber: RECEIPT_BLOCK,
+        }));
+
+        expect((await (await account()).cancelRecoveryOnNetwork(REQUEST_ID)).gone).toBeNull();
+    });
+
     it('says nothing is known of the request, never that it is gone, when the read after the transaction fails', async () => {
         requestReads.held = new Map([[CONNECTED, EXECUTE_AT]]);
         vi.mocked(sendTransactionForResult).mockImplementation(async () => {
             requestReads.held.set(CONNECTED, new Error('rpc down'));
-            return { transactionHash: TX_HASH, success: true };
+            return { transactionHash: TX_HASH, success: true, blockNumber: RECEIPT_BLOCK };
         });
 
         expect((await (await account()).cancelRecoveryOnNetwork(REQUEST_ID)).gone).toBeNull();
@@ -2527,27 +2631,6 @@ describe('the requests a recovery change is checked against', () => {
                 reason: null,
             })),
         };
-    }
-
-    /**
-     * The account's whole list, newest first, served as the backend serves it: 50 a page
-     * unfiltered, and through the `pending` filter the pending ones among the next 500.
-     */
-    function holdsList(all: CeremonyListEntry[]) {
-        backend.pages = Array.from({ length: Math.ceil(all.length / 50) }, (_, i) => all.slice(i * 50, i * 50 + 50));
-        const served = vi.mocked(restCall).getMockImplementation()!;
-        vi.mocked(restCall).mockImplementation((async (...args: Parameters<typeof restCall>) => {
-            const query = args[2] as { before?: string; pending?: string };
-            if (args[0] !== 'LIST_CEREMONIES' || query.pending !== 'true') return await served(...args);
-            const from = query.before === undefined ? 0 : Number(query.before);
-            const next = from + 500;
-            return {
-                ceremonies: all
-                    .slice(from, next)
-                    .filter((entry) => entry.chains.some((chain) => BACKEND_PENDING.includes(chain.status))),
-                nextCursor: next < all.length ? String(next) : null,
-            };
-        }) as typeof restCall);
     }
 
     beforeEach(() => {
@@ -2736,6 +2819,123 @@ describe('the requests a recovery change is checked against', () => {
         );
         expect(most).toBeLessThanOrEqual(4);
         expect(plan.unreadRequests).toBe(true);
+    });
+});
+
+describe('a guardian change that cannot let a request be opened', () => {
+    const G3 = toOwnerBytes('0xcccccccccccccccccccccccccccccccccccccccc');
+    const ONE_OF_TWO = { recoveries: [method(G1), method(G2)], threshold: 1 };
+
+    /** Every read of the account's request list fails: the backend is down for that route. */
+    function listDown() {
+        const served = vi.mocked(restCall).getMockImplementation();
+        vi.mocked(restCall).mockImplementation((async (...args: Parameters<typeof restCall>) => {
+            if (args[0] === 'LIST_CEREMONIES') throw new Error('Service Unavailable');
+            return await served?.(...args);
+        }) as typeof restCall);
+    }
+    const listReads = () => vi.mocked(restCall).mock.calls.filter((call) => call[0] === 'LIST_CEREMONIES');
+
+    beforeEach(() => {
+        requestReads.held = new Map();
+        listDown();
+    });
+
+    it.each([
+        ['removes a guardian', { recoveries: [{ commitment: G1, delay: 60 }], threshold: 1 }],
+        ['raises the threshold', TWO_OF_TWO],
+        [
+            'changes a wait',
+            {
+                recoveries: [
+                    { commitment: G1, delay: 3_600 },
+                    { commitment: G2, delay: 60 },
+                ],
+                threshold: 1,
+            },
+        ],
+    ])(
+        'signs a setup that only %s without reading the account’s requests, when they cannot be read at all',
+        async (_, desired) => {
+            backend.chains = [chain(CONNECTED, ONE_OF_TWO), chain(10, ONE_OF_TWO)];
+            const opened = await account();
+
+            const plan = await opened.getRecoverySetupPlan(desired);
+            expect(plan).toMatchObject({ openableRequests: [], unreadRequests: false });
+            await opened.setupRecovery(desired, { expected: plan });
+
+            expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[CONNECTED, 10]]);
+            expect(listReads()).toEqual([]);
+        }
+    );
+
+    it('signs a repair that only removes a guardian without reading the account’s requests, when they cannot be read at all', async () => {
+        // The connected network holds one guardian, network 10 one more: the repair removes it there.
+        backend.chains = [chain(CONNECTED), chain(10, ONE_OF_TWO)];
+        const opened = await account();
+
+        const plan = await opened.getRecoverySyncPlan({ baseChainId: CONNECTED });
+        expect(plan).toMatchObject({ openableRequests: [], unreadRequests: false });
+        await opened.syncRecovery({ baseChainId: CONNECTED, expected: plan });
+
+        expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[10]]);
+        expect(listReads()).toEqual([]);
+    });
+
+    it('asks for the unread-requests acknowledgement, rather than fail, for a setup that adds a guardian when the requests cannot be read at all', async () => {
+        backend.chains = [chain(CONNECTED, ONE_OF_TWO)];
+        const desired = {
+            recoveries: [...TWO_OF_TWO.recoveries, { commitment: G3, delay: 60 }],
+            threshold: 1,
+        };
+        const opened = await account();
+
+        expect(await opened.getRecoverySetupPlan(desired)).toMatchObject({
+            openableRequests: [],
+            unreadRequests: true,
+        });
+        await expect(opened.setupRecovery(desired)).rejects.toMatchObject({
+            code: -32602,
+            data: { openableRequests: [], unreadRequests: true },
+        });
+        expect(backend.submitted).toEqual([]);
+
+        await opened.setupRecovery(desired, { acknowledgeOpenableRequests: ['unread-requests'] });
+        expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[CONNECTED]]);
+        expect(listReads().length).toBeGreaterThan(0);
+    });
+
+    it('asks for the unread-requests acknowledgement for a repair that adds guardians when the requests cannot be read at all', async () => {
+        backend.chains = [chain(CONNECTED), chain(10, { threshold: 1, recoveries: [] })];
+        const opened = await account();
+
+        await expect(opened.syncRecovery()).rejects.toMatchObject({
+            code: -32602,
+            data: { unreadRequests: true },
+        });
+
+        await opened.syncRecovery({ acknowledgeOpenableRequests: ['unread-requests'] });
+        expect(backend.submitted.map((batch) => batch.chainIds)).toEqual([[10]]);
+    });
+
+    it(`asks for the unread-requests acknowledgement for a setup that lowers a threshold when the open requests run past ${MAX_CEREMONY_LIST_PAGES} pages`, async () => {
+        const created = Date.now() - 40 * 86_400_000;
+        holdsList(
+            Array.from({ length: 500 * MAX_CEREMONY_LIST_PAGES + 20 }, (_, i) => ({
+                ...ceremony([[CONNECTED, 'EXPIRED']]),
+                requestId: `0x${(i + 1).toString(16).padStart(64, '0')}` as Hex,
+                createdAt: new Date(created - i * 60_000).toISOString(),
+            }))
+        );
+        backend.chains = [chain(CONNECTED, { recoveries: [method(G1), method(G2)], threshold: 2 })];
+        const oneOfTwo = { ...TWO_OF_TWO, threshold: 1 };
+        const opened = await account();
+
+        expect((await opened.getRecoverySetupPlan(oneOfTwo)).unreadRequests).toBe(true);
+        await expect(opened.setupRecovery(oneOfTwo)).rejects.toMatchObject({ code: -32602 });
+
+        await opened.setupRecovery(oneOfTwo, { acknowledgeOpenableRequests: ['unread-requests'] });
+        expect(backend.submitted).toHaveLength(1);
     });
 });
 

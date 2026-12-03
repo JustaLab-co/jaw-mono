@@ -439,8 +439,9 @@ export async function sendTransaction(
 }
 
 /**
- * What `sendTransaction` does, answering also whether the operation succeeded:
- * a reverted operation lands in a transaction like a successful one.
+ * What `sendTransaction` does, answering also whether the operation succeeded
+ * (a reverted operation lands in a transaction like a successful one) and the
+ * block the transaction landed in.
  */
 export async function sendTransactionForResult(
     smartAccount: SmartAccount,
@@ -454,7 +455,7 @@ export async function sendTransactionForResult(
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
     ownerSetup?: OwnerSetup
-): Promise<{ transactionHash: Hash; success: boolean }> {
+): Promise<{ transactionHash: Hash; success: boolean; blockNumber: bigint }> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(smartAccount, calls, chain, ownerSetup);
@@ -478,7 +479,11 @@ export async function sendTransactionForResult(
         apiKey,
     });
 
-    return { transactionHash: receipt.receipt.transactionHash, success: receipt.success };
+    return {
+        transactionHash: receipt.receipt.transactionHash,
+        success: receipt.success,
+        blockNumber: receipt.receipt.blockNumber,
+    };
 }
 
 type OnUserOpSigned = (userOpHash: Hash) => void | Promise<void>;

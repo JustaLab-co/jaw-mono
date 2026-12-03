@@ -269,6 +269,83 @@ describe('planRecoveryNetworks', () => {
         });
     });
 
+    describe('how the base was picked', () => {
+        const EMPTY = { threshold: 1, recoveries: [] };
+        const OTHER = { recoveries: [method(B)] };
+        const SLOWER = { recoveries: [method(A, 120)] };
+        const BOTH = { recoveries: [method(A), method(B)], threshold: 2 };
+
+        it('says majority when more than half of the networks with guardians hold its list', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10), chain(8453), chain(CONNECTED, OTHER)],
+                owners(10, 8453, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.baseChoice).toBe('majority');
+            expect(plan.base?.chainId).toBe(10);
+        });
+
+        it.each<[string, ReturnType<typeof chain>[]]>([
+            ['two of four', [chain(10), chain(8453), chain(42_161, OTHER), chain(CONNECTED, SLOWER)]],
+            ['two of five', [chain(10), chain(8453), chain(42_161, OTHER), chain(1, SLOWER), chain(CONNECTED, BOTH)]],
+        ])('says plurality, never majority, when the list held most is held by %s networks', (_, chains) => {
+            const plan = planRecoveryNetworks(chains, owners(...chains.map((network) => network.chainId)), CONNECTED);
+
+            expect(plan.baseChoice).toBe('plurality');
+            expect(plan.base?.chainId).toBe(10);
+            expect(plan.baseOptions?.[0].chainIds).toEqual([10, 8453]);
+        });
+
+        it('says tie when two lists are held by as many networks, half each', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10), chain(8453, OTHER), chain(42_161, OTHER), chain(CONNECTED)],
+                owners(10, 8453, 42_161, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.baseChoice).toBe('tie');
+            expect(plan.base?.chainId).toBe(CONNECTED);
+        });
+
+        it('counts only the networks with guardians: networks with none are behind, not outvoting the list', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10), chain(8453), chain(42_161, OTHER), chain(1, EMPTY), chain(CONNECTED, EMPTY)],
+                owners(10, 8453, 42_161, 1, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.baseChoice).toBe('majority');
+            expect(plan.base?.chainId).toBe(10);
+        });
+
+        it('offers as base options only lists with guardians, and takes each of their networks as baseChainId', () => {
+            const chains = [chain(10), chain(8453, OTHER), chain(42_161, EMPTY), chain(CONNECTED, EMPTY)];
+            const owned = owners(10, 8453, 42_161, CONNECTED);
+
+            const plan = planRecoveryNetworks(chains, owned, CONNECTED);
+
+            expect(plan.baseOptions?.map((option) => option.chainIds)).toEqual([[10], [8453]]);
+            for (const chainId of plan.baseOptions?.flatMap((option) => option.chainIds) ?? []) {
+                expect(planRecoveryNetworks(chains, owned, CONNECTED, chainId).base?.chainId).toBe(chainId);
+            }
+            expect(() => planRecoveryNetworks(chains, owned, CONNECTED, 42_161)).toThrow(
+                expect.objectContaining({ code: -32602 })
+            );
+        });
+
+        it('offers no base option when no network holds guardians, though it still plans from the connected one', () => {
+            const plan = planRecoveryNetworks(
+                [chain(10, EMPTY), chain(CONNECTED, EMPTY)],
+                owners(10, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.base?.chainId).toBe(CONNECTED);
+            expect(plan.baseOptions).toEqual([]);
+        });
+    });
+
     it('treats the same guardians in another order as in sync', () => {
         const plan = planRecoveryNetworks(
             [

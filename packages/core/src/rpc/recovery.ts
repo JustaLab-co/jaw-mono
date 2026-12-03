@@ -53,9 +53,11 @@ export const MAX_RECOVERY_ADMIN_CHAINS = 32;
 
 /**
  * The most ceremony list pages `listAllCeremonies` reads. A page holds at most
- * 50 ceremonies, so this is room for 1,000; past it the read fails rather than
+ * 50 ceremonies, so this is room for 1,000; past it the read stops rather than
  * follow a server that never stops paging. The open requests of an account are
- * read this way, through the backend's `pending` filter.
+ * read this way, through the backend's `pending` filter, which looks through at
+ * most 500 of the account's requests per page: past this many pages the read
+ * of the open requests says so (`pendingIncomplete`).
  */
 export const MAX_CEREMONY_LIST_PAGES = 20;
 
@@ -531,29 +533,43 @@ export type ClosedRecoveryRequest = CeremonyListEntry & {
     thresholdReached: boolean | null;
 };
 
-/** The account's requests a screen shows, in the two groups `readRecoveryRequests` sorts them into. */
+/**
+ * The account's requests a screen shows, in the two groups `readRecoveryRequests` sorts them into.
+ *
+ * Two lists are read. The requests the backend lists as open (collecting
+ * approvals, queued, waiting out their delay, paused, or with a cancel that
+ * did not land) are read whatever their age. A request the backend lists as
+ * closed (executed, cancelled, failed, skipped, expired or not included on
+ * each of its networks) is read only while it is recent: opened within
+ * `RECOVERY_APPROVAL_LIFETIME_SECONDS` (30 days), among the newest
+ * `MAX_RECENT_REQUEST_PAGES` pages of 50. A network's manager can still hold
+ * a request the backend lists as closed; such a request is found only while
+ * it is recent.
+ */
 export type RecoveryRequests = {
     /**
-     * Open somewhere, newest first: the backend lists it as pending
-     * (collecting approvals, queued, waiting out its delay, paused, or with a
-     * cancel that did not land), the manager holds it on a network, or a
-     * network where the manager may hold it could not be read
-     * (`uncheckedChainIds`). Read in full through the backend's `pending`
-     * filter, whatever `recentIncomplete` says.
+     * Open somewhere, newest first: every request read that the backend lists
+     * as open, the manager holds on a network, or a network where the
+     * manager may hold it could not be read (`uncheckedChainIds`).
      */
     pending: PendingRecoveryRequest[];
     /**
      * Held nowhere, while its approvals have not expired or their expiry
-     * could not be read; newest first. Read from the recent requests, so it
-     * may be missing some when `recentIncomplete` is true.
+     * could not be read; newest first. Read from the recent requests.
      */
     closedWithValidApprovals: ClosedRecoveryRequest[];
     /**
+     * True when the requests the backend lists as open could not all be
+     * read: the list was still paging after `MAX_CEREMONY_LIST_PAGES` pages.
+     * `pending` then holds the ones read, and there may be more.
+     */
+    pendingIncomplete: boolean;
+    /**
      * True when the account's recent requests could not be read in full: a
      * page failed, or the list was still paging after
-     * `MAX_RECENT_REQUEST_PAGES` pages. `closedWithValidApprovals` may then
-     * be missing requests whose approvals are still valid; `pending` is
-     * complete either way.
+     * `MAX_RECENT_REQUEST_PAGES` pages. A recent request the backend lists
+     * as closed may then be missing, from `closedWithValidApprovals` and,
+     * when a network's manager still holds it, from `pending`.
      */
     recentIncomplete: boolean;
 };
@@ -574,6 +590,8 @@ export type RecoveryState = {
      * nowhere whose approvals have not expired; newest first
      */
     closedWithValidApprovals?: ClosedRecoveryRequest[];
+    /** Set by Account.getRecovery and wallet_getRecovery: see `RecoveryRequests.pendingIncomplete` */
+    pendingIncomplete?: boolean;
     /** Set by Account.getRecovery and wallet_getRecovery: see `RecoveryRequests.recentIncomplete` */
     recentIncomplete?: boolean;
 };
@@ -588,9 +606,10 @@ export type RecoveryNetworkCancelResult = {
     /** The transaction that carried the cancel */
     transactionHash: Hex;
     /**
-     * Read again once the transaction succeeded: true when the manager holds
-     * no request by this id any more, false when it still does, null when the
-     * read failed
+     * Read again once the transaction succeeded, at the block it landed in:
+     * true when the manager holds no request by this id any more, false when
+     * it still does, null when the read failed, as it does on a node that has
+     * not reached that block
      */
     gone: boolean | null;
 };
@@ -766,11 +785,10 @@ export type NormalizedRecoveryParams =
     | { method: 'wallet_getRecovery'; params: NormalizedGetRecoveryParams };
 
 /**
- * Thrown when the account's open recovery requests could not be read in full:
- * the backend was still paging through its `pending` filter after
- * `MAX_CEREMONY_LIST_PAGES` pages. Nothing is known about the requests past
- * that point, so a screen says it could not check rather than that nothing is
- * pending. Carries -32603 for JSON-RPC callers, and its name and account as
+ * Thrown by `listAllCeremonies` when the account's ceremony list could not be
+ * read in full: the backend was still paging after `MAX_CEREMONY_LIST_PAGES`
+ * pages. A caller that needs every ceremony gets this rather than part of the
+ * list. Carries -32603 for JSON-RPC callers, and its name and account as
  * `data`, so `describeRecoveryError` reads it on either side of the provider.
  */
 export class RecoveryListIncompleteError extends Error {
@@ -783,7 +801,7 @@ export class RecoveryListIncompleteError extends Error {
 
     constructor(account: Address) {
         super(
-            `Could not read every open recovery request of ${account}: the backend was still paging after ${MAX_CEREMONY_LIST_PAGES} pages`
+            `Could not read every recovery request of ${account}: the backend was still paging after ${MAX_CEREMONY_LIST_PAGES} pages`
         );
         this.name = 'RecoveryListIncompleteError';
         this.account = account;
@@ -1360,15 +1378,18 @@ export type RecoveryNetwork = {
 };
 
 /**
- * How the base of a recovery change was picked:
- * - `majority`: more of the networks it is picked among hold its config than
- *   hold any other, every one of them included.
+ * How the base of a recovery change was picked, among the networks that can
+ * take a change and hold guardians (all that can take a change when none
+ * holds any):
+ * - `majority`: more than half of those networks hold its config.
+ * - `plurality`: more of them hold its config than hold any other, but not
+ *   more than half.
  * - `tie`: another config is held by as many of them; the base is the
  *   connected network's config when it is one of them, else the lowest chain
  *   id's. A screen asks which one to keep.
  * - `chosen`: the caller named it (`baseChainId`).
  */
-export type RecoveryBaseChoice = 'majority' | 'tie' | 'chosen';
+export type RecoveryBaseChoice = 'majority' | 'plurality' | 'tie' | 'chosen';
 
 /**
  * One config the base of a recovery change can be: the networks that can take
@@ -1396,11 +1417,12 @@ export type RecoveryNetworksPlan = {
     /** Set by `planRecoveryNetworks` when there is a base: how it was picked */
     baseChoice?: RecoveryBaseChoice;
     /**
-     * Set by `planRecoveryNetworks` when there is a base: every config the
-     * base can be, held by the most networks first, then by the lowest chain
-     * id. More than one when the networks that can take a change hold
-     * different guardians or thresholds; pass a `chainIds` entry of one as
-     * `baseChainId` to plan from it.
+     * Set by `planRecoveryNetworks` when there is a base: every config with
+     * guardians the base can be, held by the most networks first, then by the
+     * lowest chain id; empty when no network that can take a change holds
+     * guardians. More than one when those networks hold different guardians
+     * or thresholds; pass a `chainIds` entry of any of them as `baseChainId`
+     * to plan from it.
      */
     baseOptions?: RecoveryBaseOption[];
 };
@@ -1419,9 +1441,10 @@ export type RecoveryNetworksPlan = {
  * has elsewhere: it is `behind` instead. Among the networks with guardians, or
  * among all of them when none has any, the base is the config the most of
  * them share; the connected network wins only a tie; then the lowest chain
- * id. `baseChoice` says whether that is a strict majority or a tie, and
- * `baseOptions` lists every config the base can be, so a screen can let the
- * owner pick: `baseChainId` plans from the network the caller names instead.
+ * id. `baseChoice` says whether more than half of them hold it, the most of
+ * them do, or it is a tie, and `baseOptions` lists every config with
+ * guardians the base can be, so a screen can let the owner pick:
+ * `baseChainId` plans from the network the caller names instead.
  *
  * @param signerIsOwner - Whether the signing key owns the account, per chain
  * id; null for a network whose owner read failed, which is `unreachable`. A
@@ -1481,8 +1504,8 @@ function recoveryBase(
     baseChainId?: number
 ): { base: ReachableRecoveryChainConfig; choice: RecoveryBaseChoice; options: RecoveryBaseOption[] } | undefined {
     const guarded = candidates.filter((chain) => chain.recoveries.length > 0);
-    const pool = guarded.length > 0 ? guarded : candidates;
-    const options = recoveryBaseOptions(pool);
+    // Only a config with guardians can be named as `baseChainId`, so only those are offered.
+    const options = recoveryBaseOptions(guarded);
 
     if (baseChainId !== undefined) {
         const chosen = guarded.find((chain) => chain.chainId === baseChainId);
@@ -1493,13 +1516,17 @@ function recoveryBase(
         }
         return { base: chosen, choice: 'chosen', options };
     }
-    if (options.length === 0) return undefined;
 
-    const most = options[0].chainIds.length;
-    const tied = options.filter((option) => option.chainIds.length === most);
+    const pool = guarded.length > 0 ? guarded : candidates;
+    const held = guarded.length > 0 ? options : recoveryBaseOptions(pool);
+    if (held.length === 0) return undefined;
+
+    const most = held[0].chainIds.length;
+    const tied = held.filter((option) => option.chainIds.length === most);
     const connected = tied.flatMap((option) => option.chainIds).includes(connectedChainId);
-    const base = connected ? pool.find((chain) => chain.chainId === connectedChainId) : options[0].config;
-    return { base: base ?? options[0].config, choice: tied.length > 1 ? 'tie' : 'majority', options };
+    const base = connected ? pool.find((chain) => chain.chainId === connectedChainId) : held[0].config;
+    const choice: RecoveryBaseChoice = tied.length > 1 ? 'tie' : most * 2 > pool.length ? 'majority' : 'plurality';
+    return { base: base ?? held[0].config, choice, options };
 }
 
 /** The distinct configs of `pool`, held by the most networks first, then by the lowest chain id. */
@@ -1711,6 +1738,23 @@ export function recoveryOpenableRequests(
 }
 
 /**
+ * Whether a change can let any request be opened that cannot be opened now:
+ * on a network it writes to, it adds a guardian or lowers the threshold.
+ * Approvals that do not reach the threshold a network holds cannot reach it
+ * once guardians are only removed, the threshold only raised, or a wait
+ * changed, so a change that does none of the others opens nothing, whoever
+ * approved what, and is planned without reading the account's requests.
+ *
+ * @param writes - Each network the change writes to: its config now, and the config written
+ * @internal
+ */
+export function recoveryChangeCanOpenRequests(
+    writes: ReadonlyArray<{ current: ReachableRecoveryChainConfig; written: RecoveryConfig }>
+): boolean {
+    return writes.some(({ current, written }) => addsGuardianOrLowersThreshold(current, written));
+}
+
+/**
  * Whether requests that could not be read could be opened by a change: one of
  * its writes adds a guardian or lowers the threshold. False when every
  * request whose approvals may be valid was read.
@@ -1719,9 +1763,7 @@ function unreadRequestsOpenable(
     approvalsIncomplete: boolean,
     writes: ReadonlyArray<{ current: ReachableRecoveryChainConfig; written: RecoveryConfig }>
 ): boolean {
-    return (
-        approvalsIncomplete && writes.some(({ current, written }) => addsGuardianOrLowersThreshold(current, written))
-    );
+    return approvalsIncomplete && recoveryChangeCanOpenRequests(writes);
 }
 
 /**
@@ -2326,6 +2368,23 @@ export async function listAllCeremonies(
     filter?: CeremonyListFilter,
     apiKey?: string
 ): Promise<CeremonyListEntry[]> {
+    const { ceremonies, complete } = await listCeremonyPages(account, filter, apiKey);
+    if (!complete) throw new RecoveryListIncompleteError(account);
+    return ceremonies;
+}
+
+/**
+ * The ceremonies of the account that pass the filters, newest first, from at
+ * most `MAX_CEREMONY_LIST_PAGES` pages: `complete` is false when the backend
+ * was still paging after them, and `ceremonies` holds what those pages held.
+ *
+ * @throws {RecoveryBackendError} when a page cannot be read
+ */
+async function listCeremonyPages(
+    account: Address,
+    filter: CeremonyListFilter | undefined,
+    apiKey: string | undefined
+): Promise<{ ceremonies: CeremonyListEntry[]; complete: boolean }> {
     const ceremonies: CeremonyListEntry[] = [];
     let before: string | undefined;
     for (let page = 0; page < MAX_CEREMONY_LIST_PAGES; page++) {
@@ -2335,10 +2394,10 @@ export async function listAllCeremonies(
             apiKey
         );
         ceremonies.push(...response.ceremonies);
-        if (!response.nextCursor) return ceremonies;
+        if (!response.nextCursor) return { ceremonies, complete: true };
         before = response.nextCursor;
     }
-    throw new RecoveryListIncompleteError(account);
+    return { ceremonies, complete: false };
 }
 
 /**
@@ -2633,7 +2692,7 @@ export async function recoveryRequestsOf(
     chains: readonly RecoveryChainConfig[],
     apiKey?: string,
     now: number = Date.now()
-): Promise<Omit<RecoveryRequests, 'recentIncomplete'>> {
+): Promise<Pick<RecoveryRequests, 'pending' | 'closedWithValidApprovals'>> {
     const seen = new Set<string>();
     const read = listed.filter((entry) => {
         const id = entry.requestId.toLowerCase();
@@ -2675,21 +2734,22 @@ export async function recoveryRequestsOf(
  * opened where the same guardians are set up. What `Account.getRecovery` and
  * wallet_getRecovery return, for a screen with no session behind it.
  *
- * Two reads, side by side. The open requests are every page of the list
- * through the backend's `pending` filter (`listAllCeremonies`); they do not
- * depend on how many requests were ever opened, and a failure there rejects.
- * The recent requests are the whole list newest first, up to the first one
- * opened longer ago than `RECOVERY_APPROVAL_LIFETIME_SECONDS`
- * (`listRecentCeremonies`); a failure or the page cap there never rejects and
- * never hides an open request: it sets `recentIncomplete`. Then the manager's
- * own answer for each request on every network of it and of `chains`, one
- * batched read per network: one Multicall3 call where the network has
- * Multicall3, else one call per request.
+ * Two reads, side by side. The open requests are the pages of the list
+ * through the backend's `pending` filter, up to `MAX_CEREMONY_LIST_PAGES`;
+ * a failure there rejects, and a list still paging after them sets
+ * `pendingIncomplete`, with the requests read so far. The recent requests are
+ * the whole list newest first, up to the first one opened longer ago than
+ * `RECOVERY_APPROVAL_LIFETIME_SECONDS` (`listRecentCeremonies`); a failure or
+ * the page cap there never rejects: it sets `recentIncomplete`. A request the
+ * backend lists as closed is in the second read only, so it is read only
+ * while it is recent. Then the manager's own answer for each request on every
+ * network of it and of `chains`, one batched read per network: one
+ * Multicall3 call where the network has Multicall3, else one call per
+ * request.
  *
  * @param chains - The account's recovery config (`getRecoveryConfig`), whose networks are read
  * @param apiKey - API key for the recovery backend and JAW's RPC, if the caller has one
  * @param now - The time the expiries are checked against, in ms
- * @throws {RecoveryListIncompleteError} when the open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages
  * @throws {RecoveryBackendError} when a page of the open requests cannot be read
  */
 export async function readRecoveryRequests(
@@ -2701,22 +2761,25 @@ export async function readRecoveryRequests(
     return await sortRecoveryRequests(await listAccountRequests(account, now, apiKey), chains, apiKey, now);
 }
 
+/** What `listAccountRequests` read: both lists together, and which of them was cut short. */
+type ListedRequests = { listed: CeremonyListEntry[]; pendingIncomplete: boolean; recentIncomplete: boolean };
+
 /** The open requests and the recent ones, read side by side: see `readRecoveryRequests`. */
-async function listAccountRequests(
-    account: Address,
-    now: number,
-    apiKey?: string
-): Promise<{ listed: CeremonyListEntry[]; recentIncomplete: boolean }> {
+async function listAccountRequests(account: Address, now: number, apiKey?: string): Promise<ListedRequests> {
     const [open, recent] = await Promise.all([
-        listAllCeremonies(account, { pending: true }, apiKey),
+        listCeremonyPages(account, { pending: true }, apiKey),
         listRecentCeremonies(account, now, apiKey),
     ]);
-    return { listed: [...open, ...recent.ceremonies], recentIncomplete: !recent.complete };
+    return {
+        listed: [...open.ceremonies, ...recent.ceremonies],
+        pendingIncomplete: !open.complete,
+        recentIncomplete: !recent.complete,
+    };
 }
 
 /** `recoveryRequestsOf` over what `listAccountRequests` read, each group newest first. */
 async function sortRecoveryRequests(
-    { listed, recentIncomplete }: { listed: CeremonyListEntry[]; recentIncomplete: boolean },
+    { listed, pendingIncomplete, recentIncomplete }: ListedRequests,
     chains: readonly RecoveryChainConfig[],
     apiKey: string | undefined,
     now: number
@@ -2727,6 +2790,7 @@ async function sortRecoveryRequests(
     return {
         pending: newestFirst(sorted.pending),
         closedWithValidApprovals: newestFirst(sorted.closedWithValidApprovals),
+        pendingIncomplete,
         recentIncomplete,
     };
 }
@@ -3226,11 +3290,13 @@ export function normalizeRecoveryParams(request: RequestArguments): NormalizedRe
  *
  * The requests come in the two groups `readRecoveryRequests` sorts them
  * into: `pending`, open somewhere, and `closedWithValidApprovals`, with
- * `recentIncomplete` true when the recent requests could not be read in
- * full. Each carries `onChain`, as `Account.getRecovery` returns it: the
- * manager's own answer on every network of the request and of the account's
- * recovery config, so a request live on a network shows whatever the backend
- * reports there. A network that could not be read says `pending: null`.
+ * `pendingIncomplete` true when the requests the backend lists as open could
+ * not all be read, and `recentIncomplete` true when the recent requests could
+ * not be read in full. Each carries `onChain`, as `Account.getRecovery`
+ * returns it: the manager's own answer on every network of the request and of
+ * the account's recovery config, so a request live on a network shows
+ * whatever the backend reports there. A network that could not be read says
+ * `pending: null`.
  *
  * @param request - The wallet_getRecovery request
  * @param apiKey - API key for the recovery backend, if the caller has one
@@ -3238,7 +3304,6 @@ export function normalizeRecoveryParams(request: RequestArguments): NormalizedRe
  * @returns The config on every supported chain and the requests in their two groups
  * @throws -32602 when the params are not a single object or none, or name no address while no account is connected
  * @throws {RecoveryBackendError} when the config or a page of the open requests cannot be read
- * @throws {RecoveryListIncompleteError} when the open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages
  * @throws {RecoveryConfigMismatchError} when a guardian's id in the config does not hash from its own fields
  */
 export async function handleGetRecoveryRequest(
@@ -3270,13 +3335,13 @@ export async function readRecoveryState(
         getRecoveryConfig(account, apiKey),
         listAccountRequests(account, now, apiKey),
     ]);
-    const { pending, closedWithValidApprovals, recentIncomplete } = await sortRecoveryRequests(
+    const { pending, closedWithValidApprovals, pendingIncomplete, recentIncomplete } = await sortRecoveryRequests(
         listed,
         chains,
         apiKey,
         now
     );
-    return { chains, pending, closedWithValidApprovals, recentIncomplete };
+    return { chains, pending, closedWithValidApprovals, pendingIncomplete, recentIncomplete };
 }
 
 /**

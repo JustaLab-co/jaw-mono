@@ -766,7 +766,13 @@ describe('the recovery reads through the provider', () => {
 
             await expect(
                 provider.request({ method: 'wallet_getRecovery', params: [{ address: OWNER_KEY }] })
-            ).resolves.toEqual({ chains: [], pending: [], closedWithValidApprovals: [], recentIncomplete: false });
+            ).resolves.toEqual({
+                chains: [],
+                pending: [],
+                closedWithValidApprovals: [],
+                pendingIncomplete: false,
+                recentIncomplete: false,
+            });
 
             expect(backendReads()).toEqual([
                 ['GET_RECOVERY_CONFIG', { account: OWNER_KEY }],
@@ -810,6 +816,7 @@ describe('the recovery reads through the provider', () => {
                 chains: [],
                 pending: [],
                 closedWithValidApprovals: [],
+                pendingIncomplete: false,
                 recentIncomplete: false,
             });
 

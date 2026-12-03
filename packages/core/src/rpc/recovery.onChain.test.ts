@@ -23,7 +23,6 @@ import { RECOVERY_MANAGER_ADDRESS } from '../constants.js';
 import {
     MAX_CEREMONY_LIST_PAGES,
     MAX_RECENT_REQUEST_PAGES,
-    RecoveryListIncompleteError,
     readRecoveryRequest,
     readRecoveryRequestNetworks,
     readRecoveryRequests,
@@ -189,14 +188,21 @@ describe('readRecoveryRequests', () => {
         executeTxHash: null,
         reason: null,
     });
-    const entry = (n: number, expiry: string, chains: CeremonyListEntry['chains']): CeremonyListEntry => ({
-        requestId: id(n),
-        account: ACCOUNT,
-        subject: `0x${'44'.repeat(64)}`,
-        expiry,
-        createdAt: '2026-11-01T00:00:00.000Z',
-        chains,
-    });
+    /**
+     * A request with this expiry, opened 30 days before it as the backend opens one; opened a day
+     * ago when the expiry is not a date.
+     */
+    const entry = (n: number, expiry: string, chains: CeremonyListEntry['chains']): CeremonyListEntry => {
+        const expires = Date.parse(expiry);
+        return {
+            requestId: id(n),
+            account: ACCOUNT,
+            subject: `0x${'44'.repeat(64)}`,
+            expiry,
+            createdAt: new Date(Number.isFinite(expires) ? expires - 30 * 86_400_000 : NOW - 86_400_000).toISOString(),
+            chains,
+        };
+    };
     const config = (chainId: number): RecoveryChainConfig => ({
         chainId,
         status: 'OK',
@@ -207,13 +213,56 @@ describe('readRecoveryRequests', () => {
     });
     const CONFIG = [config(10), config(8453), config(42_161)];
 
-    /** A backend whose list holds `pages`, one after the other. */
-    function lists(...pages: CeremonyListEntry[][]) {
-        vi.mocked(restCall).mockImplementation((async (_route: string, _method: string, query: { before?: string }) => {
-            const page = query.before === undefined ? 0 : Number(query.before);
-            return { ceremonies: pages[page], nextCursor: page + 1 < pages.length ? String(page + 1) : null };
+    /** The statuses the backend's `pending` filter keeps a request for, on any of its networks. */
+    const BACKEND_PENDING: readonly CeremonyChainStatus[] = [
+        'COLLECTING',
+        'QUEUE_BLOCKED',
+        'PENDING',
+        'REQUESTED',
+        'DISABLED',
+        'CANCEL_NOT_DELIVERED',
+    ];
+
+    /**
+     * A backend that holds `all`, newest first, and pages it as the real one does: a page reads on
+     * from its cursor 50 requests at a time, keeps those its filters keep, and ends once it keeps 50
+     * or has read 500, with a cursor while any are left. A read named in `failing` fails.
+     */
+    function backendHolding(all: CeremonyListEntry[], failing: { pending?: boolean; recent?: boolean } = {}) {
+        vi.mocked(restCall).mockImplementation((async (
+            _route: string,
+            _method: string,
+            query: { before?: string; pending?: string; executed?: string }
+        ) => {
+            if (query.pending === undefined ? failing.recent : failing.pending) {
+                throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+            }
+            const keeps = (request: CeremonyListEntry) =>
+                (query.pending === undefined ||
+                    request.chains.some((chain) => BACKEND_PENDING.includes(chain.status)) ===
+                        (query.pending === 'true')) &&
+                (query.executed === undefined ||
+                    request.chains.some((chain) => chain.status === 'EXECUTED') === (query.executed === 'true'));
+            const ceremonies: CeremonyListEntry[] = [];
+            let from = query.before === undefined ? 0 : Number(query.before);
+            for (let scanned = 50; ; scanned += 50) {
+                const chunk = all.slice(from, from + 50);
+                for (const [i, request] of chunk.entries()) {
+                    if (keeps(request)) ceremonies.push(request);
+                    if (ceremonies.length === 50) {
+                        const next = from + i + 1;
+                        return { ceremonies, nextCursor: next < all.length ? String(next) : null };
+                    }
+                }
+                from += chunk.length;
+                if (from >= all.length) return { ceremonies, nextCursor: null };
+                if (scanned >= 500) return { ceremonies, nextCursor: String(from) };
+            }
         }) as never);
     }
+
+    /** A backend that holds these requests, newest first. */
+    const lists = (...all: CeremonyListEntry[]) => backendHolding(all);
 
     const holds = (chainId: number, n: number) =>
         heldById.set(`${chainId}:${id(n)}`, {
@@ -222,8 +271,8 @@ describe('readRecoveryRequests', () => {
             subject: `0x${'44'.repeat(64)}`,
         });
 
-    it('lists, as open, a request the backend calls failed while a manager holds it', async () => {
-        lists([entry(1, EXPIRED, [network(10, 'FAILED', HASH)])]);
+    it('lists, as open, a request the backend calls failed while a manager holds it, opened within the approval lifetime', async () => {
+        lists(entry(1, VALID, [network(10, 'FAILED', HASH)]));
         holds(10, 1);
 
         const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
@@ -237,8 +286,18 @@ describe('readRecoveryRequests', () => {
         expect(closedWithValidApprovals).toEqual([]);
     });
 
+    // A request the backend lists as closed is read only while it is recent.
+    it.fails('lists as open a request a network still holds after its approvals expired', async () => {
+        lists(entry(1, EXPIRED, [network(10, 'FAILED', HASH)]));
+        holds(10, 1);
+
+        const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+    });
+
     it('lists, as open, a request the backend calls cancelled while the manager on another network of the config holds it', async () => {
-        lists([entry(1, VALID, [network(10, 'CANCELLED', HASH)])]);
+        lists(entry(1, VALID, [network(10, 'CANCELLED', HASH)]));
         holds(42_161, 1);
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
@@ -247,7 +306,7 @@ describe('readRecoveryRequests', () => {
     });
 
     it('lists a cancelled request whose approvals have not expired as closed with valid approvals, threshold reached', async () => {
-        lists([entry(1, VALID, [network(10, 'CANCELLED', HASH), network(8453, 'NOT_INCLUDED')])]);
+        lists(entry(1, VALID, [network(10, 'CANCELLED', HASH), network(8453, 'NOT_INCLUDED')]));
 
         const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
@@ -266,39 +325,44 @@ describe('readRecoveryRequests', () => {
     });
 
     it('leaves out a closed request whose approvals expired and that no manager holds', async () => {
-        lists([entry(1, EXPIRED, [network(10, 'CANCELLED', HASH)]), entry(2, EXPIRED, [network(10, 'EXPIRED')])]);
+        lists(entry(1, EXPIRED, [network(10, 'CANCELLED', HASH)]), entry(2, EXPIRED, [network(10, 'EXPIRED')]));
 
         expect(await readRecoveryRequests(ACCOUNT, CONFIG)).toEqual({
             pending: [],
             closedWithValidApprovals: [],
+            pendingIncomplete: false,
             recentIncomplete: false,
         });
     });
 
     it('keeps listing, as open, a request the backend lists as pending, whatever its expiry', async () => {
-        lists([entry(1, EXPIRED, [network(10, 'REQUESTED', HASH)])]);
+        lists(entry(1, EXPIRED, [network(10, 'REQUESTED', HASH)]));
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
         expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
     });
 
-    it('lists, as open, a request that landed where it may still be held when that network cannot be read', async () => {
-        lists([entry(1, EXPIRED, [network(10, 'FAILED', HASH)])]);
-        held.set(10, 'fails');
+    // A request the backend lists as closed is read only while it is recent.
+    it.fails(
+        'lists as open a request that landed on a network that cannot be read after its approvals expired',
+        async () => {
+            lists(entry(1, EXPIRED, [network(10, 'FAILED', HASH)]));
+            held.set(10, 'fails');
 
-        const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
+            const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
-        expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
-        expect(pending[0].onChain?.[0]).toEqual({ chainId: 10, pending: null, executeAt: null });
-    });
+            expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+            expect(pending[0].onChain?.[0]).toEqual({ chainId: 10, pending: null, executeAt: null });
+        }
+    );
 
     it('reads every request on its own networks and every network of the config, in one call per network', async () => {
-        lists([
+        lists(
             entry(1, VALID, [network(10, 'COLLECTING')]),
             entry(2, VALID, [network(8453, 'CANCELLED', HASH)]),
-            entry(3, VALID, [network(10, 'SKIPPED', HASH)]),
-        ]);
+            entry(3, VALID, [network(10, 'SKIPPED', HASH)])
+        );
 
         await readRecoveryRequests(ACCOUNT, CONFIG);
 
@@ -306,41 +370,6 @@ describe('readRecoveryRequests', () => {
         expect(sent.every(({ batched }) => batched)).toBe(true);
         expect(calls).toHaveLength(9);
     });
-
-    /**
-     * A backend that holds `all`, newest first, and serves it as the real one does: 50 a page
-     * unfiltered; through the `pending` filter, the pending ones among the next 500 it reads, with
-     * a cursor while any are left. A page in `failing` (by the cursor it answers) fails.
-     */
-    function backendHolding(all: CeremonyListEntry[], failing: { pending?: boolean; recent?: boolean } = {}) {
-        const PENDING: CeremonyChainStatus[] = [
-            'COLLECTING',
-            'QUEUE_BLOCKED',
-            'PENDING',
-            'REQUESTED',
-            'DISABLED',
-            'CANCEL_NOT_DELIVERED',
-        ];
-        vi.mocked(restCall).mockImplementation((async (
-            _route: string,
-            _method: string,
-            query: { before?: string; pending?: string }
-        ) => {
-            const from = query.before === undefined ? 0 : Number(query.before);
-            if (query.pending === 'true') {
-                if (failing.pending) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
-                const scanned = all.slice(from, from + 500);
-                const next = from + scanned.length;
-                return {
-                    ceremonies: scanned.filter((entry) => entry.chains.some((chain) => PENDING.includes(chain.status))),
-                    nextCursor: next < all.length ? String(next) : null,
-                };
-            }
-            if (failing.recent) throw Object.assign(new Error('Service Unavailable'), { status: 503 });
-            const next = from + 50;
-            return { ceremonies: all.slice(from, next), nextCursor: next < all.length ? String(next) : null };
-        }) as never);
-    }
 
     /** The cursors each read asked for, in order: the open requests' and the recent ones'. */
     function listReads() {
@@ -358,11 +387,12 @@ describe('readRecoveryRequests', () => {
     });
 
     it('reads the open requests through the backend’s pending filter, following every cursor', async () => {
-        lists([entry(1, VALID, [network(10, 'COLLECTING')])], [entry(2, VALID, [network(10, 'COLLECTING')])]);
+        const open = Array.from({ length: 60 }, (_, i) => opened(1 + i, 40, [network(10, 'REQUESTED', HASH)]));
+        backendHolding(open);
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG, 'api-key');
 
-        expect(pending.map((request) => request.requestId).sort()).toEqual([id(1), id(2)]);
+        expect(pending.map((request) => request.requestId)).toEqual(open.map((request) => request.requestId));
         expect(
             vi
                 .mocked(restCall)
@@ -370,7 +400,7 @@ describe('readRecoveryRequests', () => {
                 .filter((query) => (query as { pending?: string }).pending === 'true')
         ).toEqual([
             { account: ACCOUNT, pending: 'true' },
-            { account: ACCOUNT, pending: 'true', before: '1' },
+            { account: ACCOUNT, pending: 'true', before: '50' },
         ]);
     });
 
@@ -431,7 +461,7 @@ describe('readRecoveryRequests', () => {
     });
 
     it('lists, as open, a request with valid approvals that landed on a network that could not be read, naming that network', async () => {
-        lists([entry(1, VALID, [network(10, 'FAILED', HASH)])]);
+        lists(entry(1, VALID, [network(10, 'FAILED', HASH)]));
         held.set(10, 'fails');
 
         const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
@@ -442,7 +472,7 @@ describe('readRecoveryRequests', () => {
     });
 
     it('lists, as open, a cancelled request with valid approvals when a network where it was never opened could not be read', async () => {
-        lists([entry(1, VALID, [network(10, 'CANCELLED', HASH)])]);
+        lists(entry(1, VALID, [network(10, 'CANCELLED', HASH)]));
         held.set(42_161, 'fails');
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
@@ -452,18 +482,17 @@ describe('readRecoveryRequests', () => {
     });
 
     it('keeps a request closed when only a network where it can no longer be held could not be read', async () => {
-        lists([entry(1, EXPIRED, [network(10, 'CANCELLED', HASH), network(8453, 'EXPIRED')])]);
+        lists(entry(1, VALID, [network(10, 'CANCELLED', HASH), network(8453, 'CANCELLED', HASH)]));
         held.set(8453, 'fails');
 
-        expect(await readRecoveryRequests(ACCOUNT, CONFIG)).toEqual({
-            pending: [],
-            closedWithValidApprovals: [],
-            recentIncomplete: false,
-        });
+        const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pending).toEqual([]);
+        expect(closedWithValidApprovals.map((request) => request.requestId)).toEqual([id(1)]);
     });
 
     it('keeps a request whose expiry cannot be read as one whose approvals may be valid, never as expired', async () => {
-        lists([entry(1, 'not a date', [network(10, 'CANCELLED', HASH)])]);
+        lists(entry(1, 'not a date', [network(10, 'CANCELLED', HASH)]));
 
         const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
@@ -472,7 +501,7 @@ describe('readRecoveryRequests', () => {
     });
 
     it('lists, as open, a request whose expiry cannot be read when a network where it may be held could not be read', async () => {
-        lists([entry(1, 'not a date', [network(10, 'CANCELLED', HASH)])]);
+        lists(entry(1, 'not a date', [network(10, 'CANCELLED', HASH)]));
         held.set(8453, 'fails');
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
@@ -482,16 +511,27 @@ describe('readRecoveryRequests', () => {
     });
 
     it('checks the expiries against the time it is given', async () => {
-        lists([entry(1, VALID, [network(10, 'CANCELLED', HASH)])]);
+        lists(entry(1, VALID, [network(10, 'CANCELLED', HASH)]));
 
         const later = Date.parse(VALID) + 1;
         expect((await readRecoveryRequests(ACCOUNT, CONFIG, undefined, later)).closedWithValidApprovals).toEqual([]);
         expect((await readRecoveryRequests(ACCOUNT, CONFIG, undefined, NOW)).closedWithValidApprovals).toHaveLength(1);
     });
 
-    it(`rejects with RecoveryListIncompleteError past ${MAX_CEREMONY_LIST_PAGES} pages, rather than answer with part`, async () => {
-        vi.mocked(restCall).mockResolvedValue({ ceremonies: [], nextCursor: 'again' } as never);
+    it(`says the open requests could not all be read, and lists the ones read, when they are still paging after ${MAX_CEREMONY_LIST_PAGES} pages`, async () => {
+        // The pending filter reads 500 requests a page, so the cap ends it after 10,000.
+        const old = Array.from({ length: 500 * MAX_CEREMONY_LIST_PAGES + 20 }, (_, i) =>
+            opened(100 + i, 40 + i / 1_000, [network(10, 'EXPIRED')])
+        );
+        const first = opened(1, 41, [network(10, 'REQUESTED', HASH)]);
+        const past = opened(2, 60, [network(10, 'REQUESTED', HASH)]);
+        backendHolding([...old.slice(0, 1_000), first, ...old.slice(1_000), past]);
 
-        await expect(readRecoveryRequests(ACCOUNT, CONFIG)).rejects.toBeInstanceOf(RecoveryListIncompleteError);
+        const { pending, pendingIncomplete, recentIncomplete } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pendingIncomplete).toBe(true);
+        expect(recentIncomplete).toBe(false);
+        expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+        expect(listReads().pending).toHaveLength(MAX_CEREMONY_LIST_PAGES);
     });
 });
