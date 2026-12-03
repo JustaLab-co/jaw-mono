@@ -503,9 +503,10 @@ export function isSignablePrimaryType(name: string): boolean {
 
 /**
  * Why no signature over this typed data could validate, or undefined when one
- * can. Besides the primary type, viem follows a field type only up to its
- * first non-word character, so it leaves a struct named otherwise out of the
- * hash, which then is not the EIP-712 hash. And the envelope sorts the contents
+ * can. Besides the primary type, viem's type string follows a field type only
+ * up to its first non-word character, so it leaves out a struct named otherwise
+ * that its hash still reads, alone or as an array, and that hash then is not
+ * the EIP-712 hash. And the envelope sorts the contents
  * type by splitting it after each ')', so a ')' in a field of a type the
  * primary type reaches can reorder it, and the contract then rebuilds another
  * type. Only those types are read, and viem's hash has already checked that
@@ -520,9 +521,7 @@ export function unsignableReason(
     }
     const reached = [...TypedDataOx.findTypeDependencies({ primaryType, types: types as TypedData })].sort();
     const fieldTypes = reached.flatMap((t) => types[t].map((f) => f.type));
-    const struct = Object.keys(types).find(
-        (t) => !/^\w+$/.test(t) && fieldTypes.some((f) => f === t || f.startsWith(`${t}[`))
-    );
+    const struct = Object.keys(types).find((t) => !/^\w+$/.test(t) && fieldTypes.some((f) => arrayBase(f) === t));
     if (struct !== undefined) {
         return `the struct name ${JSON.stringify(struct)} must be made of ASCII letters, digits and underscores`;
     }
@@ -536,6 +535,13 @@ export function unsignableReason(
         .find((s) => typeof s === 'string' && s.includes(')'));
     if (paren === undefined) return 'a ")" in the types reorders the contents type';
     return `${JSON.stringify(paren)} in the types contains a ")" that reorders the contents type`;
+}
+
+/** The type viem's hash reads an array of: a type ending in ']' is cut at its last '['. */
+function arrayBase(type: string): string {
+    let base = type;
+    while (base.endsWith(']')) base = base.slice(0, base.lastIndexOf('['));
+    return base;
 }
 
 /** How the envelope sorts the contents type, the way the contract reads it back. */

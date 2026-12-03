@@ -92,13 +92,25 @@ mutation check only the primary type's own fields
 +   let fieldTypes := [p].flatMap fun t => ((lookup ts t).getD []).map (·.type)
 
 mutation match a struct only by its exact name, not an array of it
-- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
 + def names (ft k : List Nat) : Bool := ft == k
 
 mutation match a struct only as an array
-- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
 + def names (ft k : List Nat) : Bool := (k ++ [91]).isPrefixOf ft
 
 mutation match any field type that starts with the name
-- def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
 + def names (ft k : List Nat) : Bool := k.isPrefixOf ft
+
+mutation match a struct by its exact name or a name then '[', the rule before this round
+- def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
++ def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+
+mutation unwrap an array only once
+-   | fuel + 1, t => if t.getLast? == some 93 then arrayBase fuel (unwrap t) else t
++   | fuel + 1, t => if t.getLast? == some 93 then unwrap t else t
+
+mutation keep the whole type when it has no '['
+-   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t.dropLast
++   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t

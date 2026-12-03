@@ -106,8 +106,19 @@ def splitAfterParen : List Nat → List Nat → List (List Nat)
 /-- toJustanAccount.ts `sortContentsType`, how the envelope sorts the contents type. -/
 def sortContentsType (s : List Nat) : List Nat := (sort (splitAfterParen s [])).flatten
 
-/-- A field type names the type `k`, or an array of it. -/
-def names (ft k : List Nat) : Bool := ft == k || (k ++ [91]).isPrefixOf ft
+/-- viem's `encodeField`: a type ending in ']' is an array of what comes before its last '[',
+or of the type less its last character when it has no '['. -/
+def unwrap (t : List Nat) : List Nat :=
+  if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t.dropLast
+
+/-- The type viem's hash reads an array of, unwrapping while the type ends in ']'. Each step
+drops a character, so `t.length` rounds reach it. -/
+def arrayBase : Nat → List Nat → List Nat
+  | 0, t => t
+  | fuel + 1, t => if t.getLast? == some 93 then arrayBase fuel (unwrap t) else t
+
+/-- A field type names the type `k`, or an array of it, the way viem's hash reads it. -/
+def names (ft k : List Nat) : Bool := arrayBase ft.length ft == k
 
 /-- toJustanAccount.ts `unsignableReason`: no type named outside \w+ is named by a field type
 of a reached type. ox follows a field type only up to its first non-word character, so it would
@@ -153,7 +164,7 @@ def mail (field dep : String) : Types :=
 #guard !signable (codes "Mail") (mail "a)b" "Person")
 -- A reached struct named outside \w+, the hash would leave its definition out.
 #guard !signable (codes "Mail") (mail "a" "Per$son")
-#guard ["Per$son[2][]", "Per$son[x]"].all fun t => !signable (codes "Mail")
+#guard ["Per$son[2][]", "Per$son[x]", "Per$son]", "Per$son]]", "Per$son[2]x]"].all fun t => !signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Per$son", [⟨codes "n", codes "string"⟩])]
 #guard !signable (codes "Mail") (mail "a" "")
 #guard !signable (codes "Mail")
@@ -161,6 +172,9 @@ def mail (field dep : String) : Types :=
    (codes "Per$son", [⟨codes "n", codes "string"⟩])]
 -- A non-word field type that names no type, or such a type nothing names, signs.
 #guard signable (codes "Mail") [(codes "Mail", [⟨codes "p", codes "Per$son"⟩])]
+-- A type with a '[' but no closing ']' is no array, and viem's hash refuses it.
+#guard signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes "Per$son[x"⟩]), (codes "Per$son", [⟨codes "n", codes "string"⟩])]
 #guard signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes "Per$son"⟩]), (codes "Per$", [⟨codes "n", codes "string"⟩])]
 #guard signable (codes "Permit")

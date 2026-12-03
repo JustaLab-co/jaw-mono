@@ -265,20 +265,42 @@ describe('a signature the account agrees to make', () => {
 
     // viem reads a field type only up to its first non-word character, so it hashes
     // "Mail(Per$son p)" without "Per$son(string n)", which is not the EIP-712 hash.
-    it.each(['Per$son', 'Per$son[]'])('refuses a reached struct named %j, whose hash is not EIP-712', async (type) => {
+    it.each([
+        ['Per$son', { n: 'x' }],
+        ['Per$son[]', [{ n: 'x' }]],
+    ])('refuses a reached struct named %j, whose hash is not EIP-712', async (type, p) => {
         const r: Request = {
             domain: DOMAIN,
             types: { Mail: [{ name: 'p', type }], Per$son: [{ name: 'n', type: 'string' }] },
             primaryType: 'Mail',
-            message: { p: type.endsWith('[]') ? [{ n: 'x' }] : { n: 'x' } },
+            message: { p },
         };
         expect(guardOff(r)).toBe('invalid');
         expect(await onChain(r)).toBe('refused');
     });
 
+    // viem takes any type ending in ']' as an array of what comes before its last '[',
+    // so its hash follows Per$son while the type string never defines it.
+    it.each([
+        ['Per$son]', [{ n: 'x' }]],
+        ['Per$son]]', [[{ n: 'x' }]]],
+        ['Per$son[2]x]', [{ n: 'x' }]],
+    ])('refuses a struct named "Per$son" that the hash reaches through %j', async (type, p) => {
+        const request = (field: string): Request => ({
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], Per$son: [{ name: field, type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p: JSON.parse(JSON.stringify(p).replaceAll('"n"', `"${field}"`)) },
+        });
+        expect(TypedDataOx.encodeType(request('n') as never)).toBe(`Mail(${type} p)`);
+        expect(hashTypedData(request('n') as never)).not.toBe(hashTypedData(request('m') as never));
+        expect(await onChain(request('n'))).toBe('refused');
+    });
+
     it.each([
         ['Per$son[2][]', 'Per$son'],
         ['Per$son[x]', 'Per$son'],
+        ['Per$son]', 'Per$son'],
         ['A[1]$', 'A[1]$'],
     ])('names the struct the field type %j refers to', (type, struct) => {
         const types = { Mail: [{ name: 'p', type }], [struct]: [{ name: 'n', type: 'string' }] };

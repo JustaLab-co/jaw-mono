@@ -459,6 +459,15 @@ describe('assertSignableTypedData', () => {
             '"Per$son"',
         ],
         [
+            'a dependency whose struct name is not made of word characters, as an array viem reads from a trailing "]"',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Per$son]' }], Per$son: [{ name: 'n', type: 'string' }] },
+                message: { p: [{ n: 'x' }] },
+            },
+            '"Per$son"',
+        ],
+        [
             'a field name that is not a string, whose closing paren reorders the contents type',
             {
                 primaryType: 'Permit',
