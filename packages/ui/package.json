@@ -72,7 +72,10 @@
         "dependsOn": [
           "^typecheck",
           "build"
-        ]
+        ],
+        "options": {
+          "command": "tsc --build --emitDeclarationOnly && node scripts/strip-css-imports.mjs"
+        }
       },
       "test": {
         "cache": true,
