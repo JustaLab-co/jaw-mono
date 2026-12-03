@@ -533,15 +533,32 @@ function connectedConnector(config: Config): Connector | undefined {
 }
 
 /**
+ * The connected JAW connector, for a method that needs no connection: the
+ * instance the connection names, or, when its stored uid matches none and
+ * more than one JAW connector is configured, the first of them, since any JAW
+ * connector serves such a method. Undefined when the connection is not JAW,
+ * or there is none.
+ */
+function connectedJawConnector(config: Config): Connector | undefined {
+  const stored = config.state.current ? config.state.connections.get(config.state.current)?.connector : undefined;
+  if (stored?.id !== 'jaw') return undefined;
+  if (typeof stored.getProvider === 'function') return stored;
+  return (
+    config.connectors.find((candidate) => candidate.uid === stored.uid) ??
+    config.connectors.find((candidate) => candidate.id === 'jaw')
+  );
+}
+
+/**
  * The connector a ceremony method goes to: the one given, else the connected
- * one when it is JAW, else the JAW connector in the config. The recovering user
- * and most guardians are not connected, so unlike getConnectorClient this needs
- * no connection.
+ * one when it is JAW, else the first JAW connector in the config. The
+ * recovering user and most guardians are not connected, so unlike
+ * getConnectorClient this needs no connection, and a connection restored from
+ * storage that matches no JAW connector by uid never makes it fail.
  */
 function jawConnector(config: Config, connector?: Connector): Connector {
   if (connector) return liveConnector(config, connector) ?? connector;
-  const connected = connectedConnector(config);
-  const resolved = connected?.id === 'jaw' ? connected : config.connectors.find((c) => c.id === 'jaw');
+  const resolved = connectedJawConnector(config) ?? config.connectors.find((c) => c.id === 'jaw');
   if (!resolved) throw new Error('No JAW connector in the wagmi config');
   return resolved;
 }
@@ -654,11 +671,11 @@ export namespace approveRecovery {
 /**
  * Approves a recovery request as one of its guardians.
  *
- * With the JAW connector (the one given, else the connected one, else the one
- * in the config), this calls wallet_approveRecovery, which signs the guardian
- * in when needed and needs no connection. With any other wallet, that wallet
- * must be connected: it signs the request's typed data and the approval is
- * posted with `apiKey`.
+ * With the JAW connector (the one given, else the connected one, else the
+ * first one in the config), this calls wallet_approveRecovery, which signs the
+ * guardian in when needed and needs no connection. With any other wallet, that
+ * wallet must be connected: it signs the request's typed data and the approval
+ * is posted with `apiKey`.
  *
  * @example
  * ```ts
@@ -675,9 +692,12 @@ export async function approveRecovery<config extends Config>(
 ): Promise<approveRecovery.ReturnType> {
   const { requestId, connector, apiKey } = parameters;
 
+  // The JAW wallet approves with no connection, so a stored JAW connection goes to a JAW connector
+  // whatever uid it carries; another wallet signs through its connection, which must name its own.
   const target =
     (connector ? liveConnector(config, connector) : undefined) ??
     connector ??
+    connectedJawConnector(config) ??
     connectedConnector(config) ??
     jawConnector(config);
   if (target.id === 'jaw') {

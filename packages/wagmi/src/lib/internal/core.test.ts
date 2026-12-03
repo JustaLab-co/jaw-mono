@@ -935,19 +935,33 @@ describe('two JAW connectors and a connection restored from storage, before reco
     expect(first.requests).toEqual([]);
   });
 
-  test('every recovery method refuses, before either is asked, when the uid matches neither', async () => {
+  test('a recovery method that needs the connected account refuses, before either is asked, when the uid matches neither', async () => {
     const { config: twoJaw, first, second, restore } = twoJawConfig();
     restore('uid-from-the-last-page-load');
 
     await expect(setupRecovery(twoJaw, RECOVERIES)).rejects.toThrow(TWO_JAW);
     await expect(cancelRecovery(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
     await expect(getRecovery(twoJaw)).rejects.toThrow(TWO_JAW);
-    await expect(getRecovery(twoJaw, { address: OTHER })).rejects.toThrow(TWO_JAW);
-    await expect(startRecovery(twoJaw, { account: ACCOUNT })).rejects.toThrow(TWO_JAW);
-    await expect(getRecoveryStatus(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
-    await expect(approveRecovery(twoJaw, { requestId: REQUEST_ID })).rejects.toThrow(TWO_JAW);
 
     expect(first.requests).toEqual([]);
+    expect(second.requests).toEqual([]);
+  });
+
+  test('a recovery method that needs no connection goes to the first JAW connector when the uid matches neither', async () => {
+    const { config: twoJaw, first, second, restore } = twoJawConfig();
+    restore('uid-from-the-last-page-load');
+
+    await expect(startRecovery(twoJaw, { account: ACCOUNT })).resolves.toBe(WALLET_ANSWER);
+    await expect(getRecoveryStatus(twoJaw, { requestId: REQUEST_ID })).resolves.toBe(WALLET_ANSWER);
+    await expect(approveRecovery(twoJaw, { requestId: REQUEST_ID })).resolves.toBe(WALLET_ANSWER);
+    await expect(getRecovery(twoJaw, { address: OTHER })).resolves.toBe(WALLET_ANSWER);
+
+    expect(first.requests.map(({ method }) => method)).toEqual([
+      'wallet_startRecovery',
+      'wallet_getRecoveryStatus',
+      'wallet_approveRecovery',
+      'wallet_getRecovery',
+    ]);
     expect(second.requests).toEqual([]);
   });
 
