@@ -68,6 +68,12 @@
           "parallel": false
         }
       },
+      "typecheck": {
+        "dependsOn": [
+          "^typecheck",
+          "build"
+        ]
+      },
       "test": {
         "cache": true,
         "dependsOn": [
