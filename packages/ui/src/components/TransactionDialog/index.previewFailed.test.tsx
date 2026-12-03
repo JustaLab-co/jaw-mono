@@ -149,29 +149,32 @@ afterEach(() => {
 });
 
 describe('a blind asset preview of a batch that calls the fee token', () => {
+  // A pick made after the preview failed meets no later estimate and stays, Confirm disabled.
+  // One made while the preview still retries is handed back when its failure re-runs the estimate.
   it.each([
-    ['the node refuses the batch', () => simulate.mockRejectedValue(new SimulationRefusedError()), 0],
+    ['the node refuses the batch', () => simulate.mockRejectedValue(new SimulationRefusedError()), 0, 'USDC'],
     // Three attempts, 3s and 10s apart, all timing out.
-    ['the last retry times out', () => simulate.mockRejectedValue(new Error('timeout')), 13_000],
+    ['the last retry times out', () => simulate.mockRejectedValue(new Error('timeout')), 13_000, 'ETH'],
     [
       'the amounts it moves cannot be read',
       () => simulate.mockResolvedValue({ deltas: [], willRevert: false, unreadable: true }),
       0,
+      'USDC',
     ],
-  ])('%s: USDC is not offered and Confirm stays disabled on it', async (_, fail, retryWindow) => {
+  ])('%s: USDC is not offered and Confirm never pays with it', async (_, fail, retryWindow, selected) => {
     fail();
     container = document.createElement('div');
     root = createRoot(container);
     await act(async () => root!.render(<Wallet />));
     await advance(0);
-    // Picked while the preview runs, when the estimate still reads USDC as payable.
+    // Picked while the estimate still reads USDC as payable.
     act(() => hook.setSelectedFeeToken(offered.find((t) => t.symbol === 'USDC')!));
 
     await advance(retryWindow);
     await advance(0);
 
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-    expect(confirm().disabled).toBe(true);
+    expect(hook.selectedFeeToken?.symbol).toBe(selected);
+    expect(confirm().disabled).toBe(selected === 'USDC');
     expect(offered.find((t) => t.symbol === 'USDC')?.isSelectable).toBe(false);
   });
 });
