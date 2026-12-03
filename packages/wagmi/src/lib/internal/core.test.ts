@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from 'vitest';
 import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
-import { ConnectorNotConnectedError, type CreateConnectorFn, createConfig, createConnector, http } from '@wagmi/core';
+import {
+  ConnectorNotConnectedError,
+  type CreateConnectorFn,
+  createConfig,
+  createConnector,
+  createStorage,
+  http,
+  serialize,
+} from '@wagmi/core';
 import { arbitrum, mainnet } from 'viem/chains';
 import { type EIP1193Parameters, type Hex, recoverTypedDataAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -31,6 +39,7 @@ import {
 import { getRecoveryQueryKey, getRecoveryStatusQueryKey } from './query.js';
 
 const ACCOUNT = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266' as const;
+const OTHER = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as const;
 
 function fakeConnection() {
   const requests: EIP1193Parameters[] = [];
@@ -739,13 +748,129 @@ test('getRecovery refuses with no connection and no address before anything is a
   expect(jaw.requests).toEqual([]);
 });
 
-test('getRecovery and cancelRecovery refuse with no connection before anything is asked', async () => {
+test('cancelRecovery refuses with no connection before anything is asked', async () => {
   const { config: ceremonies, jaw, wallet } = ceremonyConfig();
 
-  await expect(getRecovery(ceremonies, { address: ACCOUNT })).rejects.toThrow(ConnectorNotConnectedError);
   await expect(cancelRecovery(ceremonies, { requestId: REQUEST_ID })).rejects.toThrow(ConnectorNotConnectedError);
   expect(jaw.requests).toEqual([]);
   expect(wallet.requests).toEqual([]);
+});
+
+// The read names its account, so it needs no connection: only the JAW wallet serves it.
+test('getRecovery reads an address it is given with no connection, through the JAW connector in the config', async () => {
+  const { config: ceremonies, jaw, wallet } = ceremonyConfig();
+
+  await expect(getRecovery(ceremonies, { address: ACCOUNT })).resolves.toBe(WALLET_ANSWER);
+
+  expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }]);
+  expect(wallet.requests).toEqual([]);
+});
+
+test('getRecovery reads through the JAW connector in the config, never another connected wallet, naming that wallet’s account', async () => {
+  const { config: ceremonies, jaw, wallet, connect } = ceremonyConfig();
+  connect(wallet.connector);
+
+  await expect(getRecovery(ceremonies)).resolves.toBe(WALLET_ANSWER);
+  await expect(getRecovery(ceremonies, { address: ACCOUNT })).resolves.toBe(WALLET_ANSWER);
+
+  expect(jaw.requests).toEqual([
+    { method: 'wallet_getRecovery', params: [{ address: GUARDIAN.address }] },
+    { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
+  ]);
+  expect(wallet.requests).toEqual([]);
+});
+
+describe('a connection restored from storage, before reconnect() runs', () => {
+  /**
+   * A config whose storage holds a JAW connection from an earlier page load: until reconnect()
+   * runs, its state holds a copy of the connector with no methods, under the uid it had then.
+   */
+  async function restoredConfig() {
+    const jaw = recordingConnector('jaw', ACCOUNT, () => WALLET_ANSWER);
+    const wallet = recordingConnector('injected', GUARDIAN.address, () => WALLET_ANSWER);
+    const saved = new Map<string, string>();
+    const storage = createStorage({
+      storage: {
+        getItem: (key) => saved.get(key) ?? null,
+        setItem: (key, value) => void saved.set(key, value),
+        removeItem: (key) => void saved.delete(key),
+      },
+    });
+    saved.set(
+      'wagmi.store',
+      serialize({
+        state: {
+          connections: new Map([
+            [
+              'uid-from-the-last-page-load',
+              {
+                accounts: [ACCOUNT],
+                chainId: arbitrum.id,
+                connector: { id: 'jaw', name: 'jaw', type: 'jaw', uid: 'uid-from-the-last-page-load' },
+              },
+            ],
+          ]),
+          chainId: arbitrum.id,
+          current: 'uid-from-the-last-page-load',
+        },
+        version: 3,
+      })
+    );
+    const restored = createConfig({
+      chains: [mainnet, arbitrum],
+      connectors: [jaw.connectorFn, wallet.connectorFn],
+      transports: { [mainnet.id]: http(), [arbitrum.id]: http() },
+      storage,
+    });
+    // The config reads its storage as it is created; wait for that read to land.
+    for (let tick = 0; tick < 50 && restored.state.current === null; tick++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    return { config: restored, jaw, wallet };
+  }
+
+  test('holds a copy of the connector that cannot be asked anything', async () => {
+    const { config: restored } = await restoredConfig();
+
+    const copy = restored.state.connections.get('uid-from-the-last-page-load')?.connector;
+    expect(copy?.id).toBe('jaw');
+    expect(typeof copy?.getProvider).not.toBe('function');
+  });
+
+  test('startRecovery, getRecoveryStatus and approveRecovery reach the JAW connector the config holds', async () => {
+    const { config: restored, jaw, wallet } = await restoredConfig();
+
+    await expect(startRecovery(restored, { account: ACCOUNT })).resolves.toBe(WALLET_ANSWER);
+    await expect(getRecoveryStatus(restored, { requestId: REQUEST_ID })).resolves.toBe(WALLET_ANSWER);
+    await expect(approveRecovery(restored, { requestId: REQUEST_ID })).resolves.toBe(WALLET_ANSWER);
+
+    expect(jaw.requests.map(({ method }) => method)).toEqual([
+      'wallet_startRecovery',
+      'wallet_getRecoveryStatus',
+      'wallet_approveRecovery',
+    ]);
+    expect(wallet.requests).toEqual([]);
+  });
+
+  test('getRecovery reads an address it is given through the JAW connector the config holds', async () => {
+    const { config: restored, jaw } = await restoredConfig();
+
+    await expect(getRecovery(restored, { address: OTHER })).resolves.toBe(WALLET_ANSWER);
+
+    expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: OTHER }] }]);
+  });
+
+  test('setupRecovery and cancelRecovery reach the connected wallet through the instance the config holds', async () => {
+    const { config: restored, jaw } = await restoredConfig();
+
+    await setupRecovery(restored, {
+      recoveries: [{ commitment: toOwnerBytes(GUARDIAN.address), delay: 60 }],
+      threshold: 1,
+    });
+    await cancelRecovery(restored, { requestId: REQUEST_ID });
+
+    expect(jaw.requests.map(({ method }) => method)).toEqual(['wallet_setupRecovery', 'wallet_cancelRecovery']);
+  });
 });
 
 test('the ceremony methods fail when the config holds no JAW connector and none is given', async () => {

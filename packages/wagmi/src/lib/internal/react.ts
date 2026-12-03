@@ -5,6 +5,7 @@ import { type Config, type ResolvedRegister, useAccount, useChainId, useConfig, 
 import { type UseMutationParameters, type UseQueryParameters, type UseQueryReturnType } from 'wagmi/query';
 import { type UseMutationResult, useMutation, useQuery, useQueryClient, skipToken } from '@tanstack/react-query';
 import type { EIP1193Provider } from 'viem';
+import { describeRecoveryError } from '@jaw.id/core';
 import {
   connect,
   disconnect,
@@ -31,6 +32,43 @@ import {
   getCapabilitiesQueryKey,
   getCallsHistoryQueryKey,
 } from './query.js';
+
+/**
+ * The `enabled` a query hook hands TanStack Query: off while the hook cannot
+ * read yet, else what the app set, a boolean or a function of the query that
+ * TanStack Query calls on each check.
+ */
+function gate<Enabled>(ready: boolean, enabled: Enabled | undefined): Enabled | boolean {
+  if (!ready) return false;
+  return enabled ?? true;
+}
+
+/** Whether a value is an object, not null and not an array. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The `stored` a recovery failure carries, on the error, its `data` or a `cause`; undefined when none says. */
+function storedOf(error: unknown, depth = 0): boolean | null | undefined {
+  if (!isRecord(error) || depth > 3) return undefined;
+  for (const fields of [error, error.data]) {
+    if (isRecord(fields) && 'stored' in fields && (fields.stored === null || typeof fields.stored === 'boolean')) {
+      return fields.stored;
+    }
+  }
+  return storedOf(error.cause, depth + 1);
+}
+
+/**
+ * Whether a recovery change that failed may have landed anyway, so the reads
+ * it touches are read again as after a success: the failure says the work was
+ * kept (`stored` true, or a request open without its passkey linked), or that
+ * it cannot tell (`stored` null).
+ */
+function mayHaveLanded(error: unknown): boolean {
+  if (describeRecoveryError(error).stored === true) return true;
+  return storedOf(error) === null;
+}
 
 // ============================================================================
 // useConnect
@@ -260,7 +298,7 @@ export function usePermissions<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -398,6 +436,11 @@ export function useSetupRecovery<config extends Config = ResolvedRegister['confi
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
       return mutation?.onSuccess?.(...args);
     },
+    // A change whose failure says it was kept, or cannot tell, is read again too.
+    onError: (...args) => {
+      if (mayHaveLanded(args[0])) void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onError?.(...args);
+    },
   }) as useSetupRecovery.ReturnType<config, context>;
 }
 
@@ -429,8 +472,9 @@ export namespace useCancelRecovery {
 /**
  * Hook to veto a pending recovery request on every chain it reached. Its data
  * is the relayed batch and `networks`: every network of the request, with
- * whether the cancel was sent there or why it was skipped. On success every
- * `useRecovery` query is invalidated.
+ * whether the cancel was sent there or why it was skipped. On success, or a
+ * failure that says the cancel was kept or cannot tell, every `useRecovery`
+ * query and the `useRecoveryStatus` query of that request are invalidated.
  *
  * @example
  * ```tsx
@@ -453,8 +497,18 @@ export function useCancelRecovery<config extends Config = ResolvedRegister['conf
     },
     mutationKey: ['cancelRecovery'],
     onSuccess: (...args) => {
+      const [, variables] = args;
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
       return mutation?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      const [error, variables] = args;
+      if (mayHaveLanded(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+        void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      }
+      return mutation?.onError?.(...args);
     },
   }) as useCancelRecovery.ReturnType<config, context>;
 }
@@ -487,14 +541,19 @@ export namespace useRecovery {
 
 /**
  * Hook to get the recovery state of an account: the config on every supported
- * chain and, in `pending`, its requests that can still complete (collecting
- * approvals, waiting out their delay, or with a cancel that did not land on a
- * chain), which is what a veto banner needs. Read again after
- * `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery` and
- * `useApproveRecovery` succeed. A read counts as fresh for 30 seconds: within
- * them, a window focus or another component mounting the same query does not
- * read again, and after them either one does. Set `query.refetchInterval` to
- * follow a request someone else starts as it happens.
+ * chain, in `pending` its requests open somewhere, and in
+ * `closedWithValidApprovals` those closed everywhere whose approvals have not
+ * expired, which is what a veto banner needs. It reads through the JAW wallet
+ * (the connector given, else the connected one when it is JAW, else the JAW
+ * connector in the config) and never asks another wallet; with no JAW
+ * connector and none given it stays off, and a forced read fails saying so.
+ * Read again after `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery`
+ * and `useApproveRecovery` succeed, or fail in a way that says the change was
+ * kept or cannot tell. A read counts as fresh for 30 seconds: within them, a
+ * window focus or another component mounting the same query does not read
+ * again, and after them either one does. Set `query.refetchInterval` to follow
+ * a request someone else starts as it happens. `query.enabled` may be a
+ * boolean or a function of the query.
  *
  * @example
  * ```tsx
@@ -512,9 +571,14 @@ export function useRecovery<config extends Config = ResolvedRegister['config'], 
   const config = useConfig(rest as { config?: Config });
   const { address: connectedAddress, connector, status } = useAccount({ config });
   const connectors = useConnectors({ config });
-  // Use account connector if connected, otherwise find JAW connector from available connectors
-  const jawConnector = connectors.find((c) => c.id === 'jaw');
-  const activeConnector = parameters.connector ?? connector ?? jawConnector;
+  // Only the JAW wallet serves wallet_getRecovery: the connector given, else the connected one
+  // when it is JAW, else the JAW connector in the config. The config's list holds the instances,
+  // where a connection restored from storage holds a copy with no methods until it reconnects.
+  const connected = connector
+    ? (connectors.find((c) => c.uid === connector.uid) ?? connectors.find((c) => c.id === connector.id))
+    : undefined;
+  const activeConnector =
+    parameters.connector ?? (connected?.id === 'jaw' ? connected : connectors.find((c) => c.id === 'jaw'));
 
   // Use explicit address if provided, otherwise fall back to connected address
   const targetAddress = parameters.address ?? connectedAddress;
@@ -522,10 +586,12 @@ export function useRecovery<config extends Config = ResolvedRegister['config'], 
   // Enable query if:
   // 1. Connected (existing behavior), OR
   // 2. Explicit address provided AND connector available (disconnected query)
-  const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
+  const isConnected = Boolean(
+    activeConnector && (status === 'connected' || status === 'reconnecting') && connectedAddress
+  );
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(isConnected || canQueryDisconnected, query.enabled);
 
   // No chainId: recovery is account-level, so switching chains does not refetch.
   const queryKey = useMemo(
@@ -537,27 +603,11 @@ export function useRecovery<config extends Config = ResolvedRegister['config'], 
     ...query,
     enabled,
     gcTime: 0,
-    queryFn: activeConnector
-      ? async () => {
-          // When connected, use the standard flow
-          if (isConnected) {
-            return getRecovery(config, {
-              ...rest,
-              address: targetAddress,
-              connector: activeConnector,
-            });
-          }
-          // When disconnected but have address, make direct provider call
-          const provider = (await activeConnector.getProvider?.()) as EIP1193Provider | undefined;
-          if (!provider) throw new Error('Provider not available');
-          if (!targetAddress) throw new Error('Address is required when not connected');
-
-          return provider.request({
-            method: 'wallet_getRecovery' as never,
-            params: [{ address: targetAddress }] as never,
-          }) as Promise<getRecovery.ReturnType>;
-        }
-      : skipToken,
+    queryFn: async () => {
+      if (!activeConnector) throw new Error('No JAW connector in the wagmi config');
+      if (!targetAddress) throw new Error('Address is required when not connected');
+      return getRecovery(config, { ...rest, address: targetAddress, connector: activeConnector });
+    },
     queryKey,
     // Read again on a window focus or a new mount once 30 seconds have passed: a request someone
     // else starts shows up without a local mutation.
@@ -623,6 +673,10 @@ export function useStartRecovery<config extends Config = ResolvedRegister['confi
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
       return mutation?.onSuccess?.(...args);
     },
+    onError: (...args) => {
+      if (mayHaveLanded(args[0])) void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onError?.(...args);
+    },
   }) as useStartRecovery.ReturnType<config, context>;
 }
 
@@ -681,7 +735,7 @@ export function useRecoveryStatus<
 
   const config = useConfig(rest as { config?: Config });
 
-  const enabled = Boolean(requestId && (query.enabled ?? true));
+  const enabled = gate(Boolean(requestId), query.enabled);
 
   const queryKey = useMemo(() => getRecoveryStatusQueryKey({ requestId }), [requestId]);
 
@@ -758,6 +812,14 @@ export function useApproveRecovery<config extends Config = ResolvedRegister['con
         queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }),
       });
       return mutation?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      const [error, variables] = args;
+      if (mayHaveLanded(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+        void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      }
+      return mutation?.onError?.(...args);
     },
   }) as useApproveRecovery.ReturnType<config, context>;
 }
@@ -873,7 +935,7 @@ export function useGetAssets<config extends Config = ResolvedRegister['config'],
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -1033,7 +1095,7 @@ export function useCapabilities<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -1219,7 +1281,7 @@ export function useGetCallsHistory<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>

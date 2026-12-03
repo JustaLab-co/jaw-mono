@@ -111,6 +111,16 @@ const REFUSAL = {
   data: { code: 'quota_exceeded', status: 429, detail: 'account', retry: { kind: 'later' }, stored: false },
 };
 
+/** What a wallet refuses the methods in its `refused` set with: REFUSAL unless a test says otherwise. */
+let refusal: unknown = REFUSAL;
+
+/** A refusal whose data says whether the change was kept: true, or null when it cannot be told. */
+const refusalKept = (stored: boolean | null) => ({
+  code: -32603,
+  message: 'The recovery backend did not answer in time',
+  data: { code: 'timeout', status: null, detail: null, retry: { kind: 'soon', afterMs: 2_000 }, stored },
+});
+
 /** A wallet: a wagmi connector whose provider records each request and answers it, or refuses some. */
 type Wallet = { connector: Connector; requests: EIP1193Parameters[]; refused: Set<string> };
 
@@ -128,7 +138,7 @@ function walletConnector(id: string, address: Address) {
         getProvider: async () => ({
           request: async (args: EIP1193Parameters) => {
             requests.push(args);
-            if (refused.has(args.method)) throw REFUSAL;
+            if (refused.has(args.method)) throw refusal;
             if (!(args.method in ANSWERS)) throw new Error(`unexpected ${args.method}`);
             return ANSWERS[args.method];
           },
@@ -222,6 +232,7 @@ const sent = (wallet: Wallet, method: string) => wallet.requests.filter((request
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  refusal = REFUSAL;
   makeConfig();
   // Queries fail on the first refusal, as an app that handles its own retries sets them.
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -422,17 +433,54 @@ describe('useRecovery', () => {
     expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: OTHER_ACCOUNT }] }]);
   });
 
-  it('reads an address it is given through another connected wallet, and caches it under that address', async () => {
+  // Only the JAW wallet serves wallet_getRecovery: another connected wallet is never asked it.
+  it('reads an address it is given through the JAW wallet in the config while another wallet is connected', async () => {
     connect(injected, GUARDIAN);
     const hook = await render(() => useRecovery({ address: ACCOUNT }));
     await until(() => hook().isSuccess || hook().isError, 'the read');
 
     expect(hook().error).toBeNull();
-    expect(injected.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }]);
+    expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] }]);
+    expect(injected.requests).toEqual([]);
+    expect(queryClient.getQueryData(getRecoveryQueryKey({ address: ACCOUNT, connector: jaw.connector }))).toBe(STATE);
+  });
+
+  it('reads the account another connected wallet holds through the JAW wallet in the config', async () => {
+    connect(injected, GUARDIAN);
+    const hook = await render(() => useRecovery());
+    await until(() => hook().isSuccess || hook().isError, 'the read');
+
+    expect(jaw.requests).toEqual([{ method: 'wallet_getRecovery', params: [{ address: GUARDIAN }] }]);
+    expect(injected.requests).toEqual([]);
+  });
+
+  it('stays off with another wallet connected and no JAW wallet in the config, and a forced read says why', async () => {
+    makeConfig({ withJaw: false });
+    connect(injected, GUARDIAN);
+    const hook = await render(() => useRecovery());
+    await settle();
+
+    expect(hook().fetchStatus).toBe('idle');
+    const result = await act(async () => await hook().refetch());
+    expect((result.error as Error).message).toBe('No JAW connector in the wagmi config');
+    expect(injected.requests).toEqual([]);
+  });
+
+  it('reads nothing while the app turns the query off with a function', async () => {
+    connect(jaw, ACCOUNT);
+    const hook = await render(() => useRecovery({ query: { enabled: () => false } }));
+    await settle();
+
+    expect(hook().fetchStatus).toBe('idle');
     expect(jaw.requests).toEqual([]);
-    expect(queryClient.getQueryData(getRecoveryQueryKey({ address: ACCOUNT, connector: injected.connector }))).toBe(
-      STATE
-    );
+  });
+
+  it('reads when the app turns the query on with a function', async () => {
+    connect(jaw, ACCOUNT);
+    const hook = await render(() => useRecovery({ query: { enabled: () => true } }));
+    await until(() => hook().isSuccess, 'the read');
+
+    expect(methods(jaw)).toEqual(['wallet_getRecovery']);
   });
 
   it('reads through the connector it is given', async () => {
@@ -649,6 +697,14 @@ describe('useRecoveryStatus', () => {
     expect(jaw.requests).toEqual([]);
   });
 
+  it('reads nothing while the app turns the query off with a function', async () => {
+    const hook = await render(() => useRecoveryStatus({ requestId: REQUEST_ID, query: { enabled: () => false } }));
+    await settle();
+
+    expect(hook().fetchStatus).toBe('idle');
+    expect(jaw.requests).toEqual([]);
+  });
+
   it('follows the request live when the app sets a refetch interval', async () => {
     const hook = await render(() => useRecoveryStatus({ requestId: REQUEST_ID, query: { refetchInterval: 10 } }));
     await until(() => sent(jaw, 'wallet_getRecoveryStatus').length >= 3, 'the reads that follow');
@@ -756,5 +812,119 @@ describe('useApproveRecovery', () => {
 
     expect(statusReads(OTHER_REQUEST_ID)).toHaveLength(1);
     expect(approved).toEqual([[APPROVAL, { requestId: REQUEST_ID }]]);
+  });
+});
+
+describe('a recovery change whose failure says it may have landed', () => {
+  it.each([
+    ['was kept', true],
+    ['cannot tell whether it was kept', null],
+  ] as const)('reads the recovery state again when a setup fails saying it %s', async (_, stored) => {
+    connect(jaw, ACCOUNT);
+    jaw.refused.add('wallet_setupRecovery');
+    refusal = refusalKept(stored);
+    const hook = await render(() => ({ recovery: useRecovery(), setup: useSetupRecovery() }));
+    await until(() => hook().recovery.isSuccess, 'the first read');
+
+    act(() => hook().setup.mutate({ recoveries: [{ commitment: COMMITMENT, delay: 60 }], threshold: 1 }));
+    await until(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read after the failure');
+
+    expect(hook().setup.error).toBe(refusal);
+  });
+
+  it('reads the request’s status and the recovery state again when a cancel fails saying it cannot tell', async () => {
+    connect(jaw, ACCOUNT);
+    jaw.refused.add('wallet_cancelRecovery');
+    refusal = refusalKept(null);
+    const hook = await render(() => ({
+      recovery: useRecovery(),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      cancel: useCancelRecovery(),
+    }));
+    await until(() => hook().recovery.isSuccess && hook().status.isSuccess, 'the first reads');
+
+    act(() => hook().cancel.mutate({ requestId: REQUEST_ID }));
+    await until(
+      () => sent(jaw, 'wallet_getRecovery').length === 2 && sent(jaw, 'wallet_getRecoveryStatus').length === 2,
+      'the reads after the failure'
+    );
+  });
+
+  it('reads the request’s status and the recovery state again when an approval fails saying it was kept', async () => {
+    jaw.refused.add('wallet_approveRecovery');
+    refusal = refusalKept(true);
+    const hook = await render(() => ({
+      recovery: useRecovery({ address: ACCOUNT }),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      approve: useApproveRecovery(),
+    }));
+    await until(() => hook().recovery.isSuccess && hook().status.isSuccess, 'the first reads');
+
+    act(() => hook().approve.mutate({ requestId: REQUEST_ID }));
+    await until(
+      () => sent(jaw, 'wallet_getRecovery').length === 2 && sent(jaw, 'wallet_getRecoveryStatus').length === 2,
+      'the reads after the failure'
+    );
+  });
+
+  it('reads the recovery state again when a start fails with the request open and its passkey not linked', async () => {
+    jaw.refused.add('wallet_startRecovery');
+    refusal = {
+      code: -32603,
+      message: 'Recovery request is open, but the new passkey could not be linked',
+      data: {
+        name: 'RecoveryPasskeyNotLinkedError',
+        requestId: REQUEST_ID,
+        account: ACCOUNT,
+        credentialId: 'cred-2',
+        publicKey: SUBJECT,
+        cause: null,
+      },
+    };
+    const hook = await render(() => ({ recovery: useRecovery({ address: ACCOUNT }), start: useStartRecovery() }));
+    await until(() => hook().recovery.isSuccess, 'the first read');
+
+    act(() => hook().start.mutate({ account: ACCOUNT }));
+    await until(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read after the failure');
+  });
+
+  it('runs the app’s own onError, and reads nothing again, when the failure says nothing was kept', async () => {
+    connect(jaw, ACCOUNT);
+    jaw.refused.add('wallet_setupRecovery');
+    const failed: unknown[] = [];
+    const hook = await render(() => ({
+      recovery: useRecovery(),
+      setup: useSetupRecovery({ mutation: { onError: (error) => void failed.push(error) } }),
+    }));
+    await until(() => hook().recovery.isSuccess, 'the first read');
+
+    act(() => hook().setup.mutate({ recoveries: [{ commitment: COMMITMENT, delay: 60 }], threshold: 1 }));
+    await until(() => hook().setup.isError, 'the refusal');
+    await settle();
+
+    expect(failed).toEqual([REFUSAL]);
+    expect(sent(jaw, 'wallet_getRecovery')).toHaveLength(1);
+  });
+});
+
+describe('useCancelRecovery and the request’s status', () => {
+  it('reads that request’s status again once the cancel lands, and no other request’s', async () => {
+    connect(jaw, ACCOUNT);
+    const hook = await render(() => ({
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      other: useRecoveryStatus({ requestId: OTHER_REQUEST_ID }),
+      cancel: useCancelRecovery(),
+    }));
+    await until(() => hook().status.isSuccess && hook().other.isSuccess, 'the first reads');
+    const statusReads = (requestId: Hex) =>
+      sent(jaw, 'wallet_getRecoveryStatus').filter(
+        (request) => (request.params as [{ requestId: Hex }])[0].requestId === requestId
+      );
+
+    act(() => hook().cancel.mutate({ requestId: REQUEST_ID }));
+    await until(() => statusReads(REQUEST_ID).length === 2, 'the read after the cancel');
+    await settle();
+
+    expect(statusReads(OTHER_REQUEST_ID)).toHaveLength(1);
   });
 });

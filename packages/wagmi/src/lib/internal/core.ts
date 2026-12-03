@@ -300,7 +300,7 @@ export async function revokePermissions<config extends Config>(
  * with `describeRecoveryError`) reaches the app as the wallet sent it.
  */
 async function recoveryProvider(config: Config, connector?: Connector): Promise<EIP1193Provider> {
-  const target = connector ?? connectedConnector(config);
+  const target = liveConnector(config, connector) ?? connectedConnector(config);
   if (!target) throw new ConnectorNotConnectedError();
   return (await target.getProvider()) as EIP1193Provider;
 }
@@ -364,7 +364,7 @@ export async function setupRecovery<config extends Config>(
   // never switched.
   await getConnectorClient(config, {
     account: address,
-    connector,
+    connector: liveConnector(config, connector) ?? restoredConnector(config),
     assertChainId: false,
   });
 
@@ -419,7 +419,7 @@ export async function cancelRecovery<config extends Config>(
   // on, so the connector is never switched.
   await getConnectorClient(config, {
     account: address,
-    connector,
+    connector: liveConnector(config, connector) ?? restoredConnector(config),
     assertChainId: false,
   });
 
@@ -448,14 +448,18 @@ export namespace getRecovery {
 }
 
 /**
- * Gets the recovery state of an account: the config on every supported chain
- * and, in `pending`, its requests that can still complete (collecting
- * approvals, waiting out their delay, or with a cancel that did not land on a
- * chain), newest first.
- * This calls wallet_getRecovery on the connector given, else the connected
- * wallet. An explicit address is read as it is, whichever account that wallet
- * is connected as: the read takes the account it names. With no address, the
- * connected account is read.
+ * Gets the recovery state of an account: the config on every supported chain,
+ * in `pending` its requests open somewhere (collecting approvals, waiting out
+ * their delay, with a cancel that did not land, or held by a network's
+ * manager whatever the backend says), and in `closedWithValidApprovals` those
+ * closed everywhere whose guardian approvals have not expired; newest first.
+ *
+ * This calls wallet_getRecovery on the connector given, else on the JAW
+ * wallet: the connected one when it is JAW, else the JAW connector in the
+ * config. Another wallet does not serve the method, so it is never asked. An
+ * explicit address is read as it is, whichever account is connected and even
+ * when none is, including while a connection restored from storage waits for
+ * `reconnect()`. With no address, the connected account is read.
  */
 export async function getRecovery<config extends Config>(
   config: config,
@@ -463,19 +467,23 @@ export async function getRecovery<config extends Config>(
 ): Promise<getRecovery.ReturnType> {
   const { address, connector } = parameters;
 
+  const target = connector ? (liveConnector(config, connector) ?? connector) : jawConnector(config);
+
   // Account-level backend read, so there is no chain to be on. Only the
-  // connected account needs a connection to be read.
-  if (!address) {
-    await getConnectorClient(config, {
-      connector,
-      assertChainId: false,
-    });
+  // connected account needs a connection to be read: the JAW wallet connected
+  // fills it in, and another wallet's is named.
+  let account = address;
+  if (!account) {
+    const connected = connectedConnector(config);
+    if (!connected) throw new ConnectorNotConnectedError();
+    const client = await getConnectorClient(config, { connector: restoredConnector(config), assertChainId: false });
+    if (connected.uid !== target.uid) account = client.account.address;
   }
 
-  const provider = await recoveryProvider(config, connector);
+  const provider = (await target.getProvider()) as EIP1193Provider;
   const result = await provider.request({
     method: 'wallet_getRecovery' as never,
-    params: [{ address }] as never,
+    params: [{ address: account }] as never,
   });
 
   return result as getRecovery.ReturnType;
@@ -485,8 +493,36 @@ export async function getRecovery<config extends Config>(
 // Recovery ceremony connectors
 // ============================================================================
 
+/**
+ * The connector instance the config holds for `connector`. A connection
+ * restored from storage holds, until `reconnect()` runs, a plain copy of its
+ * connector (its id, name, type and uid) with no methods, while the config's
+ * connector list holds the instances. Matched by uid, then by id: a copy saved
+ * on an earlier page load carries a uid no instance of this one has.
+ */
+function liveConnector(config: Config, connector: Connector | undefined): Connector | undefined {
+  if (!connector) return undefined;
+  if (typeof connector.getProvider === 'function') return connector;
+  return (
+    config.connectors.find((candidate) => candidate.uid === connector.uid) ??
+    config.connectors.find((candidate) => candidate.id === connector.id)
+  );
+}
+
+/**
+ * The instance for the connected connector while the state holds its restored
+ * copy, so `getConnectorClient` reaches a provider before `reconnect()` runs;
+ * undefined once the state holds the instance, or with no connection.
+ */
+function restoredConnector(config: Config): Connector | undefined {
+  const stored = config.state.current ? config.state.connections.get(config.state.current)?.connector : undefined;
+  return stored && typeof stored.getProvider !== 'function' ? liveConnector(config, stored) : undefined;
+}
+
+/** The connected connector, as the instance the config holds even before `reconnect()` runs. */
 function connectedConnector(config: Config): Connector | undefined {
-  return config.state.current ? config.state.connections.get(config.state.current)?.connector : undefined;
+  const stored = config.state.current ? config.state.connections.get(config.state.current)?.connector : undefined;
+  return liveConnector(config, stored);
 }
 
 /**
@@ -497,7 +533,9 @@ function connectedConnector(config: Config): Connector | undefined {
  */
 function jawConnector(config: Config, connector?: Connector): Connector {
   const connected = connectedConnector(config);
-  const resolved = connector ?? (connected?.id === 'jaw' ? connected : config.connectors.find((c) => c.id === 'jaw'));
+  const resolved =
+    (connector ? (liveConnector(config, connector) ?? connector) : undefined) ??
+    (connected?.id === 'jaw' ? connected : config.connectors.find((c) => c.id === 'jaw'));
   if (!resolved) throw new Error('No JAW connector in the wagmi config');
   return resolved;
 }
@@ -631,7 +669,11 @@ export async function approveRecovery<config extends Config>(
 ): Promise<approveRecovery.ReturnType> {
   const { requestId, connector, apiKey } = parameters;
 
-  const target = connector ?? connectedConnector(config) ?? jawConnector(config);
+  const target =
+    (connector ? liveConnector(config, connector) : undefined) ??
+    connector ??
+    connectedConnector(config) ??
+    jawConnector(config);
   if (target.id === 'jaw') {
     const provider = (await target.getProvider()) as EIP1193Provider;
     const result = await provider.request({
