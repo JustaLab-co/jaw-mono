@@ -5,7 +5,7 @@
  * recovery.property.test.ts pins the op encodings by decoding them with an ABI
  * written from the Solidity, which proves the two directions agree and nothing
  * more. The `expected` here was produced by `cast`: `cast abi-encode` for the
- * op payloads, `cast calldata` for the account-door calls (selector included),
+ * op payloads, `cast calldata` for the calls the account makes itself (selector included),
  * and `cast call` against the deployed contracts' own view functions for the
  * digests and ids, so a digest is the contract's statement of what an owner or
  * guardian signs. See vectors/README.md for the exact commands.

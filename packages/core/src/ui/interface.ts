@@ -183,10 +183,13 @@ export interface RevokePermissionUIRequest extends BaseUIRequest {
  * Recovery setup request (wallet_setupRecovery)
  *
  * The wallet shows the account's current config and the changes the dApp asked
- * for, and the user approves or declines, as for a permission grant. Recovery
- * is account-level, so `chainId` is the connected chain, resolved from the
- * session and never from the params: it is where the account door lands when
- * this is the first setup on it.
+ * for, and the user approves or declines, as for a permission grant. Approved,
+ * the change is one owner signature, relayed by JAW to every network that can
+ * take it, whether it is a first setup or an edit. Recovery is account-level,
+ * so `chainId` is the connected chain, resolved from the session and never from
+ * the params: the account is restored there, which makes it the network a
+ * change is planned from when it can take one, and it is where the activation
+ * transaction goes when no network can take the change yet.
  */
 export interface SetupRecoveryUIRequest extends BaseUIRequest {
     type: 'wallet_setupRecovery';
@@ -197,23 +200,26 @@ export interface SetupRecoveryUIRequest extends BaseUIRequest {
         recoveries: RecoveryMethodInput[];
         /** Approvals a recovery needs */
         threshold: number;
-        /** Optional capabilities including paymaster service for the account-door userOp */
+        /** Optional capabilities: a paymaster service here pays for the activation transaction */
         capabilities?: RequestCapabilities;
     };
 }
 
 /**
  * Recovery veto request (wallet_cancelRecovery)
+ *
+ * The cancel is one owner signature, relayed by JAW to every network of the
+ * request where it can still complete.
  */
 export interface CancelRecoveryUIRequest extends BaseUIRequest {
     type: 'wallet_cancelRecovery';
     data: {
         address: Address;
-        /** The connected chain, where an account that can only use the account door cancels */
+        /** The connected chain, where the signing account is restored */
         chainId: number;
         /** The ceremony's request id, the same on every chain */
         requestId: `0x${string}`;
-        /** Optional capabilities including paymaster service for the account-door userOp */
+        /** The dApp's capabilities, as sent; the screen does not use them, since nothing is sent from the account */
         capabilities?: RequestCapabilities;
     };
 }

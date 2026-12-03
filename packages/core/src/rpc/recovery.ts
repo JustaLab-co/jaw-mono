@@ -401,18 +401,19 @@ export type ApproveRecoveryParams = {
 };
 
 /**
- * The outcome of Account.setupRecovery and Account.cancelRecovery
+ * The outcome of Account.setupRecovery and Account.cancelRecovery: one owner
+ * signature over a chain-free digest, relayed by JAW. Nothing is sent from the
+ * account.
  */
 export type RecoverySetupResult = {
     /**
-     * 'account': one userOp on the connected chain, landed before this returns.
-     * 'relay': one owner signature the backend fans out; poll `getAdminBatch`
-     * with `batchId` until no chain is in flight.
+     * Always 'relay': the backend fans the signed batch out to the networks in
+     * `chains`; poll `getAdminBatch` with `batchId` until no chain is in flight.
      */
-    door: 'account' | 'relay';
-    /** The relayed batch; absent for the account door */
+    door: 'relay';
+    /** The relayed batch; absent when there was nothing to change, so nothing was signed or sent */
     batchId?: Hex;
-    /** One entry per chain the operation targets */
+    /** One entry per chain the batch was relayed to; empty when nothing was sent */
     chains: AdminBatchChain[];
     /**
      * Set by Account.setupRecovery: the networks the change was not relayed to
@@ -493,8 +494,8 @@ export type RecoveryState = {
  * The desired end state, as for wallet_grantPermissions: the dApp passes every
  * method and the threshold, the wallet shows the account's current config and
  * the changes, and the user approves or declines. The config is account-level,
- * so there is no chainId: a first setup lands on the connected chain and an
- * edit reaches every enrolled chain.
+ * so there is no chainId: a first setup and an edit are both one owner
+ * signature, relayed by JAW to every network that can take the change.
  */
 export type WalletSetupRecoveryRequest = {
     method: 'wallet_setupRecovery';
@@ -504,7 +505,12 @@ export type WalletSetupRecoveryRequest = {
             recoveries: RecoveryMethodInput[];
             /** Approvals a recovery needs, between 1 and the number of methods */
             threshold: number;
-            /** Optional capabilities including paymaster service for the account-door userOp */
+            /**
+             * Optional capabilities. The change is relayed and costs the user
+             * nothing; a paymaster service here pays for the activation
+             * transaction the wallet offers when no network can take the
+             * change yet.
+             */
             capabilities?: RequestCapabilities;
         },
     ];
@@ -519,7 +525,11 @@ export type WalletCancelRecoveryRequest = {
         {
             /** The ceremony's request id, the same on every chain */
             requestId: Hex;
-            /** Optional capabilities including paymaster service for the account-door userOp */
+            /**
+             * Accepted and passed to the wallet's screen, which does not use
+             * it: the cancel is one owner signature, relayed by JAW, so there
+             * is no transaction to pay for.
+             */
             capabilities?: RequestCapabilities;
         },
     ];
@@ -1000,7 +1010,7 @@ export function assertRecoveryConfig(config: RecoveryConfig): void {
 
 /**
  * One step from the on-chain config to the desired one, as a confirm screen
- * lists it: each becomes one admin op or one account-door call.
+ * lists it: each becomes one admin op of the relayed batch.
  */
 export type RecoveryChange =
     | { kind: 'add'; method: Required<RecoveryMethodInput> }
@@ -1013,8 +1023,8 @@ export type RecoveryChange =
  * Adds come first, then a delay change as a remove plus an add of the same
  * commitment (the manager has no edit), then the threshold, then removals. The
  * threshold drops to 1 for the swap so the removal never falls below it, and is
- * set before the removals for the same reason. Both doors apply the list
- * atomically, so no intermediate state ever exists on chain.
+ * set before the removals for the same reason. The manager applies a batch's
+ * ops atomically, so no intermediate state ever exists on chain.
  *
  * The desired methods all use `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, so an
  * on-chain method with another provider is never kept: every change removes it.
@@ -1344,8 +1354,15 @@ export function minimumRecoveryDelay(recoveries: RecoveryMethodInput[], threshol
 }
 
 /**
- * Opt in: the account registers the recovery manager as one of its owners. A
- * self-call, so it rides in the same userOp as the config that follows it.
+ * The call that makes the recovery manager one of the account's owners:
+ * `addOwnerAddress(manager)` on the account itself.
+ *
+ * This and the encoders after it (`buildAddRecoveryCall`,
+ * `buildRemoveRecoveryCall`, `buildSetRecoveryThresholdCall` and
+ * `buildCancelRecoveryRequestCall`) are the calls the account itself can make
+ * to the manager, sent from the account like any other call. `Account`'s
+ * recovery methods do not use them: a setup or a cancel there is one owner
+ * signature over a relayed admin batch.
  */
 export function buildEnrollRecoveryCall(account: Address): { to: Address; data: Hex } {
     return {
@@ -1359,7 +1376,8 @@ export function buildEnrollRecoveryCall(account: Address): { to: Address; data: 
 }
 
 /**
- * The account-door call that registers a method.
+ * The call the account itself can make to the manager to register a method
+ * (`addRecovery`). Not used by `Account`'s relayed methods.
  *
  * @param contracts.provider - The provider of the deployment the call is for; `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` when omitted
  * @throws -32602 when the method names a provider other than the deployment's
@@ -1379,6 +1397,10 @@ export function buildAddRecoveryCall(
     };
 }
 
+/**
+ * The call the account itself can make to the manager to remove a method
+ * (`removeRecovery`). Not used by `Account`'s relayed methods.
+ */
 export function buildRemoveRecoveryCall(account: Address, recoveryId: Hex): { to: Address; data: Hex } {
     return {
         to: RECOVERY_MANAGER_ADDRESS,
@@ -1390,6 +1412,10 @@ export function buildRemoveRecoveryCall(account: Address, recoveryId: Hex): { to
     };
 }
 
+/**
+ * The call the account itself can make to the manager to set its threshold
+ * (`setRecoveryThreshold`). Not used by `Account`'s relayed methods.
+ */
 export function buildSetRecoveryThresholdCall(account: Address, threshold: number): { to: Address; data: Hex } {
     return {
         to: RECOVERY_MANAGER_ADDRESS,
@@ -1402,7 +1428,10 @@ export function buildSetRecoveryThresholdCall(account: Address, threshold: numbe
 }
 
 /**
- * The single-chain veto, called by the account itself
+ * The call the account itself can make to the manager to veto a request on the
+ * chain it is sent on (`cancelRecoveryRequest`). Not used by
+ * `Account.cancelRecovery`, which relays one owner signature to every network
+ * of the request.
  */
 export function buildCancelRecoveryRequestCall(requestId: Hex): { to: Address; data: Hex } {
     return {
@@ -2071,9 +2100,38 @@ function requireRecoveries(value: unknown, method: string): RecoveryMethodInput[
 }
 
 /**
+ * The desired recovery config, held to the rules both setup entry points share,
+ * `Account.setupRecovery` and wallet_setupRecovery: at least one method, none
+ * listed twice; each commitment one the signature provider could verify an
+ * approval from, a 20-byte address padded to 32 bytes; each wait a whole number
+ * of seconds the manager can store; no provider but the signature provider;
+ * and a threshold that is a whole number from 1 to the number of methods.
+ *
+ * It reads nothing, so a config is refused before anything is read or signed.
+ *
+ * @param label - The entry point, named at the start of every refusal
+ * @returns The config with each commitment in its canonical form (see toOwnerBytes)
+ * @throws -32602 naming the field
+ * @internal
+ */
+export function normalizeRecoveryConfig(recoveries: unknown, threshold: unknown, label: string): RecoveryConfig {
+    const methods = requireRecoveries(recoveries, label);
+    const approvals = requireThreshold(threshold, label);
+
+    if (approvals > methods.length) {
+        throw standardErrors.rpc.invalidParams(
+            `${label}: threshold ${approvals} exceeds the ${methods.length} recovery methods proposed`
+        );
+    }
+
+    return { recoveries: methods, threshold: approvals };
+}
+
+/**
  * Validates wallet_setupRecovery params. Runs in `validateSigningRequest`, so a
  * malformed or missing config is refused with -32602 before any dialog opens,
- * in both modes.
+ * in both modes. The config is held to `normalizeRecoveryConfig`, the rules
+ * `Account.setupRecovery` applies too.
  *
  * The screen displays and approves, as for wallet_grantPermissions, so the
  * whole end state is required. Keys unrelated to it, such as an `address` or a
@@ -2081,14 +2139,7 @@ function requireRecoveries(value: unknown, method: string): RecoveryMethodInput[
  */
 export function normalizeSetupRecoveryParams(params: unknown): NormalizedSetupRecoveryParams {
     const envelope = requireParamsObject(params, SETUP_METHOD);
-    const recoveries = requireRecoveries(envelope.recoveries, SETUP_METHOD);
-    const threshold = requireThreshold(envelope.threshold, SETUP_METHOD);
-
-    if (threshold > recoveries.length) {
-        throw standardErrors.rpc.invalidParams(
-            `${SETUP_METHOD}: threshold ${threshold} exceeds the ${recoveries.length} recovery methods proposed`
-        );
-    }
+    const { recoveries, threshold } = normalizeRecoveryConfig(envelope.recoveries, envelope.threshold, SETUP_METHOD);
 
     return { recoveries, threshold, capabilities: envelope.capabilities as RequestCapabilities | undefined };
 }
@@ -2185,13 +2236,13 @@ export function normalizeRecoveryParams(request: RequestArguments): NormalizedRe
  * params name none; refuses when there is neither, as `wallet_getPermissions`
  * does. The address is checked before it goes into a request path.
  *
- * @param request - The wallet_getRecovery request
- * @param apiKey - API key for the recovery backend, if the caller has one
  * Each request carries `onChain`, as `Account.getRecovery` returns it: the
  * manager's own answer on every network of the request, so a request live on
  * a network shows whatever the backend reports there. A network that could not
  * be read says `pending: null`.
  *
+ * @param request - The wallet_getRecovery request
+ * @param apiKey - API key for the recovery backend, if the caller has one
  * @param connectedAddress - Optional connected account address to inject if no address in params
  * @returns The config on every supported chain and the requests that can still complete
  * @throws {RecoveryBackendError} when the config or a page of the list cannot be read

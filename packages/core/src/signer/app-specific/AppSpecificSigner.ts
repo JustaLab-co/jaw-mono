@@ -459,8 +459,9 @@ export class AppSpecificSigner extends JAWSigner {
                         ? normalized.params
                         : normalizeSetupRecoveryParams(request.params);
 
-                // Account-level, so the params carry no chain: the connected chain
-                // is where the account door lands on a first setup.
+                // Account-level, so the params carry no chain: the screen restores
+                // the account on the connected chain, and offers the activation
+                // transaction there when no network can take the change yet.
                 const resolvedChain = this.resolveChain();
 
                 const uiRequest: SetupRecoveryUIRequest = {

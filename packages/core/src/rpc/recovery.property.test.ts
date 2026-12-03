@@ -108,7 +108,7 @@ describe('the op payloads, as the manager decodes them', () => {
         );
     });
 
-    it("refuses with -32602 a provider other than the deployment's, in the op and in the account-door call", () => {
+    it("refuses with -32602 a provider other than the deployment's, in the op and in the account's own call", () => {
         fc.assert(
             fc.property(
                 address.filter((a) => a.toLowerCase() !== PROVIDER.toLowerCase()),

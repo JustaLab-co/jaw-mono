@@ -661,7 +661,12 @@ describe('AppSpecificSigner', () => {
                 params: [{ recoveries: [{ commitment: guardian, delay: 172_800 }], threshold: 1, capabilities }],
             };
 
-            const outcome = { door: 'account', chains: [{ chainId: 1, status: 'COMPLETED', txHash: '0xtx' }] };
+            const outcome = {
+                door: 'relay',
+                batchId: '0xbabababababababababababababababababababababababababababababababa',
+                chains: [{ chainId: 1, status: 'PENDING', txHash: null }],
+                skipped: [],
+            };
             (mockUIHandler.request as Mock).mockResolvedValue({
                 id: 'test-response-id',
                 approved: true,
@@ -671,9 +676,10 @@ describe('AppSpecificSigner', () => {
             // Act
             const result = await signer.request(request);
 
-            // Assert - the editor gets the validated proposal, the address
-            // commitment in the 32-byte form the provider compares, on the
-            // connected chain, where the account door lands on a first setup
+            // Assert - the screen gets the validated proposal, the address
+            // commitment in the 32-byte form the provider compares, with the
+            // connected chain, where it restores the account; the relayed
+            // outcome it answers with is what the dApp gets
             expect(result).toEqual(outcome);
             expect(mockUIHandler.request).toHaveBeenCalledWith(
                 expect.objectContaining({

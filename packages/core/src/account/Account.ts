@@ -100,13 +100,13 @@ import {
     approveCeremonyAs,
     assertCeremonyForRequest,
     assertRecoveryAdminBatchLimits,
-    assertRecoveryConfig,
     cancelRequestOp,
     createCeremony,
     diffRecoveryConfig,
     getCeremony,
     getRecoveryConfig,
     listAllCeremonies,
+    normalizeRecoveryConfig,
     planRecoveryChanges,
     planRecoveryNetworks,
     planRecoverySync,
@@ -1758,9 +1758,9 @@ export class Account {
      * username, and whether recovery is set up for the account.
      *
      * @param config - Account configuration
-     * @param options - The account to recover and the new passkey's username
+     * @param options - The account to recover and the new passkey's username, used trimmed for the passkey and its link
      * @returns The request to share with the guardians, and the new passkey
-     * @throws -32602 when the username is empty or longer than 100 characters, recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
+     * @throws -32602 when the username is empty or longer than 100 characters once trimmed, recovery is not set up for the account on any network, or no network that answered has it set up and another did not answer; no passkey is created
      * @throws {RecoveryPasskeyNotLinkedError} when the request is open but the backend refused the link; it carries the request id and the new passkey
      * @throws {RecoveryBackendError} when the recovery config cannot be read (before any passkey prompt) or the request cannot be opened; its `stored` says whether a request is open anyway
      *
@@ -1777,6 +1777,8 @@ export class Account {
         const { apiKey } = config;
         const { account, username } = options;
 
+        // One name for the new passkey and its link, trimmed and held to 1 to 100 characters, as
+        // account creation registers a passkey's name.
         const displayName = typeof username === 'string' ? username.trim() : '';
         if (!displayName || displayName.length > 100) {
             throw standardErrors.rpc.invalidParams({
@@ -1803,7 +1805,7 @@ export class Account {
             nativeCreateFn: config.nativeCreateFn,
         });
         const { credentialId, publicKey } = await createPasskeyUtils(
-            username,
+            displayName,
             resolveRpId(config.rpId),
             config.rpName ?? 'JAW',
             undefined, // createFn: the browser default, or internalNativeCreateFn on native
@@ -1813,7 +1815,7 @@ export class Account {
 
         const ceremony = await createCeremony({ account, subject: publicKey, salt: randomSalt() }, apiKey);
         try {
-            await Account.passkeyManager(config).addPasskeyToAccount(account, credentialId, publicKey, username);
+            await Account.passkeyManager(config).addPasskeyToAccount(account, credentialId, publicKey, displayName);
         } catch (error) {
             throw new RecoveryPasskeyNotLinkedError(
                 { requestId: ceremony.requestId, account, credentialId, publicKey },
@@ -1883,9 +1885,14 @@ export class Account {
      * never sign for itself that way. An EIP-7702 delegated address is still
      * a key, and is accepted.
      *
+     * The config is held to the same rules as a wallet_setupRecovery request
+     * before anything is read or signed. A guardian may be given as a 20-byte
+     * address; it is padded to 32 bytes.
+     *
      * @param config - The desired methods and threshold
      * @returns The status per network; a change that changes nothing sends nothing
-     * @throws -32602 when a method names another provider or a commitment the provider cannot verify, an address guardian being added is a contract, no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
+     * @throws -32602 before anything is read when the config has no methods, a method listed twice, a commitment the provider cannot verify, a wait that is not a whole number of seconds from 0 to 4294967295, another provider, or a threshold that is not a whole number from 1 to the number of methods; nothing is signed
+     * @throws -32602 when an address guardian being added is a contract, no network can take the change (for example the account is deployed nowhere), or the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks; nothing is signed
      * @throws -32603 when a network's owners, or the code at a guardian's address, cannot be read; nothing is signed
      * @throws {RecoveryBackendError} when the config cannot be read (nothing is signed), or the backend refuses or does not answer the signed batch
      *
@@ -1901,7 +1908,7 @@ export class Account {
      * ```
      */
     async setupRecovery(config: RecoveryConfig): Promise<RecoverySetupResult> {
-        assertRecoveryConfig(config);
+        const desired = normalizeRecoveryConfig(config?.recoveries, config?.threshold, 'Account.setupRecovery');
         const { base, networks } = await this.getRecoveryNetworks();
         if (!base) {
             const unanswered = networks
@@ -1923,11 +1930,11 @@ export class Account {
                 : []
         );
 
-        const ops = diffRecoveryConfig(base, config);
+        const ops = diffRecoveryConfig(base, desired);
         if (ops.length === 0) return { door: 'relay', chains: [], skipped };
 
         const chainIds = networks.filter((network) => network.status === 'ready').map((network) => network.chainId);
-        await Account.assertAddressGuardiansAreKeys(planRecoveryChanges(base, config), chainIds, this._apiKey);
+        await Account.assertAddressGuardiansAreKeys(planRecoveryChanges(base, desired), chainIds, this._apiKey);
         return { ...(await this.relayRecoveryOps(ops, chainIds)), skipped };
     }
 

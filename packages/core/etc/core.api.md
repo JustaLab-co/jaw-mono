@@ -306,7 +306,7 @@ export function buildGrantPermissionCall(account: Address_2, spender: Address_2,
 // @public
 export function buildHandleJawRpcUrl(baseUrl: string, apiKey?: string): string;
 
-// @public (undocumented)
+// @public
 export function buildRemoveRecoveryCall(account: Address_2, recoveryId: Hex): {
     to: Address_2;
     data: Hex;
@@ -318,7 +318,7 @@ export function buildRevokePermissionCall(relayPermission: StorePermissionApiRes
     data: Hex;
 };
 
-// @public (undocumented)
+// @public
 export function buildSetRecoveryThresholdCall(account: Address_2, threshold: number): {
     to: Address_2;
     data: Hex;
@@ -2529,7 +2529,7 @@ export type RecoveryRoute = 'GET_RECOVERY_CONFIG' | 'SUBMIT_ADMIN_BATCH' | 'GET_
 
 // @public
 export type RecoverySetupResult = {
-    door: 'account' | 'relay';
+    door: 'relay';
     batchId?: Hex;
     chains: AdminBatchChain[];
     skipped?: RecoverySkippedNetwork[];

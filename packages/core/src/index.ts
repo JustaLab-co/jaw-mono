@@ -83,7 +83,7 @@ export {
     // Calls history types
     type WalletGetCallsHistoryParams,
     type WalletGetCallsHistoryResponse,
-    // Recovery: types, chain-free digests, admin ops, account-door calls, backend client
+    // Recovery: types, chain-free digests, admin ops, the account's own manager calls, backend client
     type AdminOp,
     type RecoveryMethod,
     type RecoveryChainConfig,

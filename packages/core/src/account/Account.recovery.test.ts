@@ -37,6 +37,7 @@ import {
     computeRequestId,
     handleGetRecoveryRequest,
     MAX_CEREMONY_LIST_PAGES,
+    normalizeSetupRecoveryParams,
     readRecoveryRequestNetworks,
     RecoveryListIncompleteError,
     recoveryCancelNetworks,
@@ -630,6 +631,86 @@ describe('setupRecovery', () => {
         ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('recoveries[0].commitment') });
 
         expect(restCall).not.toHaveBeenCalled();
+    });
+
+    // The same rules as wallet_setupRecovery: a config it refuses is refused here before any read
+    // or signature, so the encoder never sees a wait it cannot hold and the manager never sees a
+    // second add of the same guardian.
+    it.each([
+        ['a wait above what the manager stores', { recoveries: [{ commitment: G1, delay: 2 ** 32 }], threshold: 1 }],
+        ['a negative wait', { recoveries: [{ commitment: G1, delay: -1 }], threshold: 1 }],
+        [
+            'a wait that is not a whole number of seconds',
+            { recoveries: [{ commitment: G1, delay: 1.5 }], threshold: 1 },
+        ],
+        [
+            'the same guardian twice',
+            {
+                recoveries: [
+                    { commitment: G1, delay: 60 },
+                    { commitment: G1, delay: 3_600 },
+                ],
+                threshold: 1,
+            },
+        ],
+        [
+            'the same guardian as an address and padded',
+            {
+                recoveries: [
+                    { commitment: G1, delay: 60 },
+                    { commitment: `0x${G1.slice(26)}` as Hex, delay: 60 },
+                ],
+                threshold: 1,
+            },
+        ],
+        ['a threshold that is not a whole number', { recoveries: [{ commitment: G1, delay: 60 }], threshold: 0.5 }],
+        ['a threshold that is not a number', { recoveries: [{ commitment: G1, delay: 60 }], threshold: Number.NaN }],
+        ['no guardians', { recoveries: [], threshold: 1 }],
+    ])('refuses %s with -32602 before anything is read, signed or sent', async (_, config) => {
+        const opened = await account();
+        const sign = vi.spyOn(OWNER, 'sign');
+
+        const refusal = await opened.setupRecovery(config).catch((error: unknown) => error);
+
+        expect(refusal).toMatchObject({ code: -32602, message: expect.stringMatching(/^Account\.setupRecovery: /) });
+        expect(restCall).not.toHaveBeenCalled();
+        expect(sign).not.toHaveBeenCalled();
+        expect(backend.submitted).toEqual([]);
+        sign.mockRestore();
+    });
+
+    it('refuses a config with the words wallet_setupRecovery refuses it with, naming the field', async () => {
+        const config = { recoveries: [{ commitment: G1, delay: 2 ** 32 }], threshold: 1 };
+        let rpc: unknown;
+        try {
+            normalizeSetupRecoveryParams([config]);
+        } catch (error) {
+            rpc = error;
+        }
+
+        const headless = await (await account()).setupRecovery(config).catch((error: unknown) => error);
+
+        expect((headless as Error).message).toBe(
+            (rpc as Error).message.replace(/^wallet_setupRecovery: /, 'Account.setupRecovery: ')
+        );
+        expect((headless as Error).message).toContain('recoveries[0].delay must be a whole number of seconds');
+    });
+
+    it('takes a guardian given as a 20-byte address and adds it padded, as wallet_setupRecovery does', async () => {
+        const address = `0x${G2.slice(26)}` as Hex;
+
+        await (
+            await account()
+        ).setupRecovery({
+            recoveries: [
+                { commitment: G1, delay: 60 },
+                { commitment: address, delay: 60 },
+            ],
+            threshold: 2,
+        });
+
+        const [batch] = backend.submitted;
+        expect(batch.ops).toContainEqual(addRecoveryOp({ commitment: G2, delay: 60 }));
     });
 
     it('reports the networks it left as they are: behind, out of sync, not an owner, not answering', async () => {
@@ -1457,6 +1538,19 @@ describe('Account.startRecovery', () => {
         );
 
         expect(vi.mocked(createPasskeyUtils).mock.calls[0][0]).toBe(name);
+    });
+
+    it('names the new passkey and its link with the username trimmed, the name the length rule was checked on', async () => {
+        const name = `  ${'a'.repeat(100)}  `;
+
+        await Account.startRecovery(
+            { chainId: CONNECTED, apiKey: 'api-key', rpId: 'example.com', storage },
+            { account: ACCOUNT, username: name }
+        );
+
+        expect(vi.mocked(createPasskeyUtils).mock.calls[0][0]).toBe('a'.repeat(100));
+        const [[, , body]] = sent('ADD_ACCOUNT_PASSKEY');
+        expect(body).toEqual({ credentialId: NEW_CREDENTIAL, publicKey: NEW_PUBLIC_KEY, displayName: 'a'.repeat(100) });
     });
 
     it("creates the passkey with the app's native passkey functions when it hands them over, as on React Native", async () => {
