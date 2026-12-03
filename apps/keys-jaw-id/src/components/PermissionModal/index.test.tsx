@@ -6,9 +6,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import type { Chain } from '@jaw.id/core';
+import { refusingAccount } from '../../testing/refusing-account';
 
 const revokePermission = vi.fn();
 const grantPermissions = vi.fn();
+let account: object;
 
 type DialogProps = {
   onConfirm?: () => void;
@@ -46,9 +48,19 @@ vi.mock('@jaw.id/core', async (importActual) => {
   return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
 });
 
+// The relay is read over axios, outside the fetch the refusing account fakes, so
+// a revoke gets the stored permission from here.
+let relayPermission: unknown;
+vi.mock('../../../../../packages/core/src/api/rest', () => ({
+  restCall: async (route: string) => {
+    if (route !== 'GET_PERMISSION') throw new Error(`${route} is not part of this test`);
+    return relayPermission;
+  },
+}));
+
 vi.mock('../../hooks', () => ({
   useSessionAccount: () => ({
-    account: { revokePermission, grantPermissions },
+    account,
     isLoading: false,
     walletAddress: '0x1111111111111111111111111111111111111111',
   }),
@@ -91,6 +103,7 @@ beforeEach(() => {
   revokePermission.mockReset();
   grantPermissions.mockReset();
   grantPermissions.mockResolvedValue({ permissionId: `0x${'cd'.repeat(32)}` });
+  account = { revokePermission, grantPermissions };
   dialogProps = {};
   storedPermission = null;
   container = document.createElement('div');
@@ -156,6 +169,32 @@ describe('PermissionModal revoke', () => {
 
     expect(dialogProps.calls).toHaveLength(1);
     expect(dialogProps.calls?.[0].checker).toBeUndefined();
+  });
+
+  it('reports a dismissed passkey prompt as 4001, through a real account', async () => {
+    const refusing = await refusingAccount();
+    account = refusing.account;
+    const onError = vi.fn();
+    relayPermission = {
+      account: refusing.account.address,
+      spender: '0x2222222222222222222222222222222222222222',
+      start: 1_700_000_000,
+      end: 2_000_000_000,
+      salt: '0x2a',
+      calls: [],
+      spends: [],
+      chainId: '0x2105',
+    };
+    const request = { ...REQUEST, params: [{ ...REQUEST.params[0], address: refusing.account.address }] };
+    await act(async () => {
+      root.render(
+        <PermissionModal permissionRequest={request as never} chain={CHAIN} apiKey="test-key" onError={onError} />
+      );
+    });
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(refusing.prompt).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
   });
 
   it('tells the dapp the revoke succeeded when the relay had no row left to remove', async () => {
@@ -267,6 +306,18 @@ describe('PermissionModal swap destination', () => {
     const onError = await render(grantWith({}));
     await act(async () => dialogProps.onConfirm?.());
 
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+  });
+
+  // The case above hands the modal the error ox throws. This one lets a real
+  // Account and ox build it, so a layer in between that drops `cause` fails here.
+  it('reports a dismissed passkey prompt as 4001, through a real account', async () => {
+    const refusing = await refusingAccount();
+    account = refusing.account;
+    const onError = await render(grantWith({}));
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(refusing.prompt).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
   });
 
