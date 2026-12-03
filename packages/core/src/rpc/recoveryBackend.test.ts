@@ -18,6 +18,7 @@ import {
     toRecoveryBackendError,
     type RecoveryBackendCode,
     type RecoveryRoute,
+    RECOVERY_RETRY_BUDGET_MS,
 } from '../errors/recoveryBackendError.js';
 import { addPasskeyToAccountInBackend } from '../passkey-manager/utils.js';
 import {
@@ -549,7 +550,7 @@ const ROWS: Row[] = [
         'LIST_CEREMONIES',
         500,
         'internal_error',
-        { code: 'internal_error', detail: null, retry: 'no', stored: false },
+        { code: 'internal_error', detail: null, retry: 'soon', stored: false },
     ],
     [
         'test/api/v2/ceremonies/mapper/ceremony.v2.controller.mapper.spec.ts:289',
@@ -727,13 +728,55 @@ describe('an answer that is not the backend envelope, or no answer', () => {
         expect(await failure('LIST_CEREMONIES')).toMatchObject({ code: 'gateway', status });
     });
 
-    it("waits out a proxy's 429 for the seconds its Retry-After names", async () => {
-        serve('GET_CEREMONY', http(429, 'Too Many Requests', { 'retry-after': '7' }));
+    it.each([0, 0.999_999])(
+        "waits out a proxy's 429 for the seconds its Retry-After names before it asks again, never sooner (jitter %d)",
+        async (jitter) => {
+            vi.spyOn(Math, 'random').mockReturnValue(jitter);
+            serve(
+                'GET_CEREMONY',
+                http(429, 'Too Many Requests', { 'retry-after': '7' }),
+                served({ requestId: REQUEST_ID })
+            );
 
-        const error = await failure('GET_CEREMONY');
+            const read = getCeremony(REQUEST_ID, KEY);
+            await vi.advanceTimersByTimeAsync(6_999);
+            expect(calls('GET_CEREMONY')).toHaveLength(1);
 
-        expect(error).toMatchObject({ code: 'gateway', status: 429, retry: { kind: 'soon', afterMs: 7_000 } });
+            expect(await settle(read)).toEqual({ value: { requestId: REQUEST_ID } });
+            expect(calls('GET_CEREMONY')).toHaveLength(2);
+            vi.mocked(Math.random).mockRestore();
+        }
+    );
+
+    it("asks again exactly when a proxy's 429 Retry-After has passed, when jitter adds nothing", async () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        serve(
+            'GET_CEREMONY',
+            http(429, 'Too Many Requests', { 'retry-after': '7' }),
+            served({ requestId: REQUEST_ID })
+        );
+
+        const read = getCeremony(REQUEST_ID, KEY);
+        await vi.advanceTimersByTimeAsync(6_999);
+        expect(calls('GET_CEREMONY')).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(calls('GET_CEREMONY')).toHaveLength(2);
+        expect(await read).toEqual({ requestId: REQUEST_ID });
+        vi.mocked(Math.random).mockRestore();
     });
+
+    it.each([429, 502, 503, 504])(
+        'ends at once, marked to try later, when a %i without the envelope asks for a wait past the retry budget',
+        async (status) => {
+            serve('GET_CEREMONY', http(status, '', { 'retry-after': String(RECOVERY_RETRY_BUDGET_MS / 1_000 + 1) }));
+
+            const error = await failure('GET_CEREMONY');
+
+            expect(error).toMatchObject({ code: 'gateway', status, retry: { kind: 'later' } });
+            expect(calls('GET_CEREMONY')).toHaveLength(1);
+        }
+    );
 
     it("leaves a proxy's 429 that asks for more than a minute for later", async () => {
         serve('GET_CEREMONY', http(429, '', { 'retry-after': '3600' }));
@@ -744,14 +787,33 @@ describe('an answer that is not the backend envelope, or no answer', () => {
         expect(calls('GET_CEREMONY')).toHaveLength(1);
     });
 
-    it('reads a 500 page that is not the envelope as unknown, and does not ask again', async () => {
+    it('reads a 500 page that is not the envelope on a read as unknown, and asks again since a read changes nothing', async () => {
         serve('GET_CEREMONY', http(500, '<html>Internal Server Error</html>'));
 
         const error = await failure('GET_CEREMONY');
 
-        expect(error).toMatchObject({ code: 'unknown', status: 500, retry: { kind: 'no' } });
+        expect(error).toMatchObject({ code: 'unknown', status: 500, retry: { kind: 'soon' } });
         expect(error.message).not.toMatch(/html/i);
-        expect(calls('GET_CEREMONY')).toHaveLength(1);
+        expect(calls('GET_CEREMONY')).toHaveLength(RECOVERY_MAX_ATTEMPTS);
+    });
+
+    it('reads a 500 page that is not the envelope on a write as unknown, and does not send it again', async () => {
+        serve('SUBMIT_ADMIN_BATCH', http(500, '<html>Internal Server Error</html>'));
+
+        const error = await failure('SUBMIT_ADMIN_BATCH');
+
+        expect(error).toMatchObject({ code: 'unknown', status: 500, retry: { kind: 'no' }, stored: null });
+        expect(calls('SUBMIT_ADMIN_BATCH')).toHaveLength(1);
+    });
+
+    it('asks a read the backend answered internal_error again, and the write the same answer once', async () => {
+        serve('GET_RECOVERY_CONFIG', refused(500, 'internal_error'));
+        serve('CREATE_CEREMONY', refused(500, 'internal_error'));
+
+        expect(await failure('GET_RECOVERY_CONFIG')).toMatchObject({ code: 'internal_error', retry: { kind: 'soon' } });
+        expect(calls('GET_RECOVERY_CONFIG')).toHaveLength(RECOVERY_MAX_ATTEMPTS);
+        expect(await failure('CREATE_CEREMONY')).toMatchObject({ code: 'internal_error', retry: { kind: 'no' } });
+        expect(calls('CREATE_CEREMONY')).toHaveLength(1);
     });
 
     it('fails a ceremony read whose body is not a ceremony', async () => {
@@ -923,12 +985,21 @@ describe('an HTTP client error read as it is handed over', () => {
 
     it.each<[label: string, headers: unknown, afterMs: number]>([
         ['a wait under a minute', { 'retry-after': '10' }, 10_000],
-        ['a wait over a minute, capped at a minute', { 'retry-after': '120' }, 60_000],
+
         ['no wait, as the gateway default', {}, 2_000],
     ])('waits on a 503 that names %s', (_label, headers, afterMs) => {
         const error = toRecoveryBackendError(answered(503, 'Service Unavailable', headers), 'GET_CEREMONY');
 
         expect(error).toMatchObject({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs } });
+    });
+
+    it.each([502, 503, 504])('leaves a %i that asks for over a minute for later, as a 429', (status) => {
+        const error = toRecoveryBackendError(
+            answered(status, 'Service Unavailable', { 'retry-after': '120' }),
+            'GET_CEREMONY'
+        );
+
+        expect(error).toMatchObject({ code: 'gateway', status, retry: { kind: 'later' } });
     });
 
     it('reads an answer to an approval it does not know as unknown, not knowing whether it was kept', () => {
@@ -1333,18 +1404,57 @@ describe('which failures are sent again', () => {
 describe('decideRecoveryRetry', () => {
     const soon = (afterMs: number) => ({ kind: 'soon' as const, afterMs });
 
-    it('waits between half and all of the doubled wait, from the error’s own', () => {
+    it('waits the error’s own wait, doubled per attempt, with jitter only adding to it', () => {
         const error = { code: 'chain_unreachable' as const, route: 'GET_CEREMONY' as const, retry: soon(2_000) };
 
-        expect(decideRecoveryRetry(error, 1, () => 0)).toEqual({ retry: true, afterMs: 1_000 });
-        expect(decideRecoveryRetry(error, 1, () => 0.999_999)).toEqual({ retry: true, afterMs: 2_000 });
-        expect(decideRecoveryRetry(error, 2, () => 0)).toEqual({ retry: true, afterMs: 2_000 });
+        expect(decideRecoveryRetry(error, 1, () => 0)).toEqual({ retry: true, afterMs: 2_000 });
+        expect(decideRecoveryRetry(error, 1, () => 0.999_999)).toEqual({ retry: true, afterMs: 3_000 });
+        expect(decideRecoveryRetry(error, 2, () => 0)).toEqual({ retry: true, afterMs: 4_000 });
     });
 
-    it('never waits longer than the cap', () => {
+    it('doubles up to the cap, and adds at most half the cap as jitter', () => {
+        const error = { code: 'network' as const, route: 'LIST_CEREMONIES' as const, retry: soon(5_000) };
+
+        expect(decideRecoveryRetry(error, 2, () => 0)).toEqual({ retry: true, afterMs: RECOVERY_RETRY_CAP_MS });
+        expect(decideRecoveryRetry(error, 2, () => 1)).toEqual({
+            retry: true,
+            afterMs: RECOVERY_RETRY_CAP_MS * 1.5,
+        });
+    });
+
+    it('waits out a wait the server asked for that is past the cap, as asked', () => {
         const error = { code: 'gateway' as const, route: 'LIST_CEREMONIES' as const, retry: soon(60_000) };
 
-        expect(decideRecoveryRetry(error, 2, () => 1)).toEqual({ retry: true, afterMs: RECOVERY_RETRY_CAP_MS });
+        expect(decideRecoveryRetry(error, 2, () => 0)).toEqual({ retry: true, afterMs: 60_000 });
+    });
+
+    it('does not retry a wait past the retry budget', () => {
+        const error = {
+            code: 'gateway' as const,
+            route: 'LIST_CEREMONIES' as const,
+            retry: soon(RECOVERY_RETRY_BUDGET_MS + 1),
+        };
+
+        expect(decideRecoveryRetry(error, 1, () => 0)).toEqual({ retry: false });
+    });
+
+    it('never waits less than the error’s own wait, whatever the attempt and the jitter', () => {
+        fc.assert(
+            fc.property(
+                fc.integer({ min: 0, max: RECOVERY_RETRY_BUDGET_MS }),
+                fc.integer({ min: 1, max: RECOVERY_MAX_ATTEMPTS - 1 }),
+                fc.double({ min: 0, max: 1, noNaN: true }),
+                (afterMs, attempt, jitter) => {
+                    const decision = decideRecoveryRetry(
+                        { code: 'gateway', route: 'GET_CEREMONY', retry: soon(afterMs) },
+                        attempt,
+                        () => jitter
+                    );
+
+                    expect(decision.retry && decision.afterMs >= afterMs).toBe(true);
+                }
+            )
+        );
     });
 
     it('stops after the last attempt', () => {

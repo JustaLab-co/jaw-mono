@@ -54,6 +54,35 @@ vi.mock('../api/index.js', async (importOriginal) => {
     };
 });
 
+// The chain, for the reads of each request on each network: a manager that holds no request,
+// answering each read alone or folded into one Multicall3 call. Only the transport is faked.
+vi.mock('../utils/jawHttp.js', async () => {
+    const viem = await vi.importActual<typeof import('viem')>('viem');
+    const { RECOVERY_MANAGER_ABI } = await vi.importActual<typeof import('./recoveryAbi.js')>('./recoveryAbi.js');
+    const none = () =>
+        viem.encodeFunctionResult({
+            abi: RECOVERY_MANAGER_ABI,
+            functionName: 'recoveryRequest',
+            result: { account: viem.zeroAddress, executeAt: 0n, subject: '0x' },
+        });
+    return {
+        jawHttp: () =>
+            viem.custom({
+                request: async ({ method, params }: { method: string; params: unknown }) => {
+                    if (method !== 'eth_call') throw new Error(`unexpected ${method}`);
+                    const [{ data }] = params as [{ data: Hex }];
+                    if (!data.startsWith(viem.toFunctionSelector('aggregate3((address,bool,bytes)[])'))) return none();
+                    const { args } = viem.decodeFunctionData({ abi: viem.multicall3Abi, data });
+                    return viem.encodeFunctionResult({
+                        abi: viem.multicall3Abi,
+                        functionName: 'aggregate3',
+                        result: (args[0] as readonly unknown[]).map(() => ({ success: true, returnData: none() })),
+                    });
+                },
+            }),
+    };
+});
+
 const ACCOUNT = '0x1111111111111111111111111111111111111111' as const;
 const PROVIDER = SIGNATURE_RECOVERY_PROVIDER_ADDRESS;
 const ID = `0x${'ab'.repeat(32)}` as const;
@@ -720,13 +749,22 @@ describe('handleGetRecoveryRequest', () => {
         threshold: 1,
         recoveries: [],
     };
-    const PENDING = {
-        requestId: ID,
-        account: ACCOUNT,
-        subject: SUBJECT,
-        expiry: '2030-01-01T00:00:00.000Z',
-        chains: [],
-    };
+    const collecting = (n: number): CeremonyListEntry => ({
+        ...listed(n),
+        chains: [
+            {
+                chainId: 84_532,
+                status: 'COLLECTING',
+                executeAt: null,
+                requestTxHash: null,
+                executeTxHash: null,
+                reason: null,
+            },
+        ],
+    });
+    const PENDING = collecting(1);
+    /** The manager on the config's network holds no request: what each pending request reads there. */
+    const NOT_HELD: RecoveryRequestOnChain = { chainId: 84_532, pending: false, executeAt: null };
 
     beforeEach(() => {
         vi.mocked(restCall).mockReset();
@@ -741,22 +779,32 @@ describe('handleGetRecoveryRequest', () => {
         return vi.mocked(restCall).mock.calls.map((call) => [...call]);
     }
 
-    test('Given an address in params, When handled, Then both reads are for it and the state is composed', async () => {
+    test('Given an address in params, When handled, Then both reads are for it, the list unfiltered, and the state is composed', async () => {
         const state = await handleGetRecoveryRequest(
             { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
             KEY
         );
 
-        // A request lists no network here, so there is nothing to read on chain for it.
-        expect(state).toEqual({ chains: [CHAIN], pending: [{ ...PENDING, onChain: [] }] });
+        expect(state).toEqual({
+            chains: [CHAIN],
+            pending: [{ ...PENDING, onChain: [NOT_HELD] }],
+            closedWithValidApprovals: [],
+        });
+        // Every request is listed: one the backend calls failed or cancelled can still be held on
+        // chain, and its approvals stay valid until its expiry.
         expect(reads()).toEqual([
             ['GET_RECOVERY_CONFIG', 'GET', {}, { 'x-api-key': KEY }, { account: ACCOUNT }],
-            ['LIST_CEREMONIES', 'GET', { account: ACCOUNT, pending: 'true' }, { 'x-api-key': KEY }],
+            ['LIST_CEREMONIES', 'GET', { account: ACCOUNT }, { 'x-api-key': KEY }],
         ]);
     });
 
-    test('Given a pending list longer than a page, When handled, Then every page is read', async () => {
-        servePages([[listed(1)], [listed(2)]]);
+    test('Given a list longer than a page, When handled, Then every page is read', async () => {
+        vi.mocked(restCall).mockImplementation((async (route: string, _method: string, query: { before?: string }) => {
+            if (route === 'GET_RECOVERY_CONFIG') return { chains: [CHAIN] };
+            return query.before === undefined
+                ? { ceremonies: [collecting(1)], nextCursor: 'page-1' }
+                : { ceremonies: [collecting(2)], nextCursor: null };
+        }) as never);
 
         const state = await handleGetRecoveryRequest(
             { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
@@ -764,18 +812,21 @@ describe('handleGetRecoveryRequest', () => {
         );
 
         expect(state.pending).toEqual([
-            { ...listed(1), onChain: [] },
-            { ...listed(2), onChain: [] },
+            { ...collecting(1), onChain: [NOT_HELD] },
+            { ...collecting(2), onChain: [NOT_HELD] },
         ]);
     });
 
     test('Given no address but a connected account, When handled, Then the connected address is injected', async () => {
         await handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [] }, KEY, CONNECTED);
 
-        expect(reads().map((call) => call[4] ?? call[2])).toEqual([
-            { account: CONNECTED },
-            { account: CONNECTED, pending: 'true' },
-        ]);
+        expect(reads().map((call) => call[4] ?? call[2])).toEqual([{ account: CONNECTED }, { account: CONNECTED }]);
+    });
+
+    test('Given no params at all and a connected account, When handled, Then the connected account is read', async () => {
+        await handleGetRecoveryRequest({ method: 'wallet_getRecovery' }, KEY, CONNECTED);
+
+        expect(reads()[0][4]).toEqual({ account: CONNECTED });
     });
 
     test('Given an address in params and a connected account, When handled, Then the params win', async () => {
@@ -787,6 +838,27 @@ describe('handleGetRecoveryRequest', () => {
 
         expect(reads()[0][4]).toEqual({ account: ACCOUNT });
     });
+
+    // The documented shape is `[{ address }]` or `[]`. An address sent another way is refused
+    // rather than dropped, which would read the connected account in its place.
+    test.each<[string, unknown]>([
+        ['a bare object', { address: ACCOUNT }],
+        ['a bare address', ACCOUNT],
+        ['an array holding an address', [ACCOUNT]],
+        ['an array holding null', [null]],
+    ])(
+        'Given params as %s, When handled, Then it rejects with invalid params and nothing is read',
+        async (_, params) => {
+            await expect(
+                handleGetRecoveryRequest({ method: 'wallet_getRecovery', params } as never, KEY, CONNECTED)
+            ).rejects.toMatchObject({
+                code: -32602,
+                message: 'wallet_getRecovery: expected a single object parameter',
+            });
+
+            expect(restCall).not.toHaveBeenCalled();
+        }
+    );
 
     test('Given no address and no connected account, When handled, Then it rejects with invalid params and nothing is read', async () => {
         await expect(handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [] }, KEY)).rejects.toMatchObject(

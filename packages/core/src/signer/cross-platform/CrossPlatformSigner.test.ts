@@ -2226,6 +2226,9 @@ describe('CrossPlatformSigner', () => {
                 ['a relative path', '/recover'],
                 ['plain http on a public host', 'http://wallet.example/recover'],
                 ['a javascript: URL', 'javascript:alert(1)'],
+                ['a data: URL', 'data:text/html,hi'],
+                ['a user name in front of the host', 'https://keys.jaw.id@evil.example/x'],
+                ['a look-alike host with a Cyrillic letter', 'https://k\u0435ys.jaw.id/x'],
             ])(
                 'refuses a recovery start with -32602 before keys is asked when recoveryApproveUrl is %s',
                 async (_, recoveryApproveUrl) => {

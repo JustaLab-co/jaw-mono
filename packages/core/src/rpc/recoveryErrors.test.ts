@@ -14,11 +14,12 @@ import {
 import { serializeError } from '../errors/serializeError.js';
 import {
     RecoveryBackendError,
+    isFinalRecoveryError,
     recoveryBackendError,
     type RecoveryBackendCode,
     type RecoveryRoute,
 } from '../errors/recoveryBackendError.js';
-import { RecoveryListIncompleteError } from './recovery.js';
+import { RecoveryConfigMismatchError, RecoveryListIncompleteError, RecoverySyncIncompleteError } from './recovery.js';
 import { describeRecoveryError, type RecoveryErrorKind } from './recoveryErrors.js';
 
 fc.configureGlobal({ seed: 0x7ec, numRuns: 200 });
@@ -310,7 +311,7 @@ const MEANING: Record<RecoveryBackendCode, RecoveryErrorKind> = {
     invalid_admin_op: 'rejected-by-wallet-service',
     cancel_not_solo: 'rejected-by-wallet-service',
     invalid_owner_bytes: 'rejected-by-wallet-service',
-    expiry_out_of_range: 'rejected-by-wallet-service',
+    expiry_out_of_range: 'device-clock-wrong',
     admin_batch_rejected: 'change-rejected',
     batch_exists: 'already-exists',
     cancel_already_queued: 'cancel-already-queued',
@@ -611,6 +612,24 @@ describe('across the provider', () => {
                 retry: { kind: 'soon', afterMs: 1_000 },
             },
         ],
+        [
+            'a guardian id the backend answered that does not hash from its fields',
+            new RecoveryConfigMismatchError(ACCOUNT, 10, 'recovery-id'),
+            { kind: 'config-mismatch', account: ACCOUNT, chainId: 10, mismatch: 'recovery-id', stored: false },
+        ],
+        [
+            'a manager on chain holding other guardians than the backend answered',
+            new RecoveryConfigMismatchError(ACCOUNT, 8453, 'chain'),
+            { kind: 'config-mismatch', account: ACCOUNT, chainId: 8453, mismatch: 'chain', stored: false },
+        ],
+        [
+            'a repair stopped after its first group by the backend, by what stopped it',
+            new RecoverySyncIncompleteError(
+                [{ batchId: REQUEST_ID, chainIds: [10], chains: [{ chainId: 10, status: 'PENDING', txHash: null }] }],
+                recoveryBackendError('SUBMIT_ADMIN_BATCH', 'expiry_out_of_range', 400, null)
+            ),
+            { kind: 'device-clock-wrong', retry: { kind: 'after-fix' }, stored: false },
+        ],
     ])("describes core's own error for %s the same before and after it crossed", (_, error, expected) => {
         const described = describeRecoveryError(error);
 
@@ -624,6 +643,75 @@ describe('across the provider', () => {
 
         expect(describeRecoveryError(wrapped)).toEqual(describeRecoveryError(error));
     });
+});
+
+describe('a signed change refused for its expiry', () => {
+    // The device sets a change's expiry from its own clock, minutes ahead; the backend refuses one
+    // outside its window, so a wrong clock is the cause on this side.
+    it('says the device clock is probably wrong, not that the service rejected the change', () => {
+        const error = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'expiry_out_of_range', 400, null);
+
+        expect(describeRecoveryError(error)).toEqual({
+            kind: 'device-clock-wrong',
+            retry: { kind: 'after-fix' },
+            stored: false,
+        });
+        expect(describeRecoveryError(crossed(error))).toEqual(describeRecoveryError(error));
+    });
+});
+
+describe('a repair that stopped part way', () => {
+    it('carries the batches already relayed, with their ids and networks, across the provider', () => {
+        const sent = [
+            {
+                batchId: REQUEST_ID,
+                chainIds: [10, 8453],
+                chains: [
+                    { chainId: 10, status: 'PENDING' as const, txHash: null },
+                    { chainId: 8453, status: 'PENDING' as const, txHash: null },
+                ],
+            },
+        ];
+        const error = new RecoverySyncIncompleteError(
+            sent,
+            recoveryBackendError('SUBMIT_ADMIN_BATCH', 'quota_exceeded', 429, 'account')
+        );
+
+        expect(error.sent).toEqual(sent);
+        expect(crossed(error)).toMatchObject({
+            code: -32005,
+            data: { name: 'RecoverySyncIncompleteError', sent, cause: { code: 'quota_exceeded', detail: 'account' } },
+        });
+    });
+
+    it('keeps the code of a refusal that is not a backend error, such as a signature the user declined', () => {
+        const declined = Object.assign(new Error('User rejected the request'), { code: 4001 });
+
+        expect(new RecoverySyncIncompleteError([], declined).code).toBe(4001);
+    });
+});
+
+describe('isFinalRecoveryError', () => {
+    it.each<[label: string, error: unknown, final: boolean]>([
+        ['an answer that will not pass', recoveryBackendError('GET_CEREMONY', 'ceremony_not_found', 404, null), true],
+        [
+            'an answer that needs the request changed',
+            recoveryBackendError('GET_CEREMONY', 'invalid_request', 400, null),
+            true,
+        ],
+        ['an answer that passes soon', recoveryBackendError('GET_CEREMONY', 'chain_unreachable', 503, null), false],
+        ['an answer that passes later', recoveryBackendError('GET_CEREMONY', 'quota_exceeded', 429, null), false],
+        ['an internal error on a read', recoveryBackendError('GET_CEREMONY', 'internal_error', 500, null), false],
+        ['no answer at all', recoveryBackendError('GET_CEREMONY', 'unknown', null, null), false],
+        ['an error that is no recovery error', new Error('boom'), false],
+        ['nothing', undefined, false],
+    ])(
+        'tells a poller to stop for good only for %s that answers the same however often it is asked',
+        (_, error, final) => {
+            expect(isFinalRecoveryError(error)).toBe(final);
+            expect(isFinalRecoveryError(crossed(error))).toBe(final);
+        }
+    );
 });
 
 describe('describeRecoveryError on anything', () => {

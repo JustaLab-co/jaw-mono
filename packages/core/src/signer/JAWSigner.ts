@@ -19,6 +19,7 @@ import {
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
 import { normalizeRecoveryParams, type NormalizedRecoveryParams } from '../rpc/recovery.js';
+import { isRecoveryApproveUrl } from '../rpc/recoveryApproveUrl.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
@@ -47,22 +48,6 @@ type ConstructorOptions = {
     metadata: AppMetadata;
     callback: ProviderEventCallback | null;
 };
-
-/**
- * Whether a guardian page URL is one a shared link may point at: absolute
- * https, or http on localhost or 127.0.0.1 for development.
- */
-function isRecoveryApproveUrl(value: unknown): value is string {
-    if (typeof value !== 'string') return false;
-    let url: URL;
-    try {
-        url = new URL(value);
-    } catch {
-        return false;
-    }
-    if (url.protocol === 'https:') return true;
-    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
-}
 
 /**
  * Params already validated and normalized by `dispatchSigningRequest`, tagged
@@ -282,8 +267,10 @@ export abstract class JAWSigner implements Signer {
     /**
      * The page guardians open to approve a recovery this app starts, as the
      * app set it in the `recoveryApproveUrl` preference; undefined when it set
-     * none. The page ends up in a link people share and open, so it must be an
-     * absolute https URL, or http on localhost or 127.0.0.1 for development.
+     * none. The page ends up in a link people share and open, so it is held to
+     * `isRecoveryApproveUrl`: an absolute https URL, or http on localhost or
+     * 127.0.0.1 for development, with no user name or password and a host
+     * written in plain ASCII.
      * @throws -32602 when the preference is set to anything else
      */
     protected configuredRecoveryApproveUrl(): string | undefined {
@@ -291,7 +278,7 @@ export abstract class JAWSigner implements Signer {
         if (configured === undefined) return undefined;
         if (!isRecoveryApproveUrl(configured)) {
             throw standardErrors.rpc.invalidParams(
-                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1)'
+                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password and a host written in plain ASCII (an internationalized name in its xn-- form)'
             );
         }
         return configured;

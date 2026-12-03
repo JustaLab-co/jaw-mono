@@ -454,6 +454,47 @@ const planInputs = networks.chain((chains) =>
     })
 );
 
+/** Whether two networks hold the same threshold and methods, each with the same wait, in any order. */
+function sameConfig(a: ReachableRecoveryChainConfig, b: ReachableRecoveryChainConfig): boolean {
+    const keys = (config: ReachableRecoveryChainConfig) =>
+        config.recoveries
+            .map((method) => `${method.provider.toLowerCase()}:${method.commitment.toLowerCase()}:${method.delay}`)
+            .sort()
+            .join('|');
+    return a.threshold === b.threshold && keys(a) === keys(b);
+}
+
+/**
+ * A plan's inputs where networks share configs: each network holds one of a few configs, so one
+ * config held by more networks than another, and a tie, are both common.
+ */
+const sharedPlanInputs = fc
+    .tuple(
+        fc.array(current, { minLength: 1, maxLength: 3 }),
+        fc.uniqueArray(fc.integer({ min: 1, max: 100_000 }), { minLength: 1, maxLength: 7 })
+    )
+    .chain(([pool, ids]) =>
+        fc
+            .tuple(
+                fc.array(fc.nat({ max: pool.length - 1 }), { minLength: ids.length, maxLength: ids.length }),
+                fc.array(fc.boolean(), { minLength: ids.length, maxLength: ids.length }),
+                fc.constantFrom(0, ...ids)
+            )
+            .map(([picks, owns, connected]) => {
+                const chains: RecoveryChainConfig[] = ids.map((chainId, i) => ({
+                    ...pool[picks[i]],
+                    chainId,
+                    deployed: true,
+                    enrolled: true,
+                }));
+                return {
+                    chains,
+                    owners: new Map(ids.map((chainId, i) => [chainId, owns[i]])),
+                    connected,
+                };
+            })
+    );
+
 /** The networks a change could land on, as the planner reads them. */
 function couldTakeAChange(
     chains: RecoveryChainConfig[],
@@ -480,15 +521,38 @@ describe('the base a recovery change is planned from', () => {
         );
     });
 
-    it('is the connected network when it could take the change and holds guardians, or when none of them does', () => {
+    it('is a config held by at least as many networks as any other config they could plan from', () => {
         fc.assert(
-            fc.property(planInputs, ({ chains, owners, connected }) => {
+            fc.property(fc.oneof(planInputs, sharedPlanInputs), ({ chains, owners, connected }) => {
+                const { base } = planRecoveryNetworks(chains, owners, connected);
                 const candidates = couldTakeAChange(chains, owners);
-                const own = candidates.find((chain) => chain.chainId === connected);
-                const noneHold = candidates.every((chain) => chain.recoveries.length === 0);
-                fc.pre(own !== undefined && (own.recoveries.length > 0 || noneHold));
+                const guarded = candidates.filter((chain) => chain.recoveries.length > 0);
+                const pool = guarded.length > 0 ? guarded : candidates;
+                fc.pre(base !== undefined);
 
-                expect(planRecoveryNetworks(chains, owners, connected).base?.chainId).toBe(connected);
+                const holders = (config: ReachableRecoveryChainConfig) =>
+                    pool.filter((other) => sameConfig(other, config)).length;
+                for (const other of pool)
+                    expect(holders(base as ReachableRecoveryChainConfig)).toBeGreaterThanOrEqual(holders(other));
+            })
+        );
+    });
+
+    it('is the connected network when its config is held by as many networks as the most held one', () => {
+        fc.assert(
+            fc.property(fc.oneof(planInputs, sharedPlanInputs), ({ chains, owners, connected }) => {
+                const candidates = couldTakeAChange(chains, owners);
+                const guarded = candidates.filter((chain) => chain.recoveries.length > 0);
+                const pool = guarded.length > 0 ? guarded : candidates;
+                const own = pool.find((chain) => chain.chainId === connected);
+                fc.pre(own !== undefined);
+                const holders = (config: ReachableRecoveryChainConfig) =>
+                    pool.filter((other) => sameConfig(other, config)).length;
+                fc.pre(pool.every((other) => holders(own as ReachableRecoveryChainConfig) >= holders(other)));
+
+                const plan = planRecoveryNetworks(chains, owners, connected);
+                expect(plan.base?.chainId).toBe(connected);
+                expect(plan.connectedIsBase).toBe(true);
             })
         );
     });

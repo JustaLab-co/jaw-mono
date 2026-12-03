@@ -1,4 +1,5 @@
 import {
+    RECOVERY_RETRY_BUDGET_MS,
     RecoveryBackendError,
     isRecoveryReadRoute,
     recoveryStoredFor,
@@ -10,7 +11,10 @@ import {
 /** The most times one recovery call is sent, the first included. */
 export const RECOVERY_MAX_ATTEMPTS = 3;
 
-/** The longest wait between two attempts, in ms, before jitter. */
+/**
+ * The longest the doubling takes a wait between two attempts, in ms. A wait
+ * the server asked for that is longer is waited out as asked, never cut to it.
+ */
 export const RECOVERY_RETRY_CAP_MS = 8_000;
 
 /** What `decideRecoveryRetry` answers: send the same request again after `afterMs`, or stop. */
@@ -55,9 +59,13 @@ function mayResend(route: RecoveryRoute, code: RecoveryBackendCode): boolean {
  * one that passes later, needs a change, or will not pass; and only on a
  * route where the same request may be sent again (an approval, a read, and a
  * write only where the backend shows nothing was stored or a repeat is
- * recognized). At most `RECOVERY_MAX_ATTEMPTS` attempts in all. The wait
- * doubles from the error's own `afterMs` with each attempt, up to
- * `RECOVERY_RETRY_CAP_MS`, and a random half of it is jitter.
+ * recognized). At most `RECOVERY_MAX_ATTEMPTS` attempts in all.
+ *
+ * The wait is never shorter than the error's own `afterMs`, the wait the
+ * server asked for when it named one: it doubles from there with each
+ * attempt up to `RECOVERY_RETRY_CAP_MS`, never below `afterMs`, and jitter
+ * only adds to it, up to half of it and at most half the cap. An `afterMs`
+ * past `RECOVERY_RETRY_BUDGET_MS` is not retried.
  *
  * Pure: the time to wait is returned, never slept, and `random` is injected.
  *
@@ -72,9 +80,11 @@ export function decideRecoveryRetry(
 ): RecoveryRetryDecision {
     if (attempt >= RECOVERY_MAX_ATTEMPTS) return { retry: false };
     if (error.retry.kind !== 'soon' || !mayResend(error.route, error.code)) return { retry: false };
-    const ceiling = Math.min(RECOVERY_RETRY_CAP_MS, error.retry.afterMs * 2 ** Math.max(0, attempt - 1));
-    const jitter = Math.min(Math.max(random(), 0), 1);
-    return { retry: true, afterMs: Math.round(ceiling / 2 + (jitter * ceiling) / 2) };
+    const asked = error.retry.afterMs;
+    if (asked > RECOVERY_RETRY_BUDGET_MS) return { retry: false };
+    const wait = Math.max(asked, Math.min(RECOVERY_RETRY_CAP_MS, asked * 2 ** Math.max(0, attempt - 1)));
+    const jitter = Math.min(Math.max(random(), 0), 1) * Math.min(wait, RECOVERY_RETRY_CAP_MS) * 0.5;
+    return { retry: true, afterMs: Math.ceil(wait + jitter) };
 }
 
 /** How a recovery call waits and draws its jitter; injected by tests. */

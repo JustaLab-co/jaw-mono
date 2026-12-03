@@ -33,6 +33,7 @@ export class Account {
         address?: Address_2;
     }): Promise<string>;
     cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult>;
+    cancelRecoveryOnNetwork(requestId: Hex): Promise<Hash>;
     get chainId(): number;
     static create(config: AccountConfig, options: CreateAccountOptions): Promise<Account>;
     estimateGas(calls: TransactionCall[], options?: {
@@ -52,6 +53,10 @@ export class Account {
     getPermission(permissionId: Hex): Promise<WalletGrantPermissionsResponse>;
     getRecovery(): Promise<RecoveryState>;
     getRecoveryNetworks(): Promise<RecoveryNetworksPlan>;
+    getRecoverySetupPlan(config: RecoveryConfig): Promise<RecoverySetupPlan>;
+    getRecoverySyncPlan(options?: {
+        chainIds?: number[];
+    }): Promise<RecoverySyncPlan>;
     getSmartAccount(): SmartAccount;
     getSmartAccountFor(address?: Address_2): Promise<SmartAccount>;
     static getStoredAccounts(apiKey?: string, storage?: SyncStorage): PasskeyAccount[];
@@ -66,7 +71,7 @@ export class Account {
     // Warning: (ae-forgotten-export) The symbol "BundledTransactionResult" needs to be exported by the entry point index.d.ts
     sendCalls(calls: TransactionCall[], options?: SendCallsOptions, paymasterUrlOverride?: string, paymasterContextOverride?: Record<string, unknown>): Promise<BundledTransactionResult>;
     sendTransaction(calls: TransactionCall[], paymasterUrlOverride?: string, paymasterContextOverride?: Record<string, unknown>, from?: Address_2): Promise<Hash>;
-    setupRecovery(config: RecoveryConfig): Promise<RecoverySetupResult>;
+    setupRecovery(config: RecoveryConfig, options?: RecoverySetupOptions): Promise<RecoverySetupResult>;
     signMessage(message: string, options?: {
         address?: Address_2;
     }): Promise<Hex>;
@@ -74,9 +79,7 @@ export class Account {
         address?: Address_2;
     }): Promise<Hex>;
     static startRecovery(config: AccountConfig, options: StartRecoveryOptions): Promise<StartedRecovery>;
-    syncRecovery(options?: {
-        chainIds?: number[];
-    }): Promise<RecoverySyncResult>;
+    syncRecovery(options?: RecoverySyncOptions): Promise<RecoverySyncResult>;
 }
 
 // @public
@@ -498,6 +501,12 @@ export function checkErrorForInvalidRequestArgs(args: unknown): asserts args is 
 
 // @public
 export function clearCapabilitiesCache(): void;
+
+// @public
+export type ClosedRecoveryRequest = CeremonyListEntry & {
+    onChain: RecoveryRequestOnChain[];
+    thresholdReached: boolean | null;
+};
 
 // @public
 export class Communicator {
@@ -962,6 +971,9 @@ export function isActionableHttpRequestError(errorObject: unknown): errorObject 
 export function isDelegatedToImplementation(client: Client, eoaAddress: Address_2, implementationAddress: Address_2): Promise<boolean>;
 
 // @public
+export function isFinalRecoveryError(error: unknown): boolean;
+
+// @public
 export function isFirstRecoverySetup(current: ReachableRecoveryChainConfig): boolean;
 
 // @public
@@ -972,6 +984,9 @@ export function isReconnectRequiredFailure(error: unknown): boolean;
 
 // @public
 export function isRecoveryApprovalRecorded(ceremony: Pick<Ceremony, 'guardians'>, guardian: Address_2 | Hex): boolean | null;
+
+// @public
+export function isRecoveryApproveUrl(value: unknown): value is string;
 
 // @public
 export function isRecoveryBackendError(value: unknown): value is RecoveryBackendError;
@@ -1462,10 +1477,13 @@ export interface PersonalSignRequestData {
 export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[];
 
 // @public
-export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean>, connectedChainId: number): RecoveryNetworksPlan;
+export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean | null>, connectedChainId: number): RecoveryNetworksPlan;
 
 // @public
-export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan;
+export function planRecoverySetup(plan: RecoveryNetworksPlan, desired: RecoveryConfig, approvals?: readonly RecoveryApprovalsInForce[]): RecoverySetupPlan;
+
+// @public
+export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[], approvals?: readonly RecoveryApprovalsInForce[]): RecoverySyncPlan;
 
 // @public (undocumented)
 export interface ProviderConnectInfo {
@@ -1519,6 +1537,9 @@ export function readRecoveryRequest(requestId: Hex, chainId: number, apiKey?: st
 
 // @public
 export function readRecoveryRequestNetworks(ceremony: Pick<Ceremony, 'requestId' | 'chains'>, apiKey?: string): Promise<RecoveryRequestOnChain[]>;
+
+// @public
+export function readRecoveryRequests(account: Address_2, chains: readonly RecoveryChainConfig[], apiKey?: string): Promise<RecoveryRequests>;
 
 // @public
 export const RECONNECT_REQUIRED: "JAW_RECONNECT_REQUIRED";
@@ -2240,6 +2261,9 @@ export const RECOVERY_MANAGER_ABI: readonly [{
 // @public
 export const RECOVERY_MANAGER_ADDRESS: `0x${string}`;
 
+// @public
+export const RECOVERY_RETRY_BUDGET_MS = 60000;
+
 // @public (undocumented)
 export type RecoveryAdminMessage = {
     account: Address_2;
@@ -2252,6 +2276,17 @@ export type RecoveryAdminMessage = {
 export function recoveryAdminTypedData(message: RecoveryAdminMessage, contracts?: {
     manager?: Address_2;
 }): TypedDataDefinition<typeof RECOVERY_ADMIN_TYPES, 'RecoveryAdmin'>;
+
+// @public
+export type RecoveryApprovalsInForce = {
+    requestId: Hex;
+    expiry: string;
+    approvedBy: Array<Pick<RecoveryMethod, 'provider' | 'commitment'>> | null;
+    openedOn: number[];
+};
+
+// @public
+export function recoveryApproveUrlHost(value: unknown): string | undefined;
 
 // @public
 export type RecoveryBackendCode = 'invalid_request' | 'bad_request' | 'not_found' | 'payload_too_large' | 'unsupported_media_type' | 'request_rejected' | 'database_unavailable' | 'internal_error' | 'relayer_not_configured' | 'api_key_required' | 'quota_busy' | 'quota_exceeded' | 'chain_unreachable' | 'chain_disabled' | 'chain_not_supported' | 'ceremony_exists' | 'salt_used' | 'subject_already_owner' | 'account_not_enrolled' | 'unrecoverable_config' | 'invalid_subject' | 'ceremony_not_found' | 'not_a_guardian' | 'ceremony_expired' | 'ceremony_not_collecting' | 'invalid_proof' | 'invalid_admin_op' | 'cancel_not_solo' | 'invalid_owner_bytes' | 'expiry_out_of_range' | 'admin_batch_rejected' | 'batch_exists' | 'cancel_already_queued' | 'request_not_pending' | 'request_not_found' | 'batch_not_found' | 'api_key_invalid' | 'api_key_not_found' | 'origin_not_allowed' | 'keyless_origin_refused' | 'access_refused' | 'api_key_service_unavailable' | 'keyless_origin_unavailable' | 'account_not_found' | 'passkey_already_registered' | 'invalid_public_key' | 'network' | 'timeout' | 'gateway' | 'unknown';
@@ -2353,6 +2388,24 @@ export type RecoveryConfig = {
 };
 
 // @public
+export type RecoveryConfigMismatch = 'recovery-id' | 'chain';
+
+// @public
+export class RecoveryConfigMismatchError extends Error {
+    constructor(account: Address_2, chainId: number, mismatch: RecoveryConfigMismatch);
+    readonly account: Address_2;
+    readonly chainId: number;
+    readonly code: -32603;
+    readonly data: {
+        name: 'RecoveryConfigMismatchError';
+        account: Address_2;
+        chainId: number;
+        mismatch: RecoveryConfigMismatch;
+    };
+    readonly mismatch: RecoveryConfigMismatch;
+}
+
+// @public
 export type RecoveryConfigResponse = {
     chains: RecoveryChainConfig[];
 };
@@ -2362,7 +2415,7 @@ export type RecoveryErrorDescription = {
     retry: RecoveryRetry;
     stored: boolean | null;
 } & ({
-    kind: Exclude<RecoveryErrorKind, 'network-down' | 'network-off' | 'network-unsupported' | 'daily-limit' | 'already-approved-held' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-rejected' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked'>;
+    kind: Exclude<RecoveryErrorKind, 'network-down' | 'network-off' | 'network-unsupported' | 'daily-limit' | 'already-approved-held' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-rejected' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked' | 'config-mismatch'>;
 }
 /** The networks that did not answer, when the service named them */
 | {
@@ -2403,10 +2456,17 @@ export type RecoveryErrorDescription = {
     requestId: Hex;
     account: Address_2;
     credentialId: string;
+}
+/** The account, the network whose config does not check out, and which check failed */
+| {
+    kind: 'config-mismatch';
+    account: Address_2;
+    chainId: number;
+    mismatch: 'recovery-id' | 'chain';
 });
 
 // @public
-export type RecoveryErrorKind = 'request-expired' | 'request-closed' | 'request-not-found' | 'not-a-guardian' | 'invalid-approval' | 'already-approved-held' | 'daily-limit' | 'busy' | 'no-connection' | 'network-down' | 'network-off' | 'network-unsupported' | 'not-set-up' | 'guardians-insufficient' | 'already-owner' | 'already-exists' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-not-found' | 'change-rejected' | 'too-large' | 'rejected-by-wallet-service' | 'app-not-allowed' | 'service-unavailable' | 'account-not-found' | 'passkey-in-use' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked' | 'unknown';
+export type RecoveryErrorKind = 'request-expired' | 'request-closed' | 'request-not-found' | 'not-a-guardian' | 'invalid-approval' | 'already-approved-held' | 'daily-limit' | 'busy' | 'no-connection' | 'network-down' | 'network-off' | 'network-unsupported' | 'not-set-up' | 'guardians-insufficient' | 'already-owner' | 'already-exists' | 'cancel-already-queued' | 'nothing-to-cancel' | 'change-not-found' | 'change-rejected' | 'too-large' | 'rejected-by-wallet-service' | 'app-not-allowed' | 'service-unavailable' | 'account-not-found' | 'passkey-in-use' | 'recovery-not-finished' | 'account-not-on-network' | 'list-incomplete' | 'passkey-not-linked' | 'device-clock-wrong' | 'config-mismatch' | 'unknown';
 
 // @public
 export type RecoveryGuardianSigner = {
@@ -2453,6 +2513,7 @@ export type RecoveryNetwork = {
 export type RecoveryNetworksPlan = {
     base?: ReachableRecoveryChainConfig;
     networks: RecoveryNetwork[];
+    connectedIsBase?: boolean;
 };
 
 // @public
@@ -2465,6 +2526,20 @@ export class RecoveryNotFinishedError extends Error {
     readonly chainId: number;
     readonly publicKey: Hex;
 }
+
+// @public
+export type RecoveryOpenableRequest = {
+    requestId: Hex;
+    expiry: string;
+    chainIds: number[];
+};
+
+// @public
+export function recoveryOpenableRequests(approvals: readonly RecoveryApprovalsInForce[], writes: ReadonlyArray<{
+    chainId: number;
+    current: ReachableRecoveryChainConfig;
+    written: RecoveryConfig;
+}>): RecoveryOpenableRequest[];
 
 // @public
 export class RecoveryPasskeyNotLinkedError extends Error {
@@ -2505,6 +2580,12 @@ export type RecoveryRequestOnChain = {
 };
 
 // @public
+export type RecoveryRequests = {
+    pending: PendingRecoveryRequest[];
+    closedWithValidApprovals: ClosedRecoveryRequest[];
+};
+
+// @public
 export type RecoveryRetry = {
     kind: 'no';
 } | {
@@ -2528,11 +2609,33 @@ export type RecoveryRetryDecision = {
 export type RecoveryRoute = 'GET_RECOVERY_CONFIG' | 'SUBMIT_ADMIN_BATCH' | 'GET_ADMIN_BATCH' | 'CREATE_CEREMONY' | 'APPROVE_CEREMONY' | 'GET_CEREMONY' | 'LIST_CEREMONIES' | 'ADD_ACCOUNT_PASSKEY';
 
 // @public
+export type RecoverySetupOptions = {
+    expected?: RecoveryShownBatch;
+    acknowledgeOpenableRequests?: boolean;
+};
+
+// @public
+export type RecoverySetupPlan = {
+    base?: ReachableRecoveryChainConfig;
+    changes: RecoveryChange[];
+    ops: AdminOp[];
+    chainIds: number[];
+    skipped: RecoverySkippedNetwork[];
+    openableRequests?: RecoveryOpenableRequest[];
+};
+
+// @public
 export type RecoverySetupResult = {
     door: 'relay';
     batchId?: Hex;
     chains: AdminBatchChain[];
     skipped?: RecoverySkippedNetwork[];
+};
+
+// @public
+export type RecoveryShownBatch = {
+    ops: readonly AdminOp[];
+    chainIds: readonly number[];
 };
 
 // @public
@@ -2545,6 +2648,7 @@ export type RecoverySkippedNetwork = {
 export type RecoveryState = {
     chains: RecoveryChainConfig[];
     pending: PendingRecoveryRequest[];
+    closedWithValidApprovals?: ClosedRecoveryRequest[];
 };
 
 // @public
@@ -2555,10 +2659,34 @@ export type RecoverySyncGroup = {
 };
 
 // @public
+export class RecoverySyncIncompleteError extends Error {
+    constructor(sent: RecoverySyncResult['batches'],
+    cause: unknown);
+    readonly cause: unknown;
+    readonly code: number;
+    readonly data: {
+        name: 'RecoverySyncIncompleteError';
+        sent: RecoverySyncResult['batches'];
+        cause: unknown;
+    };
+    readonly sent: RecoverySyncResult['batches'];
+}
+
+// @public
+export type RecoverySyncOptions = {
+    chainIds?: number[];
+    expected?: {
+        groups: readonly RecoveryShownBatch[];
+    };
+    acknowledgeOpenableRequests?: boolean;
+};
+
+// @public
 export type RecoverySyncPlan = {
     base?: ReachableRecoveryChainConfig;
     groups: RecoverySyncGroup[];
     skipped: RecoverySkippedNetwork[];
+    openableRequests?: RecoveryOpenableRequest[];
 };
 
 // @public

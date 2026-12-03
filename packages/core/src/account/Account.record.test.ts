@@ -8,6 +8,7 @@ import type { Hex } from 'viem';
 import { Account, AccountNotOnNetworkError, RecoveryNotFinishedError } from './Account.js';
 import { createSmartAccount } from './smartAccount.js';
 import { deriveAccountRecordV1, deriveAccountRecordV2, type AccountRecord } from './accountRecord.js';
+import { resolveStoredAccountAddress } from './storedAccountRecord.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
 import type { PasskeyAccount } from '../passkey-manager/index.js';
 import {
@@ -182,12 +183,117 @@ describe('Account.get with a credential id', () => {
         expect(account.address).toBe(ADDRESS);
     });
 
-    it('does not call the backend', async () => {
-        const storage = storageWith([storedEntry()]);
+    it('does not call the backend for an entry whose stored address its recipe derives', async () => {
+        const storage = storageWith([storedEntry({ address: ADDRESS })]);
 
         await Account.get(config(storage), CREDENTIAL_ID);
 
         expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
+    });
+
+    it('does not call the backend for an entry that carries its record', async () => {
+        const storage = storageWith([storedEntry({ account: deriveAccountRecordV2(PUBLIC_KEY) })]);
+
+        await Account.get(config(storage), CREDENTIAL_ID);
+
+        expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
+    });
+
+    it('resolves the address a second-recipe address derives, offline, for an entry that stored only that address', async () => {
+        const storage = storageWith([storedEntry({ address: ADDRESS_V2 })]);
+
+        const account = await Account.get(config(storage), CREDENTIAL_ID);
+
+        expect(account.address).toBe(ADDRESS_V2);
+        expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
+    });
+});
+
+/**
+ * An entry with no record and no address, as the keys app writes from a dApp's account hint after
+ * the browser wiped its storage. Its key may have created an account under any recipe, so it is
+ * never resolved by assuming one: the passkey service's record says which.
+ */
+describe('a stored entry with neither a record nor an address', () => {
+    it('signs in to the second-recipe account the passkey service records, and stores that record', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(PUBLIC_KEY));
+
+        const account = await Account.get(config(storage), CREDENTIAL_ID);
+
+        expect(account.address).toBe(ADDRESS_V2);
+        expect(fetchAccountRecordFromBackend).toHaveBeenCalledWith(CREDENTIAL_ID, 'k1', false, undefined);
+        expect(storedAccounts(storage)[0]).toMatchObject({
+            address: ADDRESS_V2,
+            account: deriveAccountRecordV2(PUBLIC_KEY),
+        });
+    });
+
+    it('restores the session to the second-recipe account the passkey service records', async () => {
+        const storage = storageWith([storedEntry()]);
+        storage.setItem('authState', { isLoggedIn: true, address: ADDRESS_V2, credentialId: CREDENTIAL_ID });
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(PUBLIC_KEY));
+
+        expect((await Account.get(config(storage))).address).toBe(ADDRESS_V2);
+    });
+
+    it('restores, without a prompt, the second-recipe account the passkey service records', async () => {
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(PUBLIC_KEY));
+
+        const account = await Account.restore(config(storageWith([storedEntry()])), CREDENTIAL_ID, PUBLIC_KEY);
+
+        expect(account.address).toBe(ADDRESS_V2);
+    });
+
+    it('fails with the lookup error, and opens nothing, when the passkey service cannot be read', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockRejectedValue(new Error('503'));
+
+        await expect(Account.get(config(storage), CREDENTIAL_ID)).rejects.toBeInstanceOf(PasskeyLookupError);
+        expect(createSmartAccount).not.toHaveBeenCalled();
+        expect(storedAccounts(storage)[0].account).toBeUndefined();
+    });
+
+    it('is resolved to its address by resolveStoredAccountAddress the same way', async () => {
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(PUBLIC_KEY));
+
+        expect(await resolveStoredAccountAddress(storedEntry(), { apiKey: 'k1' })).toBe(ADDRESS_V2);
+        expect(fetchAccountRecordFromBackend).toHaveBeenCalledWith(CREDENTIAL_ID, 'k1', false, undefined);
+    });
+
+    it('is resolved by resolveStoredAccountAddress with the lookup error when the passkey service cannot be read', async () => {
+        vi.mocked(fetchAccountRecordFromBackend).mockRejectedValue(new Error('503'));
+
+        await expect(resolveStoredAccountAddress(storedEntry())).rejects.toBeInstanceOf(PasskeyLookupError);
+    });
+});
+
+describe('resolveStoredAccountAddress', () => {
+    it('answers the stored address, or the stored record’s, with no network call', async () => {
+        expect(await resolveStoredAccountAddress(storedEntry({ address: ADDRESS_V2 }))).toBe(ADDRESS_V2);
+        expect(await resolveStoredAccountAddress(storedEntry({ account: deriveAccountRecordV2(PUBLIC_KEY) }))).toBe(
+            ADDRESS_V2
+        );
+        expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
+    });
+
+    it('reads the passkey server the app configured', async () => {
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV1(PUBLIC_KEY));
+
+        await resolveStoredAccountAddress(storedEntry(), { serverUrl: 'https://passkeys.example.com/passkeys' });
+
+        expect(fetchAccountRecordFromBackend).toHaveBeenCalledWith(
+            CREDENTIAL_ID,
+            undefined,
+            false,
+            'https://passkeys.example.com/passkeys'
+        );
+    });
+
+    it('refuses a record from the passkey service with no valid address', async () => {
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue({ address: 'nope' } as never);
+
+        await expect(resolveStoredAccountAddress(storedEntry())).rejects.toBeInstanceOf(PasskeyLookupError);
     });
 });
 
@@ -499,7 +605,7 @@ describe('signing in with a passkey a recovery added to an account', () => {
     it.each([
         [
             'Account.get with an entry stored before records existed',
-            () => Account.get(config(storageWith([storedEntry()])), CREDENTIAL_ID),
+            () => Account.get(config(storageWith([storedEntry({ address: ADDRESS })])), CREDENTIAL_ID),
         ],
         [
             "Account.get with the key's own record",
@@ -531,28 +637,62 @@ describe('signing in with a passkey a recovery added to an account', () => {
 });
 
 describe('Account.backfillStoredAccountAddresses', () => {
-    it('fills the address and record of old entries offline, keeping a stored address', async () => {
+    it('fills the record of an entry offline from the recipe that derives its stored address', async () => {
         const storage = storageWith([
-            storedEntry(),
+            storedEntry({ address: ADDRESS }),
             storedEntry({
                 credentialId: 'cred-2',
                 publicKey: OTHER_PUBLIC_KEY,
-                address: '0x00000000000000000000000000000000000000aa',
+                address: deriveAccountRecordV2(OTHER_PUBLIC_KEY).address,
             }),
         ]);
 
         const accounts = await Account.backfillStoredAccountAddresses(config(storage));
 
         expect(createSmartAccount).not.toHaveBeenCalled();
+        expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
         expect(accounts[0]).toMatchObject({ address: ADDRESS, account: deriveAccountRecordV1(PUBLIC_KEY) });
         expect(storedAccounts(storage)[0]).toMatchObject({
             address: ADDRESS,
             account: deriveAccountRecordV1(PUBLIC_KEY),
         });
-        expect(storedAccounts(storage)[1]).toMatchObject({
-            address: '0x00000000000000000000000000000000000000aa',
-            account: deriveAccountRecordV1(OTHER_PUBLIC_KEY),
+        expect(storedAccounts(storage)[1].account).toEqual(deriveAccountRecordV2(OTHER_PUBLIC_KEY));
+    });
+
+    it('fills an entry with neither a record nor an address from the passkey service: a second-recipe account', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(PUBLIC_KEY));
+
+        const accounts = await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(accounts[0]).toMatchObject({ address: ADDRESS_V2, account: deriveAccountRecordV2(PUBLIC_KEY) });
+        expect(storedAccounts(storage)[0]).toMatchObject({
+            address: ADDRESS_V2,
+            account: deriveAccountRecordV2(PUBLIC_KEY),
         });
+    });
+
+    it('keeps a stored address no recipe derives, and fills the record the passkey service holds', async () => {
+        const stored = '0x00000000000000000000000000000000000000aa';
+        const storage = storageWith([storedEntry({ address: stored })]);
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(OTHER_PUBLIC_KEY));
+
+        await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(storedAccounts(storage)[0]).toMatchObject({
+            address: stored,
+            account: deriveAccountRecordV2(OTHER_PUBLIC_KEY),
+        });
+    });
+
+    it('writes nothing for an entry whose record the passkey service cannot give, and leaves it for the next call', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockRejectedValue(new Error('503'));
+
+        const accounts = await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(accounts[0].address).toBeUndefined();
+        expect(storedAccounts(storage)).toEqual([storedEntry()]);
     });
 
     it('leaves complete entries untouched', async () => {

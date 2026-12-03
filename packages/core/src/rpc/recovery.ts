@@ -19,10 +19,11 @@ import {
 import * as P256 from 'ox/P256';
 import { JAW_RPC_URL, RECOVERY_MANAGER_ADDRESS, SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
 import { abi as justanAccountAbi } from '../account/toJustanAccount.js';
+import { SUPPORTED_CHAINS } from '../account/smartAccount.js';
 import { restCall } from '../api/index.js';
 import { standardErrorCodes } from '../errors/constants.js';
 import { standardErrors } from '../errors/errors.js';
-import { RecoveryBackendError } from '../errors/recoveryBackendError.js';
+import { RecoveryBackendError, recoveryBackendRpcCode } from '../errors/recoveryBackendError.js';
 import { jawHttp } from '../utils/jawHttp.js';
 import type { RequestArguments } from '../provider/index.js';
 import type { RequestCapabilities } from './permissions.js';
@@ -465,13 +466,44 @@ export type RecoveryRequestOnChain = {
     executeAt: string | null;
 };
 
-/** One request of the account that can still complete, as Account.getRecovery returns it. */
+/** One request of the account that is open somewhere, as Account.getRecovery returns it. */
 export type PendingRecoveryRequest = CeremonyListEntry & {
     /**
-     * Set by Account.getRecovery: the request as each network of `chains`
-     * holds it on chain, whatever the backend status there
+     * Set by Account.getRecovery: the request as the manager holds it on
+     * chain, whatever the backend status there, on every network of `chains`
+     * and then every other network of the account's recovery config
      */
     onChain?: RecoveryRequestOnChain[];
+};
+
+/**
+ * A request that is closed on every network, by the backend and on chain,
+ * while the guardian approvals collected for it have not expired. Until
+ * `expiry` those approvals can still open it on a network whose manager holds
+ * enough of the same guardians and where it was never opened.
+ */
+export type ClosedRecoveryRequest = CeremonyListEntry & {
+    /** The request as the manager holds it on every network of `chains` and of the account's recovery config */
+    onChain: RecoveryRequestOnChain[];
+    /**
+     * Whether the approvals reached the threshold, as the backend's statuses
+     * show it: true once a request was queued on a network; null when the
+     * statuses do not say
+     */
+    thresholdReached: boolean | null;
+};
+
+/** The account's requests a screen shows, in the two groups `readRecoveryRequests` sorts them into. */
+export type RecoveryRequests = {
+    /**
+     * Open somewhere, newest first: the backend lists it as pending
+     * (collecting approvals, waiting to execute, or with a cancel that did not
+     * land), the manager holds it on a network, or it landed on a network the
+     * backend has not seen it leave and that network could not be read
+     */
+    pending: PendingRecoveryRequest[];
+    /** Closed everywhere, while its approvals have not expired; newest first */
+    closedWithValidApprovals: ClosedRecoveryRequest[];
 };
 
 /**
@@ -481,11 +513,15 @@ export type RecoveryState = {
     /** The recovery config on every recovery-supported chain */
     chains: RecoveryChainConfig[];
     /**
-     * The account's requests that can still complete, from every page of the
-     * list: collecting approvals, waiting to execute, or with a cancel that did
-     * not land, on a chain; newest first
+     * The account's requests that are open somewhere, from every page of the
+     * list: what `RecoveryRequests.pending` says; newest first
      */
     pending: PendingRecoveryRequest[];
+    /**
+     * Set by Account.getRecovery and wallet_getRecovery: the requests closed
+     * everywhere whose approvals have not expired; newest first
+     */
+    closedWithValidApprovals?: ClosedRecoveryRequest[];
 };
 
 /**
@@ -653,6 +689,102 @@ export class RecoveryListIncompleteError extends Error {
         this.name = 'RecoveryListIncompleteError';
         this.account = account;
         this.data = { name: 'RecoveryListIncompleteError', account };
+    }
+}
+
+/**
+ * Which check a recovery config the backend answered failed:
+ * - `recovery-id`: a guardian's id is not the one its account, provider and
+ *   commitment hash to.
+ * - `chain`: the recovery manager on the network holds other guardians, or
+ *   another threshold, than the backend answered.
+ */
+export type RecoveryConfigMismatch = 'recovery-id' | 'chain';
+
+/**
+ * Thrown when the backend's answer about an account's guardians on a network
+ * is not what that network holds: a guardian whose id does not hash from its
+ * own fields, or a manager whose guardians or threshold differ. Nothing is
+ * planned or signed from such an answer. Carries -32603 for JSON-RPC callers,
+ * and its name, account, network and check as `data`, so
+ * `describeRecoveryError` reads it on either side of the provider.
+ */
+export class RecoveryConfigMismatchError extends Error {
+    /** -32603, the JSON-RPC internal error */
+    readonly code = standardErrorCodes.rpc.internal;
+    /** The account whose config was read */
+    readonly account: Address;
+    /** The network whose config does not check out */
+    readonly chainId: number;
+    /** Which check failed */
+    readonly mismatch: RecoveryConfigMismatch;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: {
+        name: 'RecoveryConfigMismatchError';
+        account: Address;
+        chainId: number;
+        mismatch: RecoveryConfigMismatch;
+    };
+
+    constructor(account: Address, chainId: number, mismatch: RecoveryConfigMismatch) {
+        super(
+            mismatch === 'recovery-id'
+                ? `The recovery backend answered a guardian of ${account} on chain ${chainId} whose id does not match it; nothing is planned from that answer`
+                : `The recovery manager on chain ${chainId} holds other guardians or another threshold for ${account} than the recovery backend answered; nothing is signed`
+        );
+        this.name = 'RecoveryConfigMismatchError';
+        this.account = account;
+        this.chainId = chainId;
+        this.mismatch = mismatch;
+        this.data = { name: 'RecoveryConfigMismatchError', account, chainId, mismatch };
+    }
+}
+
+/**
+ * Thrown by Account.syncRecovery when a group after the first could not be
+ * signed or relayed: the groups before it are already relayed, and `sent`
+ * lists them, so a screen follows those batches and offers the rest again.
+ * Carries the code of the failure it wraps (-32603 when that has none), and
+ * its name, what was sent and the failure's own `data` as `data`.
+ */
+export class RecoverySyncIncompleteError extends Error {
+    /** The JSON-RPC code of the failure that stopped the repair */
+    readonly code: number;
+    /** The batches relayed before the failure, in the order they were signed */
+    readonly sent: RecoverySyncResult['batches'];
+    /** What the error carries across the JSON-RPC boundary; `cause` is the failure's own `data`, or null */
+    readonly data: {
+        name: 'RecoverySyncIncompleteError';
+        sent: RecoverySyncResult['batches'];
+        cause: unknown;
+    };
+
+    constructor(
+        sent: RecoverySyncResult['batches'],
+        /** The failure that stopped the repair */
+        public override readonly cause: unknown
+    ) {
+        super(
+            `Repaired ${sent.length} group${sent.length === 1 ? '' : 's'} of networks, then stopped: ${
+                cause instanceof Error ? cause.message : String(cause)
+            }`
+        );
+        this.name = 'RecoverySyncIncompleteError';
+        const code =
+            cause instanceof RecoveryBackendError
+                ? recoveryBackendRpcCode(cause)
+                : isRecord(cause) && typeof cause.code === 'number'
+                  ? cause.code
+                  : undefined;
+        this.code = code ?? standardErrorCodes.rpc.internal;
+        this.sent = sent;
+        const causeData =
+            cause instanceof RecoveryBackendError
+                ? cause.toRpcData()
+                : isRecord(cause) && 'data' in cause
+                  ? (cause.data ?? null)
+                  : null;
+        this.data = { name: 'RecoverySyncIncompleteError', sent, cause: causeData };
     }
 }
 
@@ -1135,6 +1267,13 @@ export type RecoveryNetwork = {
 export type RecoveryNetworksPlan = {
     base?: ReachableRecoveryChainConfig;
     networks: RecoveryNetwork[];
+    /**
+     * Set by `planRecoveryNetworks` when there is a base: whether it is the
+     * connected network. False when more networks share another config, or
+     * the connected one cannot take a change, so a screen can say which
+     * network the change is planned from and why.
+     */
+    connectedIsBase?: boolean;
 };
 
 /**
@@ -1142,29 +1281,34 @@ export type RecoveryNetworksPlan = {
  * batch on every network it names and rejects the whole batch if one fails,
  * so only networks where it passes are `ready`: deployed, the manager an
  * owner, the signing key an owner, and the same config as the base. A network
- * that did not answer the config read is `unreachable`, never assumed to be
- * undeployed or unenrolled.
+ * that did not answer the config read, or whose owner read failed, is
+ * `unreachable`, never assumed to be undeployed, unenrolled or not owned.
  *
  * The base is chosen among the networks that could take a change. A network
  * with no guardians is never the base while another of them holds some, so a
  * network the account started using after setup never hides the guardians it
  * has elsewhere: it is `behind` instead. Among the networks with guardians, or
- * among all of them when none has any, the base is the connected network,
- * else the one whose config the most others share, else the lowest chain id.
+ * among all of them when none has any, the base is the config the most of
+ * them share; the connected network wins only a tie; then the lowest chain
+ * id. A repair then copies the config most networks hold, never the one the
+ * connected network happens to hold.
  *
  * @param signerIsOwner - Whether the signing key owns the account, per chain
- * id; a deployed, enrolled network missing from it counts as not owned.
+ * id; null for a network whose owner read failed, which is `unreachable`. A
+ * deployed, enrolled network missing from it counts as not owned.
  */
 export function planRecoveryNetworks(
     chains: RecoveryChainConfig[],
-    signerIsOwner: ReadonlyMap<number, boolean>,
+    signerIsOwner: ReadonlyMap<number, boolean | null>,
     connectedChainId: number
 ): RecoveryNetworksPlan {
     const reachable = (chain: RecoveryChainConfig): RecoveryNetworkStatus => {
         if (chain.status !== 'OK') return 'unreachable';
         if (!chain.deployed) return 'not-deployed';
         if (!chain.enrolled) return 'not-available';
-        if (signerIsOwner.get(chain.chainId) !== true) return 'not-owner';
+        const owned = signerIsOwner.get(chain.chainId);
+        if (owned === null) return 'unreachable';
+        if (owned !== true) return 'not-owner';
         return 'ready';
     };
 
@@ -1180,7 +1324,7 @@ export function planRecoveryNetworks(
         } satisfies RecoveryNetwork;
     });
 
-    return { ...(base ? { base } : {}), networks };
+    return base ? { base, networks, connectedIsBase: base.chainId === connectedChainId } : { networks };
 }
 
 /**
@@ -1193,12 +1337,10 @@ function recoveryBase(
 ): ReachableRecoveryChainConfig | undefined {
     const guarded = candidates.filter((chain) => chain.recoveries.length > 0);
     const pool = guarded.length > 0 ? guarded : candidates;
-    const connected = pool.find((chain) => chain.chainId === connectedChainId);
-    if (connected) return connected;
-
-    const agreeing = (chain: ReachableRecoveryChainConfig) =>
-        candidates.filter((other) => other.chainId !== chain.chainId && sameRecoveryConfig(other, chain)).length;
-    return [...pool].sort((a, b) => agreeing(b) - agreeing(a) || a.chainId - b.chainId)[0];
+    const holders = (chain: ReachableRecoveryChainConfig) =>
+        pool.filter((other) => sameRecoveryConfig(other, chain)).length;
+    const connected = (chain: ReachableRecoveryChainConfig) => (chain.chainId === connectedChainId ? 1 : 0);
+    return [...pool].sort((a, b) => holders(b) - holders(a) || connected(b) - connected(a) || a.chainId - b.chainId)[0];
 }
 
 /** How a network that can take a change stands against the base. */
@@ -1253,7 +1395,230 @@ export type RecoverySyncPlan = {
     groups: RecoverySyncGroup[];
     /** The networks asked about that a relayed repair cannot reach: `not-owner` or `unreachable` */
     skipped: RecoverySkippedNetwork[];
+    /**
+     * Set when the plan was given the approvals in force (`Account.getRecoverySyncPlan`
+     * gives them): the requests the repair would let be opened on a network
+     * it writes to; empty when there are none. `Account.syncRecovery` refuses
+     * while there are any unless the caller acknowledges them.
+     */
+    openableRequests?: RecoveryOpenableRequest[];
 };
+
+/**
+ * What a recovery setup or edit would do before anything is signed: the base
+ * config it is planned from, the changes and the ops of its one signature,
+ * the networks it is relayed to, and the networks it leaves as they are.
+ */
+export type RecoverySetupPlan = {
+    /** The config the change is planned from; absent when no network can take a change */
+    base?: ReachableRecoveryChainConfig;
+    /** The changes, as a confirm screen lists them; empty when the networks already hold the config */
+    changes: RecoveryChange[];
+    /** The ops the owner signs, in order */
+    ops: AdminOp[];
+    /** The networks the change is relayed to: every `ready` one, in the order the networks were read */
+    chainIds: number[];
+    /** The networks left as they are that a screen should name, and why */
+    skipped: RecoverySkippedNetwork[];
+    /** Set when the plan was given the approvals in force: see `RecoverySyncPlan.openableRequests` */
+    openableRequests?: RecoveryOpenableRequest[];
+};
+
+/**
+ * A request whose guardian approvals have not expired, and who gave them:
+ * what decides whether writing a config to a network lets the request be
+ * opened there. `Account` reads it for the requests closed everywhere.
+ */
+export type RecoveryApprovalsInForce = {
+    requestId: Hex;
+    /** When the approvals expire, ISO 8601: from then on they open nothing */
+    expiry: string;
+    /** The guardians that approved (provider and commitment); null when they could not be read */
+    approvedBy: Array<Pick<RecoveryMethod, 'provider' | 'commitment'>> | null;
+    /** The networks where the request was opened: the manager there spent its approvals */
+    openedOn: number[];
+};
+
+/**
+ * A request a recovery change would let be opened: its approvals, valid until
+ * `expiry`, reach the threshold the change writes to `chainIds`, where the
+ * request was never opened, and do not reach the threshold those networks
+ * hold now. To go ahead, wait until `expiry` or change the guardians.
+ */
+export type RecoveryOpenableRequest = {
+    requestId: Hex;
+    /** When the approvals expire, ISO 8601 */
+    expiry: string;
+    /** The networks of the change where the request could then be opened, ascending */
+    chainIds: number[];
+};
+
+/**
+ * The batch a screen showed, as `Account.setupRecovery` and
+ * `Account.syncRecovery` compare it with the one they would sign: the ops in
+ * order and the networks they go to. A `RecoverySetupPlan`, or a group of a
+ * `RecoverySyncPlan`, is one.
+ */
+export type RecoveryShownBatch = {
+    ops: readonly AdminOp[];
+    chainIds: readonly number[];
+};
+
+/** Whether approvals given by `approvedBy` reach the threshold of `config`. */
+function approvalsReach(
+    approvedBy: ReadonlyArray<Pick<RecoveryMethod, 'provider' | 'commitment'>>,
+    config: { recoveries: ReadonlyArray<{ provider?: Address; commitment: Hex }>; threshold: number }
+): boolean {
+    const held = new Set(
+        config.recoveries.map((method) =>
+            methodKey(method.provider ?? SIGNATURE_RECOVERY_PROVIDER_ADDRESS, method.commitment)
+        )
+    );
+    const counted = new Set(
+        approvedBy.map((guardian) => methodKey(guardian.provider, guardian.commitment)).filter((key) => held.has(key))
+    );
+    return config.recoveries.length > 0 && counted.size >= config.threshold;
+}
+
+/**
+ * The requests a recovery change would let be opened: for each network it
+ * writes to, a request whose approvals reach the threshold written there,
+ * that was never opened there, and whose approvals do not already reach the
+ * threshold the network holds now. A request whose approvers could not be
+ * read counts as reaching any threshold.
+ *
+ * @param approvals - The requests whose approvals are in force
+ * @param writes - Each network the change writes to: its config now, and the config written
+ */
+export function recoveryOpenableRequests(
+    approvals: readonly RecoveryApprovalsInForce[],
+    writes: ReadonlyArray<{ chainId: number; current: ReachableRecoveryChainConfig; written: RecoveryConfig }>
+): RecoveryOpenableRequest[] {
+    return approvals.flatMap((request): RecoveryOpenableRequest[] => {
+        const chainIds = writes
+            .filter(({ chainId, current, written }) => {
+                if (request.openedOn.includes(chainId)) return false;
+                if (request.approvedBy === null) return true;
+                return approvalsReach(request.approvedBy, written) && !approvalsReach(request.approvedBy, current);
+            })
+            .map(({ chainId }) => chainId)
+            .sort((a, b) => a - b);
+        return chainIds.length > 0 ? [{ requestId: request.requestId, expiry: request.expiry, chainIds }] : [];
+    });
+}
+
+/**
+ * What `Account.setupRecovery` signs for a desired config, planned from the
+ * networks read (`planRecoveryNetworks` or `Account.getRecoveryNetworks`):
+ * the changes from the base's config, relayed to every `ready` network, and
+ * the networks left as they are. Signs nothing.
+ *
+ * @param approvals - The requests whose approvals are in force; `openableRequests` is set when given
+ * @throws -32602 for a desired config `assertRecoveryConfig` refuses
+ */
+export function planRecoverySetup(
+    plan: RecoveryNetworksPlan,
+    desired: RecoveryConfig,
+    approvals?: readonly RecoveryApprovalsInForce[]
+): RecoverySetupPlan {
+    const skipped = plan.networks.flatMap((network): RecoverySkippedNetwork[] =>
+        network.status === 'behind' ||
+        network.status === 'out-of-sync' ||
+        network.status === 'not-owner' ||
+        network.status === 'unreachable'
+            ? [{ chainId: network.chainId, reason: network.status }]
+            : []
+    );
+    const ready = plan.networks.filter((network) => network.status === 'ready');
+    const chainIds = ready.map((network) => network.chainId);
+    const { base } = plan;
+    if (!base) return { changes: [], ops: [], chainIds: [], skipped };
+
+    const changes = planRecoveryChanges(base, desired);
+    const openable =
+        approvals === undefined
+            ? {}
+            : {
+                  openableRequests:
+                      changes.length === 0
+                          ? []
+                          : recoveryOpenableRequests(
+                                approvals,
+                                ready.flatMap((network) =>
+                                    network.config.status === 'OK'
+                                        ? [{ chainId: network.chainId, current: network.config, written: desired }]
+                                        : []
+                                )
+                            ),
+              };
+    return { base, changes, ops: changes.map(changeToOp), chainIds, skipped, ...openable };
+}
+
+/** Options of `Account.setupRecovery`. */
+export type RecoverySetupOptions = {
+    /**
+     * The plan a screen showed (`Account.getRecoverySetupPlan`): the change is
+     * refused with -32602 when the one planned when it signs differs, so what
+     * is signed is what was shown
+     */
+    expected?: RecoveryShownBatch;
+    /**
+     * Go ahead although the plan's `openableRequests` is not empty, once the
+     * screen has shown those requests and when their approvals expire
+     */
+    acknowledgeOpenableRequests?: boolean;
+};
+
+/** Options of `Account.syncRecovery`. */
+export type RecoverySyncOptions = {
+    /** The networks to repair; every one that differs from the base when omitted */
+    chainIds?: number[];
+    /**
+     * The repair a screen showed (`Account.getRecoverySyncPlan`), group by
+     * group: refused with -32602 when the groups planned when it signs differ
+     */
+    expected?: { groups: readonly RecoveryShownBatch[] };
+    /** Go ahead although the plan's `openableRequests` is not empty: see `RecoverySetupOptions` */
+    acknowledgeOpenableRequests?: boolean;
+};
+
+/**
+ * Whether a network's recovery manager holds `config`: the same methods, each
+ * with the same provider, commitment and wait, and the same threshold.
+ *
+ * @param held - What the manager answered: `getRecoveries` and `recoveryThreshold`
+ * @internal
+ */
+export function isRecoveryConfigHeld(
+    config: Pick<ReachableRecoveryChainConfig, 'recoveries' | 'threshold'>,
+    held: {
+        recoveries: ReadonlyArray<{ provider: Address; commitment: Hex; delay: number | bigint }>;
+        threshold: number | bigint;
+    }
+): boolean {
+    const methods = (list: ReadonlyArray<{ provider: Address; commitment: Hex; delay: number | bigint }>) =>
+        new Set(list.map((method) => `${methodKey(method.provider, method.commitment)}:${BigInt(method.delay)}`));
+    const [expected, onChain] = [methods(config.recoveries), methods(held.recoveries)];
+    return (
+        BigInt(held.threshold) === BigInt(config.threshold) &&
+        held.recoveries.length === config.recoveries.length &&
+        expected.size === onChain.size &&
+        [...expected].every((key) => onChain.has(key))
+    );
+}
+
+/** Whether two batches carry the same ops in the same order to the same networks. @internal */
+export function sameRecoveryBatch(shown: RecoveryShownBatch, planned: RecoveryShownBatch): boolean {
+    const ids = (batch: RecoveryShownBatch) => [...batch.chainIds].sort((a, b) => a - b).join(',');
+    return (
+        shown.ops.length === planned.ops.length &&
+        shown.ops.every(
+            (op, i) =>
+                op.opType === planned.ops[i].opType && op.data.toLowerCase() === planned.ops[i].data.toLowerCase()
+        ) &&
+        ids(shown) === ids(planned)
+    );
+}
 
 /**
  * What Account.syncRecovery returns: one entry per group that was signed and
@@ -1275,9 +1640,14 @@ export type RecoverySyncResult = {
  *
  * @param plan - The networks, as `planRecoveryNetworks` or `Account.getRecoveryNetworks` returns them
  * @param chainIds - The networks to repair; every one that differs when omitted
+ * @param approvals - The requests whose approvals are in force; `openableRequests` is set when given
  * @throws -32602 when the base's config cannot be copied (a method with another provider, or a commitment the provider cannot verify), or a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops to match it
  */
-export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan {
+export function planRecoverySync(
+    plan: RecoveryNetworksPlan,
+    chainIds?: readonly number[],
+    approvals?: readonly RecoveryApprovalsInForce[]
+): RecoverySyncPlan {
     const asked = plan.networks.filter((network) => chainIds === undefined || chainIds.includes(network.chainId));
     const skipped = asked.flatMap((network): RecoverySkippedNetwork[] =>
         network.status === 'not-owner' || network.status === 'unreachable'
@@ -1291,7 +1661,12 @@ export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly
             : []
     );
     if (!base || base.recoveries.length === 0 || targets.length === 0) {
-        return { ...(base ? { base } : {}), groups: [], skipped };
+        return {
+            ...(base ? { base } : {}),
+            groups: [],
+            skipped,
+            ...(approvals === undefined ? {} : { openableRequests: [] }),
+        };
     }
 
     const desired: RecoveryConfig = {
@@ -1330,7 +1705,16 @@ export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly
         }));
     });
     groups.sort((a, b) => a.chainIds[0] - b.chainIds[0]);
-    return { base, groups, skipped };
+    const openable =
+        approvals === undefined
+            ? {}
+            : {
+                  openableRequests: recoveryOpenableRequests(
+                      approvals,
+                      targets.map((target) => ({ chainId: target.chainId, current: target, written: desired }))
+                  ),
+              };
+    return { base, groups, skipped, ...openable };
 }
 
 /**
@@ -1361,8 +1745,8 @@ export function minimumRecoveryDelay(recoveries: RecoveryMethodInput[], threshol
  * `buildRemoveRecoveryCall`, `buildSetRecoveryThresholdCall` and
  * `buildCancelRecoveryRequestCall`) are the calls the account itself can make
  * to the manager, sent from the account like any other call. `Account`'s
- * recovery methods do not use them: a setup or a cancel there is one owner
- * signature over a relayed admin batch.
+ * recovery methods relay one owner signature over an admin batch instead;
+ * only `Account.cancelRecoveryOnNetwork` sends one of them.
  */
 export function buildEnrollRecoveryCall(account: Address): { to: Address; data: Hex } {
     return {
@@ -1429,9 +1813,9 @@ export function buildSetRecoveryThresholdCall(account: Address, threshold: numbe
 
 /**
  * The call the account itself can make to the manager to veto a request on the
- * chain it is sent on (`cancelRecoveryRequest`). Not used by
- * `Account.cancelRecovery`, which relays one owner signature to every network
- * of the request.
+ * chain it is sent on (`cancelRecoveryRequest`). `Account.cancelRecoveryOnNetwork`
+ * sends it; `Account.cancelRecovery` relays one owner signature to every
+ * network of the request instead.
  */
 export function buildCancelRecoveryRequestCall(requestId: Hex): { to: Address; data: Hex } {
     return {
@@ -1468,7 +1852,12 @@ function isCeremonyListBody(body: unknown): boolean {
  * provider is returned like any other, so a screen can show it and offer to
  * remove it.
  *
+ * Every method's `recoveryId` is the one the manager keys it by, hashed here
+ * from the account, the method's provider and its commitment: a removal is
+ * planned from that id, so an answer that names another is refused.
+ *
  * @throws {RecoveryBackendError} when the read fails, after the retries a read gets, or answers a body that is not a list of chains
+ * @throws {RecoveryConfigMismatchError} (-32603) when a method's `recoveryId` does not hash from the account, its provider and its commitment
  */
 export async function getRecoveryConfig(account: Address, apiKey?: string): Promise<RecoveryConfigResponse> {
     const response = await recoveryCall(
@@ -1476,12 +1865,28 @@ export async function getRecoveryConfig(account: Address, apiKey?: string): Prom
         () => restCall('GET_RECOVERY_CONFIG', 'GET', {}, apiKeyHeaders(apiKey), { account }),
         { accept: isRecoveryConfigBody }
     );
-    return {
-        ...response,
-        chains: response.chains.map((chain) =>
-            chain.status === 'OK' ? { ...chain, recoveries: chain.recoveries.map(withRecognition) } : chain
-        ),
-    } as RecoveryConfigResponse;
+    const chains = response.chains.map((chain) =>
+        chain.status === 'OK' ? { ...chain, recoveries: chain.recoveries.map(withRecognition) } : chain
+    ) as RecoveryChainConfig[];
+    for (const chain of chains) {
+        if (chain.status === 'OK' && !chain.recoveries.every((method) => isRecoveryIdOf(account, method))) {
+            throw new RecoveryConfigMismatchError(account, chain.chainId, 'recovery-id');
+        }
+    }
+    return { ...response, chains } as RecoveryConfigResponse;
+}
+
+/** Whether a method's `recoveryId` is the one its account, provider and commitment hash to. */
+function isRecoveryIdOf(account: Address, method: RecoveryMethod): boolean {
+    try {
+        return (
+            typeof method.recoveryId === 'string' &&
+            computeRecoveryId(account, method.provider, method.commitment).toLowerCase() ===
+                method.recoveryId.toLowerCase()
+        );
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -1715,10 +2120,42 @@ export async function readRecoveryRequest(
 ): Promise<RecoveryRequestOnChain> {
     const client = createPublicClient({
         chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
-        transport: jawHttp(
-            apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`
-        ),
+        transport: jawHttp(recoveryRpcUrl(chainId, apiKey)),
     });
+    return await readHeldRequest(client, requestId, chainId);
+}
+
+/** JAW's RPC for a network. */
+function recoveryRpcUrl(chainId: number, apiKey?: string): string {
+    return apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`;
+}
+
+/** The calldata one Multicall3 call carries at most, in bytes: room for about 900 request reads. */
+const RECOVERY_MULTICALL_BYTES = 32_768;
+
+/**
+ * A client for JAW's RPC on one network that folds the reads made in one tick
+ * into one Multicall3 call, on a network whose chain definition names one;
+ * elsewhere each read is its own call. A read that reverts inside the fold
+ * fails alone.
+ */
+function recoveryBatchClient(chainId: number, apiKey?: string) {
+    const known = SUPPORTED_CHAINS.find((chain) => chain.id === chainId);
+    return createPublicClient({
+        chain: { id: chainId, ...(known?.contracts ? { contracts: known.contracts } : {}) } as Parameters<
+            typeof createPublicClient
+        >[0]['chain'],
+        transport: jawHttp(recoveryRpcUrl(chainId, apiKey)),
+        batch: { multicall: { batchSize: RECOVERY_MULTICALL_BYTES } },
+    });
+}
+
+/** `recoveryRequest(requestId)` through `client`; a read that fails is `pending: null`, never false. */
+async function readHeldRequest(
+    client: { readContract: ReturnType<typeof createPublicClient>['readContract'] },
+    requestId: Hex,
+    chainId: number
+): Promise<RecoveryRequestOnChain> {
     let request: { account: Address; executeAt: bigint };
     try {
         request = await client.readContract({
@@ -1739,6 +2176,47 @@ export async function readRecoveryRequest(
 }
 
 /**
+ * Each request as the manager on each of its networks holds it. The reads on
+ * one network go out together, folded into one call where the network has
+ * Multicall3, so the cost is one call per network however many requests.
+ *
+ * @returns By request id in lowercase, the answers in the order of its networks
+ */
+async function readHeldRequests(
+    reads: ReadonlyArray<{ requestId: Hex; chainIds: readonly number[] }>,
+    apiKey?: string
+): Promise<Map<string, RecoveryRequestOnChain[]>> {
+    const byChain = new Map<number, Set<string>>();
+    for (const { requestId, chainIds } of reads) {
+        for (const chainId of chainIds) {
+            const ids = byChain.get(chainId) ?? new Set<string>();
+            ids.add(requestId.toLowerCase());
+            byChain.set(chainId, ids);
+        }
+    }
+    const answers = new Map<string, RecoveryRequestOnChain>();
+    await Promise.all(
+        [...byChain].map(async ([chainId, ids]) => {
+            const client = recoveryBatchClient(chainId, apiKey);
+            const requestIds = [...ids] as Hex[];
+            const read = await Promise.all(requestIds.map((id) => readHeldRequest(client, id, chainId)));
+            requestIds.forEach((id, i) => answers.set(`${chainId}:${id}`, read[i]));
+        })
+    );
+    return new Map(
+        reads.map(({ requestId, chainIds }) => {
+            const id = requestId.toLowerCase();
+            return [
+                id,
+                chainIds.map(
+                    (chainId) => answers.get(`${chainId}:${id}`) ?? { chainId, pending: null, executeAt: null }
+                ),
+            ];
+        })
+    );
+}
+
+/**
  * The request as every network of the ceremony holds it on chain, whatever
  * the backend status there: one `readRecoveryRequest` per entry of `chains`,
  * in parallel and in the same order. The networks where it is live are those
@@ -1753,6 +2231,137 @@ export async function readRecoveryRequestNetworks(
     return await Promise.all(
         ceremony.chains.map((chain) => readRecoveryRequest(ceremony.requestId, chain.chainId, apiKey))
     );
+}
+
+/** The statuses the backend's `pending` filter keeps: a request that can still move there. */
+const BACKEND_PENDING_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainStatus>([
+    'COLLECTING',
+    'QUEUE_BLOCKED',
+    'PENDING',
+    'REQUESTED',
+    'DISABLED',
+    'CANCEL_NOT_DELIVERED',
+]);
+
+/** The statuses only a request queued with enough approvals reaches. */
+const QUEUED_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainStatus>([
+    'QUEUE_BLOCKED',
+    'PENDING',
+    'REQUESTED',
+    'EXECUTED',
+    'CANCELLED',
+    'CANCEL_NOT_DELIVERED',
+    'FAILED',
+    'SKIPPED',
+    'NOT_INCLUDED',
+]);
+
+/** Whether the backend lists the request as pending: what its `pending` filter keeps. */
+function isBackendPending(entry: Pick<CeremonyListEntry, 'chains'>): boolean {
+    return entry.chains.some((chain) => BACKEND_PENDING_STATUSES.has(chain.status));
+}
+
+/** Whether the request's guardian approvals have not expired at `now` (ms). */
+function hasApprovalsInForce(entry: Pick<CeremonyListEntry, 'expiry'>, now: number): boolean {
+    const expiry = Date.parse(entry.expiry);
+    return Number.isFinite(expiry) && expiry > now;
+}
+
+/**
+ * Whether a manager may hold the request on a network where the backend has
+ * not seen it execute or be cancelled: it landed there, or a job died there
+ * (`FAILED`), which leaves the request wherever it got to.
+ */
+function mayStillBeHeld(entry: Pick<CeremonyListEntry, 'chains'>): boolean {
+    return entry.chains.some(
+        (chain) =>
+            (chain.requestTxHash !== null || chain.status === 'FAILED') &&
+            chain.status !== 'EXECUTED' &&
+            chain.status !== 'CANCELLED'
+    );
+}
+
+/** Whether the approvals reached the threshold, as the backend's statuses show it; null when they do not say. */
+function thresholdReachedOf(entry: Pick<CeremonyListEntry, 'chains'>): boolean | null {
+    if (entry.chains.some((chain) => QUEUED_STATUSES.has(chain.status) || chain.requestTxHash !== null)) return true;
+    if (entry.chains.length > 0 && entry.chains.every((chain) => chain.status === 'COLLECTING')) return false;
+    return null;
+}
+
+/** The networks a request is read on: its own, in its order, then every other network of the account's config. */
+function requestNetworks(entry: Pick<CeremonyListEntry, 'chains'>, chains: readonly RecoveryChainConfig[]): number[] {
+    const own = entry.chains.map((chain) => chain.chainId);
+    return [...own, ...chains.map((chain) => chain.chainId).filter((chainId) => !own.includes(chainId))];
+}
+
+/**
+ * The account's requests in the two groups a screen shows: open somewhere,
+ * or closed everywhere while their approvals are in force. Read from every
+ * request the list holds, whatever the backend's status: a request it calls
+ * failed, cancelled, skipped or not included can still be held by a manager,
+ * and its approvals stay valid until its expiry. Each request read is marked
+ * with the manager's own answer on every network of it and of the account's
+ * recovery config (`chains`), batched per network. A request whose approvals
+ * expired, that no network holds and none may still hold, is left out.
+ *
+ * @param listed - Every request of the account, newest first (`listAllCeremonies` with no filter)
+ * @param chains - The account's recovery config (`getRecoveryConfig`)
+ * @param now - The time the expiries are checked against, in ms
+ * @internal
+ */
+export async function recoveryRequestsOf(
+    listed: readonly CeremonyListEntry[],
+    chains: readonly RecoveryChainConfig[],
+    apiKey?: string,
+    now: number = Date.now()
+): Promise<RecoveryRequests> {
+    const read = listed.filter(
+        (entry) => isBackendPending(entry) || hasApprovalsInForce(entry, now) || mayStillBeHeld(entry)
+    );
+    const held = await readHeldRequests(
+        read.map((entry) => ({ requestId: entry.requestId, chainIds: requestNetworks(entry, chains) })),
+        apiKey
+    );
+
+    const pending: PendingRecoveryRequest[] = [];
+    const closedWithValidApprovals: ClosedRecoveryRequest[] = [];
+    for (const entry of read) {
+        const onChain = held.get(entry.requestId.toLowerCase()) ?? [];
+        const open =
+            isBackendPending(entry) ||
+            onChain.some((network) => network.pending === true) ||
+            (mayStillBeHeld(entry) &&
+                !hasApprovalsInForce(entry, now) &&
+                onChain.some((network) => network.pending === null));
+        if (open) pending.push({ ...entry, onChain });
+        else if (hasApprovalsInForce(entry, now)) {
+            closedWithValidApprovals.push({ ...entry, onChain, thresholdReached: thresholdReachedOf(entry) });
+        }
+    }
+    return { pending, closedWithValidApprovals };
+}
+
+/**
+ * The account's recovery requests a screen shows, in two groups: those open
+ * somewhere (the backend lists them as pending, or the manager holds them on
+ * a network), and those closed everywhere whose guardian approvals have not
+ * expired, which could still be opened where the same guardians are set up.
+ * Reads every page of the account's requests, and the manager's own answer
+ * for each on every network of it and of `chains`, one batched read per
+ * network. What `Account.getRecovery` and wallet_getRecovery return, for a
+ * screen with no session behind it.
+ *
+ * @param chains - The account's recovery config (`getRecoveryConfig`), whose networks are read
+ * @param apiKey - API key for the recovery backend and JAW's RPC, if the caller has one
+ * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+ * @throws {RecoveryBackendError} when a page of the list cannot be read
+ */
+export async function readRecoveryRequests(
+    account: Address,
+    chains: readonly RecoveryChainConfig[],
+    apiKey?: string
+): Promise<RecoveryRequests> {
+    return await recoveryRequestsOf(await listAllCeremonies(account, undefined, apiKey), chains, apiKey);
 }
 
 /**
@@ -2191,13 +2800,19 @@ export function normalizeRecoveryRequestParams(
 
 /**
  * Validates wallet_getRecovery params: the account to read, when the request
- * names one. A request that names none reads the connected account, so the
- * absence is not refused here. The address is checked before it goes into a
- * request path.
+ * names one. The params are a single object, as for every recovery method, or
+ * none: `[{ address }]`, `[{}]`, `[]` or absent. A request that names no
+ * address reads the connected account, so the absence is not refused here;
+ * params of any other shape are, so an address sent outside that shape is
+ * never silently replaced by the connected account. The address is checked
+ * before it goes into a request path.
+ *
+ * @throws -32602 when the params are not a single object or none, or the address is not a 20-byte hex address
  */
 export function normalizeGetRecoveryParams(params: unknown): NormalizedGetRecoveryParams {
-    const requested = Array.isArray(params) && isRecord(params[0]) ? params[0].address : undefined;
-    const address = optionalHexAddress(requested, GET_METHOD, 'address');
+    if (params === undefined || (Array.isArray(params) && params.length === 0)) return {};
+    const envelope = requireParamsObject(params, GET_METHOD);
+    const address = optionalHexAddress(envelope.address, GET_METHOD, 'address');
     return address ? { address } : {};
 }
 
@@ -2236,16 +2851,21 @@ export function normalizeRecoveryParams(request: RequestArguments): NormalizedRe
  * params name none; refuses when there is neither, as `wallet_getPermissions`
  * does. The address is checked before it goes into a request path.
  *
- * Each request carries `onChain`, as `Account.getRecovery` returns it: the
- * manager's own answer on every network of the request, so a request live on
- * a network shows whatever the backend reports there. A network that could not
- * be read says `pending: null`.
+ * The requests come in the two groups `readRecoveryRequests` sorts them
+ * into: `pending`, open somewhere, and `closedWithValidApprovals`. Each
+ * carries `onChain`, as `Account.getRecovery` returns it: the manager's own
+ * answer on every network of the request and of the account's recovery
+ * config, so a request live on a network shows whatever the backend reports
+ * there. A network that could not be read says `pending: null`.
  *
  * @param request - The wallet_getRecovery request
  * @param apiKey - API key for the recovery backend, if the caller has one
  * @param connectedAddress - Optional connected account address to inject if no address in params
- * @returns The config on every supported chain and the requests that can still complete
+ * @returns The config on every supported chain and the requests in their two groups
+ * @throws -32602 when the params are not a single object or none, or name no address while no account is connected
  * @throws {RecoveryBackendError} when the config or a page of the list cannot be read
+ * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
+ * @throws {RecoveryConfigMismatchError} when a guardian's id in the config does not hash from its own fields
  */
 export async function handleGetRecoveryRequest(
     request: RequestArguments,
@@ -2256,24 +2876,21 @@ export async function handleGetRecoveryRequest(
     if (!address) {
         throw standardErrors.rpc.invalidParams({ message: `${GET_METHOD} requires an address parameter` });
     }
-
-    const [{ chains }, listed] = await Promise.all([
-        getRecoveryConfig(address, apiKey),
-        listAllCeremonies(address, { pending: true }, apiKey),
-    ]);
-    return { chains, pending: await withOnChain(listed, apiKey) };
+    return await readRecoveryState(address, apiKey);
 }
 
 /**
- * Each listed request with `onChain`: the request as every network of it
- * holds it on chain. Shared by `handleGetRecoveryRequest` and
- * `Account.getRecovery`, so both answer the same.
+ * The account's recovery config and its requests in their two groups: what
+ * `handleGetRecoveryRequest` and `Account.getRecovery` both answer.
  * @internal
  */
-export async function withOnChain(listed: CeremonyListEntry[], apiKey?: string): Promise<PendingRecoveryRequest[]> {
-    return await Promise.all(
-        listed.map(async (entry) => ({ ...entry, onChain: await readRecoveryRequestNetworks(entry, apiKey) }))
-    );
+export async function readRecoveryState(account: Address, apiKey?: string): Promise<RecoveryState> {
+    const [{ chains }, listed] = await Promise.all([
+        getRecoveryConfig(account, apiKey),
+        listAllCeremonies(account, undefined, apiKey),
+    ]);
+    const { pending, closedWithValidApprovals } = await recoveryRequestsOf(listed, chains, apiKey);
+    return { chains, pending, closedWithValidApprovals };
 }
 
 /**

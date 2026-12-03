@@ -40,6 +40,10 @@ import {
  * - `account-not-on-network`: the account is not deployed on that network.
  * - `list-incomplete`: not every recovery request of the account could be read.
  * - `passkey-not-linked`: the request is open, but the new passkey is not linked to the account.
+ * - `device-clock-wrong`: the service refused a signed change for an expiry out of its window. The
+ *   change's expiry is set from this device's clock a few minutes ahead, so the clock is probably wrong.
+ * - `config-mismatch`: the guardians the service answered for a network are not the ones that
+ *   network holds; nothing was planned or signed from that answer.
  * - `unknown`: anything else.
  */
 export type RecoveryErrorKind =
@@ -73,6 +77,8 @@ export type RecoveryErrorKind =
     | 'account-not-on-network'
     | 'list-incomplete'
     | 'passkey-not-linked'
+    | 'device-clock-wrong'
+    | 'config-mismatch'
     | 'unknown';
 
 /** The daily limit a request ran into. */
@@ -104,6 +110,7 @@ export type RecoveryErrorDescription = {
               | 'account-not-on-network'
               | 'list-incomplete'
               | 'passkey-not-linked'
+              | 'config-mismatch'
           >;
       }
     /** The networks that did not answer, when the service named them */
@@ -119,6 +126,8 @@ export type RecoveryErrorDescription = {
     | { kind: 'recovery-not-finished' | 'account-not-on-network'; account: Address; chainId: number }
     | { kind: 'list-incomplete'; account: Address }
     | { kind: 'passkey-not-linked'; requestId: Hex; account: Address; credentialId: string }
+    /** The account, the network whose config does not check out, and which check failed */
+    | { kind: 'config-mismatch'; account: Address; chainId: number; mismatch: 'recovery-id' | 'chain' }
 );
 
 const NO: RecoveryRetry = { kind: 'no' };
@@ -227,9 +236,10 @@ function describeCode(
         case 'invalid_admin_op':
         case 'cancel_not_solo':
         case 'invalid_owner_bytes':
-        case 'expiry_out_of_range':
         case 'invalid_public_key':
             return { ...base, kind: 'rejected-by-wallet-service' };
+        case 'expiry_out_of_range':
+            return { ...base, kind: 'device-clock-wrong' };
         case 'api_key_required':
         case 'api_key_invalid':
         case 'api_key_not_found':
@@ -281,6 +291,18 @@ function describeNamed(fields: Record<string, unknown>): RecoveryErrorDescriptio
             return isAddress(fields.account)
                 ? { kind: 'list-incomplete', account: fields.account, retry: NO, stored: false }
                 : undefined;
+        case 'RecoveryConfigMismatchError': {
+            const { account, chainId, mismatch } = fields;
+            if (!isAddress(account) || typeof chainId !== 'number') return undefined;
+            if (mismatch !== 'recovery-id' && mismatch !== 'chain') return undefined;
+            return { kind: 'config-mismatch', account, chainId, mismatch, retry: NO, stored: false };
+        }
+        case 'RecoverySyncIncompleteError': {
+            // What stopped the repair, thrown or as its `data` carries it; the batches before it are in `sent`.
+            const { cause } = fields;
+            if (!isRecord(cause)) return undefined;
+            return (isRecoveryRetry(cause.retry) ? describeBackendFields(cause) : undefined) ?? describeOne(cause);
+        }
         case 'RecoveryPasskeyNotLinkedError': {
             const { requestId, account, credentialId } = fields;
             if (!isHex(requestId) || !isAddress(account) || typeof credentialId !== 'string') return undefined;
@@ -328,8 +350,10 @@ function describeOne(error: unknown): RecoveryErrorDescription | undefined {
  * limit, the batch on its way).
  *
  * Takes a `RecoveryBackendError`; core's own `RecoveryNotFinishedError`,
- * `AccountNotOnNetworkError`, `RecoveryListIncompleteError` and
- * `RecoveryPasskeyNotLinkedError`; and any of them as a JSON-RPC error after
+ * `AccountNotOnNetworkError`, `RecoveryListIncompleteError`,
+ * `RecoveryPasskeyNotLinkedError` and `RecoveryConfigMismatchError`; a
+ * `RecoverySyncIncompleteError`, described by what stopped it; and any of
+ * them as a JSON-RPC error after
  * it crossed the provider (read from its `data`), or wrapped as the `cause`
  * of another error, so the keys popup and the app describe the same failure
  * the same way. Anything else is `unknown`. Pure, and never throws.

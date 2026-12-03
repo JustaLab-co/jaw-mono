@@ -152,14 +152,29 @@ function sameHex(value: unknown, expected: Hex): boolean {
 }
 
 /**
+ * The record of the recipe under which `publicKey` derives `address`, or
+ * undefined when no recipe derives it. Offline: the address an entry stored
+ * says which recipe its account was created with, so nothing is assumed.
+ */
+export function deriveAccountRecordAt(address: unknown, publicKey: Hex): AccountRecord | undefined {
+    if (typeof address !== 'string') return undefined;
+    for (const version of [ACCOUNT_RECIPE_V1.version, ACCOUNT_RECIPE_V2.version]) {
+        const record = deriveRecordOfVersion(version, publicKey);
+        if (record && sameHex(address, record.address)) return record;
+    }
+    return undefined;
+}
+
+/**
  * The record to use for `publicKey`: the stored one when there is one and it
  * checks out, otherwise the v1 record its key derives. A stored record's
  * addresses are returned checksummed whatever their casing, like a derived one's.
  *
  * The derived v1 record is right only for a stored device entry saved before
- * records existed: every account created since stores its record, and a v2
- * account has no other way to be found. A caller that may hold a v2 account
- * must have its record, from storage or the backend, before it gets here.
+ * records existed whose key created a v1 account. Account sign-in and
+ * `Account.backfillStoredAccountAddresses` never take this fallback: an entry
+ * with no record resolves from the address it stored (`deriveAccountRecordAt`)
+ * or from the passkey service (`resolveStoredAccountAddress`).
  *
  * FALLBACK, FOR A KEY THAT CREATED ITS ACCOUNT. Deriving from the signer's
  * public key gives the right address only for such a key. A passkey a

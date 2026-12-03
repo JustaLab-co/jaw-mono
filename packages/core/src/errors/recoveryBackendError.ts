@@ -71,7 +71,8 @@ export function recoveryTimeoutMs(route: string): number | undefined {
  *   proxy in front of the backend answered 429, 502, 503 or 504 without the
  *   backend's envelope);
  * - `unknown`: any other answer, a code this SDK does not know, or a body that
- *   is not what the route answers.
+ *   is not what the route answers. A 5xx without the backend's envelope on a
+ *   read passes soon, like the gateway's; on a write it may have been kept.
  */
 export type RecoveryBackendCode =
     // The exception filter's own: validation, Nest's refusals, the database, bugs
@@ -337,10 +338,16 @@ const SOON_MS = {
     network: 1_000,
     timeout: 2_000,
     gateway: 2_000,
+    internal_error: 2_000,
+    unknown: 2_000,
 } as const;
 
-/** The longest `Retry-After` a proxy's refusal is waited for before it counts as a later retry, in ms. */
-const MAX_RETRY_AFTER_MS = 60_000;
+/**
+ * The retry budget: the longest wait a server may ask for (`Retry-After`) that
+ * a recovery call waits out before it sends again, in ms. A longer one ends
+ * the call at once, marked to try later.
+ */
+export const RECOVERY_RETRY_BUDGET_MS = 60_000;
 
 /** The first wait after a proxy's 429 that names none, in ms. */
 const RATE_LIMIT_MS = 5_000;
@@ -393,7 +400,9 @@ function readAnswer(text: string, status: number): { code: RecoveryBackendCode; 
 
 /**
  * Whether trying again can help, for a code on a route. A switched-off network
- * passes later for an approval; a batch that names it must drop it.
+ * passes later for an approval; a batch that names it must drop it. The
+ * backend's `internal_error` passes soon on a read, which changes nothing, and
+ * never on a write, which may have been kept.
  */
 export function recoveryRetryFor(route: RecoveryRoute, code: RecoveryBackendCode): RecoveryRetry {
     switch (code) {
@@ -430,9 +439,11 @@ export function recoveryRetryFor(route: RecoveryRoute, code: RecoveryBackendCode
         case 'origin_not_allowed':
         case 'keyless_origin_refused':
             return { kind: 'after-fix' };
+        case 'internal_error':
+            // A read changes nothing, so a caller that reads on its own schedule tries again.
+            return isRecoveryReadRoute(route) ? { kind: 'soon', afterMs: SOON_MS.internal_error } : { kind: 'no' };
         case 'not_found':
         case 'request_rejected':
-        case 'internal_error':
         case 'access_refused':
         case 'ceremony_exists':
         case 'subject_already_owner':
@@ -525,6 +536,33 @@ export function recoveryBackendError(
 }
 
 /**
+ * An answer without the backend's envelope that passes with time: a proxy's
+ * 429, 502, 503 or 504, or any other 5xx on a read. It passes soon, after the
+ * wait the answer names or `fallbackMs`; a named wait past
+ * `RECOVERY_RETRY_BUDGET_MS` passes later instead, so no retry is sent sooner
+ * than the server asked.
+ */
+function waitedOut(
+    route: RecoveryRoute,
+    code: 'gateway' | 'unknown',
+    status: number,
+    after: number | undefined,
+    fallbackMs: number,
+    raw: unknown
+): RecoveryBackendError {
+    const later = after !== undefined && after > RECOVERY_RETRY_BUDGET_MS;
+    return new RecoveryBackendError({
+        code,
+        status,
+        detail: null,
+        route,
+        retry: later ? { kind: 'later' } : { kind: 'soon', afterMs: after ?? fallbackMs },
+        stored: recoveryStoredFor(route, code),
+        cause: raw,
+    });
+}
+
+/**
  * Reads whatever a recovery backend call threw into a `RecoveryBackendError`.
  * Never throws: a value it cannot read is `unknown`.
  *
@@ -544,30 +582,16 @@ export function toRecoveryBackendError(raw: unknown, route: RecoveryRoute): Reco
             const { code, detail } = readAnswer(text, answer.status);
             return recoveryBackendError(route, code, answer.status, detail, raw);
         }
-        if (answer.status === 429) {
-            const after = retryAfterMs(answer.headers);
-            if (after !== undefined && after > MAX_RETRY_AFTER_MS) {
-                return new RecoveryBackendError({
-                    code: 'gateway',
-                    status: 429,
-                    detail: null,
-                    route,
-                    retry: { kind: 'later' },
-                    stored: recoveryStoredFor(route, 'gateway'),
-                    cause: raw,
-                });
-            }
-            return recoveryBackendError(route, 'gateway', 429, null, raw, after ?? RATE_LIMIT_MS);
-        }
-        if (answer.status === 502 || answer.status === 503 || answer.status === 504) {
-            const after = retryAfterMs(answer.headers);
-            return recoveryBackendError(
+        const gateway =
+            answer.status === 429 || answer.status === 502 || answer.status === 503 || answer.status === 504;
+        if (gateway || (answer.status >= 500 && isRecoveryReadRoute(route))) {
+            return waitedOut(
                 route,
-                'gateway',
+                gateway ? 'gateway' : 'unknown',
                 answer.status,
-                null,
-                raw,
-                after === undefined ? undefined : Math.min(after, MAX_RETRY_AFTER_MS)
+                retryAfterMs(answer.headers),
+                answer.status === 429 ? RATE_LIMIT_MS : SOON_MS.gateway,
+                raw
             );
         }
         return recoveryBackendError(route, 'unknown', answer.status, null, raw);
@@ -629,6 +653,26 @@ export function isRecoveryBackendError(value: unknown): value is RecoveryBackend
         isRecoveryBackendCode(value.code) &&
         isRecoveryRetry(value.retry)
     );
+}
+
+/**
+ * Whether a recovery call that failed gets the same answer however often it
+ * is sent, so a caller that reads on its own schedule (a screen polling a
+ * request) stops for good: the backend answered, and its rule is that the same
+ * request gets the same answer (`no`) or must change first (`after-fix`).
+ * Anything else is worth another try later: an error that passes `soon` (after
+ * `decideRecoveryRetry`'s wait) or `later`, one that got no answer at all, and
+ * one that is no recovery backend error. Reads a `RecoveryBackendError`, or its
+ * `data` once it crossed the provider.
+ */
+export function isFinalRecoveryError(error: unknown): boolean {
+    const fields = isRecoveryBackendError(error)
+        ? error
+        : isRecord(error) && isRecord(error.data) && isRecoveryRetry(error.data.retry)
+          ? error.data
+          : undefined;
+    if (!fields || !isRecoveryRetry(fields.retry)) return false;
+    return typeof fields.status === 'number' && (fields.retry.kind === 'no' || fields.retry.kind === 'after-fix');
 }
 
 /** Whether a value is a `RecoveryRetry`. */

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     addRecoveryOp,
     planRecoveryNetworks,
+    planRecoverySetup,
     planRecoverySync,
     removeRecoveryOp,
     setThresholdOp,
@@ -81,6 +82,25 @@ describe('planRecoveryNetworks', () => {
             [8453, 'not-available'],
             [42_161, 'not-owner'],
         ]);
+    });
+
+    it('marks a network whose owner read failed as unreachable, and plans from the others', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED), chain(10), chain(8453)],
+            new Map<number, boolean | null>([
+                [CONNECTED, true],
+                [10, null],
+                [8453, true],
+            ]),
+            CONNECTED
+        );
+
+        expect(plan.networks.map(({ chainId, status }) => [chainId, status])).toEqual([
+            [CONNECTED, 'ready'],
+            [10, 'unreachable'],
+            [8453, 'ready'],
+        ]);
+        expect(plan.base?.chainId).toBe(CONNECTED);
     });
 
     it('treats a network with no owner read as one the key does not own', () => {
@@ -160,15 +180,53 @@ describe('planRecoveryNetworks', () => {
             ]);
         });
 
-        it('is the connected network when it holds guardians, even if the others agree on different ones', () => {
+        // A repair copies the base, so a base the connected network holds alone would copy the
+        // minority's guardians over the majority's.
+        it('is the config most networks share, not the connected network holding another, and says so', () => {
             const plan = planRecoveryNetworks(
                 [chain(10, { recoveries: [method(B)] }), chain(8453, { recoveries: [method(B)] }), chain(CONNECTED)],
                 owners(10, 8453, CONNECTED),
                 CONNECTED
             );
 
+            expect(plan.base?.chainId).toBe(10);
+            expect(plan.connectedIsBase).toBe(false);
+            expect(plan.networks.map(({ status }) => status)).toEqual(['ready', 'ready', 'out-of-sync']);
+            expect(planRecoverySync(plan).groups).toEqual([
+                expect.objectContaining({ chainIds: [CONNECTED], ops: expect.any(Array) }),
+            ]);
+        });
+
+        it('is the connected network when its config ties with another for the most networks', () => {
+            const plan = planRecoveryNetworks(
+                [
+                    chain(10, { recoveries: [method(B)] }),
+                    chain(8453),
+                    chain(CONNECTED),
+                    chain(1, { recoveries: [method(B)] }),
+                ],
+                owners(10, 8453, CONNECTED, 1),
+                CONNECTED
+            );
+
             expect(plan.base?.chainId).toBe(CONNECTED);
-            expect(plan.networks.map(({ status }) => status)).toEqual(['out-of-sync', 'out-of-sync', 'ready']);
+            expect(plan.connectedIsBase).toBe(true);
+        });
+
+        it('is the lowest chain id holding the config the most networks share when the connected one holds none', () => {
+            const plan = planRecoveryNetworks(
+                [
+                    chain(42_161, { recoveries: [method(B)] }),
+                    chain(8453, { recoveries: [method(B)] }),
+                    chain(10),
+                    chain(CONNECTED, EMPTY),
+                ],
+                owners(42_161, 8453, 10, CONNECTED),
+                CONNECTED
+            );
+
+            expect(plan.base?.chainId).toBe(8453);
+            expect(plan.connectedIsBase).toBe(false);
         });
 
         it('is the network whose guardians the most others share when the connected one has none', () => {
@@ -398,6 +456,8 @@ describe('planRecoverySync', () => {
             chain(8453, { recoveries: [method(C)] }),
             chain(10, EMPTY),
             chain(1, { recoveries: [method(C)] }),
+            chain(5, BASE),
+            chain(7, BASE),
         ]);
 
         expect(groups.map(({ chainIds }) => chainIds)).toEqual([
@@ -453,5 +513,149 @@ describe('planRecoverySync', () => {
         expect(groups.map(({ chainIds }) => chainIds.length)).toEqual([32, 8]);
         expect(groups.flatMap(({ chainIds }) => chainIds)).toEqual(behind.map(({ chainId }) => chainId));
         expect(new Set(groups.map(({ ops }) => JSON.stringify(ops))).size).toBe(1);
+    });
+});
+
+describe('a request whose guardian approvals are still valid', () => {
+    const EMPTY = { threshold: 1, recoveries: [] };
+    const REQUEST_ID = `0x${'cd'.repeat(32)}` as const;
+    const EXPIRY = '2030-01-01T00:00:00.000Z';
+    /** A and B approved a request closed everywhere; it was opened on chain 10 only. */
+    const APPROVED_BY_A_AND_B = {
+        requestId: REQUEST_ID,
+        expiry: EXPIRY,
+        approvedBy: [
+            { provider: PROVIDER, commitment: A },
+            { provider: PROVIDER, commitment: B },
+        ],
+        openedOn: [10],
+    };
+    const TWO_OF_A_B = { recoveries: [method(A), method(B)], threshold: 2 };
+
+    it('is named, with its expiry and the network, by a repair that copies guardians its approvals reach where it was never opened', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, TWO_OF_A_B), chain(10, TWO_OF_A_B), chain(8453, EMPTY)],
+            owners(CONNECTED, 10, 8453),
+            CONNECTED
+        );
+
+        expect(planRecoverySync(plan, undefined, [APPROVED_BY_A_AND_B]).openableRequests).toEqual([
+            { requestId: REQUEST_ID, expiry: EXPIRY, chainIds: [8453] },
+        ]);
+    });
+
+    it('is not named for a network where it was already opened, whose manager spent its approvals', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, TWO_OF_A_B), chain(10, EMPTY)],
+            owners(CONNECTED, 10),
+            CONNECTED
+        );
+
+        expect(planRecoverySync(plan, undefined, [APPROVED_BY_A_AND_B]).openableRequests).toEqual([]);
+    });
+
+    it('is not named when its approvals do not reach the threshold copied', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, TWO_OF_A_B), chain(8453, EMPTY)],
+            owners(CONNECTED, 8453),
+            CONNECTED
+        );
+        const onlyA = { ...APPROVED_BY_A_AND_B, approvedBy: [{ provider: PROVIDER, commitment: A }] };
+
+        expect(planRecoverySync(plan, undefined, [onlyA]).openableRequests).toEqual([]);
+    });
+
+    it('is named when who approved could not be read, since its approvals may reach any threshold', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, TWO_OF_A_B), chain(8453, EMPTY)],
+            owners(CONNECTED, 8453),
+            CONNECTED
+        );
+
+        expect(
+            planRecoverySync(plan, undefined, [{ ...APPROVED_BY_A_AND_B, approvedBy: null }]).openableRequests
+        ).toEqual([{ requestId: REQUEST_ID, expiry: EXPIRY, chainIds: [8453] }]);
+    });
+
+    it('is named by a setup that lowers the threshold to what its approvals reach, on every network written', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED, { recoveries: [method(A), method(B)], threshold: 2 }), chain(8453, TWO_OF_A_B)],
+            owners(CONNECTED, 8453),
+            CONNECTED
+        );
+        const onlyA = { ...APPROVED_BY_A_AND_B, approvedBy: [{ provider: PROVIDER, commitment: A }], openedOn: [] };
+
+        const setup = planRecoverySetup(
+            plan,
+            {
+                recoveries: [
+                    { commitment: A, delay: 60 },
+                    { commitment: B, delay: 60 },
+                ],
+                threshold: 1,
+            },
+            [onlyA]
+        );
+
+        expect(setup.chainIds).toEqual([CONNECTED, 8453]);
+        expect(setup.openableRequests).toEqual([
+            { requestId: REQUEST_ID, expiry: EXPIRY, chainIds: [8453, CONNECTED] },
+        ]);
+    });
+
+    it('is not named by a setup that changes nothing its approvals could not already do', () => {
+        const plan = planRecoveryNetworks([chain(CONNECTED, TWO_OF_A_B)], owners(CONNECTED), CONNECTED);
+
+        const setup = planRecoverySetup(
+            plan,
+            {
+                recoveries: [
+                    { commitment: A, delay: 120 },
+                    { commitment: B, delay: 60 },
+                ],
+                threshold: 2,
+            },
+            [{ ...APPROVED_BY_A_AND_B, openedOn: [] }]
+        );
+
+        expect(setup.ops.length).toBeGreaterThan(0);
+        expect(setup.openableRequests).toEqual([]);
+    });
+});
+
+describe('planRecoverySetup', () => {
+    it('plans the ops from the base to every ready network, and lists the ones it leaves', () => {
+        const plan = planRecoveryNetworks(
+            [chain(CONNECTED), chain(10), chain(8453, { threshold: 1, recoveries: [] }), unreachable(1)],
+            owners(CONNECTED, 10, 8453),
+            CONNECTED
+        );
+
+        const setup = planRecoverySetup(plan, {
+            recoveries: [
+                { commitment: A, delay: 60 },
+                { commitment: B, delay: 60 },
+            ],
+            threshold: 2,
+        });
+
+        expect(setup.chainIds).toEqual([CONNECTED, 10]);
+        expect(setup.ops).toEqual([addRecoveryOp({ commitment: B, delay: 60 }), setThresholdOp(2)]);
+        expect(setup.skipped).toEqual([
+            { chainId: 8453, reason: 'behind' },
+            { chainId: 1, reason: 'unreachable' },
+        ]);
+        expect(setup.openableRequests).toBeUndefined();
+    });
+
+    it('plans nothing, and no network, when no network can take a change', () => {
+        const plan = planRecoveryNetworks([chain(CONNECTED, NOT_DEPLOYED)], owners(), CONNECTED);
+
+        expect(planRecoverySetup(plan, { recoveries: [{ commitment: A, delay: 60 }], threshold: 1 })).toEqual({
+            changes: [],
+            ops: [],
+            chainIds: [],
+            skipped: [],
+        });
     });
 });

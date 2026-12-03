@@ -12,7 +12,7 @@ import { Erc20EstimationError } from './erc20Paymaster.js';
 import { spenderPrefundCall } from './spenderPrefund.js';
 import { serializeError } from '../errors/index.js';
 import { ERC20_PAYMASTER_ADDRESS, jawPaymasterUrl } from '../constants.js';
-import { deriveAccountRecordV1 } from './accountRecord.js';
+import { deriveAccountRecordV1, deriveAccountRecordV2 } from './accountRecord.js';
 
 // Mock dependencies
 vi.mock('../passkey-manager/index.js', async (importOriginal) => {
@@ -920,7 +920,9 @@ describe('Account', () => {
                 storePasskeyAccount: vi.fn(),
                 storePasskeyAccountForLogin: vi.fn(),
                 setAccountAddresses: vi.fn(),
-                fetchAccountRecord: vi.fn().mockRejectedValue(new Error('no record endpoint in tests')),
+                // The stored entry carries no record and no address, so sign-in asks the passkey
+                // service which account its key signs for.
+                fetchAccountRecord: vi.fn(async () => deriveAccountRecordV2('0x04abc')),
                 storeAuthState: vi.fn(),
             };
             vi.mocked(PasskeyManager).mockImplementation(() => mockManagerInstance as never);

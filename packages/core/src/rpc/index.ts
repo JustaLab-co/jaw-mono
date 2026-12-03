@@ -126,8 +126,17 @@ export {
     type RecoveryCancelResult,
     type RecoveryRequestOnChain,
     type PendingRecoveryRequest,
+    type ClosedRecoveryRequest,
+    type RecoveryRequests,
     type RecoveryState,
     type RecoveryChange,
+    type RecoverySetupPlan,
+    type RecoveryApprovalsInForce,
+    type RecoveryOpenableRequest,
+    type RecoveryShownBatch,
+    type RecoverySetupOptions,
+    type RecoverySyncOptions,
+    type RecoveryConfigMismatch,
     type WalletSetupRecoveryRequest,
     type WalletCancelRecoveryRequest,
     type WalletGetRecoveryRequest,
@@ -147,6 +156,8 @@ export {
     RECOVERY_ADMIN_TYPES,
     RECOVER_TYPES,
     RecoveryListIncompleteError,
+    RecoveryConfigMismatchError,
+    RecoverySyncIncompleteError,
     toOwnerBytes,
     computeRecoveryId,
     computeRequestId,
@@ -164,6 +175,8 @@ export {
     isFirstRecoverySetup,
     planRecoveryNetworks,
     planRecoverySync,
+    planRecoverySetup,
+    recoveryOpenableRequests,
     minimumRecoveryDelay,
     buildEnrollRecoveryCall,
     buildAddRecoveryCall,
@@ -180,6 +193,7 @@ export {
     listAllCeremonies,
     readRecoveryRequest,
     readRecoveryRequestNetworks,
+    readRecoveryRequests,
     recoveryCancelNetworks,
     recoveryCancelOwnershipChainIds,
     approveRecovery,
@@ -194,6 +208,7 @@ export {
 } from './recovery.js';
 
 export { decideRecoveryRetry, type RecoveryRetryDecision } from './recoveryBackend.js';
+export { isRecoveryApproveUrl, recoveryApproveUrlHost } from './recoveryApproveUrl.js';
 export {
     describeRecoveryError,
     type RecoveryErrorDescription,

@@ -15,9 +15,15 @@ export { setDappOrigin, dappOriginHeader } from './dappOrigin.js';
 // adds nothing: only keys sets the origin it reads.
 export { jawHttp } from './utils/jawHttp.js';
 
-// The record a device entry resolves to, offline: what `Account.backfillStoredAccountAddresses`
-// fills in for an entry an older version stored without its address. For the connect screens of
-// keys and @jaw.id/ui, which read the stored list before that backfill writes it.
+// The address a device entry signs for, resolved as Account sign-in resolves it and never by
+// assuming a recipe: what `Account.backfillStoredAccountAddresses` fills in for an entry stored
+// without its address or record. For the connect screens of keys and @jaw.id/ui, which read the
+// stored list before that backfill writes it.
+export { resolveStoredAccountAddress, type StoredAccountEntry } from './account/storedAccountRecord.js';
+
+// The record a device entry's stored record or key derives, offline. For an entry with no record it
+// derives the first recipe's, which is the wrong account for an entry of a later recipe; kept until
+// keys and @jaw.id/ui move to `resolveStoredAccountAddress`.
 export { resolveAccountRecord } from './account/accountRecord.js';
 
 // Passkey PRF key derivation, cross-platform mode only: in keys the PRF output is
