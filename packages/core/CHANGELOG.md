@@ -1,3 +1,13 @@
+## 1.17.1 (2026-12-03)
+
+### 🩹 Fixes
+
+- **core:** refuse typed data primary types no account accepts ([#713](https://github.com/JustaLab-co/jaw-mono/pull/713))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.17.0 (2026-12-03)
 
 ### 🚀 Features
