@@ -1,0 +1,74 @@
+# account.listOwners()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Get the account's owners on the connected network, read from the chain. After a recovery, the lost passkey is still one of them until [removeOwner()](/account/removeOwner) removes it.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async listOwners(): Promise<AccountOwner[]>
+```
+
+## Parameters
+
+None.
+
+## Returns
+
+`Promise<AccountOwner[]>` - The owners in slot order.
+
+```typescript
+interface AccountOwner {
+  /** The owner's slot: what removeOwnerAtIndex takes. Slots are never reused. */
+  index: number;
+  /** 32 bytes (a padded address) or 64 bytes (a passkey's x, y) */
+  ownerBytes: Hex;
+  kind: 'signer' | 'permissions-manager' | 'recovery-manager' | 'other';
+}
+```
+
+| Kind                  | Meaning                                                 |
+| --------------------- | ------------------------------------------------------- |
+| `signer`              | The key this `Account` signs with                       |
+| `permissions-manager` | The permissions manager, which runs granted permissions |
+| `recovery-manager`    | The recovery manager, which adds a recovered owner      |
+| `other`               | Any other owner, such as a passkey a recovery replaced  |
+
+## Behavior
+
+1. Reads every owner slot of the account on the connected network, from 0 to the account's next slot, and leaves out the removed ones
+2. Marks each owner by comparing it with this `Account`'s key and the two managers' addresses
+3. Reads only the connected network. Another network can hold different owners: use an `Account` for that network to read it
+
+Throws `-32603` when the owners cannot be read, as on a network where the account has no code.
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const owners = await account.listOwners();
+
+for (const owner of owners) {
+  console.log(owner.index, owner.kind, owner.ownerBytes);
+}
+
+const others = owners.filter((owner) => owner.kind === 'other');
+console.log(`${others.length} other owner(s) on chain ${account.chainId}`);
+```
+
+## Related
+
+- [account.removeOwner()](/account/removeOwner) - Remove an owner on the connected network
+- [Account.startRecovery()](/account/startRecovery) - Recover an account whose passkey is lost
+- [Account recovery](/concepts/recovery) - How recovery works

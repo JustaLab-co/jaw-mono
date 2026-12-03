@@ -1,0 +1,111 @@
+# account.getRecoveryNetworks()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Get where a recovery change would be relayed, and why each other network would not take it: what a recovery screen shows before the owner signs. A read: nothing is signed.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async getRecoveryNetworks(): Promise<RecoveryNetworksPlan>
+```
+
+## Parameters
+
+None.
+
+## Returns
+
+`Promise<RecoveryNetworksPlan>` - Every network that supports recovery, and the base network a change is planned from.
+
+```typescript
+type RecoveryNetworksPlan = {
+  /** The config a change is planned from; absent when no network is ready */
+  base?: ReachableRecoveryChainConfig;
+  networks: RecoveryNetwork[];
+};
+
+type RecoveryNetwork = {
+  chainId: number;
+  status: RecoveryNetworkStatus;
+  /** The network's recovery config, as account.getRecovery() returns it */
+  config: RecoveryChainConfig;
+  /** One ordinary transaction from the account on this network would give it what a change needs */
+  enabledByTransaction?: boolean;
+};
+
+type RecoveryNetworkStatus =
+  | 'ready'
+  | 'not-deployed'
+  | 'not-available'
+  | 'not-owner'
+  | 'behind'
+  | 'out-of-sync'
+  | 'unreachable';
+```
+
+`ReachableRecoveryChainConfig` is the `status: 'OK'` form of `RecoveryChainConfig`, described under [account.getRecovery()](/account/getRecovery#returns).
+
+### Network statuses
+
+| Status          | Meaning                                                                                                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ready`         | A change is relayed here                                                                                                                                                                                     |
+| `not-deployed`  | The account has no code here                                                                                                                                                                                 |
+| `not-available` | The account is deployed, but the recovery manager is not one of its owners (a passkey account created with the earlier account recipe, or an EIP-7702 or local-key account before its next transaction here) |
+| `not-owner`     | This account's key is not an owner here                                                                                                                                                                      |
+| `behind`        | The network holds no guardians while the base network holds some, as a network the account started using after setup does                                                                                    |
+| `out-of-sync`   | Its guardians or threshold differ from the base network's, so the same change would not apply here                                                                                                           |
+| `unreachable`   | The network did not answer, so nothing about the account here is known; a change is not relayed here                                                                                                         |
+
+`behind` and `out-of-sync` networks are what [syncRecovery()](/account/syncRecovery) repairs.
+
+## Behavior
+
+1. Reads the account's recovery setup on every network that supports recovery, and whether this account's key is an owner on each network where the account is deployed and the recovery manager is an owner
+2. Marks a network `ready` only when a relayed change would pass there: the account is deployed, the recovery manager and this key are owners, and the guardians match the base network. A network that did not answer is `unreachable`, never assumed to be undeployed
+3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among the candidates, the base is the connected network, else the one whose setup the most others share, else the lowest chain id
+4. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
+
+Throws `RecoveryBackendError` when the setup cannot be read, and `-32603` when the owners of the account on a network cannot be read.
+
+:::info
+To show what a repair would do before anything is signed, pass this result to `planRecoverySync(plan, chainIds?)` from `@jaw.id/core`. See [account.syncRecovery()](/account/syncRecovery#plan-without-signing).
+:::
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const { base, networks } = await account.getRecoveryNetworks();
+
+if (!base) {
+  const fixable = networks.filter((network) => network.enabledByTransaction);
+  console.log(
+    'No network can take a change yet. One transaction fixes:',
+    fixable.map((n) => n.chainId)
+  );
+} else {
+  console.log('Planned from', base.chainId);
+  console.log(
+    'Goes to',
+    networks.filter((network) => network.status === 'ready').map((n) => n.chainId)
+  );
+}
+```
+
+## Related
+
+- [account.setupRecovery()](/account/setupRecovery) - Send a change to the `ready` networks
+- [account.syncRecovery()](/account/syncRecovery) - Repair `behind` and `out-of-sync` networks
+- [account.getRecovery()](/account/getRecovery) - The setup and the open requests

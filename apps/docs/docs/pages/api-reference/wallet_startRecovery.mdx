@@ -1,0 +1,138 @@
+# wallet_startRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Start the recovery of an account whose passkey is lost. The wallet creates a new passkey, opens a request for the account's guardians to approve, and shows the link to share with them. It needs no connected account.
+
+**Authentication Required:** No (no account is needed on this device)
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_startRecovery',
+  params: [{ account: '0x1234567890123456789012345678901234567890' }], // Optional
+});
+```
+
+### Parameters
+
+| Name      | Type          | Required | Description                                                                        |
+| --------- | ------------- | -------- | ---------------------------------------------------------------------------------- |
+| `account` | `0x${string}` | No       | The account to recover, when your app knows it. The screen asks when it is omitted |
+
+`params` can be left out, or sent as `[]`. An `account` that is not a 20-byte hex address is refused with `-32602` before any screen opens.
+
+### The guardian page
+
+The link the user shares is the `recoveryApproveUrl` preference with the request id appended as a path segment.
+
+| Mode          | `recoveryApproveUrl`                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| CrossPlatform | Optional. Defaults to `https://keys.jaw.id/recover/approve`                                                  |
+| AppSpecific   | Required. Without it the request is refused with `-32602` before the screen opens, and no passkey is created |
+
+In AppSpecific mode a guardian's passkey belongs to your app's domain and cannot sign on keys.jaw.id, so the page must be one of your app's own that approves with [account.approveRecovery()](/account/approveRecovery). The value must be an absolute `https` URL; `http` is accepted only on `localhost` and `127.0.0.1`. Any other value makes this request fail with `-32602`.
+
+```typescript
+import { JAW, Mode } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+    recoveryApproveUrl: 'https://example.com/recover/approve', // Guardians open .../recover/approve/<requestId>
+  },
+});
+```
+
+## Response
+
+Returns the request as it was opened. It does not include the new passkey's credential.
+
+### Example
+
+```json
+{
+  "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938",
+  "account": "0x1234567890123456789012345678901234567890",
+  "subject": "0x8f3a...",
+  "salt": "0x51c0...",
+  "expiry": "2027-01-02T10:00:00.000Z"
+}
+```
+
+| Field       | Type          | Description                                                                                                                     |
+| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `requestId` | `0x${string}` | The request's id, the same on every network. Follow it with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) |
+| `account`   | `0x${string}` | The account being recovered                                                                                                     |
+| `subject`   | `0x${string}` | The new passkey's public key (64 bytes): the owner the guardians approve                                                        |
+| `salt`      | `0x${string}` | The request's salt                                                                                                              |
+| `expiry`    | `string`      | The expiry each guardian's approval is signed over (ISO 8601)                                                                   |
+
+## Behavior
+
+- Needs no connected account and leaves any connected session as it is. In CrossPlatform mode the keys.jaw.id dialog opens straight on the recovery screen, keyed for this one request
+- The screen takes the account your app named, or asks for one. It refuses an account that has no recovery set up on any network before any passkey prompt
+- The user names the new passkey (1 to 100 characters) and creates it: on keys.jaw.id in CrossPlatform mode, for your app's domain in AppSpecific mode
+- The request answers as soon as the request is open. The screen stays up with the link for the guardians, the request code to compare with them, and the request's progress
+- The new passkey becomes an owner only after enough guardians approve and the wait has passed, and only on the networks where the request completes. Until then, signing in with it fails with `RecoveryNotFinishedError`
+- Recovery covers only the networks where it was set up. On each, the request can complete or not on its own, and the lost passkey stays an owner until it is removed with [account.removeOwner()](/account/removeOwner), one network at a time
+
+## Errors
+
+| Code   | Description                                                                                                                                |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 4001   | User rejected the request                                                                                                                  |
+| -32602 | Invalid params; `recoveryApproveUrl` missing (AppSpecific) or not a valid URL; or recovery is not set up for the account                   |
+| -32603 | The request is open but the new passkey could not be linked to the account. The error's `data` carries the `requestId` and the new passkey |
+| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                           |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, type CreatedCeremony } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+
+// No connect first: the person recovering has no account on this device
+const request = (await jaw.provider.request({
+  method: 'wallet_startRecovery',
+})) as CreatedCeremony;
+
+console.log('Request opened:', request.requestId);
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type CreatedCeremony } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+    recoveryApproveUrl: 'https://example.com/recover/approve',
+  },
+});
+
+const request = (await jaw.provider.request({
+  method: 'wallet_startRecovery',
+  params: [{ account: '0x1234567890123456789012345678901234567890' }],
+})) as CreatedCeremony;
+```
+
+:::
+
+## Related Methods
+
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Follow the request
+- [wallet_approveRecovery](/api-reference/wallet_approveRecovery) - Approve as a guardian
+- [Account.startRecovery()](/account/startRecovery) - The same start from the headless `Account`
+- [Account recovery guide](/guides/account-recovery) - The whole flow, step by step

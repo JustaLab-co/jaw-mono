@@ -25,14 +25,14 @@ A smart account is an onchain smart contract that acts as your account. Your add
 
 This unlinking changes the security model fundamentally:
 
-| Property              | Smart Account Behavior                                   |
-| --------------------- | -------------------------------------------------------- |
-| **Signer loss**       | Replace it — account address doesn't change              |
-| **Signer compromise** | Revoke it — attacker is locked out, assets stay safe     |
-| **Signer rotation**   | Swap signers freely, identity is preserved               |
-| **Multi-signer**      | Multiple signers with different scopes                   |
-| **Spending limits**   | Enforced at the account level per signer                 |
-| **Recovery**          | Programmable: backup signers, guardians, social recovery |
+| Property              | Smart Account Behavior                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Signer loss**       | Replace it: the account address doesn't change                                                                     |
+| **Signer compromise** | Revoke it: attacker is locked out, assets stay safe                                                                |
+| **Signer rotation**   | Swap signers freely, identity is preserved                                                                         |
+| **Multi-signer**      | Multiple signers with different scopes                                                                             |
+| **Spending limits**   | Enforced at the account level per signer                                                                           |
+| **Recovery**          | Add a backup signer; [recovery with guardians](/concepts/recovery) is in preview, not available on any network yet |
 
 The account is no longer a function of the key. The key is a replaceable, constrainable input to the account.
 

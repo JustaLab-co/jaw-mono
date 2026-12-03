@@ -1,0 +1,129 @@
+# account.syncRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Bring the networks that are `behind` or `out-of-sync` in line with the base network: copy its guardians and threshold there, and nothing else. Only the owner starts it; [setupRecovery()](/account/setupRecovery) never does.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async syncRecovery(options?: { chainIds?: number[] }): Promise<RecoverySyncResult>
+```
+
+## Parameters
+
+### options.chainIds (optional)
+
+Type: `number[]`
+
+The networks to repair. When omitted, every network that differs from the base network.
+
+## Returns
+
+`Promise<RecoverySyncResult>` - One entry per signed and relayed group, and the networks left as they are.
+
+```typescript
+type RecoverySyncResult = {
+  batches: Array<{
+    batchId: Hex;
+    /** The networks this batch was relayed to, ascending */
+    chainIds: number[];
+    chains: AdminBatchChain[];
+  }>;
+  /** The networks asked about that a relayed repair cannot reach */
+  skipped: RecoverySkippedNetwork[];
+};
+```
+
+`AdminBatchChain` and `RecoverySkippedNetwork` are described under [account.setupRecovery()](/account/setupRecovery#returns). Read each batch again with `getAdminBatch(batchId, apiKey)` from `@jaw.id/core` until no network is on its way. Here `skipped` holds `not-owner` and `unreachable` networks.
+
+## Behavior
+
+1. Reads the networks, as [getRecoveryNetworks()](/account/getRecoveryNetworks) returns them, and plans the repair with `planRecoverySync`
+2. Each network needs the operations that take its own setup to the base network's. Networks that need the same operations share one group, and a group of more than 32 networks is split
+3. Reads every address guardian a group adds on every network it goes to, and refuses one that holds contract code there, before anything is signed
+4. Signs and relays one group at a time: one owner signature per group. If a later signature is refused or fails, the groups before it are already relayed
+5. Leaves a network where this key is not an owner, or that did not answer, as it is, and lists it in `skipped`
+
+Every rule of [setupRecovery()](/account/setupRecovery) holds: the base network's guardians must use `SIGNATURE_RECOVERY_PROVIDER_ADDRESS` with commitments it can check, and no batch has more than 16 operations or 32 networks.
+
+Throws, with nothing signed:
+
+- `-32602` when the base network's setup cannot be copied, a network needs more than 16 operations, or an address guardian added is a contract on a network it goes to
+- `-32603` when a network's owners, or the code at a guardian's address, cannot be read
+- `RecoveryBackendError` when the setup cannot be read
+
+After signing, a `RecoveryBackendError` means the recovery service refused a batch or did not answer. See [Recovery errors](/advanced/recovery-errors).
+
+## Plan without signing
+
+`planRecoverySync(plan, chainIds?)` from `@jaw.id/core` returns the same groups without signing anything, so a screen can show what each signature does and how many it takes. Pass it the result of `getRecoveryNetworks()`.
+
+```typescript
+function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[]): RecoverySyncPlan;
+```
+
+```typescript
+type RecoverySyncPlan = {
+  /** The config every group copies; absent when no network can take a change */
+  base?: ReachableRecoveryChainConfig;
+  /** One per owner signature, ordered by their lowest chain id; empty when nothing differs from the base */
+  groups: RecoverySyncGroup[];
+  /** The networks asked about that a relayed repair cannot reach: not-owner or unreachable */
+  skipped: RecoverySkippedNetwork[];
+};
+
+type RecoverySyncGroup = {
+  /** The networks this batch is relayed to, ascending; at most 32 */
+  chainIds: number[];
+  /** The changes, as a confirm screen lists them */
+  changes: RecoveryChange[];
+  /** The operations the owner signs, in order; at most 16 */
+  ops: AdminOp[];
+};
+
+type RecoveryChange =
+  | { kind: 'add'; method: Required<RecoveryMethodInput> }
+  | { kind: 'remove'; recoveryId: Hex }
+  | { kind: 'threshold'; threshold: number };
+```
+
+It throws `-32602` when the base network's setup cannot be copied or a network needs more than 16 operations to match it.
+
+## Example
+
+```typescript
+import { Account, planRecoverySync } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const networks = await account.getRecoveryNetworks();
+const plan = planRecoverySync(networks);
+
+if (plan.groups.length > 0) {
+  console.log(`The repair takes ${plan.groups.length} signature(s)`);
+  for (const group of plan.groups) {
+    console.log(group.chainIds, group.changes);
+  }
+
+  const { batches, skipped } = await account.syncRecovery();
+  console.log(
+    'Relayed:',
+    batches.map((batch) => batch.batchId)
+  );
+  console.log('Left as they are:', skipped);
+}
+```
+
+## Related
+
+- [account.getRecoveryNetworks()](/account/getRecoveryNetworks) - Which networks are `behind` or `out-of-sync`
+- [account.setupRecovery()](/account/setupRecovery) - Change the guardians
+- [account.getRecovery()](/account/getRecovery) - The setup on every network

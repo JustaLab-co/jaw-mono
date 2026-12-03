@@ -1,0 +1,198 @@
+# useCancelRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook for the owner to cancel a recovery request of the connected account, on every network where the request is queued or waiting. The wallet shows the request and where the cancel goes, and the owner confirms with their passkey.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useCancelRecovery } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useCancelRecovery(parameters?: { config?: Config; mutation?: UseMutationParameters }): UseMutationResult;
+```
+
+## Parameters
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### mutation
+
+Type: `UseMutationParameters` (optional)
+
+TanStack React Query mutation options.
+
+## Returns
+
+Returns a TanStack React Query mutation result:
+
+| Property      | Type                   | Description                                   |
+| ------------- | ---------------------- | --------------------------------------------- |
+| `mutate`      | `function`             | Function to cancel the request                |
+| `mutateAsync` | `function`             | Async version of mutate                       |
+| `data`        | `RecoveryCancelResult` | Where the cancel was sent, network by network |
+| `isPending`   | `boolean`              | Whether the cancel is in progress             |
+| `isSuccess`   | `boolean`              | Whether the cancel was sent                   |
+| `isError`     | `boolean`              | Whether the cancel failed                     |
+| `error`       | `Error`                | Error if the cancel failed                    |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type RecoveryCancelResult = {
+  /** Always 'relay': one owner signature that JAW relays to each network */
+  door: 'relay';
+  /** The relayed batch; poll it with getAdminBatch from @jaw.id/core */
+  batchId?: Hex;
+  /** One entry per network the cancel was sent to */
+  chains: Array<{
+    chainId: number;
+    status:
+      | 'PENDING'
+      | 'CLAIMED'
+      | 'SUBMITTED'
+      | 'COMPLETED'
+      | 'SKIPPED'
+      | 'EXPIRED'
+      | 'DEAD'
+      | 'NOT_DELIVERED'
+      | 'DISABLED';
+    /** The transaction hash once the job landed, else null */
+    txHash: Hex | null;
+  }>;
+  /** Not set for a cancel */
+  skipped?: RecoverySkippedNetwork[];
+  /** Every network of the request, in the order the request lists them */
+  networks: Array<
+    | { chainId: number; status: 'cancel-requested' }
+    | { chainId: number; status: 'skipped'; reason: 'not-owner' | 'switched-off' | 'nothing-to-cancel' | 'unreachable' }
+  >;
+};
+```
+
+`NOT_DELIVERED` on a network means the cancel expired before it was sent there, so the request was not stopped on that network.
+
+Each `networks` entry says whether the cancel was sent to that network or why it was skipped. The reasons are listed under [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery#response).
+
+## Mutation Variables
+
+When calling `mutate()`, pass an object with the following properties:
+
+### requestId (required)
+
+Type: `Hex`
+
+The request to cancel: its id is the same on every network. Take it from `pending` in [useRecovery](/wagmi/useRecovery).
+
+```typescript
+const { data: recovery } = useRecovery();
+const requestId = recovery?.pending[0]?.requestId;
+```
+
+### address (optional)
+
+Type: `Address`
+
+Checked against the connector's accounts before the request is sent. The wallet cancels for the account it is connected as. Defaults to the connected account.
+
+### connector (optional)
+
+Type: `Connector`
+
+Specific connector to use. Defaults to the active connector.
+
+### capabilities (optional)
+
+Type: `RequestCapabilities`
+
+Optional request capabilities, sent to the wallet with the request. The cancel itself is one relayed signature, not a transaction from the account.
+
+## Behavior
+
+1. **Needs a connection**, with a passkey that is an owner of the account
+2. **Only where there is something to cancel**: a network gets the cancel when the request is queued there or its recovery manager holds it, waiting out its delay. While the request is still collecting approvals, nothing is on any network yet: the screen reads "Nothing to cancel yet" and tells the owner to ask their guardians not to approve it
+3. **One signature** for every network of the request, relayed by JAW
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`). It does not invalidate `useRecoveryStatus`
+
+## Action (Non-React)
+
+```typescript
+import { cancelRecovery } from '@jaw.id/wagmi';
+
+const result = await cancelRecovery(config, { requestId: '0x...' });
+```
+
+Takes the same variables as `mutate()` and returns a `RecoveryCancelResult`.
+
+## Examples
+
+### Basic Usage
+
+```tsx
+import { useRecovery, useCancelRecovery } from '@jaw.id/wagmi';
+import { recoveryRequestCode } from '@jaw.id/core';
+
+function RecoveryWarning() {
+  const { data: recovery } = useRecovery();
+  const { mutate: cancelRecovery, isPending, isSuccess } = useCancelRecovery();
+
+  const request = recovery?.pending[0];
+  if (!request) return null;
+  if (isSuccess) return <p>Cancel sent.</p>;
+
+  return (
+    <div>
+      <p>Someone is recovering this account. Request code: {recoveryRequestCode(request.requestId)}</p>
+      <button onClick={() => cancelRecovery({ requestId: request.requestId })} disabled={isPending}>
+        {isPending ? 'Cancelling...' : 'Cancel this recovery'}
+      </button>
+    </div>
+  );
+}
+```
+
+### With Callbacks
+
+```tsx
+import { useCancelRecovery } from '@jaw.id/wagmi';
+import { describeRecoveryError } from '@jaw.id/core';
+
+function CancelWithCallbacks() {
+  const { mutate: cancelRecovery } = useCancelRecovery({
+    mutation: {
+      onSuccess: (data) => {
+        console.log(
+          'Cancel sent to:',
+          data.chains.map((network) => network.chainId)
+        );
+      },
+      onError: (error) => {
+        console.error('Cancel failed:', describeRecoveryError(error).kind);
+      },
+    },
+  });
+
+  // ...
+}
+```
+
+## Related
+
+- [useRecovery](/wagmi/useRecovery) - Read the open requests
+- [useRecoveryStatus](/wagmi/useRecoveryStatus) - Follow one request
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - RPC method reference
+- [Recovery errors and limits](/advanced/recovery-errors) - Every error kind

@@ -1,0 +1,140 @@
+# account.getRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Get the account's recovery setup on every network that supports recovery, and its recovery requests that can still complete. A read: nothing is signed.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async getRecovery(): Promise<RecoveryState>
+```
+
+## Parameters
+
+None. It reads this account's own address.
+
+## Returns
+
+`Promise<RecoveryState>` - The setup per network and the open requests.
+
+```typescript
+type RecoveryState = {
+  /** The recovery config on every recovery-supported chain */
+  chains: RecoveryChainConfig[];
+  /** The requests that can still complete, newest first */
+  pending: PendingRecoveryRequest[];
+};
+
+/** Narrow on `status` before reading the other fields */
+type RecoveryChainConfig =
+  | {
+      chainId: number;
+      status: 'OK';
+      /** Whether the account has code on this chain */
+      deployed: boolean;
+      /** Whether the recovery manager is an owner of the account */
+      enrolled: boolean;
+      /** The approvals a recovery request needs: 1 when never set */
+      threshold: number;
+      /** The guardians the manager holds for the account */
+      recoveries: RecoveryMethod[];
+    }
+  | {
+      chainId: number;
+      /** The chain did not answer: nothing about the account there is known */
+      status: 'UNREACHABLE';
+      deployed: null;
+      enrolled: null;
+      threshold: null;
+      recoveries: null;
+    };
+
+type RecoveryMethod = {
+  recoveryId: Hex;
+  /** The contract that checks this guardian's approvals */
+  provider: Address;
+  /** A 32-byte padded address or a 64-byte passkey public key */
+  commitment: Hex;
+  /** Seconds between a recovery request and its execution */
+  delay: number;
+  /** Whether provider is SIGNATURE_RECOVERY_PROVIDER_ADDRESS */
+  recognized: boolean;
+};
+
+type PendingRecoveryRequest = {
+  requestId: Hex;
+  account: Address;
+  /** The new owner: 32 bytes (padded address) or 64 bytes (passkey x, y) */
+  subject: Hex;
+  /** ISO 8601 */
+  expiry: string;
+  /** ISO 8601 */
+  createdAt: string;
+  /** The request on each network, as the recovery service tracks it */
+  chains: CeremonyChain[];
+  /** The request as each network's recovery manager holds it */
+  onChain?: RecoveryRequestOnChain[];
+};
+
+type RecoveryRequestOnChain = {
+  chainId: number;
+  /** true: held, and can complete from executeAt; false: none by this id; null: the read failed */
+  pending: boolean | null;
+  /** ISO 8601; null unless pending */
+  executeAt: string | null;
+};
+```
+
+Every field and every status is described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response), and the request statuses under [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus#request-statuses).
+
+## Behavior
+
+1. Reads the recovery setup on every network that supports recovery, and every page of the account's list of open requests
+2. Reads each open request from each of its networks' recovery managers, into `onChain`. A request a network holds shows there whatever the recovery service reports; a network that could not be read says `pending: null`
+3. Never returns part of the list: when the service is still paging after 20 pages, it throws `RecoveryListIncompleteError` (`-32603`)
+
+Throws `RecoveryBackendError` when the setup or a page of the list cannot be read. See [Recovery errors](/advanced/recovery-errors).
+
+Nothing tells the owner about an open request on its own: JAW sends no email, push message or other alert. The wallet's connect screen shows a warning, and your app can show one from this read.
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const { chains, pending } = await account.getRecovery();
+
+for (const chain of chains) {
+  if (chain.status === 'OK') {
+    console.log(chain.chainId, `${chain.threshold} of ${chain.recoveries.length} guardians`);
+  } else {
+    console.log(chain.chainId, 'did not answer');
+  }
+}
+
+for (const request of pending) {
+  const held = request.onChain?.filter((network) => network.pending === true) ?? [];
+  console.log(
+    request.requestId,
+    'can complete on',
+    held.map((network) => network.chainId)
+  );
+}
+```
+
+## Related
+
+- [account.setupRecovery()](/account/setupRecovery) - Set up or change the guardians
+- [account.cancelRecovery()](/account/cancelRecovery) - Cancel an open request
+- [account.getRecoveryNetworks()](/account/getRecoveryNetworks) - Where a change would go
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - The same read through the provider, for any address

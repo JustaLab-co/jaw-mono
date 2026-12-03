@@ -1,0 +1,533 @@
+# Add Account Recovery to Your App
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Let a user who lost their passkey get back into the same account. The owner picks guardians (people they trust, or a service) and how many of them must approve. When the passkey is lost, the user creates a new passkey and opens a recovery request. Once enough guardians approve and a waiting period passes, the new passkey becomes an owner of the account.
+
+**What you can do:**
+
+- **Set up guardians** - Ask the wallet to approve the guardians, their waiting period and the number of approvals
+- **Start a recovery** - Open a request for an account whose passkey is lost, with no connection
+- **Follow and cancel** - Show a request's approvals and state per network, and let the owner cancel it
+- **Approve** - Let guardians approve from a link, with a passkey, a browser wallet or a server key
+
+:::info[What recovery does not do]
+
+- It does not remove the lost passkey. The user can remove it afterwards, one network at a time, as a paid transaction.
+- It does not protect against someone who holds a working passkey for the account.
+- There are no emails, push messages or other alerts. An owner sees a pending request only on the connect screen.
+- It covers only the networks where recovery was set up.
+- It depends on JAW's hosted services and cannot be self-hosted.
+- One request is relayed to each network on its own, and it can complete on some networks and not on others.
+- The new passkey works only on the networks where the recovery completed.
+
+:::
+
+## How It Works
+
+1. **The owner sets up guardians** - The app proposes the guardians and the threshold. The owner confirms with their passkey, and JAW relays that one signature to every network where the account can take it.
+2. **The user loses their passkey** - From "Lost your passkey?" on the connect screen, or from your app, they create a new passkey and open a request. They get a link to send to their guardians, and a request code to read to them.
+3. **Guardians approve** - Each guardian opens the link, compares the request code with the owner, and approves.
+4. **The request waits** - Once enough guardians approved, the request is queued on each network and waits out its delay. The owner can cancel it during that wait.
+5. **The new passkey works** - After the wait, the new passkey is an owner of the account on each network where the request completed.
+
+A guardian is either an address (a wallet or a server key) or a passkey public key. Each guardian has its own delay in seconds. A request waits for the longest delay among the guardians that approved it, so it waits at least the threshold-th smallest delay: that is the least time the owner has to cancel.
+
+Recovery is account-level: the methods take no `chainId`. A change goes to every network where the account can take it, and a request is sent to every network where the recovery manager is an owner of the account.
+
+## Installation
+
+:::code-group
+
+```bash [npm]
+npm install @jaw.id/wagmi wagmi @tanstack/react-query
+```
+
+```bash [pnpm]
+pnpm add @jaw.id/wagmi wagmi @tanstack/react-query
+```
+
+```bash [yarn]
+yarn add @jaw.id/wagmi wagmi @tanstack/react-query
+```
+
+```bash [bun]
+bun add @jaw.id/wagmi wagmi @tanstack/react-query
+```
+
+:::
+
+For App-Specific mode, also install `@jaw.id/ui`. If you haven't set up JAW yet, start with the [Quickstart](/guides/quickstart) guide.
+
+## Cross-Platform with Wagmi
+
+In Cross-Platform mode (the default), every recovery screen opens on keys.jaw.id, and guardians approve on its hosted page. The connector needs no recovery option.
+
+```typescript
+import { createConfig, http } from 'wagmi';
+import { baseSepolia } from 'wagmi/chains';
+import { jaw } from '@jaw.id/wagmi';
+
+export const config = createConfig({
+  chains: [baseSepolia],
+  connectors: [
+    jaw({
+      apiKey: 'YOUR_API_KEY',
+      appName: 'My App',
+    }),
+  ],
+  transports: {
+    [baseSepolia.id]: http(),
+  },
+});
+```
+
+### 1. Set Up Guardians
+
+Pass the whole end state: every guardian the account should have and the threshold. A guardian left out is removed. Commitments are addresses (padded to 32 bytes for you) or 64-byte passkey public keys, and `delay` is in seconds.
+
+```tsx
+import { useSetupRecovery } from '@jaw.id/wagmi';
+import type { Address } from 'viem';
+
+const FRIEND: Address = '0x1111111111111111111111111111111111111111'; // a guardian's wallet
+const BACKUP: Address = '0x2222222222222222222222222222222222222222'; // the user's backup wallet
+
+function SetUpRecoveryButton() {
+  const { mutate: setupRecovery, data, isPending } = useSetupRecovery();
+
+  const handleSetup = () => {
+    setupRecovery({
+      recoveries: [
+        { commitment: FRIEND, delay: 172800 }, // 48 hours
+        { commitment: BACKUP, delay: 172800 },
+      ],
+      threshold: 2,
+    });
+  };
+
+  return (
+    <div>
+      <button onClick={handleSetup} disabled={isPending}>
+        {isPending ? 'Confirming...' : 'Set up recovery'}
+      </button>
+      {data?.skipped?.length ? <p>Not set up yet on {data.skipped.length} network(s)</p> : null}
+    </div>
+  );
+}
+```
+
+The guardian addresses in these examples are placeholders: replace them with your guardians' own addresses.
+
+The request is checked before any screen opens: an empty list, a repeated guardian, a threshold above the number of guardians, or a commitment the verifier could never accept fails with `-32602`. Leave `provider` out: the only verifier accepted is the default one. An address guardian must be a key: the setup refuses an address that holds a contract on a network the change goes to, and accepts an EIP-7702 delegated address.
+
+### 2. Read the State
+
+`useRecovery` returns the account's config on every network that supports recovery, and its requests that can still complete. It reads the connected account, or any address you pass, with or without a connection.
+
+```tsx
+import { useRecovery } from '@jaw.id/wagmi';
+
+function RecoveryStatus() {
+  const { data: recovery, isLoading } = useRecovery();
+
+  if (isLoading || !recovery) return <p>Loading...</p>;
+
+  const setUpOn = recovery.chains.filter(
+    (chain) => chain.status === 'OK' && chain.enrolled && chain.recoveries.length > 0
+  );
+
+  return (
+    <div>
+      <p>Guardians set on {setUpOn.length} network(s)</p>
+      {recovery.pending.length > 0 && <p>{recovery.pending.length} recovery request(s) open</p>}
+    </div>
+  );
+}
+```
+
+A network that did not answer has `status: 'UNREACHABLE'` and `null` fields: check `status` before reading the rest.
+
+### 3. What the User Sees
+
+The screens on keys.jaw.id, in order:
+
+| Step       | Screen                                                                                                                                                                                                                                                  |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Setup      | "Set up recovery" (or "Update recovery" for an edit): the guardians, marked added or removed, the waiting period and the networks the change goes to. Nothing on it is editable. The user confirms with their passkey and sees the outcome per network. |
+| Activation | When no network can take the change yet, for example because the account is not deployed, the setup screen first offers one ordinary transaction on the connected network, paid like any other.                                                         |
+| Start      | "Recover your account.": the user types the account's name or address, reviews it ("New key, same account."), and presses "Create new passkey".                                                                                                         |
+| Request    | "Ask your guardians.": the guardians and their approvals, the link under "Link for your guardians", and "Your request code: XXX-XXX".                                                                                                                   |
+| Owner      | On the connect screen, for the account it offers: "Someone is recovering this account" with "Review and cancel".                                                                                                                                        |
+| Finish     | "Open my account" signs in with the new passkey. "You're back in." offers to remove the old passkey on that network.                                                                                                                                    |
+
+### 4. Start a Recovery
+
+The user can start from the "Lost your passkey?" link on the connect screen, with nothing in your code. To start from your app, call `useStartRecovery`. It needs no connection: the user has lost the passkey they would connect with. Pass `account` when your app knows it; without it, the screen asks.
+
+```tsx
+import { useStartRecovery } from '@jaw.id/wagmi';
+import { recoveryRequestCode } from '@jaw.id/core';
+import type { Address } from 'viem';
+
+function LostPasskey({ account }: { account?: Address }) {
+  const { mutate: startRecovery, data, isPending } = useStartRecovery();
+
+  if (data) {
+    return (
+      <div>
+        <p>Send this link to your guardians: https://keys.jaw.id/recover/approve/{data.requestId}</p>
+        <p>Your request code: {recoveryRequestCode(data.requestId)}. Read it to each guardian who contacts you.</p>
+      </div>
+    );
+  }
+
+  return (
+    <button onClick={() => startRecovery({ account })} disabled={isPending}>
+      Lost your passkey?
+    </button>
+  );
+}
+```
+
+`data` holds the request: `requestId`, `account`, `subject` (the new passkey's public key), `salt` and `expiry`. Keep the `requestId` to follow the request.
+
+The start is refused before any passkey is created when recovery is not set up for the account on any network.
+
+### 5. Follow a Request
+
+`useRecoveryStatus` reads one request by its id, with no connection. It waits until `requestId` is set. Set `query.refetchInterval` to keep it current while it is on screen.
+
+```tsx
+import { useRecoveryStatus } from '@jaw.id/wagmi';
+import type { Hex } from 'viem';
+
+function RecoveryProgress({ requestId }: { requestId: Hex }) {
+  const { data: ceremony } = useRecoveryStatus({
+    requestId,
+    query: { refetchInterval: 10_000 },
+  });
+
+  if (!ceremony) return <p>Loading...</p>;
+
+  return (
+    <div>
+      <p>
+        Approvals: {ceremony.collected ?? '?'} of {ceremony.threshold ?? '?'}
+      </p>
+      <ul>
+        {ceremony.chains.map((chain) => (
+          <li key={chain.chainId}>
+            Chain {chain.chainId}: {chain.status}
+            {chain.executeAt && `, can complete from ${new Date(chain.executeAt).toLocaleString()}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+Each network has its own status. `COLLECTING` means approvals are still short of the threshold. `REQUESTED` means the request is on the network and waits out its delay. `EXECUTED` means the new passkey is an owner there. `CANCELLED` means the owner's cancel landed there. See the [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) reference for every status.
+
+### 6. Cancel a Request
+
+The owner cancels with their current passkey. Read the open requests with `useRecovery` and pass the `requestId`. One signature is relayed to every network where the request is queued or waiting.
+
+```tsx
+import { useRecovery, useCancelRecovery } from '@jaw.id/wagmi';
+import { recoveryRequestCode } from '@jaw.id/core';
+
+function RecoveryWarning() {
+  const { data: recovery } = useRecovery();
+  const { mutate: cancelRecovery, isPending } = useCancelRecovery();
+
+  const request = recovery?.pending[0];
+  if (!request) return null;
+
+  return (
+    <div>
+      <p>Someone asked to recover this account. Request code: {recoveryRequestCode(request.requestId)}</p>
+      <button onClick={() => cancelRecovery({ requestId: request.requestId })} disabled={isPending}>
+        {isPending ? 'Cancelling...' : 'Cancel this recovery'}
+      </button>
+    </div>
+  );
+}
+```
+
+There is something to cancel only once enough guardians approved and the request is queued or waiting on a network. While it is still collecting approvals, the cancel screen reads "Nothing to cancel yet" and tells the owner to ask their guardians not to approve it.
+
+### 7. Guardians Approve
+
+Guardians approve on the hosted page at `https://keys.jaw.id/recover/approve/<requestId>`, the link the user sends them. A guardian with a JAW passkey signs in there and approves; a guardian with a browser wallet connects it and signs the approval. The page shows the request code, and approval stays off until the guardian ticks two confirmations, one of them that they contacted the owner themselves.
+
+A guardian can also approve inside your app with `useApproveRecovery`. With the JAW connector it opens the guardian screen on keys.jaw.id and needs no connection:
+
+```tsx
+import { useApproveRecovery } from '@jaw.id/wagmi';
+import type { Hex } from 'viem';
+
+function ApproveButton({ requestId }: { requestId: Hex }) {
+  const { mutate: approveRecovery, data, isPending } = useApproveRecovery();
+
+  if (data) return <p>Approved: {`${data.collected} of ${data.threshold}`}</p>;
+
+  return (
+    <button onClick={() => approveRecovery({ requestId })} disabled={isPending}>
+      Review the request
+    </button>
+  );
+}
+```
+
+With another connected wallet, pass your JAW API key as `apiKey`: the wallet signs the request's typed data and the approval is posted with that key. See [useApproveRecovery](/wagmi/useApproveRecovery).
+
+## App-Specific with ReactUIHandler
+
+In App-Specific mode, the same hooks open your app's own dialogs, rendered by `ReactUIHandler` from `@jaw.id/ui`. Passkeys belong to your app's domain, so a guardian's passkey cannot sign on keys.jaw.id: your app hosts the page where guardians approve, and names it in the `recoveryApproveUrl` preference.
+
+```typescript
+import { createConfig, http } from 'wagmi';
+import { baseSepolia } from 'wagmi/chains';
+import { jaw } from '@jaw.id/wagmi';
+import { Mode } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+export const config = createConfig({
+  chains: [baseSepolia],
+  connectors: [
+    jaw({
+      apiKey: 'YOUR_API_KEY',
+      appName: 'My App',
+      preference: {
+        mode: Mode.AppSpecific,
+        uiHandler: new ReactUIHandler(),
+        recoveryApproveUrl: 'https://myapp.com/recover/approve',
+      },
+    }),
+  ],
+  transports: {
+    [baseSepolia.id]: http(),
+  },
+});
+```
+
+`recoveryApproveUrl` must be an absolute https URL; http is accepted only on `localhost` and `127.0.0.1`. The guardian link is that URL with the request id appended as a path segment: `https://myapp.com/recover/approve/0x...`.
+
+:::warning
+Without `recoveryApproveUrl`, `useStartRecovery` fails with `-32602` before any screen opens, so no passkey is created. `ReactUIHandler` also hides "Lost your passkey?" on the connect screen and logs a warning once in the console.
+:::
+
+### Steps 1 to 6
+
+Setup, reading, starting, following and cancelling use the same hooks and code as in [Cross-Platform](#cross-platform-with-wagmi). The dialogs are your app's: the setup review, the start screens with the request code and the link to your page, the owner's warning on the connect screen, and the cancel review. In your own UI, build the guardian link from `recoveryApproveUrl` instead of keys.jaw.id.
+
+### 7. Host the Guardian Page
+
+Serve a page at `<recoveryApproveUrl>/<requestId>`. With `ReactUIHandler`, the page only has to read the id from the URL and call `useApproveRecovery`: the guardian dialog it opens (`GuardianApproveDialog`, also exported by `@jaw.id/ui`) signs the guardian in with their passkey, reads the request, checks it against its id, shows the account, when the new passkey was made, the waiting period, until when the approval can be given and the request code, and asks the guardian to confirm two things before Approve turns on. It approves exactly the request on screen.
+
+```tsx
+'use client';
+
+import { useParams } from 'next/navigation';
+import { useApproveRecovery } from '@jaw.id/wagmi';
+import { isHex } from 'viem';
+
+export default function GuardianApprovePage() {
+  const { requestId } = useParams<{ requestId: string }>();
+  const { mutate: approveRecovery, data, error, isPending } = useApproveRecovery();
+
+  if (!isHex(requestId)) return <p>This link is not a recovery request.</p>;
+  if (data) return <p>{`You approved. ${data.collected} of ${data.threshold} approvals.`}</p>;
+
+  return (
+    <div>
+      <button onClick={() => approveRecovery({ requestId })} disabled={isPending}>
+        Review the request
+      </button>
+      {error && <p>{error.message}</p>}
+    </div>
+  );
+}
+```
+
+A guardian with a browser wallet needs your page to do the steps itself. In this order:
+
+1. Read the request by its id with `getCeremony`.
+2. Check it with `assertCeremonyForRequest`, and show nothing of a request that fails.
+3. Show the account, the new passkey (`subject`) and when it was made, the request code from `recoveryRequestCode`, the wait and the expiry.
+4. Ask the guardian to confirm the request code with the owner, then let them connect their wallet.
+5. Approve with `approveRecovery`, passing the request you displayed as `ceremony`, so what is signed is what was shown.
+
+```tsx
+import {
+  approveRecovery,
+  assertCeremonyForRequest,
+  getCeremony,
+  minimumRecoveryDelay,
+  recoveryRequestCode,
+  type Ceremony,
+} from '@jaw.id/core';
+import { createWalletClient, custom, type EIP1193Provider, type Hex } from 'viem';
+
+const API_KEY = 'YOUR_API_KEY';
+
+// Steps 1 and 2: read the request, and refuse one that is not the request its id names
+async function loadRequest(requestId: Hex): Promise<Ceremony> {
+  const ceremony = await getCeremony(requestId, API_KEY);
+  assertCeremonyForRequest(ceremony, requestId);
+  return ceremony;
+}
+
+// Step 3: what the page shows before the guardian approves
+function describeRequest(ceremony: Ceremony) {
+  const wait =
+    ceremony.guardians && ceremony.threshold !== null
+      ? minimumRecoveryDelay(ceremony.guardians, ceremony.threshold)
+      : null;
+  return {
+    account: ceremony.account,
+    newPasskey: ceremony.subject,
+    madeAt: ceremony.createdAt,
+    requestCode: recoveryRequestCode(ceremony.requestId),
+    waitSeconds: wait,
+    approveBefore: ceremony.expiry,
+  };
+}
+
+// Step 5: the guardian's wallet signs the request that is on screen
+async function approveWithWallet(ethereum: EIP1193Provider, shown: Ceremony) {
+  const [address] = await ethereum.request({ method: 'eth_requestAccounts' });
+  const wallet = createWalletClient({ account: address, transport: custom(ethereum) });
+
+  return await approveRecovery({
+    requestId: shown.requestId,
+    apiKey: API_KEY,
+    ceremony: shown,
+    signer: {
+      address,
+      signTypedData: (typedData) => wallet.signTypedData(typedData),
+    },
+  });
+}
+```
+
+Before any signing prompt, `approveRecovery` checks that the request matches its id, that its expiry has not passed, and that the signer is one of its guardians. A signer that is not a guardian is refused with `-32602`, and nothing is signed.
+
+## A Service as a Guardian
+
+A server can be a guardian with its own key. Register the key's address as a guardian, and approve with the standalone `approveRecovery` from `@jaw.id/core` and a viem local account:
+
+```typescript
+import { approveRecovery, assertCeremonyForRequest, getCeremony, recoveryRequestCode } from '@jaw.id/core';
+import { privateKeyToAccount } from 'viem/accounts';
+import type { Hex } from 'viem';
+
+const signer = privateKeyToAccount(process.env.GUARDIAN_PRIVATE_KEY as Hex);
+const apiKey = process.env.JAW_API_KEY;
+
+async function approveAsService(requestId: Hex, codeFromOwner: string) {
+  const ceremony = await getCeremony(requestId, apiKey);
+  assertCeremonyForRequest(ceremony, requestId);
+
+  // Your own checks: the SDK does not know who opened the request
+  if (recoveryRequestCode(requestId) !== codeFromOwner) {
+    throw new Error('The request code does not match what the owner read out');
+  }
+
+  const approval = await approveRecovery({ requestId, signer, apiKey, ceremony });
+  return approval; // { collected, threshold, queued }
+}
+```
+
+The SDK checks only that the request is the one its id names, that it has not expired, and that your key is one of its guardians. It does not check who opened the request. Before approving, your service must check itself that:
+
+- The account is one your service guards, and its owner asked you for this recovery through a channel you already trust for them, such as a signed-in session or your support process.
+- The request code the owner reads to you matches `recoveryRequestCode(requestId)`.
+- The account has no other open request you were not told about: `listAllCeremonies(account, { pending: true }, apiKey)` from `@jaw.id/core` lists them.
+
+## After Setup: Networks Without the Guardians
+
+A setup goes to every network that can take it. The result's `skipped` lists the networks left as they were, with a reason:
+
+| Reason        | Meaning                                                                |
+| ------------- | ---------------------------------------------------------------------- |
+| `behind`      | The network holds no guardians while another network holds some        |
+| `out-of-sync` | The network holds different guardians or a different threshold         |
+| `not-owner`   | The passkey that signed is not an owner of the account on that network |
+| `unreachable` | The network did not answer; try again                                  |
+
+On the outcome screen, the wallet offers to copy the guardians to the networks that are `behind` or `out-of-sync`: `Set up on <network>` when they are all `behind`, else `Bring <network> in line`. Calling `useSetupRecovery` again with the same guardians opens the review with the same offer under "Not every network has these guardians". Nothing is signed until the user confirms it.
+
+A network where the account is not deployed (`not-deployed`) or where recovery is not yet an owner of the account (`not-available`) cannot take a relayed change. With the headless `Account` class, [`getRecoveryNetworks`](/account/getRecoveryNetworks) marks the ones one ordinary transaction from the account there would fix with `enabledByTransaction`, and [`syncRecovery`](/account/syncRecovery) copies the guardians to networks that are `behind` or `out-of-sync`:
+
+```typescript
+const { networks } = await account.getRecoveryNetworks();
+
+if (networks.some((network) => network.status === 'behind' || network.status === 'out-of-sync')) {
+  const { batches, skipped } = await account.syncRecovery();
+}
+```
+
+## After a Recovery
+
+The new passkey works on the networks where the recovery completed. Signing in with it on a network where it has not completed throws `RecoveryNotFinishedError`, or `AccountNotOnNetworkError` where the account is not deployed. The wallet's sign-in screen shows where the request stands instead.
+
+The lost passkey is still an owner of the account. Offer to remove it:
+
+- **In the screens** - After "Open my account", the completion screen offers "Remove passkey" for the network it signed in on, with a confirm step. The setup review offers the same.
+- **In your own UI** - `@jaw.id/ui` exports `RemoveOldPasskey`, which takes an `Account`, lists its other passkeys on one network and removes the one the user confirms.
+- **Headless** - [`listOwners`](/account/listOwners) lists the owners on the connected network; the lost passkey has `kind: 'other'` and 64-byte `ownerBytes`. [`removeOwner`](/account/removeOwner) removes it there.
+
+```typescript
+import { size } from 'viem';
+
+const owners = await account.listOwners();
+const [oldPasskey] = owners.filter((owner) => owner.kind === 'other' && size(owner.ownerBytes) === 64);
+
+if (oldPasskey) {
+  const hash = await account.removeOwner(oldPasskey.ownerBytes);
+}
+```
+
+A removal is an ordinary transaction on one network, paid like any other. Other networks keep the old passkey until it is removed there too.
+
+## Handling Failures
+
+Recovery errors carry a reason that `describeRecoveryError` from `@jaw.id/core` turns into a `kind` and whether trying again can help. See [Recovery errors and limits](/advanced/recovery-errors) for every kind.
+
+```tsx
+import { useApproveRecovery } from '@jaw.id/wagmi';
+import { describeRecoveryError } from '@jaw.id/core';
+
+function useApproveWithMessages() {
+  return useApproveRecovery({
+    mutation: {
+      onError: (error) => {
+        const { kind, retry } = describeRecoveryError(error);
+        if (kind === 'request-expired') console.log('This request expired. Ask the owner to start again.');
+        else if (retry.kind === 'soon') console.log('The service is busy. Try again in a moment.');
+      },
+    },
+  });
+}
+```
+
+## What to Tell Your Users
+
+- **Owners: check the connect screen.** There are no emails, push messages or other alerts. A pending request shows only on the connect screen, as "Someone is recovering this account", for the account it offers. If it wasn't you, press "Review and cancel".
+- **Owners: choose a wait you would notice.** The waiting period is the time to cancel a request you did not start. A request can be cancelled once it is queued or waiting on a network. Before that, while it collects approvals, tell your guardians not to approve it.
+- **Guardians: confirm the request code.** Before approving, contact the owner yourself on a channel you already use with them, such as a phone number you already have, and ask them to read the request code from their screen. Approve only if it matches the code on your screen.
+- **Recovering users: send the link and read the code.** Send the link to each guardian, and read your request code to each one who contacts you.
+
+## Related
+
+- [Account recovery](/concepts/recovery) - How recovery works
+- [Recovery errors and limits](/advanced/recovery-errors) - Every error kind and limit
+- [wallet_setupRecovery](/api-reference/wallet_setupRecovery) - RPC method reference
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - RPC method reference
+- [wallet_approveRecovery](/api-reference/wallet_approveRecovery) - RPC method reference
+- [useSetupRecovery](/wagmi/useSetupRecovery) - Wagmi hook reference

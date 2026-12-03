@@ -1,0 +1,209 @@
+# wallet_getRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Read an account's recovery setup on every network that supports recovery, and its recovery requests that can still complete. It is silent: no screen opens and nothing is signed.
+
+**Authentication Required:** No (if address provided)
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_getRecovery',
+  params: [{ address: '0x1234567890123456789012345678901234567890' }],
+});
+```
+
+### Parameters
+
+| Name      | Type          | Required | Description             |
+| --------- | ------------- | -------- | ----------------------- |
+| `address` | `0x${string}` | No\*     | Account address to read |
+
+\*Required if no account is connected. The connected account is read when it is omitted.
+
+An `address` you send is read as it is, whichever account is connected. An `address` that is not a 20-byte hex address is refused with `-32602`.
+
+### Example
+
+```json
+[{ "address": "0x1234567890123456789012345678901234567890" }]
+```
+
+Or for the connected account:
+
+```json
+[]
+```
+
+## Response
+
+Returns the account's recovery state.
+
+### Example
+
+```json
+{
+  "chains": [
+    {
+      "chainId": 84532,
+      "status": "OK",
+      "deployed": true,
+      "enrolled": true,
+      "threshold": 2,
+      "recoveries": [
+        {
+          "recoveryId": "0x4f1a...",
+          "provider": "0x20e4...",
+          "commitment": "0x0000000000000000000000001111111111111111111111111111111111111111",
+          "delay": 172800,
+          "recognized": true
+        }
+      ]
+    },
+    {
+      "chainId": 11155111,
+      "status": "UNREACHABLE",
+      "deployed": null,
+      "enrolled": null,
+      "threshold": null,
+      "recoveries": null
+    }
+  ],
+  "pending": [
+    {
+      "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938",
+      "account": "0x1234567890123456789012345678901234567890",
+      "subject": "0x8f3a...",
+      "expiry": "2027-01-02T10:00:00.000Z",
+      "createdAt": "2026-12-03T10:00:00.000Z",
+      "chains": [
+        {
+          "chainId": 84532,
+          "status": "REQUESTED",
+          "executeAt": "2026-12-05T10:05:00.000Z",
+          "requestTxHash": "0x7d2e...",
+          "executeTxHash": null,
+          "reason": null
+        }
+      ],
+      "onChain": [{ "chainId": 84532, "pending": true, "executeAt": "2026-12-05T10:05:00.000Z" }]
+    }
+  ]
+}
+```
+
+### chains
+
+One entry per network that supports recovery. Check `status` before reading the other fields.
+
+| Field        | Type                    | Description                                                                            |
+| ------------ | ----------------------- | -------------------------------------------------------------------------------------- |
+| `chainId`    | `number`                | The network                                                                            |
+| `status`     | `'OK' \| 'UNREACHABLE'` | `OK`: the network answered. `UNREACHABLE`: it did not, and every other field is `null` |
+| `deployed`   | `boolean \| null`       | Whether the account has code on this network                                           |
+| `enrolled`   | `boolean \| null`       | Whether the recovery manager is one of the account's owners here                       |
+| `threshold`  | `number \| null`        | Approvals a recovery needs here; `1` when it was never set                             |
+| `recoveries` | `array \| null`         | The guardians held for the account here (see below)                                    |
+
+Each guardian in `recoveries`:
+
+| Field        | Type          | Description                                                                                                                                          |
+| ------------ | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `recoveryId` | `0x${string}` | The guardian's id on the recovery manager                                                                                                            |
+| `provider`   | `0x${string}` | The contract that checks this guardian's approvals                                                                                                   |
+| `commitment` | `0x${string}` | A 32-byte padded address or a 64-byte passkey public key                                                                                             |
+| `delay`      | `number`      | Seconds between a request and the moment it can complete                                                                                             |
+| `recognized` | `boolean`     | Whether `provider` is `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, the only one this SDK adds or approves for. Another is shown, and any change removes it |
+
+### pending
+
+The account's requests that can still complete, newest first: still collecting approvals, waiting out their delay, or with a cancel that did not land, on at least one network.
+
+| Field       | Type          | Description                                                                                                                                                                                                                    |
+| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `requestId` | `0x${string}` | The request's id, the same on every network                                                                                                                                                                                    |
+| `account`   | `0x${string}` | The account being recovered                                                                                                                                                                                                    |
+| `subject`   | `0x${string}` | The new owner the guardians approve: a 64-byte passkey public key, or a 32-byte padded address                                                                                                                                 |
+| `expiry`    | `string`      | The expiry each guardian's approval is signed over (ISO 8601)                                                                                                                                                                  |
+| `createdAt` | `string`      | When it was opened (ISO 8601)                                                                                                                                                                                                  |
+| `chains`    | `array`       | The request on each network, as the recovery service tracks it: `chainId`, `status`, `executeAt`, `requestTxHash`, `executeTxHash`, `reason`. See [request statuses](/api-reference/wallet_getRecoveryStatus#request-statuses) |
+| `onChain`   | `array`       | The request as each network's recovery manager holds it (see below)                                                                                                                                                            |
+
+Each entry of `onChain`:
+
+| Field       | Type              | Description                                                                                                                                                                                 |
+| ----------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chainId`   | `number`          | The network                                                                                                                                                                                 |
+| `pending`   | `boolean \| null` | `true`: the manager holds the request, and anyone can complete it from `executeAt`, whatever `chains` says. `false`: it holds none by this id. `null`: the read failed, so nothing is known |
+| `executeAt` | `string \| null`  | When the request can complete (ISO 8601); `null` unless `pending` is `true`                                                                                                                 |
+
+A manager deletes a request when it completes or is cancelled, so `pending: false` covers a request that never landed there, one that completed, and one that was cancelled.
+
+## Behavior
+
+- Silent: never opens a screen or prompts, connected or not
+- Reads the address you send, else the connected account
+- Reads every page of the request list. When the list cannot be read in full, the call fails with `-32603` rather than return part of it or an empty list
+- `onChain` is read from each network directly, so a request a network holds shows there even when the recovery service reports otherwise
+- Nothing tells the owner about a pending request on its own: JAW sends no email, push message or other alert. The connect screen shows a warning, and your app can show one from this read
+
+## Errors
+
+| Code   | Description                                                                                      |
+| ------ | ------------------------------------------------------------------------------------------------ |
+| -32602 | Invalid params (address required when no account is connected, or not a 20-byte address)         |
+| -32603 | The request list could not be read in full                                                       |
+| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors) |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, type RecoveryState } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+
+const recovery = (await jaw.provider.request({
+  method: 'wallet_getRecovery',
+  params: [{ address: '0x1234567890123456789012345678901234567890' }],
+})) as RecoveryState;
+
+const held = recovery.pending.filter((request) => request.onChain?.some((network) => network.pending === true));
+if (held.length > 0) {
+  console.log('A recovery is waiting to complete', held[0].requestId);
+}
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type RecoveryState } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+  },
+});
+
+// The connected account
+const recovery = (await jaw.provider.request({
+  method: 'wallet_getRecovery',
+})) as RecoveryState;
+
+console.log(recovery.chains.filter((chain) => chain.status === 'OK' && chain.recoveries.length > 0));
+```
+
+:::
+
+## Related Methods
+
+- [wallet_setupRecovery](/api-reference/wallet_setupRecovery) - Set up or change the guardians
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Follow one request
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - Cancel a request
+- [account.getRecovery()](/account/getRecovery) - The same read from the headless `Account`
