@@ -83,7 +83,7 @@ jobs:
             git push origin --tags
             bunx nx release publish
           else
-            bunx nx release --yes
+            tools/ci/release.sh
           fi
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

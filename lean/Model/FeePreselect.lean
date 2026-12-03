@@ -14,7 +14,8 @@ Assumptions:
 - React state updates are applied in order; the owner's pick is a ref read inside the updater.
 - `ownerNow` is the owner's token as the new list has it, which production finds by address
   in `updatedFeeTokens`; `none` when the list no longer offers it. Its `failed` is
-  `failedToEstimate`: the estimate failed for a reason other than a shortfall or a call revert.
+  `failedToEstimate` on a round whose error `isTransient` reads as one a retry can fix: a
+  timeout, a network error, a 5xx or no response, or a -32000.
 - A token is identified by its whole record; production compares lowercased addresses, which
   name one option each within a list.
 - The AA21 and error handlers are modelled only as `fallback`, a step that may select any
