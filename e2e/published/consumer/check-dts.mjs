@@ -21,11 +21,6 @@ function resolves(from, specifier) {
   return [base, `${stem}.d.ts`, join(base, 'index.d.ts')].some(existsSync);
 }
 
-// Known and not yet fixed: ui's declarations import its source stylesheet,
-// which the build ships as dist/index.css. Remove the entry with the fix; the
-// assertion below fails if the list and reality drift in either direction.
-const KNOWN = ['node_modules/@jaw.id/ui/dist/index.d.ts: ./styles.css'];
-
 const missing = [];
 for (const name of ['core', 'wagmi', 'ui']) {
   for (const file of declarations(`node_modules/@jaw.id/${name}/dist`)) {
@@ -34,5 +29,5 @@ for (const name of ['core', 'wagmi', 'ui']) {
     }
   }
 }
-assert.deepEqual(missing, KNOWN, 'declarations point at files that were not published');
+assert.deepEqual(missing, [], 'declarations point at files that were not published');
 console.log('dts ok');

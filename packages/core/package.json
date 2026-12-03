@@ -39,7 +39,8 @@
     "!**/*.tsbuildinfo"
   ],
   "scripts": {
-    "generate-sdk-info": "bunx tsx scripts/generate-sdk-info.ts"
+    "generate-sdk-info": "bunx tsx scripts/generate-sdk-info.ts",
+    "prepack": "node scripts/check-sdk-version.mjs"
   },
   "nx": {
     "targets": {
