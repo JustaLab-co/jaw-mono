@@ -1,3 +1,32 @@
+## 1.18.0 (2026-12-03)
+
+### 🚀 Features
+
+- **core:** check each fee token after the calls ([e9eea05f](https://github.com/JustaLab-co/jaw-mono/commit/e9eea05f))
+
+### 🩹 Fixes
+
+- **core:** keep the quote status and code as cause ([62f448d0](https://github.com/JustaLab-co/jaw-mono/commit/62f448d0))
+- **core:** try every quote the paymaster has not refused ([b208a607](https://github.com/JustaLab-co/jaw-mono/commit/b208a607))
+- **core:** retry the estimate when the paymaster refuses a token ([f4f7aba4](https://github.com/JustaLab-co/jaw-mono/commit/f4f7aba4))
+- **core:** keep the -32602 code on a typed fee refusal ([08421fda](https://github.com/JustaLab-co/jaw-mono/commit/08421fda))
+- **core:** keep the first quote over a token read empty ([917d608f](https://github.com/JustaLab-co/jaw-mono/commit/917d608f))
+- **core:** decode each balance read after the calls alone ([b76de050](https://github.com/JustaLab-co/jaw-mono/commit/b76de050))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
+## 1.17.1 (2026-12-03)
+
+### 🩹 Fixes
+
+- **core:** refuse typed data primary types no account accepts ([#713](https://github.com/JustaLab-co/jaw-mono/pull/713))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.17.0 (2026-12-03)
 
 ### 🚀 Features

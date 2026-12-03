@@ -95,6 +95,16 @@ export function NetworkFeeRow({
     setRetrying(true);
     void Promise.resolve(onRetryEstimation()).finally(() => setRetrying(false));
   };
+  const retryButton = onRetryEstimation && (
+    <button
+      type="button"
+      onClick={retry}
+      disabled={disabled || running || retrying}
+      className="text-muted-foreground text-body-xs font-mono underline disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {retrying ? 'Retrying…' : 'Retry'}
+    </button>
+  );
 
   const feeValue = (() => {
     const estimatingEth = gasFeeLoading && !isPayingWithErc20;
@@ -107,16 +117,7 @@ export function NetworkFeeRow({
             text="Fee estimation failed"
             detail="The network fee couldn't be estimated. Try again in a moment. If it keeps failing, cancel and start again from the app."
           />
-          {onRetryEstimation && (
-            <button
-              type="button"
-              onClick={retry}
-              disabled={disabled || running || retrying}
-              className="text-muted-foreground text-body-xs font-mono underline disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {retrying ? 'Retrying…' : 'Retry'}
-            </button>
-          )}
+          {retryButton}
         </div>
       );
     }
@@ -187,10 +188,13 @@ export function NetworkFeeRow({
         }
         if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
           return (
-            <InlineWarning
-              text="Estimation failed"
-              detail={`The fee in ${selectedFeeToken.symbol} couldn't be estimated. Pick another token to pay with.`}
-            />
+            <div className="flex flex-col items-start gap-1">
+              <InlineWarning
+                text="Estimation failed"
+                detail={`The fee in ${selectedFeeToken.symbol} couldn't be estimated. Try again, or pick another token to pay with.`}
+              />
+              {retryButton}
+            </div>
           );
         }
         // The balance must cover the worst-case ceiling; the ceiling-less legs carry the

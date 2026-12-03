@@ -64,6 +64,12 @@ export interface UseGasEstimationResult {
   isPayingWithErc20: boolean;
   /** Re-estimate gas (useful after transaction changes) */
   refetch: () => void;
+  /**
+   * Takes the fee token a send was refused for out of the offer, until the calls change, and
+   * estimates again. True when `error` is the paymaster refusing a fee token on offer that the
+   * calls would leave short, so the caller keeps the dialog open; false for any other error.
+   */
+  markFeeRefused: (error: unknown) => boolean;
 }
 
 // ============================================================================
@@ -127,6 +133,40 @@ function describeFailure(error: unknown): string {
   return chars.length > MAX_FAILURE_LENGTH ? `${chars.slice(0, MAX_FAILURE_LENGTH - 1).join('')}…` : line;
 }
 
+/** HTTP statuses and JSON-RPC codes viem's own transport retries, besides a 5xx. */
+const RETRY_STATUSES = [408, 429];
+const RETRY_CODES = [-32000, -32005, -32603];
+
+/** What `fetch` rejects with on a network failure: Node, Chromium, WebKit, Firefox. */
+const FETCH_FAILURE = /fetch failed|failed to fetch|load failed|networkerror when attempting to fetch/i;
+
+/**
+ * Whether sending the same estimate again may answer differently: a timeout, a network error, no
+ * response, a 5xx, a rate limit, or a JSON-RPC code for a busy or failing server, such as the
+ * -32000 of a check that could not run. Read by name along the cause chain, as `isRevert` does.
+ */
+function isTransient(error: unknown): boolean {
+  const seen = new Set<Error>();
+  for (let e = error; e instanceof Error && !seen.has(e); e = e.cause) {
+    seen.add(e);
+    if (e.name === 'TimeoutError') return true;
+    if (e.name === 'HttpRequestError') {
+      const { status } = e as { status?: number };
+      return status === undefined || status >= 500 || RETRY_STATUSES.includes(status);
+    }
+    if (e.name === 'RpcRequestError') return RETRY_CODES.includes((e as { code?: number }).code ?? 0);
+  }
+  return FETCH_FAILURE.test(messageOf(error));
+}
+
+/**
+ * The fee token the paymaster refused because the calls would leave it short, if `error` is that.
+ * Core names a token only on that refusal.
+ */
+function refusedFeeToken(error: unknown): string | undefined {
+  return error instanceof Erc20EstimationError ? error.token?.toLowerCase() : undefined;
+}
+
 /** A fee token with no estimate behind it: nothing to show, and not selectable. */
 function unpriced(token: FeeTokenOption): FeeTokenOption {
   return {
@@ -164,6 +204,28 @@ function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeToke
     if (token.balance === 0n) return unpriced(token);
     return { ...unpriced(token), gasCostFormatted: 'Estimation failed', estimationFailure, estimationReverted };
   });
+}
+
+/** The paymaster refusing a fee token, and the balance it refused. */
+type Refusal = { usedByCalls: boolean; balance: bigint };
+
+/**
+ * A token the paymaster refused as short after the calls, in place of whatever this round says of
+ * it: used by the transaction when its balance covered the fee before the calls, else short.
+ */
+function withRefusals(tokens: FeeTokenOption[], refused: ReadonlyMap<string, Refusal>): FeeTokenOption[] {
+  return tokens.map((token) => {
+    const refusal = refused.get(token.address.toLowerCase());
+    if (!refusal) return token;
+    return refusal.usedByCalls
+      ? { ...unpriced(token), usedByTransaction: true }
+      : { ...unpriced(token), gasCostFormatted: 'Insufficient' };
+  });
+}
+
+/** The estimate failed for a reason other than a shortfall or a call revert, so it may pay. */
+function failedToEstimate(token: FeeTokenOption): boolean {
+  return !!token.estimationFailure && !token.estimationReverted;
 }
 
 // ============================================================================
@@ -262,6 +324,12 @@ export function useGasEstimation({
     [chainId, permissionId, address, apiKey, isSponsored, transactionCalls]
   );
   const ethEstimatedForRef = useRef<string>('');
+
+  // Fee tokens the paymaster refused for these calls, with whether the balance covered the fee
+  // before the calls, so the batch is what leaves it short. Kept until the calls change or the
+  // balance grows past the one refused.
+  const refusedRef = useRef<{ key: string; tokens: Map<string, Refusal> }>({ key: ethInputsKey, tokens: new Map() });
+  if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
 
   // The preview lands after the first estimate, so what it moves out of an ERC-20 fee token
   // re-runs the estimate; the coin estimate is reused, as it is when the token list arrives.
@@ -369,6 +437,14 @@ export function useGasEstimation({
 
     // Increment version to track this estimation
     const currentVersion = ++estimationVersionRef.current;
+    // Read before any await, so a round for older calls never writes into the newer calls' set.
+    const refused = refusedRef.current.tokens;
+    // A refusal answers the balance it was made on, so a top-up asks the paymaster again.
+    for (const token of feeTokensRef.current) {
+      const address = token.address.toLowerCase();
+      const refusal = refused.get(address);
+      if (refusal && token.balance > refusal.balance) refused.delete(address);
+    }
 
     // Re-estimating with unchanged inputs (the ERC-20 token list arrived) must not blank a fee
     // that's already on screen — the row would fall back to "Estimating..." after having shown a
@@ -398,6 +474,36 @@ export function useGasEstimation({
       // Resolve the correct smart account for estimation (handles address override)
       const resolvedSmartAccount = await account.getSmartAccountFor(address);
 
+      // A token the paymaster refuses while estimating leaves the offer, and the rest are estimated
+      // again without it, so one drained token can't fail the others. Each round drops a token on
+      // offer, so this ends.
+      const estimateErc20 = async (): Promise<TokenEstimate[]> => {
+        for (;;) {
+          const tokens = erc20TokensWithBalance.filter((t) => !refused.has(t.address.toLowerCase()));
+          if (tokens.length === 0) return [];
+          try {
+            return await estimateErc20PaymasterCosts(
+              resolvedSmartAccount,
+              callsWithBigIntValue,
+              account.getChain(),
+              paymasterUrl,
+              tokens.map((t) => ({
+                address: t.address as Address,
+                symbol: t.symbol,
+                decimals: t.decimals,
+                balance: t.balance,
+              })),
+              permissionId ? { permissionId, apiKey } : undefined
+            );
+          } catch (error) {
+            const address = refusedFeeToken(error);
+            const token = tokens.find((t) => t.address.toLowerCase() === address);
+            if (!address || !token) throw error;
+            refused.set(address, { usedByCalls: false, balance: token.balance });
+          }
+        }
+      };
+
       // Run ETH and ERC-20 estimation in parallel. The ETH leg is skipped when nothing it
       // depends on has changed — re-running it just to pick up the fee-token list would repeat
       // a bundler round-trip for a result we already have.
@@ -412,21 +518,7 @@ export function useGasEstimation({
           : account.calculateGasCost(effectiveCalls, permissionId || address ? { permissionId, address } : undefined),
         // ERC-20 gas estimation (only for tokens with balance > 0)
         // Tokens with 0 balance will be marked as not selectable below
-        erc20TokensWithBalance.length > 0
-          ? estimateErc20PaymasterCosts(
-              resolvedSmartAccount,
-              callsWithBigIntValue,
-              account.getChain(),
-              paymasterUrl,
-              erc20TokensWithBalance.map((t) => ({
-                address: t.address as Address,
-                symbol: t.symbol,
-                decimals: t.decimals,
-                balance: t.balance,
-              })),
-              permissionId ? { permissionId, apiKey } : undefined
-            )
-          : Promise.resolve([]),
+        estimateErc20(),
       ]);
 
       // Check if this estimation is still current (handle race conditions)
@@ -443,8 +535,8 @@ export function useGasEstimation({
         setTokenEstimates(erc20Estimates);
 
         // Update feeTokens with the estimated costs and selectability
-        updatedFeeTokens = currentFeeTokens.map((token) => {
-          if (token.isNative) return token;
+        updatedFeeTokens = withRefusals(currentFeeTokens, refused).map((token) => {
+          if (token.isNative || refused.has(token.address.toLowerCase())) return token;
 
           const estimate = erc20Estimates.find((e) => e.tokenAddress.toLowerCase() === token.address.toLowerCase());
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
@@ -455,6 +547,7 @@ export function useGasEstimation({
           const short = estimate.feeAfterCalls?.status === 'short';
           const coversBefore = short ? token.balance >= estimate.tokenCostApproved : estimate.hasSufficientBalance;
           const leftCovers =
+            !short &&
             !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
             paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
           return {
@@ -481,7 +574,7 @@ export function useGasEstimation({
         if (isInsufficientBalance) {
           // This is an expected case - user doesn't have enough ERC-20 tokens
           // Don't log as error, just mark tokens as insufficient
-          updatedFeeTokens = currentFeeTokens.map((token) => {
+          const marked = currentFeeTokens.map((token) => {
             if (token.isNative) return token;
 
             if (token.balance === 0n) return unpriced(token);
@@ -496,10 +589,11 @@ export function useGasEstimation({
 
             return { ...unpriced(token), gasCostFormatted };
           });
+          updatedFeeTokens = withRefusals(marked, refused);
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
-          updatedFeeTokens = markEstimationFailed(currentFeeTokens, erc20Result.reason);
+          updatedFeeTokens = withRefusals(markEstimationFailed(currentFeeTokens, erc20Result.reason), refused);
         }
         onFeeTokensUpdateRef.current?.(updatedFeeTokens);
       }
@@ -512,7 +606,8 @@ export function useGasEstimation({
         ethEstimatedForRef.current = ethInputsKey;
         // Under a permission the granter sends the value, not the account paying the fee.
         const sent = permissionId ? 0n : callsWithBigIntValue.reduce((sum, call) => sum + (call.value ?? 0n), 0n);
-        handleEthSuccess(ethResult.value, updatedFeeTokens, sent);
+        const retryable = erc20Result.status === 'rejected' && isTransient(erc20Result.reason);
+        handleEthSuccess(ethResult.value, updatedFeeTokens, sent, retryable);
       } else if (ethInsufficientFunds) {
         // Defensive: this branch only runs when the ETH leg was actually measured, so the key is
         // already stale — but a fallback fee must never become reusable if that ever changes.
@@ -529,7 +624,7 @@ export function useGasEstimation({
       }
       ethEstimatedForRef.current = '';
       // Nothing was estimated, so no earlier quote or failure still holds.
-      onFeeTokensUpdateRef.current?.(markEstimationFailed(feeTokensRef.current, error));
+      onFeeTokensUpdateRef.current?.(withRefusals(markEstimationFailed(feeTokensRef.current, error), refused));
       handleEstimationError(error);
     } finally {
       // Only update loading states if this is still the current estimation
@@ -559,6 +654,22 @@ export function useGasEstimation({
     return estimateGas();
   }, [estimateGas]);
 
+  const markFeeRefused = useCallback(
+    (error: unknown) => {
+      const token = refusedFeeToken(error);
+      const offered = feeTokensRef.current.find((t) => !t.isNative && t.address.toLowerCase() === token);
+      if (!token || !offered) return false;
+      const estimate = tokenEstimates.find((e) => e.tokenAddress.toLowerCase() === token);
+      refusedRef.current.tokens.set(token, {
+        usedByCalls: !!estimate && offered.balance >= estimate.tokenCostApproved,
+        balance: offered.balance,
+      });
+      void estimateGas();
+      return true;
+    },
+    [estimateGas, tokenEstimates]
+  );
+
   // -------------------------------------------------------------------------
   // Result Handlers
   // -------------------------------------------------------------------------
@@ -569,20 +680,30 @@ export function useGasEstimation({
    * ERC-20 the paymaster proved. A coin that falls short is the shortfall a prefund error
    * reports, whatever ends up selected. An empty list means fee tokens are not offered at all.
    */
-  const handleEthSuccess = useCallback((gasPrice: string, updatedFeeTokens: FeeTokenOption[], sent: bigint) => {
-    setGasFee(gasPrice);
-    if (updatedFeeTokens.length === 0) {
-      setGasEstimationError('');
-      return;
-    }
+  const handleEthSuccess = useCallback(
+    (gasPrice: string, updatedFeeTokens: FeeTokenOption[], sent: bigint, retryable: boolean) => {
+      setGasFee(gasPrice);
+      if (updatedFeeTokens.length === 0) {
+        setGasEstimationError('');
+        return;
+      }
 
-    const pick = preselectFeeToken(updatedFeeTokens, parseEther(gasPrice) + sent);
-    setGasEstimationError(pick?.isNative ? '' : INSUFFICIENT_FUNDS_ERROR);
-    setSelectedFeeToken((prev) => {
-      const owner = ownerPickRef.current;
-      return prev && owner && prev.address.toLowerCase() === owner.address ? prev : pick;
-    });
-  }, []);
+      const pick = preselectFeeToken(updatedFeeTokens, parseEther(gasPrice) + sent);
+      setGasEstimationError(pick?.isNative ? '' : INSUFFICIENT_FUNDS_ERROR);
+      setSelectedFeeToken((prev) => {
+        const owner = ownerPickRef.current;
+        if (!prev || !owner || prev.address.toLowerCase() !== owner.address) return pick;
+        // The owner's pick stays while it can pay, or while its estimate failed for a reason a retry
+        // can fix. Otherwise the dialog moves to the preselection, so the owner sees the new token
+        // and fee before Confirm.
+        const ownerToken = updatedFeeTokens.find((t) => t.address.toLowerCase() === owner.address);
+        return ownerToken && (ownerToken.isSelectable || (retryable && failedToEstimate(ownerToken)))
+          ? ownerToken
+          : pick;
+      });
+    },
+    []
+  );
 
   /**
    * Handle ETH insufficient funds - try to fallback to ERC-20
@@ -682,5 +803,6 @@ export function useGasEstimation({
     setSelectedFeeToken: pickFeeToken,
     isPayingWithErc20,
     refetch: forceRefetch,
+    markFeeRefused,
   };
 }

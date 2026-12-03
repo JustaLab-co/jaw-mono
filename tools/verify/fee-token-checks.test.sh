@@ -13,8 +13,8 @@ probe="$root/packages/ui/src/utils/feePreselect.test.ts"
 git -C "$root" diff --quiet -- "$probe" || { echo "FAIL      $probe has local changes"; exit 1; }
 
 rm -f "$root/packages/core/src/sdk-info.ts"
-if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  3 passed (3)" <<<"$out"; then
-  echo "ok        passes without sdk-info.ts, all 3 test files run"
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  4 passed (4)" <<<"$out"; then
+  echo "ok        passes without sdk-info.ts, all 4 test files run"
 else
   echo "FAIL      fails without sdk-info.ts:"; echo "$out"; fail=1
 fi

@@ -119,3 +119,45 @@ describe('NetworkFeeRow estimation-failed', () => {
     expect(el.textContent).not.toContain('Retrying…');
   });
 });
+
+// The owner's fee token keeps its place through an estimate that failed for a transient reason,
+// while another token could pay, so the row has no block and must offer the retry itself.
+describe('NetworkFeeRow selected token whose estimate failed', () => {
+  const failedUsdc = {
+    uid: 'usdc',
+    symbol: 'USDC',
+    address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+    decimals: 6,
+    balance: 5_000_000n,
+    balanceFormatted: '5.00',
+    isNative: false,
+    isSelectable: false,
+    gasCostFormatted: 'Estimation failed',
+    estimationFailure: 'fetch failed',
+  };
+  const selected = { blockReason: null, hasSelectablePaymentOption: true, isPayingWithErc20: true };
+
+  it('re-runs the estimation from Retry', () => {
+    const onRetryEstimation = vi.fn();
+    const el = mount({ ...selected, selectedFeeToken: failedUsdc, onRetryEstimation });
+    expect(el.textContent).toContain('Estimation failed');
+    act(() => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Retry')!.click());
+    expect(onRetryEstimation).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds Retry while the fee-token costs are being estimated', () => {
+    const onRetryEstimation = vi.fn();
+    const el = mount({ ...selected, selectedFeeToken: failedUsdc, onRetryEstimation, estimatingTokenCosts: true });
+    const retry = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Retry')!;
+    expect(retry.disabled).toBe(true);
+  });
+
+  it('offers no Retry for a token that is short', () => {
+    const el = mount({
+      ...selected,
+      selectedFeeToken: { ...failedUsdc, gasCostFormatted: 'Insufficient', estimationFailure: undefined },
+      onRetryEstimation: vi.fn(),
+    });
+    expect([...el.querySelectorAll('button')].some((b) => b.textContent === 'Retry')).toBe(false);
+  });
+});

@@ -12,7 +12,7 @@ git -C "$root" rev-parse HEAD > "$out/commit.txt"
 (cd "$root" && NX_DAEMON=false bunx nx run @jaw.id/core:generate-sdk-info) > "$out/sdk-info.txt" 2>&1 \
   || { echo "sdk-info  FAILED, see $out/sdk-info.txt"; exit 1; }
 (cd "$root/packages/ui" && NO_COLOR=1 bunx vitest run src/hooks/useGasEstimation.test.ts src/utils/feePreselect.test.ts \
-  src/react/ReactUIHandler.feeOutflow.test.tsx) > "$out/vitest.txt" 2>&1 \
+  src/react/ReactUIHandler.feeOutflow.test.tsx src/react/ReactUIHandler.feeRefusal.test.tsx) > "$out/vitest.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/vitest.txt"
 
