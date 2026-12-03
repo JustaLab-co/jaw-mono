@@ -4,17 +4,16 @@ import {
   RecoveryDialog,
   RemoveOldPasskey,
   isPasskeyCancel,
+  isRecoveryPlanChanged,
   loadFeeTokenOptions,
   recoveryActivationCalls,
   recoveryFailure,
   recoveryNotThereCopy,
-  recoveryPlanStillHolds,
-  recoverySyncOffer,
-  recoverySyncStillHolds,
   recoveryUnavailable,
   resolvePaymaster,
   useGasEstimation,
   useRecoveryNetworks,
+  useRecoverySetupPlan,
   type FeeTokenOption,
   type RecoveryFailure,
   type RecoverySyncOutcome,
@@ -26,13 +25,13 @@ import { useSessionAccount } from '../../hooks';
 import {
   type Chain,
   type RecoveryConfig,
-  type RecoveryNetworksPlan,
   type RecoverySetupResult,
+  type RecoverySyncPlan,
   UIError,
+  RecoverySyncIncompleteError,
   buildErc20PaymasterContext,
   normalizeSetupRecoveryParams,
   isFirstRecoverySetup,
-  planRecoveryChanges,
   jawPaymasterUrl,
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
@@ -96,14 +95,17 @@ export interface RecoveryModalProps {
  * normalizer, since a page can post to keys without going through the SDK, and an invalid
  * config is refused with -32602 before anything is shown.
  *
- * What is signed is what the screen shows. Confirm reads the networks again and signs only when
- * that read plans the same change for the same networks as the plan on screen; when it doesn't,
- * the screen shows the new plan and asks again, and nothing is signed. A first setup and an edit
- * are both one signature, relayed by JAW to every network that can take it. Once relayed, the
- * dApp gets its answer at once and the screen shows the outcome per network until Done. When no
- * network can take a change yet, the screen offers one transaction on the connected network, then
- * reads the networks again; a network that is behind or holds other guardians can be brought
- * into line as its own action, which only the user starts.
+ * What is signed is what the screen shows. The screen shows the plan `Account.getRecoverySetupPlan`
+ * reads, and Confirm hands that same plan to `setupRecovery` as `expected`: core refuses to sign a
+ * plan other than the one shown, and then the screen reads the plan again, shows it and asks again,
+ * with nothing signed. A change that would let a request whose approvals are still valid be opened
+ * is shown first, and acknowledged only on "Add anyway". A first setup and an edit are both one
+ * signature, relayed by JAW to every network that can take it. Once relayed, the dApp gets its
+ * answer at once and the screen shows the outcome per network until Done. When no network can
+ * take a change yet, the screen offers one transaction on the connected network, then reads the
+ * networks again; a network that is behind or holds other guardians can be brought into line as
+ * its own action, which only the user starts, shown and signed the same way from
+ * `getRecoverySyncPlan`.
  *
  * A change or a repair that fails stays on screen in `recoveryErrorCopy`'s words, with the one
  * action they allow, and the app is answered with that failure when the screen closes. One whose
@@ -146,11 +148,20 @@ export const RecoveryModal = ({
     failed: RecoveryFailure;
     retry: () => void;
     step: 'setup' | 'repair';
+    /** The networks a repair was for; all that differ when absent. */
+    chainIds?: number[];
   } | null>(null);
   const [checking, setChecking] = useState(false);
-  // The networks as a read made at Confirm found them, shown in place of the first read when they
-  // no longer plan the change the screen showed. Any later read replaces it.
-  const [refreshed, setRefreshed] = useState<RecoveryNetworksPlan | null>(null);
+  // A change whose answer never arrived, found in place by the look that followed: closing answers
+  // the app with it, as for a config already in place.
+  const [foundInPlace, setFoundInPlace] = useState<RecoverySetupResult | null>(null);
+  // The repair under review, as core plans it (`getRecoverySyncPlan`), and the networks it is for.
+  const [repair, setRepair] = useState<{ chainIds?: number[]; plan: RecoverySyncPlan | null } | null>(null);
+  // Why the repair could not be read, with a read again.
+  const [repairReadFailure, setRepairReadFailure] = useState<{
+    failed: RecoveryFailure;
+    chainIds?: number[];
+  } | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
   const submittingRef = useRef(false);
@@ -198,19 +209,21 @@ export const RecoveryModal = ({
   const accountAddress = (walletAddress ?? undefined) as Address | undefined;
 
   const networks = useRecoveryNetworks({ account });
-  const { loading: isLoadingConfig, problem, error: readError, reload: readNetworks } = networks;
-  // The networks could not be read: why, in `recoveryErrorCopy`'s words.
-  const readFailure = useMemo(
-    () => (readError ? recoveryFailure(readError, { viewer: 'owner', step: 'setup' }) : null),
-    [readError]
-  );
-  // The plan on screen, and so the one that is signed.
-  const plan = refreshed ?? networks.plan;
+  const { plan, loading: isLoadingNetworks, problem, error: readError, reload: readNetworks } = networks;
+  // What setupRecovery signs for the config, and where: the plan the screen shows and hands back.
+  const setup = useRecoverySetupPlan({ account, config: desired });
+  const { reload: readSetupPlan } = setup;
+  const isLoadingConfig = isLoadingNetworks || setup.loading;
+  // The networks or the plan could not be read: why, in `recoveryErrorCopy`'s words.
+  const readFailure = useMemo(() => {
+    const failedWith = readError ?? setup.error;
+    return failedWith ? recoveryFailure(failedWith, { viewer: 'owner', step: 'setup' }) : null;
+  }, [readError, setup.error]);
+  // The networks and the plan, read again together; resolves to the networks.
   const reload = useCallback(async () => {
-    const fresh = await readNetworks();
-    setRefreshed(null);
+    const [fresh] = await Promise.all([readNetworks(), readSetupPlan()]);
     return fresh;
-  }, [readNetworks]);
+  }, [readNetworks, readSetupPlan]);
   const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
   const unavailable = plan && chainId !== undefined ? recoveryUnavailable(plan, chainId) : null;
   const needsActivation = unavailable === 'deploy' || unavailable === 'enable';
@@ -327,133 +340,181 @@ export const RecoveryModal = ({
     };
   }, [chain?.rpcUrl, chainId, extractedApiKey, viemChain, accountAddress, effectivePaymasterUrl]);
 
-  // A change whose answer never arrived: the networks are read again before anything is signed
-  // again. Holding the change already, the screen shows it as in place; otherwise it says the
-  // change isn't there yet, and offers to send it again.
+  // A change whose answer never arrived: the plan is read again before anything is signed again.
+  // Planning no change any more, the change is in place: the screen shows it so, and closing
+  // answers the app as for a config already in place. Otherwise it says the change isn't there
+  // yet, and offers to send it again.
   const check = useCallback(
-    async (failed: RecoveryFailure, retry: () => void, step: 'setup' | 'repair') => {
+    async (failed: RecoveryFailure, retry: () => void, step: 'setup' | 'repair', chainIds?: number[]) => {
+      if (!account) return;
       setChecking(true);
       try {
-        const fresh = await reload();
-        if (!fresh || !desired) return;
-        const inPlace =
-          step === 'setup'
-            ? !!fresh.base && planRecoveryChanges(fresh.base, desired).length === 0
-            : !recoverySyncOffer(fresh);
-        if (inPlace) setFailure(null);
-        else setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step });
+        if (step === 'setup') {
+          const [, fresh] = await Promise.all([readNetworks(), readSetupPlan()]);
+          if (!fresh) return;
+          if (fresh.base && fresh.changes.length === 0) {
+            setFailure(null);
+            setFoundInPlace({ door: 'relay', chains: [], skipped: fresh.skipped });
+          } else {
+            setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step });
+          }
+          return;
+        }
+        const fresh = await account.getRecoverySyncPlan({ chainIds });
+        await readNetworks();
+        if (fresh.groups.length === 0) {
+          setFailure(null);
+          setRepair(null);
+        } else {
+          setRepair({ chainIds, plan: fresh });
+          setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step });
+        }
+      } catch (lookError) {
+        // The look itself failed: the failure stays, with its offer to look again.
+        console.error('Checking the recovery change failed:', lookError);
       } finally {
         setChecking(false);
       }
     },
-    [reload, desired]
+    [account, readNetworks, readSetupPlan]
   );
 
   // A failure of a change or a repair, kept on screen with the one action its words allow. One
   // whose outcome is not known is looked up first.
   const fail = useCallback(
-    async (error: unknown, step: 'setup' | 'repair', retry: () => void) => {
+    async (error: unknown, step: 'setup' | 'repair', retry: () => void, chainIds?: number[]) => {
       const failed = recoveryFailure(error, { viewer: 'owner', step });
-      setFailure({ failed, retry, step });
-      if (failed.copy.check) await check(failed, retry, step);
+      setFailure({ failed, retry, step, chainIds });
+      if (failed.copy.check) await check(failed, retry, step, chainIds);
     },
     [check]
   );
 
-  // Sign and relay the config the screen shows, for the networks the screen shows. `retry` is the
+  // Sign and relay the config the screen shows, as the plan on screen plans it. `retry` is the
   // outcome's "Try again": the dApp already has its answer, so it is not answered again. A failure
   // stays on screen; the app is answered with it only when the screen closes.
+  const shownPlan = setup.plan;
   const submit = useCallback(
-    async (retry: boolean): Promise<void> => {
-      if (submittingRef.current || !account || !desired || !plan) return;
+    async (retry: boolean, options?: { acknowledgeOpenableRequests?: boolean }): Promise<void> => {
+      // The plan on screen, handed back as it is: core signs only that one.
+      const shown = shownPlan;
+      if (submittingRef.current || !account || !desired || !shown) return;
       if (answeredRef.current && !retry) return;
       submittingRef.current = true;
       setIsProcessing(true);
       setFailure(null);
       setStatus(isFirstSetup ? 'Setting up recovery...' : 'Updating recovery...');
       let failedWith: unknown = undefined;
+      let changed = false;
       try {
-        // Account plans again from its own read when it signs. Sign only when a read made now
-        // plans the change and the networks this screen showed; otherwise show what the networks
-        // hold now and ask again, so nothing is signed that the user did not see.
-        const fresh = await account.getRecoveryNetworks();
-        if (!recoveryPlanStillHolds(plan, fresh, desired)) {
-          setRefreshed(fresh);
-          setStatus(RECOVERY_PLAN_CHANGED_TEXT);
-          return;
-        }
-
-        // The config the screen rendered, relayed.
-        const setup = await account.setupRecovery(desired);
+        // The config the screen rendered, relayed as the plan it showed; core refuses a plan that
+        // changed since, and one that would let a request be opened unless the user said so.
+        const relayed = await account.setupRecovery(desired, {
+          expected: shown,
+          ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+        });
         // Answered now: once the change has landed, closing the window must not report a
         // rejection. The outcome stays up until Done; a relayed batch is the dApp's to poll with
         // `getAdminBatch`.
         if (!answeredRef.current) {
           answeredRef.current = true;
-          onSetUp(setup);
+          onSetUp(relayed);
         }
         setStatus('');
-        setResult(setup);
+        setResult(relayed);
       } catch (error) {
         console.error('Recovery setup failed:', error);
         setStatus('');
+        // Nothing was signed: the plan is read again and shown, and the user asked again.
+        if (isRecoveryPlanChanged(error)) changed = true;
         // A dismissed passkey prompt goes back to the screen it came from: nothing failed.
-        if (!isPasskeyCancel(error)) failedWith = error;
+        else if (!isPasskeyCancel(error)) failedWith = error;
       } finally {
         submittingRef.current = false;
         setIsProcessing(false);
       }
+      if (changed) {
+        await reload();
+        setStatus(RECOVERY_PLAN_CHANGED_TEXT);
+      }
       if (failedWith !== undefined) await fail(failedWith, 'setup', () => void submit(retry));
     },
-    [account, desired, plan, isFirstSetup, onSetUp, fail]
+    [account, desired, shownPlan, isFirstSetup, onSetUp, fail, reload]
   );
 
-  // The repair the screen showed, signed only when the user confirms it: one confirmation per
-  // group of networks, in turn, so a refusal or a failure part-way leaves the groups before it
-  // sent and says which networks were not.
-  const handleSync = useCallback(
+  // Read the repair for `chainIds` as core plans it, for the review the screen is about to show.
+  const planRepair = useCallback(
     async (chainIds?: number[]): Promise<void> => {
-      if (submittingRef.current || !account || !plan) return;
-      const shown = recoverySyncOffer(plan, chainIds);
-      if (!shown) return;
+      if (!account) return;
+      setRepairReadFailure(null);
+      try {
+        setRepair({ chainIds, plan: await account.getRecoverySyncPlan({ chainIds }) });
+      } catch (readRepairError) {
+        setRepair({ chainIds, plan: null });
+        setRepairReadFailure({
+          failed: recoveryFailure(readRepairError, { viewer: 'owner', step: 'repair' }),
+          chainIds,
+        });
+      }
+    },
+    [account]
+  );
+
+  // The repair the screen showed, signed only when the user confirms it: one call, which takes one
+  // confirmation per group of networks in turn, handed the plan on screen. A refusal or a failure
+  // part-way leaves the groups before it sent (`RecoverySyncIncompleteError.sent`), and the
+  // outcome says exactly which networks were sent and which were not.
+  const shownRepair = repair?.plan;
+  const handleSync = useCallback(
+    async (chainIds?: number[], options?: { acknowledgeOpenableRequests?: boolean }): Promise<void> => {
+      const shown = shownRepair;
+      if (submittingRef.current || !account || !shown || shown.groups.length === 0) return;
 
       submittingRef.current = true;
       setIsSyncing(true);
       setFailure(null);
       setStatus('');
       let failedWith: unknown = undefined;
+      let changed = false;
       try {
-        const fresh = await account.getRecoveryNetworks();
-        if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
-          setStatus('Error: Recovery settings changed since this screen opened. Close this and try again.');
-          return;
+        try {
+          const synced = await account.syncRecovery({
+            chainIds,
+            expected: shown,
+            ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+          });
+          setSyncOutcome({ batches: synced.batches, notSent: [], skipped: synced.skipped });
+        } catch (error) {
+          if (!(error instanceof RecoverySyncIncompleteError)) throw error;
+          console.error('Recovery repair stopped:', error);
+          const sent = error.sent.flatMap((batch) => batch.chainIds);
+          const outcome: RecoverySyncOutcome = {
+            batches: error.sent,
+            notSent: shown.groups.flatMap((group) => group.chainIds).filter((chainId) => !sent.includes(chainId)),
+            stopped: isPasskeyCancel(error.cause) ? 'refused' : 'failed',
+            skipped: shown.skipped,
+          };
+          setSyncOutcome(outcome);
         }
-        const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
-        for (const [index, group] of shown.groups.entries()) {
-          try {
-            const synced = await account.syncRecovery({ chainIds: group.chainIds });
-            outcome.batches.push(...synced.batches);
-          } catch (error) {
-            // Nothing was sent yet: the review says why, and nothing changed.
-            if (index === 0) throw error;
-            console.error('Recovery repair stopped:', error);
-            outcome.notSent = shown.groups.slice(index).flatMap((rest) => rest.chainIds);
-            outcome.stopped = isPasskeyCancel(error) ? 'refused' : 'failed';
-            break;
-          }
-        }
-        setSyncOutcome(outcome);
       } catch (error) {
         console.error('Recovery repair failed:', error);
-        if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
+        if (isRecoveryPlanChanged(error)) changed = true;
+        else if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
         else failedWith = error;
       } finally {
         submittingRef.current = false;
         setIsSyncing(false);
       }
-      if (failedWith !== undefined) await fail(failedWith, 'repair', () => void handleSync(chainIds));
+      if (changed) {
+        // Nothing was signed: the repair is read again and shown, and the user asked again.
+        await Promise.all([readNetworks(), planRepair(chainIds)]);
+        setStatus(RECOVERY_PLAN_CHANGED_TEXT);
+      }
+      if (failedWith !== undefined) {
+        await fail(failedWith, 'repair', () => void handleSync(chainIds), chainIds);
+      }
     },
-    [account, plan, fail]
+    [account, shownRepair, fail, readNetworks, planRepair]
   );
 
   // Read the networks until one can take a change, or the reads run out. Each read is live.
@@ -527,6 +588,7 @@ export const RecoveryModal = ({
   // from the review, it goes back there with the networks read again.
   const handleSyncDone = useCallback(() => {
     setSyncOutcome(null);
+    setRepair(null);
     setStatus('');
     if (result) return handleDone(result);
     void reload();
@@ -543,8 +605,10 @@ export const RecoveryModal = ({
     // isProcessing commits a render late; a same-tick cancel must not report
     // "rejected" while the signed change proceeds and lands on chain.
     if (submittingRef.current) return;
-    // Closing the outcome screen is Done: the change already happened.
+    // Closing the outcome screen is Done: the change already happened. So is closing after a look
+    // found a change whose answer never arrived in place.
     if (result) return handleDone(result);
+    if (foundInPlace) return handleDone(foundInPlace);
     if (answeredRef.current) return onDone();
     answeredRef.current = true;
     // The last change failed, or the networks could not be read, and nothing went through since:
@@ -552,7 +616,7 @@ export const RecoveryModal = ({
     const failed = failure?.failed ?? readFailure;
     onError(failed ? failed.error : UIError.userRejected());
     setStatus('');
-  }, [result, failure, readFailure, handleDone, onDone, onError]);
+  }, [result, foundInPlace, failure, readFailure, handleDone, onDone, onError]);
 
   if (!desired) return null;
 
@@ -568,15 +632,18 @@ export const RecoveryModal = ({
       appLogoUrl={appLogoUrl}
       config={desired}
       plan={plan}
+      setupPlan={setup.plan}
       isLoadingConfig={(isLoadingConfig && !restoreError) || isAccountLoading}
       problem={restoreError ? 'lookup-failed' : problem}
       networkName={networkName}
       chainId={chainId}
       apiKey={extractedApiKey}
-      onConfirm={() => void submit(false)}
+      onConfirm={(options) => void submit(false, options)}
       onRetry={() => void submit(true)}
       onActivate={() => void handleActivate()}
-      onSync={(chainIds) => void handleSync(chainIds)}
+      onSync={(chainIds, options) => void handleSync(chainIds, options)}
+      onPlanRepair={planRepair}
+      syncPlan={repair?.plan ?? null}
       onRefreshNetworks={reload}
       isSyncing={isSyncing}
       syncOutcome={syncOutcome}
@@ -588,6 +655,7 @@ export const RecoveryModal = ({
             chainId={chainId ?? 1}
             networkName={networkName}
             sponsored={isSponsored}
+            variant="setup"
           />
         ) : null
       }
@@ -603,14 +671,20 @@ export const RecoveryModal = ({
               copy: failure.failed.copy,
               details: failure.failed.details,
               onRetry: failure.retry,
-              onCheck: () => void check(failure.failed, failure.retry, failure.step),
+              onCheck: () => void check(failure.failed, failure.retry, failure.step, failure.chainIds),
               checking,
             }
-          : readFailure && {
-              copy: readFailure.copy,
-              details: readFailure.details,
-              onRetry: () => void reload(),
-            }
+          : repairReadFailure
+            ? {
+                copy: repairReadFailure.failed.copy,
+                details: repairReadFailure.failed.details,
+                onRetry: () => void planRepair(repairReadFailure.chainIds),
+              }
+            : readFailure && {
+                copy: readFailure.copy,
+                details: readFailure.details,
+                onRetry: () => void reload(),
+              }
       }
       result={result}
       gasFee={gasFee}

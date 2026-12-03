@@ -4,20 +4,25 @@ import {
   RECOVERY_CANCEL_FOUND_COPY,
   RecoveryCancelDialog,
   isPasskeyCancel,
+  recoveryCancelFound,
+  recoveryCancelFoundResult,
   recoveryFailure,
+  recoveryNetworkCancelResult,
   recoveryNotThereCopy,
   useRecoveryReadFailure,
   useRecoveryRequest,
   type RecoveryFailure,
 } from '@jaw.id/ui';
 import {
+  Account,
   JAW_RPC_URL,
   UIError,
   assertCeremonyForRequest,
   getCeremony,
   normalizeCancelRecoveryParams,
-  type Account,
+  readRecoveryRequestNetworks,
   type Chain,
+  type RecoveryCancelNetwork,
   type RecoveryCancelResult,
 } from '@jaw.id/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -30,6 +35,13 @@ export interface RecoveryCancelFlowProps {
   /** The owner's account, ready to sign; nothing prompts before the cancel is signed. */
   openAccount: () => Promise<Account>;
   /**
+   * The owner's account on another network, for a cancel sent as a transaction there. Absent, a
+   * transaction can be sent only on `connectedChainId`, with `openAccount`.
+   */
+  openAccountOn?: (chainId: number) => Promise<Account>;
+  /** The network `openAccount` acts on. */
+  connectedChainId?: number;
+  /**
    * The key `openAccount` signs with, as the account's owners hold it: the review reads, per
    * network, whether it owns the account there, as core does before it signs.
    */
@@ -39,10 +51,10 @@ export interface RecoveryCancelFlowProps {
   origin: string;
   appName?: string;
   appLogoUrl?: string | null;
-  /** The first cancel was relayed: answer now, while the outcome stays on screen. */
+  /** The first cancel went through (relayed, or sent as a transaction): answer now, while the screen stays. */
   onCancelled?: (result: RecoveryCancelResult) => void;
   /**
-   * Not now, or the close button, before any cancel was relayed: with the error the last cancel
+   * Not now, or the close button, before any cancel went through: with the error the last cancel
    * failed with, when one did, so the caller answers with it.
    */
   onClose: (failed?: unknown) => void;
@@ -56,14 +68,19 @@ export interface RecoveryCancelFlowProps {
  *
  * Reads the request (checked against its id before it shows), lists every network as the cancel
  * will treat it, signs the cancel of exactly the request id it shows with the account
- * `openAccount` gives, and shows the outcome per network until Done, with "Cancel again" where it
- * did not go through. A cancel that fails stays on screen in `recoveryErrorCopy`'s words; one
- * whose answer never arrived is looked up first, so it is not signed twice. Where the account
- * comes from, and what a cancel, a failure and Done answer, is the caller's.
+ * `openAccount` gives, and shows the outcome per network until Done, with "Cancel again" where a
+ * relayed cancel can still reach it. Where the relay cannot (recovery paused there, or the request
+ * not listed for that network), it offers a cancel sent as a transaction from the account on that
+ * network. A cancel that fails stays on screen in `recoveryErrorCopy`'s words; one whose answer
+ * never arrived is looked up first, at the backend and on every network's chain, so it is not
+ * signed twice. Where the account comes from, and what a cancel, a failure and Done answer, is the
+ * caller's.
  */
 export function RecoveryCancelFlow({
   requestId,
   openAccount,
+  openAccountOn,
+  connectedChainId,
   ownerKey,
   apiKey,
   origin,
@@ -78,6 +95,17 @@ export function RecoveryCancelFlow({
   // Why the last cancel failed, until another one is sent.
   const [failure, setFailure] = useState<RecoveryFailure | null>(null);
   const [checking, setChecking] = useState(false);
+  // A cancel whose answer never arrived, found to have gone through: closing answers with it.
+  const [found, setFound] = useState<RecoveryCancelResult | null>(null);
+  // The last cancel sent as a transaction on one network, and what it answered when it was the first.
+  const [networkCancel, setNetworkCancel] = useState<{
+    chainId: number;
+    state: 'sending' | 'done' | 'failed';
+    /** The networks as the screen showed them when it was sent. */
+    shown: RecoveryCancelNetwork[];
+    failure?: RecoveryFailure;
+  } | null>(null);
+  const [networkAnswer, setNetworkAnswer] = useState<RecoveryCancelResult | null>(null);
   // Synchronous re-entry guard: one tap, one signature.
   const submittingRef = useRef(false);
   // Set once a cancel was relayed: the caller has its answer, so a later "Cancel again" that fails
@@ -92,17 +120,19 @@ export function RecoveryCancelFlow({
     return apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`;
   }, [apiKey]);
 
-  // A cancel whose answer never arrived: the request is read again before another is signed.
-  // Cancelled on every network that had it, the cancel went through; otherwise the screen says it
-  // isn't there yet and offers to cancel again.
+  // A cancel whose answer never arrived: the request is read again, at the backend and on every
+  // network's chain, before another is signed. Cancelled at the backend everywhere it was, with no
+  // manager still holding it, the cancel went through; otherwise the screen says it isn't there
+  // yet and offers to cancel again.
   const check = useCallback(
     async (current: RecoveryFailure) => {
       setChecking(true);
       try {
         const fresh = await getCeremony(requestId, apiKey);
         assertCeremonyForRequest(fresh, requestId);
-        const reached = fresh.chains.filter((chain) => chain.status !== 'NOT_INCLUDED');
-        const cancelled = reached.length > 0 && reached.every((chain) => chain.status === 'CANCELLED');
+        const onChain = await readRecoveryRequestNetworks(fresh, apiKey);
+        const cancelled = recoveryCancelFound(fresh, onChain);
+        setFound(cancelled ? recoveryCancelFoundResult(fresh) : null);
         setFailure({ ...current, copy: cancelled ? RECOVERY_CANCEL_FOUND_COPY : recoveryNotThereCopy('cancel') });
       } catch (readError) {
         // The look itself failed: the failure stays, with its offer to look again.
@@ -119,6 +149,7 @@ export function RecoveryCancelFlow({
     submittingRef.current = true;
     setIsCancelling(true);
     setFailure(null);
+    setFound(null);
     let failedWith: RecoveryFailure | null = null;
     try {
       const account = await openAccount();
@@ -143,6 +174,49 @@ export function RecoveryCancelFlow({
     if (failedWith?.copy.check) await check(failedWith);
   }, [openAccount, requestId, onCancelled, check]);
 
+  // A transaction from the account on one network, where the relay cannot reach the request: the
+  // account on that network cancels it there (`Account.cancelRecoveryOnNetwork`).
+  const handleCancelOnNetwork = useCallback(
+    async (chainId: number, shown: RecoveryCancelNetwork[]) => {
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setNetworkCancel({ chainId, state: 'sending', shown });
+      try {
+        const account = openAccountOn
+          ? await openAccountOn(chainId)
+          : chainId === connectedChainId
+            ? await openAccount()
+            : null;
+        if (!account) throw new Error(`No account on chain ${chainId} to cancel with`);
+        await account.cancelRecoveryOnNetwork(requestId);
+        // The first cancel to go through answers the app, as a relayed one does.
+        if (!answeredRef.current) {
+          const answer = recoveryNetworkCancelResult(shown, chainId);
+          onCancelled?.(answer);
+          setNetworkAnswer(answer);
+        }
+        answeredRef.current = true;
+        setNetworkCancel({ chainId, state: 'done', shown });
+      } catch (cancelError) {
+        console.error('Recovery cancel on a network failed:', cancelError);
+        // A dismissed passkey prompt goes back to where it was: nothing failed.
+        setNetworkCancel(
+          isPasskeyCancel(cancelError)
+            ? null
+            : {
+                chainId,
+                state: 'failed',
+                shown,
+                failure: recoveryFailure(cancelError, { viewer: 'owner', step: 'cancel' }),
+              }
+        );
+      } finally {
+        submittingRef.current = false;
+      }
+    },
+    [openAccount, openAccountOn, connectedChainId, requestId, onCancelled]
+  );
+
   const handleClose = useCallback(() => {
     // isCancelling commits a render late: a same-tick close must not report "rejected" while the
     // signed cancel is being relayed.
@@ -150,8 +224,21 @@ export function RecoveryCancelFlow({
     // Closing the outcome screen is Done: the cancel already happened. The dialog reports how it
     // stands itself; reached here, nothing says it went through everywhere.
     if (result) return onDone(result, { cancelledEverywhere: false });
+    // A cancel found to have gone through after its answer was lost: the app gets that success.
+    if (found) {
+      if (!answeredRef.current) onCancelled?.(found);
+      answeredRef.current = true;
+      return onDone(found, { cancelledEverywhere: true });
+    }
+    // A cancel sent as a transaction already answered the app.
+    if (networkAnswer) return onDone(networkAnswer, { cancelledEverywhere: false });
     onClose(failure?.error);
-  }, [result, failure, onDone, onClose]);
+  }, [result, found, networkAnswer, failure, onDone, onClose, onCancelled]);
+
+  const canSendOn = useCallback(
+    (chainId: number) => !!openAccountOn || chainId === connectedChainId,
+    [openAccountOn, connectedChainId]
+  );
 
   return (
     <RecoveryCancelDialog
@@ -183,6 +270,20 @@ export function RecoveryCancelFlow({
       }
       onCancel={handleClose}
       onDone={onDone}
+      onCancelOnNetwork={(chainId, shown) => void handleCancelOnNetwork(chainId, shown)}
+      canCancelOnNetwork={canSendOn}
+      connectedChainId={connectedChainId}
+      networkCancel={
+        networkCancel && {
+          chainId: networkCancel.chainId,
+          state: networkCancel.state,
+          failure: networkCancel.failure && {
+            copy: networkCancel.failure.copy,
+            details: networkCancel.failure.details,
+            onRetry: () => void handleCancelOnNetwork(networkCancel.chainId, networkCancel.shown),
+          },
+        }
+      }
     />
   );
 }
@@ -207,7 +308,8 @@ export interface RecoveryCancelModalProps {
  * The CrossPlatform host for `wallet_cancelRecovery`: the SDK's RecoveryCancelDialogWrapper in
  * keys' conventions. The signed-in owner cancels the request the app names: one signature, relayed
  * by JAW to every network where the request can still complete. The review reads ownership with
- * the signed-in key, the one the cancel is signed with.
+ * the signed-in key, the one the cancel is signed with. Where the relay cannot reach the request,
+ * the same passkey's account on that network cancels it with a transaction.
  */
 export const RecoveryCancelModal = ({
   params,
@@ -223,7 +325,7 @@ export const RecoveryCancelModal = ({
   // Single hook handles session lookup + account restoration
   const { account } = useSessionAccount({ origin, chain, apiKey });
   // The key the session's account signs with: the one whose ownership the review reads.
-  const { publicKey } = useAuth({ origin });
+  const { publicKey, credentialId } = useAuth({ origin });
   // The request is answered once: the outcome screen stays up after the answer.
   const settledRef = useRef(false);
 
@@ -252,12 +354,29 @@ export const RecoveryCancelModal = ({
     return account;
   }, [account]);
 
+  // The session's passkey on another network, for a cancel sent as a transaction there: the same
+  // account, or nothing is sent.
+  const openAccountOn = useCallback(
+    async (chainId: number): Promise<Account> => {
+      if (chainId === chain?.id) return await openAccount();
+      if (!credentialId || !publicKey) throw new Error('Account not initialized. Please try again.');
+      const other = await Account.restore({ chainId, apiKey: extractedApiKey }, credentialId, publicKey);
+      if (account && other.address.toLowerCase() !== account.address.toLowerCase()) {
+        throw new Error('This passkey signs for another account on that network.');
+      }
+      return other;
+    },
+    [chain?.id, openAccount, credentialId, publicKey, extractedApiKey, account]
+  );
+
   if (request instanceof Error) return null;
 
   return (
     <RecoveryCancelFlow
       requestId={request.requestId}
       openAccount={openAccount}
+      openAccountOn={openAccountOn}
+      connectedChainId={chain?.id}
       ownerKey={publicKey ?? undefined}
       apiKey={extractedApiKey}
       origin={origin || ''}

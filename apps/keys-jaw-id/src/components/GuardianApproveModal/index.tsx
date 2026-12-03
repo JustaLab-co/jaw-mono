@@ -9,6 +9,7 @@ import {
   isPasskeyCancel,
   recoveryApprovalFrom,
   recoveryFailure,
+  recoveryApprovalUnknownCopy,
   recoveryNotThereCopy,
   useRecoveryName,
   usePendingRecoveries,
@@ -172,12 +173,14 @@ export const GuardianApproveModal = ({
       try {
         const { recorded, ceremony: fresh } = await checkRecoveryApproval({
           requestId,
-          shown,
           guardian: publicKey ?? undefined,
           apiKey: extractedApiKey,
         });
         if (recorded) return approved(recoveryApprovalFrom(fresh));
-        if (recorded === false) setFailure({ ...current, copy: recoveryNotThereCopy('approve', true) });
+        setFailure({
+          ...current,
+          copy: recorded === false ? recoveryNotThereCopy('approve', true) : recoveryApprovalUnknownCopy(true),
+        });
       } catch (readError) {
         // The look itself failed: the failure stays, with its offer to look again.
         console.error('Checking the recovery approval failed:', readError);

@@ -5,6 +5,7 @@ import { debugLog } from '../lib/debug-log';
 import { createFlowLock } from '../lib/flow-lock';
 import { buildHandshakeFailure, routeHandshake, routeOwnsScreen } from '../lib/handshake-route';
 import { startRecoveryHandshake } from '../lib/start-recovery-handshake';
+import { openRecoveryStart, type OpenRecoveryStart } from '../lib/open-recovery-start';
 import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-screen';
 import { RequestModals } from '../components/RequestModals';
 import { extractTransactionData } from '../lib/tx-handler';
@@ -145,6 +146,8 @@ function KeysJawIdAppContent({
   // One request at a time (lib/flow-lock). Claimed at handler entry, released
   // wherever a flow ends — answered, failed, or dismissed.
   const flowLock = useRef(createFlowLock()).current;
+  // The recovery start on screen until it is answered: a request that takes its screen answers it first.
+  const openStartRef = useRef<OpenRecoveryStart | null>(null);
   // Holds the pending success→close timer so a new flow can cancel a previous
   // flow's auto-close (the embedded iframe stays mounted across flows).
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -597,7 +600,7 @@ function KeysJawIdAppContent({
       // in the handshake response under keys made for it alone. Decided before
       // the session is read, since it neither reads nor writes one.
       if (routeHandshake({ hasHandshake: true, method, hasSession: false }) === 'start-recovery') {
-        setPendingRequest(
+        const start = openRecoveryStart(
           await startRecoveryHandshake({
             request,
             origin,
@@ -613,8 +616,12 @@ function KeysJawIdAppContent({
               communicator.requestClose();
             },
             release: () => flowLock.release(),
-          })
+          }),
+          // An interrupted start is answered as a refused handshake, the window kept for the next request.
+          (code, message, data) => rejectHandshake(request, code, message, data)
         );
+        openStartRef.current = start;
+        setPendingRequest(start.pending);
         ownsScreen = routeOwnsScreen('start-recovery');
         return;
       }
@@ -883,6 +890,13 @@ function KeysJawIdAppContent({
         requestType = SDKRequestType.UNSUPPORTED_METHOD;
       }
 
+      // A recovery start still waiting on the user is answered before this request
+      // takes its screen: an encrypted request is always served, and the start's
+      // app would otherwise never hear back.
+      const interrupted = openStartRef.current;
+      openStartRef.current = null;
+      await interrupted?.interrupt();
+
       // Parse the transaction before the request goes on screen. On failure the
       // dApp gets a real rejection instead of a dialog stuck on an error screen
       // it never sent an answer for.
@@ -908,7 +922,7 @@ function KeysJawIdAppContent({
       }
       setTxData(parsedTx);
 
-      setPendingRequest({
+      const pending: PendingRequest = {
         origin,
         type: requestType,
         requestId: request.id || '',
@@ -948,7 +962,25 @@ function KeysJawIdAppContent({
             communicator.requestClose();
           }
         },
-      });
+      };
+      if (requestType === SDKRequestType.START_RECOVERY) {
+        // Interrupted, it is answered with its error alone: the lock and the window stay for the next request.
+        const start = openRecoveryStart(pending, async (code, message, data) => {
+          const failure = await cryptoHandler.createEncryptedErrorResponse(
+            request.id || '',
+            request.correlationId || '',
+            code,
+            message,
+            data
+          );
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          communicator.sendMessage(failure as any);
+        });
+        openStartRef.current = start;
+        setPendingRequest(start.pending);
+      } else {
+        setPendingRequest(pending);
+      }
 
       // selectScreen puts most requests up on its own. The ones it would leave
       // on the skeleton get the account screen, as a handshake connect does:

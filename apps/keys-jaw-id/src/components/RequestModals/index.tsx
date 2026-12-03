@@ -492,6 +492,7 @@ function RequestModal({
         onStarted={(ceremony) => answerRecovery(ceremony, 'request opened')}
         onDone={closeRecovery}
         onError={rejectRecovery}
+        onFailed={pendingRequest.onRecoveryStartFailed}
       />
     );
   }

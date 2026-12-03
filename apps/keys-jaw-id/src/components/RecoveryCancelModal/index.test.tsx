@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, type ReactNode } from 'react';
 import {
+  Account,
   RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
@@ -21,11 +22,13 @@ import { recoveryAnswer } from '../../lib/recovery-error';
 
 const getCeremony = vi.fn();
 const readRecoveryRequestNetworks = vi.fn();
+const readRecoveryRequest = vi.fn();
 const getRecoveryConfig = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getCeremony: (...args: unknown[]) => getCeremony(...args),
   readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
+  readRecoveryRequest: (...args: unknown[]) => readRecoveryRequest(...args),
   getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
 }));
 
@@ -49,7 +52,7 @@ const SESSION_KEY = `0x${'cc'.repeat(64)}` as Hex;
 const OTHER_KEY = `0x${'dd'.repeat(64)}` as Hex;
 vi.mock('../../hooks', () => ({
   useSessionAccount: () => ({ account: { address: ACCOUNT, cancelRecovery }, isLoading: false, error: null }),
-  useAuth: () => ({ publicKey: SESSION_KEY }),
+  useAuth: () => ({ publicKey: SESSION_KEY, credentialId: 'session-credential' }),
 }));
 
 const { RecoveryCancelModal } = await import('./index');
@@ -140,6 +143,12 @@ beforeEach(() => {
     request.chains.map((entry) => ({ chainId: entry.chainId, pending: true, executeAt: DUE }))
   );
   getRecoveryConfig.mockResolvedValue({ chains: [on(8453), on(1)] });
+  // The account's networks a request doesn't list hold nothing.
+  readRecoveryRequest.mockImplementation(async (_requestId: Hex, chainId: number) => ({
+    chainId,
+    pending: false,
+    executeAt: null,
+  }));
   // The session's key owns the account on Base only; the account's other passkey everywhere.
   owners.clear();
   owners.set(8453, [SESSION_KEY, OTHER_KEY]);
@@ -280,8 +289,11 @@ describe('the cancel review in keys', () => {
       })
     );
     await open();
-    // Read again after the cancel: cancelled on both networks.
+    // Read again after the cancel: cancelled on both networks, and no manager holds it any more.
     getCeremony.mockResolvedValue({ ...REQUEST, chains: [chain(8453, 'CANCELLED'), chain(1, 'CANCELLED')] });
+    readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
+      request.chains.map((entry) => ({ chainId: entry.chainId, pending: false, executeAt: null }))
+    );
 
     await act(async () => button('Cancel recovery')?.click());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -292,5 +304,106 @@ describe('the cancel review in keys', () => {
     // Looked for, not signed again.
     expect(cancelRecovery).toHaveBeenCalledTimes(1);
     expect(onCancelled).not.toHaveBeenCalled();
+
+    // Closing answers the app with the cancel that went through, not the error its answer was lost to.
+    await act(async () => button('Not now')?.click());
+    expect(onError).not.toHaveBeenCalled();
+    expect(onCancelled).toHaveBeenCalledTimes(1);
+    expect(onCancelled).toHaveBeenCalledWith({
+      door: 'relay',
+      chains: [],
+      networks: [
+        { chainId: 8453, status: 'cancel-requested' },
+        { chainId: 1, status: 'cancel-requested' },
+      ],
+    });
+  });
+
+  // The backend's word alone is not the chain's: a manager that still holds the request lets it
+  // complete there.
+  it('does not take a cancel as gone through while a network still holds the request, whatever the backend says', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    cancelRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    await open();
+    getCeremony.mockResolvedValue({ ...REQUEST, chains: [chain(8453, 'CANCELLED'), chain(1, 'CANCELLED')] });
+    readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
+      request.chains.map((entry) => ({ chainId: entry.chainId, pending: entry.chainId === 1, executeAt: null }))
+    );
+
+    await act(async () => button('Cancel recovery')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('The cancel isn’t there yet');
+    expect(text).not.toContain('Your cancel went through');
+    await act(async () => button('Not now')?.click());
+    expect(onCancelled).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('cancelling with a transaction in keys, where the relay can’t reach the request', () => {
+  const cancelRecoveryOnNetwork = vi.fn();
+  const PAUSED_ON_ETHEREUM = { ...REQUEST, chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'DISABLED', DUE)] };
+
+  it('cancels on a paused network with the session passkey’s account there, and answers the app with it', async () => {
+    getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
+    cancelRecoveryOnNetwork.mockResolvedValue(`0x${'ee'.repeat(32)}`);
+    const restore = vi
+      .spyOn(Account, 'restore')
+      .mockResolvedValue({ address: ACCOUNT, cancelRecoveryOnNetwork } as unknown as Account);
+    const text = await open();
+    expect(text).toContain('This is a transaction on Ethereum with a network fee.');
+
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(restore).toHaveBeenCalledWith(
+      expect.objectContaining({ chainId: 1, apiKey: 'test-key' }),
+      'session-credential',
+      SESSION_KEY
+    );
+    expect(cancelRecoveryOnNetwork).toHaveBeenCalledWith(REQUEST_ID);
+    expect(cancelRecovery).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Cancelled on Ethereum. The request can no longer complete there.');
+    expect(onCancelled).toHaveBeenCalledTimes(1);
+    expect(onCancelled).toHaveBeenCalledWith({
+      door: 'relay',
+      chains: [],
+      networks: [
+        { chainId: 8453, status: 'cancel-requested' },
+        { chainId: 1, status: 'cancel-requested' },
+      ],
+    });
+    restore.mockRestore();
+  });
+
+  it('keeps a transaction that failed on screen in plain words, answering nothing', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
+    cancelRecoveryOnNetwork.mockRejectedValue(new Error('execution reverted'));
+    const restore = vi
+      .spyOn(Account, 'restore')
+      .mockResolvedValue({ address: ACCOUNT, cancelRecoveryOnNetwork } as unknown as Account);
+    await open();
+
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Something went wrong');
+    expect(text).not.toContain('execution reverted');
+    expect(button('Cancel on Ethereum with a transaction')?.disabled).toBe(true);
+    expect(onCancelled).not.toHaveBeenCalled();
+    restore.mockRestore();
   });
 });

@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-// The recovery setup screen in keys: it signs the change and the networks it shows, and when the
-// networks changed after it showed them it shows them again and signs nothing until confirmed
-// again. It answers the app once, keeps the outcome per network on screen until Done, and offers
-// the activation, the repair and the old passkey's removal as the SDK's own screen does. The
-// dialog is stubbed and driven through its props; the account is a stub that signs the way core
-// does, from its own read of the networks.
+// The recovery setup screen in keys: it shows the plan core signs and hands that same plan back
+// when the user confirms, and when core refuses it because the networks changed after it was
+// shown, it shows the new plan and signs nothing until confirmed again. A change that would let a
+// request whose approvals are still valid be opened is acknowledged only when the screen says the
+// user chose to. It answers the app once, keeps the outcome per network on screen until Done, and
+// offers the activation, the repair and the old passkey's removal as the SDK's own screen does.
+// The dialog is stubbed and driven through its props; the account is a stub that plans and signs
+// the way core does, from its own read of the networks, and refuses a plan other than the one shown.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
@@ -16,8 +18,11 @@ import {
   describeRecoveryError,
   diffRecoveryConfig,
   jawPaymasterUrl,
+  planRecoverySetup,
   planRecoverySync,
+  RecoverySyncIncompleteError,
   standardErrorCodes,
+  standardErrors,
   type TokenEstimate,
   type AdminOp,
   type Chain,
@@ -25,22 +30,36 @@ import {
   type RecoveryConfig,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
+  type RecoveryOpenableRequest,
+  type RecoverySetupPlan,
   type RecoverySetupResult,
+  type RecoveryShownBatch,
+  type RecoverySyncPlan,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
-import { RecoveryErrorNotice, recoverySyncOffer, type FeeTokenOption, type RecoveryFailureView } from '@jaw.id/ui';
+import {
+  RecoveryErrorNotice,
+  type FeeTokenOption,
+  type RecoveryFailureView,
+  type RecoverySyncOutcome,
+} from '@jaw.id/ui';
 import { recoveryAnswer } from '../../lib/recovery-error';
 
+type Acknowledge = { acknowledgeOpenableRequests?: boolean };
 type DialogProps = Record<string, unknown> & {
   plan: RecoveryNetworksPlan | null;
+  setupPlan?: RecoverySetupPlan | null;
+  syncPlan?: RecoverySyncPlan | null;
   config: RecoveryConfig;
   status?: string;
   failure?: RecoveryFailureView | null;
   result?: RecoverySetupResult | null;
-  onConfirm: () => void;
+  syncOutcome?: RecoverySyncOutcome | null;
+  onConfirm: (options?: Acknowledge) => void;
   onRetry: () => void;
   onActivate: () => void;
-  onSync: (chainIds?: number[]) => void;
+  onSync: (chainIds?: number[], options?: Acknowledge) => void;
+  onPlanRepair: (chainIds?: number[]) => Promise<void>;
   onCancel: () => void;
   onDone: (result: RecoverySetupResult) => void;
 };
@@ -128,8 +147,46 @@ const DESIRED = { recoveries: [ALICE, BOB].map((commitment) => ({ commitment, de
 
 /** The networks as they are now: what every read of them, core's own included, finds. */
 let onChain: RecoveryNetworksPlan;
+/** The requests whose valid approvals a change would let be opened, as core's plans name them. */
+let openable: RecoveryOpenableRequest[];
 /** Each signature core gave: the change and the networks, from its own read. */
 let signed: Array<{ ops: AdminOp[]; chainIds: number[] }>;
+/** Core's plans, from its own read of the networks. */
+const setupPlanOf = (desired: RecoveryConfig): RecoverySetupPlan => ({
+  ...planRecoverySetup(onChain, desired, []),
+  openableRequests: openable,
+});
+const syncPlanOf = (chainIds?: number[]): RecoverySyncPlan => ({
+  ...planRecoverySync(onChain, chainIds, []),
+  openableRequests: openable,
+});
+const sameBatch = (a: RecoveryShownBatch, b: RecoveryShownBatch) =>
+  JSON.stringify([a.ops, [...a.chainIds].sort()]) === JSON.stringify([b.ops, [...b.chainIds].sort()]);
+/** What core refuses before any prompt: a plan other than the one shown, or an unacknowledged request. */
+const CHANGED = () =>
+  standardErrors.rpc.invalidParams({
+    message: 'The recovery change changed since it was shown: read it again and show the new one before signing',
+  });
+const assertSigns = (
+  shown: { groups?: readonly RecoveryShownBatch[] } | RecoveryShownBatch | undefined,
+  planned: { groups: RecoveryShownBatch[] } | RecoveryShownBatch,
+  acknowledged?: boolean
+) => {
+  if (shown) {
+    const same =
+      'groups' in planned
+        ? (shown as { groups: RecoveryShownBatch[] }).groups.length === planned.groups.length &&
+          planned.groups.every((group, i) => sameBatch((shown as { groups: RecoveryShownBatch[] }).groups[i], group))
+        : sameBatch(shown as RecoveryShownBatch, planned);
+    if (!same) throw CHANGED();
+  }
+  if (openable.length > 0 && acknowledged !== true) {
+    throw standardErrors.rpc.invalidParams({
+      message: 'This change would let recovery requests whose guardian approvals are still valid be opened',
+      data: { openableRequests: openable },
+    });
+  }
+};
 const RELAYED = (chainIds: number[]): RecoverySetupResult => ({
   door: 'relay',
   batchId: `0x${'ba'.repeat(32)}`,
@@ -139,18 +196,36 @@ const RELAYED = (chainIds: number[]): RecoverySetupResult => ({
 const account = {
   address: ACCOUNT,
   getRecoveryNetworks: vi.fn(async () => onChain),
-  // As core does: plan again from its own read, then sign that change for the networks it reaches.
-  setupRecovery: vi.fn(async (desired: RecoveryConfig) => {
-    const read = onChain;
-    const ops = read.base ? diffRecoveryConfig(read.base, desired) : [];
-    const chainIds = readyIds(read);
+  getRecoverySetupPlan: vi.fn(async (desired: RecoveryConfig) => setupPlanOf(desired)),
+  getRecoverySyncPlan: vi.fn(async ({ chainIds }: { chainIds?: number[] } = {}) => syncPlanOf(chainIds)),
+  // As core does: plan again from its own read, refuse a plan other than the one shown, then sign
+  // that change for the networks it reaches.
+  setupRecovery: vi.fn(async (desired: RecoveryConfig, options?: { expected?: RecoveryShownBatch } & Acknowledge) => {
+    const planned = setupPlanOf(desired);
+    assertSigns(options?.expected, planned, options?.acknowledgeOpenableRequests);
+    const ops = onChain.base ? diffRecoveryConfig(onChain.base, desired) : [];
+    const chainIds = readyIds(onChain);
     signed.push({ ops, chainIds });
     return RELAYED(chainIds);
   }),
-  syncRecovery: vi.fn(async ({ chainIds }: { chainIds: number[] }) => ({
-    batches: [{ batchId: `0x${'5c'.repeat(32)}` as Hex, chainIds, chains: [] }],
-    skipped: [],
-  })),
+  syncRecovery: vi.fn(
+    async ({
+      chainIds,
+      expected,
+      acknowledgeOpenableRequests,
+    }: { chainIds?: number[]; expected?: { groups: readonly RecoveryShownBatch[] } } & Acknowledge) => {
+      const planned = syncPlanOf(chainIds);
+      assertSigns(expected, planned, acknowledgeOpenableRequests);
+      return {
+        batches: planned.groups.map((group) => ({
+          batchId: `0x${'5c'.repeat(32)}` as Hex,
+          chainIds: group.chainIds,
+          chains: [],
+        })),
+        skipped: planned.skipped,
+      };
+    }
+  ),
   sendTransaction: vi.fn(async (_calls: unknown[]) => `0x${'7a'.repeat(32)}`),
   listOwners: vi.fn(async () => []),
   removeOwner: vi.fn(),
@@ -197,6 +272,11 @@ async function open(params: unknown = [DESIRED]) {
 }
 
 const shown = () => dialog as DialogProps;
+/** Opens the repair's review as the screen does: core's repair for `chainIds` is read first. */
+const openRepair = async (chainIds?: number[]) => {
+  await act(async () => shown().onPlanRepair(chainIds));
+  return shown().syncPlan;
+};
 
 /**
  * What the user reads in the failure the screen holds: the notice rendered as the dialog renders it,
@@ -227,6 +307,7 @@ beforeEach(() => {
   capabilities = {};
   heldFeeTokens = [];
   onChain = planOf([ALICE]);
+  openable = [];
   signed = [];
   vi.clearAllMocks();
   onSetUp = vi.fn();
@@ -255,6 +336,32 @@ describe('signing what the screen shows', () => {
     expect(signed[0].chainIds).toEqual(readyIds(plan!));
   });
 
+  it('shows the plan core reads for the config, and hands that very plan back when the user confirms', async () => {
+    await open();
+    const plan = shown().setupPlan;
+    expect(plan).toEqual(setupPlanOf(DESIRED));
+    expect(account.getRecoverySetupPlan).toHaveBeenCalledWith(DESIRED);
+
+    await act(async () => shown().onConfirm());
+
+    expect(account.setupRecovery.mock.calls).toEqual([[DESIRED, { expected: plan }]]);
+    expect(account.setupRecovery.mock.calls[0][1]?.expected).toBe(plan);
+  });
+
+  it('acknowledges a request the change would let be opened only when the screen says the user chose to', async () => {
+    openable = [{ requestId: `0x${'0a'.repeat(32)}`, expiry: '2030-01-31T00:00:00.000Z', chainIds: [84_532, 8453] }];
+    await open();
+    const plan = shown().setupPlan;
+    expect(plan?.openableRequests).toEqual(openable);
+
+    await act(async () => shown().onConfirm({ acknowledgeOpenableRequests: true }));
+
+    expect(account.setupRecovery.mock.calls).toEqual([
+      [DESIRED, { expected: plan, acknowledgeOpenableRequests: true }],
+    ]);
+    expect(signed).toHaveLength(1);
+  });
+
   it('hands core the config the screen rendered, once, and answers the request once with what was relayed', async () => {
     await open();
     const { config: rendered, plan } = shown();
@@ -270,7 +377,7 @@ describe('signing what the screen shows', () => {
     await act(async () => shown().onCancel());
 
     expect(account.setupRecovery).toHaveBeenCalledTimes(1);
-    expect(account.setupRecovery.mock.calls[0][0]).toEqual(rendered);
+    expect(account.setupRecovery.mock.calls[0]).toEqual([rendered, { expected: shown().setupPlan }]);
     expect(rendered).toEqual(DESIRED);
     expect(signed).toEqual([{ ops: diffRecoveryConfig(plan.base, rendered), chainIds: readyIds(plan) }]);
     expect(onSetUp).toHaveBeenCalledTimes(1);
@@ -327,15 +434,14 @@ describe('signing what the screen shows', () => {
       ],
     };
     await open();
-    const plan = shown().plan;
-    const offer = plan ? recoverySyncOffer(plan) : null;
+    const offer = await openRepair();
     expect(offer?.groups).toHaveLength(2);
 
     await act(async () => shown().onSync());
 
-    expect(account.syncRecovery.mock.calls).toEqual(
-      (offer?.groups ?? []).map((group) => [{ chainIds: group.chainIds }])
-    );
+    // One call, which core takes a confirmation for per group, handed the repair on screen.
+    expect(account.syncRecovery.mock.calls).toEqual([[{ chainIds: undefined, expected: offer }]]);
+    expect(account.syncRecovery.mock.calls[0][0].expected).toBe(offer);
     expect(onSetUp).not.toHaveBeenCalled();
 
     await act(async () => shown().onCancel());
@@ -345,23 +451,29 @@ describe('signing what the screen shows', () => {
     expect(onSetUp).not.toHaveBeenCalled();
   });
 
-  it('shows the networks as they are now and signs nothing when they changed after the screen opened', async () => {
+  it('shows the plan as it is now and signs nothing when core finds it changed after the screen opened', async () => {
     await open();
-    const before = shown().plan;
+    const before = shown().setupPlan;
     // Another device added Carol meanwhile.
     onChain = planOf([ALICE, CAROL]);
 
     await act(async () => shown().onConfirm());
+    await settle();
 
-    expect(account.setupRecovery).not.toHaveBeenCalled();
+    // Core was handed the plan shown, and refused it: nothing was signed.
+    expect(account.setupRecovery.mock.calls).toEqual([[DESIRED, { expected: before }]]);
+    expect(signed).toEqual([]);
     expect(onSetUp).not.toHaveBeenCalled();
-    expect(shown().plan).not.toEqual(before);
     expect(shown().plan).toEqual(onChain);
+    expect(shown().setupPlan).toEqual(setupPlanOf(DESIRED));
+    expect(shown().setupPlan).not.toEqual(before);
     expect(shown().status).toBe(RECOVERY_PLAN_CHANGED_TEXT);
+    expect(shown().failure).toBeFalsy();
 
     // Confirmed again, on the plan now on screen.
     await act(async () => shown().onConfirm());
 
+    expect(account.setupRecovery.mock.calls[1]).toEqual([DESIRED, { expected: shown().setupPlan }]);
     expect(signed).toHaveLength(1);
     expect(signed[0].ops).toEqual(diffRecoveryConfig(shown().plan!.base!, shown().config));
     expect(signed[0].chainIds).toEqual(readyIds(shown().plan!));
@@ -484,7 +596,7 @@ describe('answering the app', () => {
     expect(describeRecoveryError(answer)).toMatchObject({ kind: 'daily-limit', bucket: 'account' });
   });
 
-  it('looks for a change whose answer never arrived on the networks before it offers to sign again', async () => {
+  it('looks for a change whose answer never arrived before it offers to sign again', async () => {
     account.setupRecovery.mockRejectedValueOnce(
       new RecoveryBackendError({
         code: 'timeout',
@@ -496,13 +608,13 @@ describe('answering the app', () => {
       })
     );
     await open();
-    const reads = account.getRecoveryNetworks.mock.calls.length;
+    const reads = account.getRecoverySetupPlan.mock.calls.length;
 
     await act(async () => shown().onConfirm());
     await settle();
 
-    // The networks were read again, and the change is not on them yet: sending again is offered.
-    expect(account.getRecoveryNetworks.mock.calls.length).toBeGreaterThan(reads + 1);
+    // The plan was read again, and still plans the change: sending again is offered.
+    expect(account.getRecoverySetupPlan.mock.calls.length).toBe(reads + 1);
     expect(shown().failure?.copy.title).toBe('The change isn’t there yet');
     expect(account.setupRecovery).toHaveBeenCalledTimes(1);
   });
@@ -585,12 +697,13 @@ describe('the rest of the setup screen', () => {
     };
     await open();
     expect(account.syncRecovery).not.toHaveBeenCalled();
-    const offer = planRecoverySync(shown().plan!);
+    const offer = await openRepair();
+    expect(offer).toEqual(planRecoverySync(shown().plan!, undefined, []));
 
     await act(async () => shown().onSync());
 
     expect(account.syncRecovery).toHaveBeenCalledTimes(1);
-    expect(account.syncRecovery).toHaveBeenCalledWith({ chainIds: offer.groups[0].chainIds });
+    expect(account.syncRecovery).toHaveBeenCalledWith({ chainIds: undefined, expected: offer });
     expect(shown().syncOutcome).toEqual(
       expect.objectContaining({ notSent: [], batches: [expect.objectContaining({ chainIds: [8453] })] })
     );
@@ -603,6 +716,7 @@ describe('the rest of the setup screen', () => {
       networks: [network('ready', config(84_532, [ALICE])), network('behind', config(8453, []))],
     };
     await open();
+    await openRepair();
     await act(async () => shown().onSync());
     const reads = account.getRecoveryNetworks.mock.calls.length;
     onChain = planOf([ALICE]);
@@ -701,8 +815,8 @@ describe('closing the setup screen and its failures', () => {
       })
     );
     await open();
-    // Confirm reads the networks as the screen showed them; the look after the timeout gets no answer.
-    account.getRecoveryNetworks.mockResolvedValueOnce(planOf([ALICE])).mockRejectedValueOnce(new Error('offline'));
+    // The look after the timeout gets no answer.
+    account.getRecoverySetupPlan.mockRejectedValueOnce(new Error('offline'));
 
     await act(async () => shown().onConfirm());
     await settle();
@@ -718,8 +832,15 @@ describe('closing the setup screen and its failures', () => {
 
     expect(shown().failure).toBeNull();
     expect(shown().plan).toEqual(planOf([ALICE, BOB]));
+    expect(shown().setupPlan?.changes).toEqual([]);
     expect(account.setupRecovery).toHaveBeenCalledTimes(1);
     expect(onSetUp).not.toHaveBeenCalled();
+
+    // The change went through: closing answers the app with it in place, never the failure.
+    await act(async () => shown().onCancel());
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onSetUp).toHaveBeenCalledWith({ door: 'relay', chains: [], skipped: [] });
   });
 });
 
@@ -869,46 +990,37 @@ describe('a repair the user starts', () => {
     ],
   });
 
-  it('says which networks it did not reach when it stopped part-way, and that it failed', async () => {
-    onChain = drifted();
-    await open();
-    const offer = recoverySyncOffer(shown().plan!);
-    account.syncRecovery
-      .mockResolvedValueOnce({
-        batches: [{ batchId: `0x${'5c'.repeat(32)}`, chainIds: [8453], chains: [] }],
+  // Core takes the groups' confirmations in turn; when a later one fails or is refused, it says
+  // which batches it already sent.
+  it.each([
+    ['failed', new Error('relay down'), 'failed'],
+    ['refused', Object.assign(new Error('The operation was not allowed.'), { name: 'NotAllowedError' }), 'refused'],
+  ] as const)(
+    'says exactly which networks were sent and which were not when a later confirmation %s',
+    async (_how, cause, stopped) => {
+      onChain = drifted();
+      await open();
+      const offer = await openRepair();
+      const first = { batchId: `0x${'5c'.repeat(32)}` as Hex, chainIds: offer!.groups[0].chainIds, chains: [] };
+      account.syncRecovery.mockRejectedValueOnce(new RecoverySyncIncompleteError([first], cause));
+
+      await act(async () => shown().onSync());
+
+      expect(shown().syncOutcome).toEqual({
+        batches: [first],
+        notSent: offer!.groups[1].chainIds,
+        stopped,
         skipped: [],
-      })
-      .mockRejectedValueOnce(new Error('relay down'));
-
-    await act(async () => shown().onSync());
-
-    expect(shown().syncOutcome).toEqual(
-      expect.objectContaining({ notSent: offer?.groups[1].chainIds, stopped: 'failed' })
-    );
-    expect(onSetUp).not.toHaveBeenCalled();
-  });
-
-  it('says the confirmation was refused when the second group’s passkey prompt is dismissed', async () => {
-    onChain = drifted();
-    await open();
-    const offer = recoverySyncOffer(shown().plan!);
-    account.syncRecovery
-      .mockResolvedValueOnce({
-        batches: [{ batchId: `0x${'5c'.repeat(32)}`, chainIds: [8453], chains: [] }],
-        skipped: [],
-      })
-      .mockRejectedValueOnce(Object.assign(new Error('The operation was not allowed.'), { name: 'NotAllowedError' }));
-
-    await act(async () => shown().onSync());
-
-    expect(shown().syncOutcome).toEqual(
-      expect.objectContaining({ notSent: offer?.groups[1].chainIds, stopped: 'refused' })
-    );
-  });
+      });
+      expect(shown().failure).toBeFalsy();
+      expect(onSetUp).not.toHaveBeenCalled();
+    }
+  );
 
   it('says nothing changed when the first confirmation is refused', async () => {
     onChain = drifted();
     await open();
+    await openRepair();
     account.syncRecovery.mockRejectedValueOnce(
       Object.assign(new Error('The operation was not allowed.'), { name: 'NotAllowedError' })
     );
@@ -919,9 +1031,10 @@ describe('a repair the user starts', () => {
     expect(shown().syncOutcome).toBeNull();
   });
 
-  it('looks for a repair whose answer never arrived on the networks before it offers to send it again', async () => {
+  it('looks for a repair whose answer never arrived before it offers to send it again', async () => {
     onChain = drifted();
     await open();
+    await openRepair();
     account.syncRecovery.mockRejectedValueOnce(
       new RecoveryBackendError({
         code: 'timeout',
@@ -932,32 +1045,59 @@ describe('a repair the user starts', () => {
         stored: null,
       })
     );
-    const reads = account.getRecoveryNetworks.mock.calls.length;
+    const reads = account.getRecoverySyncPlan.mock.calls.length;
 
     await act(async () => shown().onSync());
     await settle();
 
     // Read again: the networks are still out of line, so sending again is offered, in plain words.
-    expect(account.getRecoveryNetworks.mock.calls.length).toBeGreaterThan(reads + 1);
+    expect(account.getRecoverySyncPlan.mock.calls.length).toBe(reads + 1);
     expect(await failureText()).toContain('The change isn’t there yet');
     expect(shown().failure?.copy.action).toEqual({ kind: 'retry-now' });
     expect(account.syncRecovery).toHaveBeenCalledTimes(1);
     expect(onSetUp).not.toHaveBeenCalled();
   });
 
-  it('signs nothing and says so when the networks changed after the screen showed the repair', async () => {
+  it('signs nothing, shows the repair as it is now and asks again when core finds it changed after it was shown', async () => {
     onChain = drifted();
     await open();
+    const before = await openRepair();
     // Another device brought Base into line meanwhile.
     onChain = {
       base: config(84_532, [ALICE]),
-      networks: [network('ready', config(84_532, [ALICE])), network('ready', config(8453, [ALICE]))],
+      networks: [
+        network('ready', config(84_532, [ALICE])),
+        network('ready', config(8453, [ALICE])),
+        network('out-of-sync', config(10, [BOB])),
+      ],
     };
 
     await act(async () => shown().onSync());
+    await settle();
 
-    expect(account.syncRecovery).not.toHaveBeenCalled();
-    expect(shown().status).toBe('Error: Recovery settings changed since this screen opened. Close this and try again.');
+    expect(account.syncRecovery.mock.calls).toEqual([[{ chainIds: undefined, expected: before }]]);
+    expect(shown().syncOutcome).toBeNull();
+    expect(shown().syncPlan).toEqual(syncPlanOf());
+    expect(shown().syncPlan?.groups.map((group) => group.chainIds)).toEqual([[10]]);
+    expect(shown().status).toBe(RECOVERY_PLAN_CHANGED_TEXT);
+
+    await act(async () => shown().onSync());
+    expect(account.syncRecovery.mock.calls[1]).toEqual([{ chainIds: undefined, expected: shown().syncPlan }]);
+    expect(shown().syncOutcome?.batches.map((batch) => batch.chainIds)).toEqual([[10]]);
+  });
+
+  it('acknowledges a request the repair would let be opened only when the screen says the user chose to', async () => {
+    onChain = drifted();
+    openable = [{ requestId: `0x${'0a'.repeat(32)}`, expiry: '2030-01-31T00:00:00.000Z', chainIds: [8453] }];
+    await open();
+    const offer = await openRepair([8453]);
+
+    await act(async () => shown().onSync([8453], { acknowledgeOpenableRequests: true }));
+
+    expect(account.syncRecovery.mock.calls).toEqual([
+      [{ chainIds: [8453], expected: offer, acknowledgeOpenableRequests: true }],
+    ]);
+    expect(shown().syncOutcome?.batches.map((batch) => batch.chainIds)).toEqual([[8453]]);
   });
 
   it('closes from the repair’s outcome once the change it followed was answered, answering nothing again', async () => {
@@ -967,6 +1107,7 @@ describe('a repair the user starts', () => {
     };
     await open();
     await act(async () => shown().onConfirm());
+    await openRepair();
     await act(async () => shown().onSync());
 
     await act(async () => (shown().onSyncDone as () => void)());

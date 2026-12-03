@@ -21,6 +21,7 @@ import {
   isPasskeyCancel,
   recoveryApprovalFrom,
   recoveryFailure,
+  recoveryApprovalUnknownCopy,
   recoveryNotThereCopy,
   usePendingRecoveries,
   useRecoveryName,
@@ -260,7 +261,6 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
     try {
       const { recorded, ceremony: fresh } = await checkRecoveryApproval({
         requestId,
-        shown: onScreen,
         guardian: guardianKey,
         apiKey,
       });
@@ -270,15 +270,20 @@ function GuardianApproval({ requestId, apiKey }: { requestId: Hex; apiKey: strin
         setApproval(recoveryApprovalFrom(fresh));
         return;
       }
-      if (recorded === false) {
-        const failure = { ...current, copy: recoveryNotThereCopy('approve', promptsAgain) };
-        setNotice({
-          kind: 'failure',
-          failure,
-          retry,
-          check: () => void check(onScreen, guardianKey, failure, retry, promptsAgain),
-        });
-      }
+      // Not on the request, or not known without the guardian's key: offer to send it again.
+      const failure = {
+        ...current,
+        copy:
+          recorded === false
+            ? recoveryNotThereCopy('approve', promptsAgain)
+            : recoveryApprovalUnknownCopy(promptsAgain),
+      };
+      setNotice({
+        kind: 'failure',
+        failure,
+        retry,
+        check: () => void check(onScreen, guardianKey, failure, retry, promptsAgain),
+      });
     } catch (readError) {
       // The look itself failed: the failure stays, with its offer to look again.
       console.error('Checking the recovery approval failed:', readError);

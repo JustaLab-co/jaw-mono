@@ -19,6 +19,7 @@ import {
   exportKeyToHexString,
   generateKeyPair,
   importKeyFromHexString,
+  planRecoverySetup,
   serializeError,
   standardErrorCodes,
   standardErrors,
@@ -35,9 +36,14 @@ import type { PendingRequest } from '../../utils/types';
 
 /** The request as the backend answers a read of it, when a screen looks whether something went through. */
 const getCeremony = vi.fn();
+/** The request as each network's manager holds it, read with it: none holds it unless a test says so. */
+const readRecoveryRequestNetworks = vi.fn(async (request: Ceremony) =>
+  request.chains.map((chain) => ({ chainId: chain.chainId, pending: false, executeAt: null }))
+);
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getCeremony: (...args: unknown[]) => getCeremony(...args),
+  readRecoveryRequestNetworks: (...args: [Ceremony]) => readRecoveryRequestNetworks(...args),
 }));
 
 type Props = Record<string, unknown> & { [key: string]: unknown };
@@ -88,6 +94,7 @@ const approveRecovery = vi.fn();
 const cancelRecovery = vi.fn();
 const getRecoveryNetworks = vi.fn();
 const setupRecovery = vi.fn();
+const getRecoverySetupPlan = vi.fn();
 const passkeyLogin = vi.fn();
 const refetchAccounts = vi.fn();
 const restoreAccount = vi.fn();
@@ -99,6 +106,7 @@ const sessionAccount = {
   approveRecovery,
   cancelRecovery,
   getRecoveryNetworks,
+  getRecoverySetupPlan,
   setupRecovery,
   listOwners: async () => [],
   removeOwner: vi.fn(),
@@ -298,11 +306,12 @@ describe('wallet_startRecovery', () => {
     expect(scheduleClose).toHaveBeenCalled();
   });
 
-  it("names the requesting app's origin, and shows the guardian link's host", async () => {
+  // The status shows the guardian link's host above every link it shows, so keys asks for nothing more.
+  it("names the requesting app's origin, and hands the status the guardian page the app sent", async () => {
     await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
 
     expect(dialogs.start?.origin).toBe('https://dapp.example');
-    expect(dialogs.start?.showApproveHost).toBe(true);
+    expect(dialogs.start?.approveUrl).toBe('https://app.example/guardians');
   });
 
   it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {
@@ -319,6 +328,25 @@ describe('wallet_startRecovery', () => {
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
+
+  // The error the sign-up flow switches to a popup on: this browser cannot create a passkey here.
+  it('continues in a popup, as sign-up does, when the embedded dialog cannot create the passkey', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      new Error('The origin of the document is not the same as its ancestors.')
+    );
+    const escapes = vi.fn();
+    window.addEventListener('jaw:webauthn-iframe-unsupported', escapes);
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+    window.removeEventListener('jaw:webauthn-iframe-unsupported', escapes);
+
+    expect(escapes).toHaveBeenCalledTimes(1);
+    // Nothing was started here and nothing failed: the popup takes the request on.
+    expect(dialogs.start?.failure).toBeFalsy();
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(onReject).not.toHaveBeenCalled();
   });
 
   it("keeps core's -32602 when it refuses the start, said on screen and answered once on close", async () => {
@@ -1103,6 +1131,36 @@ describe('wallet_cancelRecovery', () => {
     );
     expect(cancelRecovery).toHaveBeenCalledTimes(1);
     expect(onApprove).not.toHaveBeenCalled();
+
+    // Closing answers the app with the cancel found to have gone through, not the lost answer's error.
+    await act(async () => (dialogs.cancel?.onOpenChange as (open: boolean) => void)(false));
+    expect(onReject).not.toHaveBeenCalled();
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith({
+      door: 'relay',
+      chains: [],
+      networks: [{ chainId: 84532, status: 'cancel-requested' }],
+    });
+  });
+
+  it('does not say a cancel went through while a network still holds the request, though the backend reads it cancelled', async () => {
+    cancelRecovery.mockRejectedValue(TIMED_OUT());
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+    getCeremony.mockResolvedValue({
+      ...COLLECTING,
+      chains: COLLECTING.chains.map((chain) => ({ ...chain, status: 'CANCELLED' })),
+    });
+    readRecoveryRequestNetworks.mockImplementationOnce(async (request: Ceremony) =>
+      request.chains.map((chain) => ({ chainId: chain.chainId, pending: true, executeAt: null }))
+    );
+
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect((dialogs.cancel?.failure as RecoveryFailureView).copy.title).toBe('The cancel isn’t there yet');
+    await act(async () => (dialogs.cancel?.onOpenChange as (open: boolean) => void)(false));
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(onReject).toHaveBeenCalledTimes(1);
   });
 
   it('takes closing the window on the outcome as Done, answering nothing again', async () => {
@@ -1166,6 +1224,14 @@ describe('wallet_setupRecovery', () => {
   ];
   const RELAYED = { door: 'relay', batchId: `0x${'ba'.repeat(32)}`, chains: [{ chainId: 84532, status: 'PENDING' }] };
 
+  // The plan core signs for the config, read for the screen and handed back when the user confirms.
+  beforeEach(() => {
+    getRecoverySetupPlan.mockReset();
+    getRecoverySetupPlan.mockImplementation(async (config: Parameters<typeof planRecoverySetup>[1]) =>
+      planRecoverySetup(PLAN, config, [])
+    );
+  });
+
   it('answers once as soon as the change is relayed, keeps the outcome on screen, and Done closes', async () => {
     getRecoveryNetworks.mockResolvedValue(PLAN);
     setupRecovery.mockResolvedValue(RELAYED);
@@ -1175,6 +1241,7 @@ describe('wallet_setupRecovery', () => {
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
     expect(setupRecovery).toHaveBeenCalledTimes(1);
+    expect(setupRecovery.mock.calls[0][1]).toEqual({ expected: dialogs.setup?.setupPlan });
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onApprove).toHaveBeenCalledWith(RELAYED);
     expect(dialogs.setup?.result).toEqual(RELAYED);

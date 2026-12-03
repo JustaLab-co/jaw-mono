@@ -51,4 +51,9 @@ export interface PendingRequest {
   onApprove: (result: unknown) => Promise<void>;
   /** Answers the request with an error: its message, its code and, when it has one, its `data` (a recovery failure's). */
   onReject: (error: string, errorCode?: number, data?: unknown) => Promise<void>;
+  /**
+   * A recovery start's screen holds a failure it answers on close: kept so that a request taking
+   * the screen first answers the start with it (`openRecoveryStart`).
+   */
+  onRecoveryStartFailed?: (error: unknown) => void;
 }

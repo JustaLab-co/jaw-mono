@@ -16,6 +16,7 @@ import {
   computeRecoveryId,
   computeRequestId,
   recoverTypedData,
+  deriveAccountRecordV1,
   type Ceremony,
 } from '@jaw.id/core';
 import type { RecoveryFailureView } from '@jaw.id/ui';
@@ -128,7 +129,15 @@ async function signInGuardian() {
   localStorage.setItem(
     'jaw:passkey:accounts',
     JSON.stringify([
-      { username: 'guardian', credentialId: 'cred-guardian', publicKey: key, creationDate: EXPIRY, isImported: false },
+      // Stored with the address of the account its key created, as a sign-up stores it.
+      {
+        username: 'guardian',
+        credentialId: 'cred-guardian',
+        publicKey: key,
+        address: deriveAccountRecordV1(key).address,
+        creationDate: EXPIRY,
+        isImported: false,
+      },
     ])
   );
   const account = await Account.restore({ chainId: 84532, apiKey: API_KEY }, 'cred-guardian', key);

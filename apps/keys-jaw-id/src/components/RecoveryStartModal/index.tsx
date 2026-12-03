@@ -12,6 +12,7 @@ import {
   JAW_RPC_URL,
   RecoveryPasskeyNotLinkedError,
   UIError,
+  isRecoveryApproveUrl,
   normalizeStartRecoveryParams,
   standardErrors,
   type Chain,
@@ -23,30 +24,16 @@ import { usePasskeyLogin, usePasskeys } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
 import { getChainNameFromId } from '../../lib/chain-handlers';
 import { debugLog } from '../../lib/debug-log';
+import { WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, isWebAuthnIframeUnsupportedError } from '../../lib/embedded-ui';
 
 /** The guardian page on this keys deployment; the request id is appended as a path segment. */
 export const RECOVERY_APPROVE_PATH = '/recover/approve';
 
 /**
- * Whether a guardian page URL is one a shared link may point at: absolute https, or http on
- * localhost or 127.0.0.1 for development. The rule core holds the app's `recoveryApproveUrl`
- * preference to, applied again here: a page can post to keys without going through the SDK.
- */
-export function isRecoveryApproveUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    return false;
-  }
-  if (url.protocol === 'https:') return true;
-  return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
-}
-
-/**
  * The page guardians open: the one the SDK sent (the app's `recoveryApproveUrl`), else this keys
- * deployment's own guardian page.
+ * deployment's own guardian page. The page sent is held to core's `isRecoveryApproveUrl`, the rule
+ * core holds the app's preference to, applied again here: a page can post to keys without going
+ * through the SDK.
  * @throws -32602 when the request names a page a shared link may not point at
  */
 export function recoveryApproveUrl(sent?: unknown): string {
@@ -56,7 +43,7 @@ export function recoveryApproveUrl(sent?: unknown): string {
   }
   if (!isRecoveryApproveUrl(sent)) {
     throw standardErrors.rpc.invalidParams(
-      'wallet_startRecovery: approveUrl must be an absolute https URL (http is accepted only on localhost and 127.0.0.1)'
+      'wallet_startRecovery: approveUrl must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password and a host written in plain ASCII (an internationalized name in its xn-- form)'
     );
   }
   return sent;
@@ -112,7 +99,8 @@ export interface RecoveryStartFlowProps {
  * The new passkey is made with keys' own rpId (this page's hostname), never the dApp's: it is a
  * keys passkey, like one made at sign-up. The account the review screen shows is exactly the one
  * `Account.startRecovery` gets. The guardian link's host is shown above the link, so the user sees
- * where their guardians will be sent.
+ * where their guardians will be sent. A browser that cannot create a passkey inside the embedded
+ * dialog continues in a popup, as sign-up does.
  */
 export function RecoveryStartFlow({
   account,
@@ -170,6 +158,12 @@ export function RecoveryStartFlow({
         console.error('Recovery start failed:', startError);
         // A dismissed passkey prompt leaves the screen as it was: nothing failed.
         if (isPasskeyCancel(startError)) return;
+        // This browser or extension cannot create a passkey inside the embedded dialog: as at
+        // sign-up, the shell continues in a popup, and nothing was started here.
+        if (isWebAuthnIframeUnsupportedError(startError) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT));
+          return;
+        }
         setFailure(recoveryFailure(startError, { viewer: 'recovering', step: 'start' }));
         if (startError instanceof RecoveryPasskeyNotLinkedError) onRequestOpen(startError.requestId);
         onFailed?.(startError);
@@ -198,7 +192,6 @@ export function RecoveryStartFlow({
       }}
       account={account}
       approveUrl={approveUrl}
-      showApproveHost
       origin={origin}
       appName={appName}
       appLogoUrl={appLogoUrl}
@@ -242,6 +235,8 @@ export interface RecoveryStartModalProps {
   onDone: () => void;
   /** The request ends in an error: answered once, with the error the screen closed on. */
   onError: (error: unknown) => void;
+  /** A start failed and its failure is held on screen, to be answered on close. */
+  onFailed?: (error: unknown) => void;
 }
 
 /**
@@ -264,6 +259,7 @@ export const RecoveryStartModal = ({
   onStarted,
   onDone,
   onError,
+  onFailed,
 }: RecoveryStartModalProps) => {
   const { mutateAsync: passkeyLogin, isPending: isLoggingIn } = usePasskeyLogin();
   const { refetchAccounts, restoreAccount } = usePasskeys({ apiKey });
@@ -314,11 +310,16 @@ export const RecoveryStartModal = ({
     [onStarted]
   );
 
-  // Held, not answered: the failure stays on screen, and the app hears of it when it closes.
-  const handleFailed = useCallback((error: unknown) => {
-    if (settledRef.current) return;
-    setFailure({ error });
-  }, []);
+  // Held, not answered: the failure stays on screen, and the app hears of it when it closes, or
+  // when another request takes the screen first.
+  const handleFailed = useCallback(
+    (error: unknown) => {
+      if (settledRef.current) return;
+      setFailure({ error });
+      onFailed?.(error);
+    },
+    [onFailed]
+  );
 
   const handleClose = useCallback(() => {
     if (created) return onDone();

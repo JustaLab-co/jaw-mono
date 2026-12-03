@@ -22,6 +22,7 @@ import {
   toOwnerBytes,
   type Ceremony,
   type CeremonyChain,
+  deriveAccountRecordV1,
 } from '@jaw.id/core';
 import { bytesToHex, hashTypedData, recoverTypedDataAddress, type Address, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -167,6 +168,10 @@ beforeEach(() => {
     if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
       return reply({ ceremonies: listed ?? [served], nextCursor: null });
     }
+    // The account's recovery config, read before its requests: no network answered it here.
+    if (request.method === 'get' && request.url === `/recovery/v2/configs/${ACCOUNT}`) {
+      return reply({ chains: [] });
+    }
     if (request.method === 'post' && request.url === `/recovery/v2/ceremonies/${REQUEST_ID}/approvals`) {
       return approvalFailure ? refuse(approvalFailure) : reply(APPROVAL);
     }
@@ -251,7 +256,15 @@ function devicePasskey() {
   localStorage.setItem(
     'jaw:passkey:accounts',
     JSON.stringify([
-      { username: 'guardian', credentialId: 'cred-guardian', publicKey: key, creationDate: EXPIRY, isImported: false },
+      // Stored with the address of the account its key created, as a sign-up stores it.
+      {
+        username: 'guardian',
+        credentialId: 'cred-guardian',
+        publicKey: key,
+        address: deriveAccountRecordV1(key).address,
+        creationDate: EXPIRY,
+        isImported: false,
+      },
     ])
   );
   vi.stubGlobal('fetch', async (url: string, init?: { body?: string }) => {

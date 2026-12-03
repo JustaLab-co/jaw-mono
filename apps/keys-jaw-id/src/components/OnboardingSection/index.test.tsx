@@ -15,6 +15,7 @@ import {
   RecoveryNotFinishedError,
   RecoveryPasskeyNotLinkedError,
   deriveAccountRecordV1,
+  deriveAccountRecordV2,
   standardErrors,
   type PasskeyAccount,
   type RecoveryCancelResult,
@@ -132,6 +133,11 @@ let container: HTMLDivElement;
 let onClose: ReturnType<typeof vi.fn>;
 let onComplete: ReturnType<typeof vi.fn>;
 
+/** Lets the reads a screen started on render land: an account looked up, say. */
+async function settle() {
+  for (let tick = 0; tick < 10; tick++) await act(async () => undefined);
+}
+
 async function render(extra: Record<string, unknown> = {}) {
   await act(async () => {
     root.render(
@@ -165,9 +171,13 @@ async function failureText(): Promise<string> {
   return text;
 }
 
-// The recovery backend, at the network edge.
+// The recovery backend and the passkey service, at the network edge.
 const original = axios.defaults.adapter;
 let listed: string[];
+/** The passkey service's record for a credential, by credential id; a credential not listed fails. */
+let serviceRecords: Record<string, unknown>;
+/** Every credential the passkey service was asked about, in order. */
+let lookedUp: string[];
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -179,6 +189,8 @@ beforeEach(() => {
   stored = [STORED];
   storedAfterImport = [STORED];
   listed = [];
+  serviceRecords = {};
+  lookedUp = [];
   passkeyLogin.mockReset();
   restoreAccount.mockReset();
   login.mockReset();
@@ -195,6 +207,18 @@ beforeEach(() => {
       ];
       return {
         data: { result: { data: { ceremonies, nextCursor: null }, error: null } },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config: request,
+      };
+    }
+    if (request.method === 'get' && request.url === '/wallet/v2/accounts') {
+      const { credentialId } = request.params as { credentialId: string };
+      lookedUp.push(credentialId);
+      if (!(credentialId in serviceRecords)) throw new Error('Network Error');
+      return {
+        data: { result: { data: serviceRecords[credentialId], error: null } },
         status: 200,
         statusText: 'OK',
         headers: {},
@@ -414,12 +438,14 @@ describe('a passkey a recovery added, signing in before it finished', () => {
     expect(dialogs.start?.requestId).toBe(REQUEST_ID);
   });
 
+  // A refusal core does not send again: a read the backend fails with its own internal error is
+  // retried with real waits, which this test does not sit out.
   it('says why on the sign-in screen when that request cannot be loaded', async () => {
     axios.defaults.adapter = async (request) => {
       throw Object.assign(
-        new axios.AxiosError('Internal', 'ERR_BAD_RESPONSE', request, null, {
-          data: { result: { data: null, error: 'internal_error' } },
-          status: 500,
+        new axios.AxiosError('Forbidden', 'ERR_BAD_REQUEST', request, null, {
+          data: { result: { data: null, error: 'AccessRefusedException: this key may not read it' } },
+          status: 403,
           statusText: '',
           headers: {},
           config: request,
@@ -596,26 +622,50 @@ describe("the owner's warning", () => {
     expect(container.textContent).not.toContain('We couldn’t check');
   });
 
-  // A passkey stored before its address was kept with it: the address follows from its key, and
-  // the owner is warned on the first connect screen as on any other.
-  it('shows for an account stored without its address, the first time the connect screen opens', async () => {
+  // An entry stored without its address or record (one an account hint wrote, say): the account it
+  // signs for is the passkey service's record for its credential. Accounts made now use the second
+  // recipe, so the first recipe's address derived from the key would be the wrong account.
+  it('warns about the account the passkey service says an entry without address signs for, the second recipe’s', async () => {
+    stored = [{ ...STORED, address: undefined }];
+    serviceRecords = { [STORED.credentialId]: deriveAccountRecordV2(STORED.publicKey) };
+    pending = [OPEN_REQUEST];
+    await render();
+    await settle();
+
+    expect(lookedUp).toEqual([STORED.credentialId]);
+    expect(readFor.at(-1)).toBe(deriveAccountRecordV2(STORED.publicKey).address);
+    expect(readFor).not.toContain(deriveAccountRecordV1(STORED.publicKey).address);
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(true);
+    expect(passkeyLogin).not.toHaveBeenCalled();
+    expect(restoreAccount).not.toHaveBeenCalled();
+  });
+
+  it('says it is checking while the account of an entry without address is looked up', async () => {
+    stored = [{ ...STORED, address: undefined }];
+    axios.defaults.adapter = () => new Promise(() => undefined);
+    pending = [OPEN_REQUEST];
+    await render();
+
+    expect(container.textContent).toContain('Checking this account for recovery requests…');
+    expect(readFor.filter(Boolean)).toEqual([]);
+  });
+
+  it('says the requests could not be checked when that account cannot be looked up, and looks again on Try again', async () => {
     stored = [{ ...STORED, address: undefined }];
     pending = [OPEN_REQUEST];
     await render();
+    await settle();
 
-    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(true);
-  });
+    expect(container.textContent).toContain('We couldn’t check for recovery requests on this account. Try again.');
+    expect(readFor.filter(Boolean)).toEqual([]);
 
-  it('reads the requests of the address the stored key resolves to, with no prompt', async () => {
-    const LEGACY_KEY = `0x${'5a'.repeat(64)}` as Hex;
-    stored = [{ ...STORED, publicKey: LEGACY_KEY, address: undefined }];
-    pending = [OPEN_REQUEST];
-    await render();
+    serviceRecords = { [STORED.credentialId]: deriveAccountRecordV2(STORED.publicKey) };
+    const tryAgain = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await act(async () => tryAgain?.click());
+    await settle();
 
-    // The address an entry stored before records existed resolves to: the v1 account of its key.
-    expect(readFor.at(-1)).toBe(deriveAccountRecordV1(LEGACY_KEY).address);
-    expect(passkeyLogin).not.toHaveBeenCalled();
-    expect(restoreAccount).not.toHaveBeenCalled();
+    expect(lookedUp).toEqual([STORED.credentialId, STORED.credentialId]);
+    expect(readFor.at(-1)).toBe(deriveAccountRecordV2(STORED.publicKey).address);
   });
 
   it('reads the requests of the address stored with the account', async () => {

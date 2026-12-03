@@ -1,5 +1,5 @@
 import { onTestFinished, vi } from 'vitest';
-import { Account } from '@jaw.id/core';
+import { Account, deriveAccountRecordV1 } from '@jaw.id/core';
 
 // What a userOp send asks the network before it signs. Anything else, the
 // send itself included, gets an error, so a test can only see a refusal that
@@ -45,13 +45,21 @@ export async function refusingAccount() {
     }
   );
   // A restore reads the account a credential belongs to from this device
-  // before it asks the backend, so the passkey is stored here.
+  // before it asks the backend, so the passkey is stored here, with the
+  // address of the account its key created, as a sign-up stores it.
   const credentialId = 'refusing-credential';
   const publicKey: `0x${string}` = `0x04${'11'.repeat(64)}`;
   localStorage.setItem(
     'jaw:passkey:accounts',
     JSON.stringify([
-      { username: 'refusing', credentialId, publicKey, creationDate: new Date(0).toISOString(), isImported: false },
+      {
+        username: 'refusing',
+        credentialId,
+        publicKey,
+        address: deriveAccountRecordV1(publicKey).address,
+        creationDate: new Date(0).toISOString(),
+        isImported: false,
+      },
     ])
   );
   onTestFinished(() => {

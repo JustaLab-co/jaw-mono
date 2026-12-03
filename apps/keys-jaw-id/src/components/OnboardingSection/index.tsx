@@ -4,6 +4,7 @@ import {
   LocalStorageAccount,
   OnboardingDialog,
   RecoveryCheckFailed,
+  RecoveryChecking,
   RecoveryWarning,
   RemoveOldPasskey,
   type CreatedAccountData,
@@ -12,8 +13,8 @@ import {
   isPasskeyCancel,
   recoveryFailure,
   selectDefaultAccount,
-  storedAccountAddress,
   usePendingRecoveries,
+  useStoredAccountAddress,
   type RecoveryFailure,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
@@ -139,9 +140,12 @@ export function SignInScreen({
     [localAccounts, lastAuthenticatedCredentialId]
   );
   const warnedAccount = welcomeAccount && accounts.find((a) => a.credentialId === welcomeAccount.credentialId);
-  // An account an older version stored without its address: the dialog fills it in from the stored
-  // key after this list was read, so it is resolved here the same way, with no prompt.
-  const warnedAddress = warnedAccount ? storedAccountAddress(warnedAccount) : undefined;
+  // The account the offered passkey signs for, resolved as sign-in resolves it: an entry stored
+  // without its address (one an account hint wrote, say) is looked up, never derived by assuming
+  // how its account was made. While that runs the warning area says it is checking; a lookup that
+  // fails says it could not.
+  const warnedAddressCheck = useStoredAccountAddress(warnedAccount ?? undefined, { apiKey });
+  const warnedAddress = warnedAddressCheck.status === 'resolved' ? warnedAddressCheck.address : undefined;
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
   const openRequests =
     pendingRecoveries.status === 'pending'
@@ -370,6 +374,11 @@ export function SignInScreen({
         requestId={requestId}
         // Restored with no prompt: the cancel signature that follows is the one prompt.
         openAccount={() => restoreAccount(resolveTargetChain(), account.credentialId, account.publicKey, apiKey)}
+        // The same stored passkey on another network, for a cancel sent there as a transaction.
+        openAccountOn={(onChainId) =>
+          restoreAccount({ id: onChainId }, account.credentialId, account.publicKey, apiKey)
+        }
+        connectedChainId={recoveryChainId}
         // The stored passkey's key: the one the cancel is signed with.
         ownerKey={account.publicKey}
         apiKey={apiKey}
@@ -442,16 +451,21 @@ export function SignInScreen({
     );
   }
 
-  const notice =
-    warnedAccount && openRequests.length > 0 ? (
-      <RecoveryWarning
-        requests={openRequests}
-        onReview={(requestId) => setCancelling({ requestId, account: warnedAccount })}
-        stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
-      />
-    ) : warnedAccount && pendingRecoveries.status === 'failed' ? (
-      <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
-    ) : undefined;
+  const notice = !warnedAccount ? undefined : warnedAddressCheck.status === 'failed' ? (
+    <RecoveryCheckFailed onRetry={warnedAddressCheck.retry} />
+  ) : warnedAddressCheck.status === 'resolving' ? (
+    <RecoveryChecking />
+  ) : openRequests.length > 0 ? (
+    <RecoveryWarning
+      requests={openRequests}
+      onReview={(requestId) => setCancelling({ requestId, account: warnedAccount })}
+      stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
+    />
+  ) : pendingRecoveries.status === 'failed' ? (
+    <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
+  ) : pendingRecoveries.status === 'checking' ? (
+    <RecoveryChecking />
+  ) : undefined;
 
   return (
     <OnboardingDialog
