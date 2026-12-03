@@ -44,7 +44,7 @@ describe('leavesFillWindow, against the SpokePool rules', () => {
     );
   });
 
-  it('then a deposit it refuses has a deadline inside the relative range or a landing time that leaves less', () => {
+  it('then it accepts exactly the deposits whose deadline is a date and whose latest landing leaves ten minutes', () => {
     fc.assert(
       fc.property(terms, (t) => {
         const latest = t.quoteTimestamp + BUFFER;

@@ -354,11 +354,10 @@ export function isPinnedHandler(contracts: BridgeContracts, address: Address): b
 type FillTerms = { quoteTimestamp: number; fillDeadline: number; exclusivityParameter: number };
 
 /**
- * A deadline given as a date rather than an offset that leaves any relayer at least MIN_FILL_WINDOW to
- * fill the deposit, wherever in the quote buffer it lands. Until the exclusivity deadline only the
- * exclusive relayer can fill, so the window starts at the latest that deadline can be: the landing time
- * plus an exclusivityParameter of up to MAX_RELATIVE_TIME_SECONDS, or the parameter itself above that.
- * A parameter other than zero with no exclusive relayer reverts the deposit, so the relayer is not read.
+ * True when the deadline is a date and any relayer keeps MIN_FILL_WINDOW to fill, wherever in the quote
+ * buffer the deposit lands. Exclusivity ends at the landing time plus an exclusivityParameter of up to
+ * MAX_RELATIVE_TIME_SECONDS, or at the parameter itself above that. The pool reverts a nonzero parameter
+ * with no exclusive relayer, so the relayer is not read.
  */
 export function leavesFillWindow({ quoteTimestamp, fillDeadline, exclusivityParameter }: FillTerms): boolean {
   const landsBy = quoteTimestamp + DEPOSIT_QUOTE_TIME_BUFFER;
