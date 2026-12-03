@@ -399,6 +399,145 @@ describe('assertSignableTypedData', () => {
         expect(() => assertSignableTypedData(payload)).toThrow(expected);
     });
 
+    // The account contract never accepts a signature over these, so the request is
+    // refused before the approval dialog rather than after the user confirms.
+    it.each(['permit', 'HyperliquidTransaction:UsdSend'])('rejects the unsignable primary type %j', (primaryType) => {
+        const payload = JSON.parse(VALID);
+        payload.primaryType = primaryType;
+        payload.types = { EIP712Domain: payload.types.EIP712Domain, [primaryType]: payload.types.Permit };
+        try {
+            assertSignableTypedData(payload);
+            throw new Error('expected a throw');
+        } catch (error) {
+            const e = error as { code?: number; message: string; data?: { primaryType?: string } };
+            expect(e.code).toBe(-32602);
+            expect(e.message).toContain(JSON.stringify(primaryType));
+            expect(e.data?.primaryType).toBe(primaryType);
+        }
+    });
+
+    it.each([
+        ['EIP712Domain as the primary type', { primaryType: 'EIP712Domain' }, '"EIP712Domain"'],
+        [
+            'a field name whose closing paren reorders the contents type',
+            {
+                primaryType: 'Permit',
+                types: {
+                    Permit: [
+                        { name: 'owner', type: 'Holder' },
+                        { name: 'x)', type: 'uint256' },
+                    ],
+                    Holder: [{ name: 'wallet', type: 'address' }],
+                },
+                message: { owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }, 'x)': '1' },
+            },
+            '"x)"',
+        ],
+        [
+            'a field without a name next to a closing paren that reorders the contents type',
+            {
+                primaryType: 'Permit',
+                types: {
+                    Permit: [{ name: 'owner', type: 'Holder' }, { type: 'uint256' }, { name: 'x)', type: 'uint256' }],
+                    Holder: [{ name: 'wallet', type: 'address' }],
+                },
+                message: {
+                    owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' },
+                    'x)': '1',
+                    undefined: '2',
+                },
+            },
+            '"x)"',
+        ],
+        [
+            'a dependency whose struct name is not made of word characters',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Per$son' }], Per$son: [{ name: 'n', type: 'string' }] },
+                message: { p: { n: 'x' } },
+            },
+            '"Per$son"',
+        ],
+        [
+            'a dependency whose struct name is not made of word characters, as an array viem reads from a trailing "]"',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Per$son]' }], Per$son: [{ name: 'n', type: 'string' }] },
+                message: { p: [{ n: 'x' }] },
+            },
+            '"Per$son"',
+        ],
+        [
+            'a dependency named "Foo]", a key viem hashes as a struct before reading it as an array',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Foo]' }], 'Foo]': [{ name: 'n', type: 'string' }] },
+                message: { p: { n: 'x' } },
+            },
+            '"Foo]"',
+        ],
+        [
+            'an array of a dependency named "Foo]"',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: 'Foo][]' }], 'Foo]': [{ name: 'n', type: 'string' }] },
+                message: { p: [{ n: 'x' }] },
+            },
+            '"Foo]"',
+        ],
+        [
+            'a field name that is not a string, whose closing paren reorders the contents type',
+            {
+                primaryType: 'Permit',
+                types: {
+                    Permit: [
+                        { name: 'owner', type: 'Holder' },
+                        { name: ['x)'], type: 'uint256' },
+                    ],
+                    Holder: [{ name: 'wallet', type: 'address' }],
+                },
+                message: { owner: { wallet: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' }, 'x)': '1' },
+            },
+            'a ")" in the types reorders the contents type',
+        ],
+    ])('rejects %s with invalid params', (_label, change, named) => {
+        const payload = { ...JSON.parse(VALID), ...change };
+        if (change.primaryType === 'EIP712Domain') payload.message = payload.domain;
+        try {
+            assertSignableTypedData(payload);
+            throw new Error('expected a throw');
+        } catch (error) {
+            const e = error as { code?: number; message: string };
+            expect(e.code).toBe(-32602);
+            expect(e.message).toContain(named);
+            expect(e.message).not.toContain('undefined');
+        }
+    });
+
+    // These sign on main: the contents type and the hash only read the types the primary type reaches.
+    it.each([
+        [
+            'a closing paren the contents type keeps in place',
+            { Permit: [{ name: 'a)b', type: 'uint256' }] },
+            { 'a)b': '1' },
+        ],
+        ['a type that is a string', { Junk: 'x' }, {}],
+        ['a type that is null', { Junk: null }, {}],
+        ['a type with a null field', { Junk: [null] }, {}],
+        ['a type with a field without a name', { Junk: [{ type: 'uint256' }] }, {}],
+        ['a closing paren in a type nothing reaches', { Unused: [{ name: 'a)b', type: 'uint256' }] }, {}],
+        [
+            'a struct named outside word characters that nothing reaches',
+            { Per$son: [{ name: 'n', type: 'string' }] },
+            {},
+        ],
+    ])('accepts %s', (_label, types, message) => {
+        const payload = JSON.parse(VALID);
+        payload.types = { ...payload.types, ...types };
+        payload.message = { ...payload.message, ...message };
+        expect(() => assertSignableTypedData(payload)).not.toThrow();
+    });
+
     it('rejects a non-JSON string', () => {
         expect(() => assertSignableTypedData('not json at all')).toThrow(/not valid JSON/i);
     });

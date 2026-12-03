@@ -17,12 +17,13 @@ import fc from 'fast-check';
 
 vi.mock('@jaw.id/core', async (importOriginal) => ({
   Erc20EstimationError: (await importOriginal<typeof import('@jaw.id/core')>()).Erc20EstimationError,
+  fetchTokenQuotes: (await importOriginal<typeof import('@jaw.id/core')>()).fetchTokenQuotes,
   estimateErc20PaymasterCosts: vi.fn(),
   jawPaymasterUrl: (chainId: number, apiKey?: string) =>
     `https://paymaster.test?chainId=${chainId}${apiKey ? `&api-key=${apiKey}` : ''}`,
 }));
 
-import { Erc20EstimationError, estimateErc20PaymasterCosts } from '@jaw.id/core';
+import { Erc20EstimationError, estimateErc20PaymasterCosts, fetchTokenQuotes } from '@jaw.id/core';
 import type { Account } from '@jaw.id/core';
 import { useGasEstimation, type UseGasEstimationResult, type TransactionCall } from './useGasEstimation';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
@@ -47,6 +48,26 @@ const bundlerError = (code: number, message: string) =>
     callData: '0x',
     sender: RECIPIENT,
   } as Parameters<typeof getUserOperationError>[1]);
+
+/** What core throws when the quote endpoint answers `response`, from the real quote request. */
+const quoteFailure = async (response: Response) => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => response)
+  );
+  const cause = await fetchTokenQuotes('https://paymaster.test?chainId=84532', 84532, [USDC]).catch((e: unknown) => e);
+  vi.unstubAllGlobals();
+  return new Erc20EstimationError('quote', cause);
+};
+/** A JSON-RPC error envelope with `code`. */
+const rpcEnvelope = (code: number, message: string) =>
+  new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code, message } }));
+/** A JSON-RPC error from the paymaster in the userOp phase, as viem throws it. */
+const paymasterRpcError = (code: number, message: string) =>
+  new Erc20EstimationError(
+    'userOp',
+    new RpcRequestError({ body: {}, error: { code, message }, url: 'https://paymaster.test' })
+  );
 
 const makeAccount = (calculateGasCost: () => Promise<string>): Account =>
   ({
@@ -1990,8 +2011,28 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
   describe('a USDC the owner picked whose estimate then fails for a transient reason', () => {
     const transient: Array<[string, () => unknown]> = [
       [
-        'a quote that times out',
-        () => new Erc20EstimationError('quote', new TimeoutError({ body: {}, url: 'https://paymaster.test' })),
+        'a request that times out',
+        () => new Erc20EstimationError('userOp', new TimeoutError({ body: {}, url: 'https://paymaster.test' })),
+      ],
+      ['a 503 from the quote endpoint', () => quoteFailure(new Response('upstream unavailable', { status: 503 }))],
+      [
+        'a quote check that could not run',
+        () => quoteFailure(rpcEnvelope(-32000, 'the fee balance check could not run: try again')),
+      ],
+      [
+        'a 429 from the paymaster',
+        () => new Erc20EstimationError('userOp', new HttpRequestError({ status: 429, url: 'https://paymaster.test' })),
+      ],
+      [
+        'a 408 from the paymaster',
+        () => new Erc20EstimationError('userOp', new HttpRequestError({ status: 408, url: 'https://paymaster.test' })),
+      ],
+      ['a -32005 limit exceeded', () => paymasterRpcError(-32005, 'limit exceeded')],
+      ['a -32603 internal error', () => paymasterRpcError(-32603, 'internal error')],
+      ['a network error in Safari', () => new Erc20EstimationError('quote', new TypeError('Load failed'))],
+      [
+        'a network error in Firefox',
+        () => new Erc20EstimationError('quote', new TypeError('NetworkError when attempting to fetch resource.')),
       ],
       [
         'a 503 from the paymaster',
@@ -2021,7 +2062,7 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));
 
-      erc20Mock.mockRejectedValueOnce(error());
+      erc20Mock.mockRejectedValueOnce(await error());
       await act(async () => {
         hook.refetch();
       });
@@ -2055,10 +2096,8 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
             })
           ),
       ],
-      [
-        'a 400 from the quote',
-        () => new Erc20EstimationError('quote', new HttpRequestError({ status: 400, url: 'https://paymaster.test' })),
-      ],
+      ['a 400 from the quote endpoint', () => quoteFailure(new Response('bad request', { status: 400 }))],
+      ['a JSON-RPC error from the quote', () => quoteFailure(rpcEnvelope(-32602, 'unsupported token'))],
       [
         'a paymaster validation error',
         () => new Erc20EstimationError('userOp', bundlerError(-32501, 'paymaster validation failed')),
@@ -2068,7 +2107,7 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
       act(() => hook.setSelectedFeeToken(usdc()));
 
-      const failure = error();
+      const failure = await error();
       expect((failure as Erc20EstimationError).token).toBeUndefined();
       erc20Mock.mockRejectedValueOnce(failure);
       await act(async () => {

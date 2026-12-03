@@ -629,34 +629,19 @@ describe('given a periphery call sent to the periphery Across lists instead of t
         withArgs(ACROSS_CALLS.nativeEth, (a) => {
           a[9] = quote;
           a[10] = fillDeadline;
+          a[11] = 0;
         })
       );
-    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_600))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_601))).toMatchObject({
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 4200, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_200))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_201))).toMatchObject({
       kind: 'deposit',
-      fillDeadline: 31_539_601,
+      fillDeadline: 31_540_201,
     });
   });
 
   it('then the same call on a chain whose periphery is elsewhere is not recognized', () => {
     expect(readAcrossCall(contracts, { ...toPeriphery(ACROSS_CALLS.nativeEth), chainId: 84532 })).toBeUndefined();
-  });
-});
-
-// A SpokePool takes a deposit up to an hour after its quote time, and puts no floor on the deadline.
-describe('given a fill deadline close to the quote time', () => {
-  const after = (call: BridgeCall, quote: number, seconds: number) =>
-    withArgs(call, (a) => void (a[quote + 1] = (a[quote] as number) + seconds));
-
-  it.each([
-    ['SpokePool.deposit', ACROSS_CALLS.prod, 8],
-    ['periphery depositNative', ACROSS_CALLS.nativeEth, 9],
-  ])('then on %s one less than an hour after the quote is unreadable, and one an hour after it reads', (_, call, q) => {
-    expect(readAcrossCall(contracts, after(call, q, 0))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(call, q, 1))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(call, q, 3599))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(call, q, 3600))).toMatchObject({ kind: 'deposit' });
   });
 });
 
@@ -802,30 +787,30 @@ describe('given one field of a recognized deposit changed', () => {
   });
 });
 
-describe('given a periphery swapAndBridge, which swaps on the origin before it deposits', () => {
-  const peripheryAbi = parseAbi([
-    'struct Fees { uint256 amount; address recipient; }',
-    'struct BaseDepositData { address inputToken; bytes32 outputToken; uint256 outputAmount; address depositor; bytes32 recipient; uint256 destinationChainId; bytes32 exclusiveRelayer; uint32 quoteTimestamp; uint32 fillDeadline; uint32 exclusivityParameter; bytes message; }',
-    'struct SwapAndDepositData { Fees submissionFees; BaseDepositData depositData; address swapToken; address exchange; uint8 transferType; uint256 swapTokenAmount; uint256 minExpectedInputTokenAmount; bytes routerCalldata; bool enableProportionalAdjustment; address spokePool; uint256 nonce; }',
-    'function swapAndBridge(SwapAndDepositData swapAndDepositData)',
-  ]);
-  type SwapData = Record<string, unknown> & {
-    submissionFees: Record<string, unknown>;
-    depositData: Record<string, unknown>;
+const peripheryAbi = parseAbi([
+  'struct Fees { uint256 amount; address recipient; }',
+  'struct BaseDepositData { address inputToken; bytes32 outputToken; uint256 outputAmount; address depositor; bytes32 recipient; uint256 destinationChainId; bytes32 exclusiveRelayer; uint32 quoteTimestamp; uint32 fillDeadline; uint32 exclusivityParameter; bytes message; }',
+  'struct SwapAndDepositData { Fees submissionFees; BaseDepositData depositData; address swapToken; address exchange; uint8 transferType; uint256 swapTokenAmount; uint256 minExpectedInputTokenAmount; bytes routerCalldata; bool enableProportionalAdjustment; address spokePool; uint256 nonce; }',
+  'function swapAndBridge(SwapAndDepositData swapAndDepositData)',
+]);
+type SwapData = Record<string, unknown> & {
+  submissionFees: Record<string, unknown>;
+  depositData: Record<string, unknown>;
+};
+
+function withSwap(call: BridgeCall, edit: (data: SwapData) => void): BridgeCall {
+  const decoded = decodeFunctionData({ abi: peripheryAbi, data: call.data as Hex });
+  const tail = (call.data as Hex).slice(encodeFunctionData({ abi: peripheryAbi, ...decoded }).length);
+  const [data] = decoded.args;
+  const copy = { ...data, submissionFees: { ...data.submissionFees }, depositData: { ...data.depositData } };
+  edit(copy);
+  return {
+    ...call,
+    data: encodeFunctionData({ abi: peripheryAbi, functionName: 'swapAndBridge', args: [copy] } as never) + tail,
   };
+}
 
-  function withSwap(call: BridgeCall, edit: (data: SwapData) => void): BridgeCall {
-    const decoded = decodeFunctionData({ abi: peripheryAbi, data: call.data as Hex });
-    const tail = (call.data as Hex).slice(encodeFunctionData({ abi: peripheryAbi, ...decoded }).length);
-    const [data] = decoded.args;
-    const copy = { ...data, submissionFees: { ...data.submissionFees }, depositData: { ...data.depositData } };
-    edit(copy);
-    return {
-      ...call,
-      data: encodeFunctionData({ abi: peripheryAbi, functionName: 'swapAndBridge', args: [copy] } as never) + tail,
-    };
-  }
-
+describe('given a periphery swapAndBridge, which swaps on the origin before it deposits', () => {
   const changes = (base: BridgeCall, changed: BridgeCall) =>
     JSON.stringify(readAcrossCall(contracts, changed), big) !== JSON.stringify(readAcrossCall(contracts, base), big);
   const big = (_: string, v: unknown) => (typeof v === 'bigint' ? v.toString() : v);
@@ -872,14 +857,15 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
       ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
         d.depositData.quoteTimestamp = quote;
         d.depositData.fillDeadline = fillDeadline;
+        d.depositData.exclusivityParameter = 0;
       }),
       to: PERIPHERY,
     });
-    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 3600, 31_536_001))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_600))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_539_601))).toMatchObject({
+    expect(readAcrossCall(contracts, quotedAt(31_536_001 - 4200, 31_536_001))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_200))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, quotedAt(31_536_001, 31_540_201))).toMatchObject({
       kind: 'deposit',
-      fillDeadline: 31_539_601,
+      fillDeadline: 31_540_201,
     });
   });
 
@@ -888,17 +874,6 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
       withSwap(ACROSS_CALLS.usdcToWeth, (d) => void (d.depositData.quoteTimestamp = quote));
     expect(readAcrossCall(contracts, quotedAt(31_536_000))).toEqual(unreadable);
     expect(readAcrossCall(contracts, quotedAt(31_536_001))).toMatchObject({ kind: 'deposit' });
-  });
-
-  it('then a fillDeadline less than an hour after the quote is unreadable, and one an hour after it reads', () => {
-    const after = (seconds: number) =>
-      withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
-        d.depositData.fillDeadline = (d.depositData.quoteTimestamp as number) + seconds;
-      });
-    expect(readAcrossCall(contracts, after(0))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(1))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(3599))).toEqual(unreadable);
-    expect(readAcrossCall(contracts, after(3600))).toMatchObject({ kind: 'deposit' });
   });
 
   // The exchange can keep the swap and return dust; the periphery then deposits that dust.
@@ -1495,5 +1470,104 @@ describe('given a destination swap that pays the JAW app fee in the bought token
     it.each(mutants)('then %s is unreadable', (_, edit) => {
       expect(readAcrossCall(contracts, withProgram(call, edit))).toEqual(unreadable);
     });
+  });
+});
+
+// A SpokePool takes a deposit up to an hour after its quote time and puts no floor on the deadline.
+// Until the exclusivity deadline only the exclusive relayer can fill. A deposit reads only when any
+// relayer keeps ten minutes to fill it, wherever in that hour it lands.
+describe('given the time a deposit leaves relayers to fill it', () => {
+  const R = 31_536_000;
+  type Terms = { q: number; f: number; p: number; x: Hex };
+  const paths: [string, BridgeCall, (call: BridgeCall, t: Partial<Terms>) => BridgeCall][] = [
+    ['SpokePool.deposit', ACROSS_CALLS.prod, (call, t) => withTerms(call, 8, t)],
+    ['periphery depositNative', ACROSS_CALLS.nativeEth, (call, t) => withTerms(call, 9, t)],
+    [
+      'periphery swapAndBridge',
+      ACROSS_CALLS.usdcToWeth,
+      (call, { q, f, p, x }) =>
+        withSwap(call, (d) => {
+          if (x !== undefined) d.depositData.exclusiveRelayer = x;
+          if (q !== undefined) d.depositData.quoteTimestamp = q;
+          if (f !== undefined) d.depositData.fillDeadline = f;
+          if (p !== undefined) d.depositData.exclusivityParameter = p;
+        }),
+    ],
+  ];
+  function withTerms(call: BridgeCall, at: number, { q, f, p, x }: Partial<Terms>): BridgeCall {
+    return withArgs(call, (a) => {
+      if (x !== undefined) a[at - 1] = x;
+      if (q !== undefined) a[at] = q;
+      if (f !== undefined) a[at + 1] = f;
+      if (p !== undefined) a[at + 2] = p;
+    });
+  }
+  const q = 1_800_000_000;
+
+  describe.each(paths)('on %s', (_, call, set) => {
+    const read = (t: Partial<Terms>) => readAcrossCall(contracts, set(call, { q, ...t }));
+
+    it('then a deadline one second short of the hour and ten minutes is unreadable, and one at it reads', () => {
+      for (const seconds of [0, 1, 3599, 3600, 3601, 4199]) {
+        expect(read({ f: q + seconds, p: 0 })).toEqual(unreadable);
+      }
+      expect(read({ f: q + 4200, p: 0 })).toMatchObject({ kind: 'deposit', fillDeadline: q + 4200 });
+    });
+
+    it('then an exclusivity offset that ends one second inside the last ten minutes is unreadable', () => {
+      const f = q + 7200;
+      expect(read({ f, p: f - 600 - (q + 3600) })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f, p: f - 600 - (q + 3600) + 1 })).toEqual(unreadable);
+      expect(read({ f, p: 1 })).toMatchObject({ kind: 'deposit' });
+    });
+
+    it('then an exclusivity date that ends one second inside the last ten minutes is unreadable', () => {
+      const f = q + 7200;
+      expect(read({ f, p: f - 600 })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f, p: f - 599 })).toEqual(unreadable);
+      expect(read({ f, p: f })).toEqual(unreadable);
+      expect(read({ f, p: 2 ** 32 - 1 })).toEqual(unreadable);
+    });
+
+    it('then an exclusivity date already past still needs the hour and ten minutes', () => {
+      expect(read({ f: q + 4199, p: R + 1 })).toEqual(unreadable);
+      expect(read({ f: q + 4200, p: R + 1 })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f: q + 4200, p: q + 3600 })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f: q + 4200, p: q + 3601 })).toEqual(unreadable);
+    });
+
+    it('then a year of exclusivity is an offset and one second more is a date', () => {
+      expect(read({ f: q + 7200, p: R })).toEqual(unreadable);
+      expect(read({ f: q + 7200, p: R + 1 })).toMatchObject({ kind: 'deposit' });
+    });
+
+    // The pool reverts an exclusivity period with no exclusive relayer, so the period still counts.
+    it('then a zero exclusive relayer leaves the exclusivity period counted', () => {
+      const x = pad('0x00', { size: 32 });
+      expect(read({ f: q + 7200, p: 3000, x })).toMatchObject({ kind: 'deposit' });
+      expect(read({ f: q + 7200, p: 3001, x })).toEqual(unreadable);
+      expect(read({ f: q + 7200, p: q + 6601, x })).toEqual(unreadable);
+      expect(read({ f: q + 4200, p: 0, x })).toMatchObject({ kind: 'deposit' });
+    });
+
+    it('then a quote near the top of uint32, where no deadline can be late enough, is unreadable', () => {
+      expect(read({ q: 2 ** 32 - 1, f: 2 ** 32 - 1, p: 0 })).toEqual(unreadable);
+      expect(read({ q: 2 ** 32 - 4200, f: 2 ** 32 - 1, p: 0 })).toEqual(unreadable);
+      expect(read({ q: 2 ** 32 - 4201, f: 2 ** 32 - 1, p: 0 })).toMatchObject({ kind: 'deposit' });
+    });
+  });
+
+  it('then on SpokePool.deposit, a deadline inside the relative range is unreadable even with the window', () => {
+    const set = paths[0][2];
+    expect(readAcrossCall(contracts, set(ACROSS_CALLS.prod, { q: R - 4200, f: R, p: 0 }))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, set(ACROSS_CALLS.prod, { q: R + 1 - 4200, f: R + 1, p: 0 }))).toMatchObject({
+      kind: 'deposit',
+    });
+  });
+
+  it.each(Object.entries(ACROSS_CALLS))('then the recorded %s call still reads with its deadline', (_, call) => {
+    const read = readAcrossCall(contracts, call);
+    expect(read).toMatchObject({ kind: 'deposit' });
+    expect((read as { fillDeadline: number }).fillDeadline).toBeGreaterThan(R);
   });
 });

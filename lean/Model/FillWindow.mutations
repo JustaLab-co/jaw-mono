@@ -1,0 +1,43 @@
+# Mutations for mutate.py. Each one swaps a piece of FillWindow.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation drop the ten minutes, the rule on main before this change
+-   decide (f > RELATIVE) && decide (f ≥ exclusiveUntil + MIN_FILL_WINDOW)
++   decide (f > RELATIVE) && decide (f ≥ q + BUFFER)
+
+mutation ignore exclusivity
+-   let exclusiveUntil := if p > RELATIVE then max landsBy p else landsBy + p
++   let exclusiveUntil := landsBy
+
+mutation measure the window from the quote time, not the latest landing
+-   let landsBy := q + BUFFER
++   let landsBy := q
+
+mutation read a year of exclusivity as a date
+-   let exclusiveUntil := if p > RELATIVE then max landsBy p else landsBy + p
++   let exclusiveUntil := if p ≥ RELATIVE then max landsBy p else landsBy + p
+
+mutation take an exclusivity date already past as the start of the window
+-   let exclusiveUntil := if p > RELATIVE then max landsBy p else landsBy + p
++   let exclusiveUntil := if p > RELATIVE then p else landsBy + p
+
+mutation accept a deadline one second short of the window
+-   decide (f > RELATIVE) && decide (f ≥ exclusiveUntil + MIN_FILL_WINDOW)
++   decide (f > RELATIVE) && decide (f + 1 ≥ exclusiveUntil + MIN_FILL_WINDOW)
+
+mutation refuse a deadline exactly at the window
+-   decide (f > RELATIVE) && decide (f ≥ exclusiveUntil + MIN_FILL_WINDOW)
++   decide (f > RELATIVE) && decide (f > exclusiveUntil + MIN_FILL_WINDOW)
+
+mutation accept a deadline inside the relative range
+-   decide (f > RELATIVE) && decide (f ≥ exclusiveUntil + MIN_FILL_WINDOW)
++   decide (f ≥ exclusiveUntil + MIN_FILL_WINDOW)
+
+mutation read the exclusivity offset from the quote time
+-   let exclusiveUntil := if p > RELATIVE then max landsBy p else landsBy + p
++   let exclusiveUntil := if p > RELATIVE then max landsBy p else max landsBy (q + p)
+
+mutation a five minute window
+- def MIN_FILL_WINDOW : Nat := 600
++ def MIN_FILL_WINDOW : Nat := 300

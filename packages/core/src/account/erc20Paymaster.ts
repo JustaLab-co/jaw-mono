@@ -1,6 +1,7 @@
 import {
     Address,
     Hex,
+    HttpRequestError,
     RpcRequestError,
     createPublicClient,
     encodeFunctionData,
@@ -341,15 +342,22 @@ export async function fetchTokenQuotes(
 
     // A refusal or a server error is not a JSON-RPC envelope, so without this it
     // surfaced as "no quotes array" and hid the status the proxy answered with.
+    // The cause keeps the status or code where viem's own errors do, so a caller can tell a
+    // failure worth retrying. Its url drops the query, which carries the api key.
+    const url = paymasterUrl.split('?')[0];
     if (!response.ok) {
         const body = await response.text();
-        throw new Error(`jaw_getTokenQuotes failed with ${response.status}${body ? `: ${body.slice(0, 200)}` : ''}`);
+        throw new Error(`jaw_getTokenQuotes failed with ${response.status}${body ? `: ${body.slice(0, 200)}` : ''}`, {
+            cause: new HttpRequestError({ status: response.status, url, body: requestBody, details: body }),
+        });
     }
 
     const data = await response.json();
 
     if (data.error) {
-        throw new Error(`jaw_getTokenQuotes error: ${data.error.message || JSON.stringify(data.error)}`);
+        throw new Error(`jaw_getTokenQuotes error: ${data.error.message || JSON.stringify(data.error)}`, {
+            cause: new RpcRequestError({ body: requestBody, error: data.error, url }),
+        });
     }
 
     const result = data.result;
