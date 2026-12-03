@@ -7,17 +7,21 @@ import {
   recoveryCancelFound,
   recoveryCancelFoundResult,
   recoveryFailure,
+  recoveryNetworkCancelOutcome,
   recoveryNetworkCancelResult,
+  recoveryNewPasskeyIsOwner,
   recoveryNotThereCopy,
   useRecoveryReadFailure,
   useRecoveryRequest,
   type RecoveryFailure,
+  type RecoveryNetworkCancelOutcome,
 } from '@jaw.id/ui';
 import {
   Account,
   JAW_RPC_URL,
   UIError,
   assertCeremonyForRequest,
+  buildCancelRecoveryRequestCall,
   getCeremony,
   normalizeCancelRecoveryParams,
   readRecoveryRequestNetworks,
@@ -41,6 +45,8 @@ export interface RecoveryCancelFlowProps {
   openAccountOn?: (chainId: number) => Promise<Account>;
   /** The network `openAccount` acts on. */
   connectedChainId?: number;
+  /** Whether the app's paymaster pays the network fee of a transaction on a network. */
+  sponsoredOn?: (chainId: number) => boolean;
   /**
    * The key `openAccount` signs with, as the account's owners hold it: the review reads, per
    * network, whether it owns the account there, as core does before it signs.
@@ -71,7 +77,8 @@ export interface RecoveryCancelFlowProps {
  * `openAccount` gives, and shows the outcome per network until Done, with "Cancel again" where a
  * relayed cancel can still reach it. Where the relay cannot (recovery paused there, or the request
  * not listed for that network), it offers a cancel sent as a transaction from the account on that
- * network. A cancel that fails stays on screen in `recoveryErrorCopy`'s words; one whose answer
+ * network, with its network fee, and answers the app with it only once the request is gone there.
+ * A cancel that fails stays on screen in `recoveryErrorCopy`'s words; one whose answer
  * never arrived is looked up first, at the backend and on every network's chain, so it is not
  * signed twice. Where the account comes from, and what a cancel, a failure and Done answer, is the
  * caller's.
@@ -81,6 +88,7 @@ export function RecoveryCancelFlow({
   openAccount,
   openAccountOn,
   connectedChainId,
+  sponsoredOn,
   ownerKey,
   apiKey,
   origin,
@@ -97,10 +105,11 @@ export function RecoveryCancelFlow({
   const [checking, setChecking] = useState(false);
   // A cancel whose answer never arrived, found to have gone through: closing answers with it.
   const [found, setFound] = useState<RecoveryCancelResult | null>(null);
-  // The last cancel sent as a transaction on one network, and what it answered when it was the first.
+  // The last cancel sent as a transaction on one network, where it left the request, and what it
+  // answered when it was the first to leave the request gone.
   const [networkCancel, setNetworkCancel] = useState<{
     chainId: number;
-    state: 'sending' | 'done' | 'failed';
+    state: 'sending' | RecoveryNetworkCancelOutcome;
     /** The networks as the screen showed them when it was sent. */
     shown: RecoveryCancelNetwork[];
     failure?: RecoveryFailure;
@@ -174,29 +183,38 @@ export function RecoveryCancelFlow({
     if (failedWith?.copy.check) await check(failedWith);
   }, [openAccount, requestId, onCancelled, check]);
 
+  // The owner's account on a network a cancel can be sent on as a transaction; null where none can.
+  const accountOn = useCallback(
+    async (chainId: number): Promise<Account | null> =>
+      openAccountOn ? await openAccountOn(chainId) : chainId === connectedChainId ? await openAccount() : null,
+    [openAccount, openAccountOn, connectedChainId]
+  );
+
   // A transaction from the account on one network, where the relay cannot reach the request: the
-  // account on that network cancels it there (`Account.cancelRecoveryOnNetwork`).
+  // account on that network cancels it there (`Account.cancelRecoveryOnNetwork`). Whatever it came
+  // to, the owners there are read: the request's new passkey among them means the recovery already
+  // completed there.
+  const subject = ceremony?.subject;
   const handleCancelOnNetwork = useCallback(
     async (chainId: number, shown: RecoveryCancelNetwork[]) => {
       if (submittingRef.current) return;
       submittingRef.current = true;
       setNetworkCancel({ chainId, state: 'sending', shown });
+      let account: Account | null = null;
+      const completed = async () => (account && subject ? await recoveryNewPasskeyIsOwner(account, subject) : null);
       try {
-        const account = openAccountOn
-          ? await openAccountOn(chainId)
-          : chainId === connectedChainId
-            ? await openAccount()
-            : null;
+        account = await accountOn(chainId);
         if (!account) throw new Error(`No account on chain ${chainId} to cancel with`);
-        await account.cancelRecoveryOnNetwork(requestId);
-        // The first cancel to go through answers the app, as a relayed one does.
-        if (!answeredRef.current) {
+        const sent = await account.cancelRecoveryOnNetwork(requestId);
+        // The first cancel to leave the request gone answers the app, as a relayed one does. A
+        // request still held there, or not read again, is no answer yet.
+        if (sent.gone === true && !answeredRef.current) {
           const answer = recoveryNetworkCancelResult(shown, chainId);
           onCancelled?.(answer);
           setNetworkAnswer(answer);
+          answeredRef.current = true;
         }
-        answeredRef.current = true;
-        setNetworkCancel({ chainId, state: 'done', shown });
+        setNetworkCancel({ chainId, state: recoveryNetworkCancelOutcome(sent, await completed()), shown });
       } catch (cancelError) {
         console.error('Recovery cancel on a network failed:', cancelError);
         // A dismissed passkey prompt goes back to where it was: nothing failed.
@@ -205,7 +223,7 @@ export function RecoveryCancelFlow({
             ? null
             : {
                 chainId,
-                state: 'failed',
+                state: recoveryNetworkCancelOutcome({ error: cancelError }, await completed()),
                 shown,
                 failure: recoveryFailure(cancelError, { viewer: 'owner', step: 'cancel' }),
               }
@@ -214,7 +232,17 @@ export function RecoveryCancelFlow({
         submittingRef.current = false;
       }
     },
-    [openAccount, openAccountOn, connectedChainId, requestId, onCancelled]
+    [accountOn, subject, requestId, onCancelled]
+  );
+
+  // The network fee of a cancel sent as a transaction on a network, with the account there.
+  const estimateCancelOnNetwork = useCallback(
+    async (chainId: number): Promise<string> => {
+      const account = await accountOn(chainId);
+      if (!account) throw new Error(`No account on chain ${chainId} to estimate with`);
+      return await account.calculateGasCost([buildCancelRecoveryRequestCall(requestId)]);
+    },
+    [accountOn, requestId]
   );
 
   const handleClose = useCallback(() => {
@@ -280,10 +308,11 @@ export function RecoveryCancelFlow({
           failure: networkCancel.failure && {
             copy: networkCancel.failure.copy,
             details: networkCancel.failure.details,
-            onRetry: () => void handleCancelOnNetwork(networkCancel.chainId, networkCancel.shown),
           },
         }
       }
+      estimateCancelOnNetwork={estimateCancelOnNetwork}
+      sponsoredOn={sponsoredOn}
     />
   );
 }
@@ -377,6 +406,8 @@ export const RecoveryCancelModal = ({
       openAccount={openAccount}
       openAccountOn={openAccountOn}
       connectedChainId={chain?.id}
+      // Only the session's network has the app's paymaster: a transaction elsewhere pays its own fee.
+      sponsoredOn={(chainId) => chainId === chain?.id && !!chain?.paymaster?.url}
       ownerKey={publicKey ?? undefined}
       apiKey={extractedApiKey}
       origin={origin || ''}

@@ -6,6 +6,7 @@ import {
   isPasskeyCancel,
   isRecoveryPlanChanged,
   loadFeeTokenOptions,
+  readRecoveryRepair,
   recoveryActivationCalls,
   recoveryFailure,
   recoveryNotThereCopy,
@@ -16,6 +17,7 @@ import {
   useRecoverySetupPlan,
   type FeeTokenOption,
   type RecoveryFailure,
+  type RecoveryRepairRead,
   type RecoverySyncOutcome,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -24,6 +26,7 @@ import { getChainNameFromId } from '../../lib/chain-handlers';
 import { useSessionAccount } from '../../hooks';
 import {
   type Chain,
+  type RecoveryAcknowledgement,
   type RecoveryConfig,
   type RecoverySetupResult,
   type RecoverySyncPlan,
@@ -150,17 +153,23 @@ export const RecoveryModal = ({
     step: 'setup' | 'repair';
     /** The networks a repair was for; all that differ when absent. */
     chainIds?: number[];
+    /** The network whose list a repair kept, when the user picked one. */
+    baseChainId?: number;
   } | null>(null);
   const [checking, setChecking] = useState(false);
   // A change whose answer never arrived, found in place by the look that followed: closing answers
   // the app with it, as for a config already in place.
   const [foundInPlace, setFoundInPlace] = useState<RecoverySetupResult | null>(null);
-  // The repair under review, as core plans it (`getRecoverySyncPlan`), and the networks it is for.
-  const [repair, setRepair] = useState<{ chainIds?: number[]; plan: RecoverySyncPlan | null } | null>(null);
+  // The repair under review, as core plans it (`getRecoverySyncPlan`): the networks it is for, and
+  // the list it keeps when the user picked one, which it is signed with.
+  const [repair, setRepair] = useState<(Omit<RecoveryRepairRead, 'plan'> & { plan: RecoverySyncPlan | null }) | null>(
+    null
+  );
   // Why the repair could not be read, with a read again.
   const [repairReadFailure, setRepairReadFailure] = useState<{
     failed: RecoveryFailure;
     chainIds?: number[];
+    baseChainId?: number;
   } | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
@@ -345,7 +354,13 @@ export const RecoveryModal = ({
   // answers the app as for a config already in place. Otherwise it says the change isn't there
   // yet, and offers to send it again.
   const check = useCallback(
-    async (failed: RecoveryFailure, retry: () => void, step: 'setup' | 'repair', chainIds?: number[]) => {
+    async (
+      failed: RecoveryFailure,
+      retry: () => void,
+      step: 'setup' | 'repair',
+      chainIds?: number[],
+      baseChainId?: number
+    ) => {
       if (!account) return;
       setChecking(true);
       try {
@@ -360,14 +375,14 @@ export const RecoveryModal = ({
           }
           return;
         }
-        const fresh = await account.getRecoverySyncPlan({ chainIds });
+        const fresh = await readRecoveryRepair(account, chainIds, baseChainId);
         await readNetworks();
-        if (fresh.groups.length === 0) {
+        if (fresh.plan.groups.length === 0) {
           setFailure(null);
           setRepair(null);
         } else {
-          setRepair({ chainIds, plan: fresh });
-          setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step });
+          setRepair(fresh);
+          setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, retry, step, chainIds, baseChainId });
         }
       } catch (lookError) {
         // The look itself failed: the failure stays, with its offer to look again.
@@ -382,10 +397,10 @@ export const RecoveryModal = ({
   // A failure of a change or a repair, kept on screen with the one action its words allow. One
   // whose outcome is not known is looked up first.
   const fail = useCallback(
-    async (error: unknown, step: 'setup' | 'repair', retry: () => void, chainIds?: number[]) => {
+    async (error: unknown, step: 'setup' | 'repair', retry: () => void, chainIds?: number[], baseChainId?: number) => {
       const failed = recoveryFailure(error, { viewer: 'owner', step });
-      setFailure({ failed, retry, step, chainIds });
-      if (failed.copy.check) await check(failed, retry, step, chainIds);
+      setFailure({ failed, retry, step, chainIds, baseChainId });
+      if (failed.copy.check) await check(failed, retry, step, chainIds, baseChainId);
     },
     [check]
   );
@@ -395,7 +410,10 @@ export const RecoveryModal = ({
   // stays on screen; the app is answered with it only when the screen closes.
   const shownPlan = setup.plan;
   const submit = useCallback(
-    async (retry: boolean, options?: { acknowledgeOpenableRequests?: boolean }): Promise<void> => {
+    async (
+      retry: boolean,
+      options?: { acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[] }
+    ): Promise<void> => {
       // The plan on screen, handed back as it is: core signs only that one.
       const shown = shownPlan;
       if (submittingRef.current || !account || !desired || !shown) return;
@@ -408,10 +426,13 @@ export const RecoveryModal = ({
       let changed = false;
       try {
         // The config the screen rendered, relayed as the plan it showed; core refuses a plan that
-        // changed since, and one that would let a request be opened unless the user said so.
+        // changed since, and one that would let a request be opened unless the user went ahead
+        // from the screen that named it: the acknowledgement holds exactly what that screen showed.
         const relayed = await account.setupRecovery(desired, {
           expected: shown,
-          ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+          ...(options?.acknowledgeOpenableRequests
+            ? { acknowledgeOpenableRequests: options.acknowledgeOpenableRequests }
+            : {}),
         });
         // Answered now: once the change has landed, closing the window must not report a
         // rejection. The outcome stays up until Done; a relayed batch is the dApp's to poll with
@@ -442,18 +463,21 @@ export const RecoveryModal = ({
     [account, desired, shownPlan, isFirstSetup, onSetUp, fail, reload]
   );
 
-  // Read the repair for `chainIds` as core plans it, for the review the screen is about to show.
+  // Read the repair for `chainIds` as core plans it, for the review the screen is about to show:
+  // planned from `baseChainId` when the user picked the list to keep.
   const planRepair = useCallback(
-    async (chainIds?: number[]): Promise<void> => {
+    async (chainIds?: number[], options?: { baseChainId?: number }): Promise<void> => {
       if (!account) return;
+      const baseChainId = options?.baseChainId;
       setRepairReadFailure(null);
       try {
-        setRepair({ chainIds, plan: await account.getRecoverySyncPlan({ chainIds }) });
+        setRepair(await readRecoveryRepair(account, chainIds, baseChainId));
       } catch (readRepairError) {
-        setRepair({ chainIds, plan: null });
+        setRepair({ chainIds, baseChainId, plan: null });
         setRepairReadFailure({
           failed: recoveryFailure(readRepairError, { viewer: 'owner', step: 'repair' }),
           chainIds,
+          baseChainId,
         });
       }
     },
@@ -461,13 +485,19 @@ export const RecoveryModal = ({
   );
 
   // The repair the screen showed, signed only when the user confirms it: one call, which takes one
-  // confirmation per group of networks in turn, handed the plan on screen. A refusal or a failure
-  // part-way leaves the groups before it sent (`RecoverySyncIncompleteError.sent`), and the
-  // outcome says exactly which networks were sent and which were not.
+  // confirmation per group of networks in turn, handed the plan on screen and the list it keeps. A
+  // refusal or a failure part-way leaves the groups before it sent
+  // (`RecoverySyncIncompleteError.sent`), and the outcome says exactly which networks were sent and
+  // which were not.
   const shownRepair = repair?.plan;
+  const repairBase = repair?.baseChainId;
   const handleSync = useCallback(
-    async (chainIds?: number[], options?: { acknowledgeOpenableRequests?: boolean }): Promise<void> => {
+    async (
+      chainIds?: number[],
+      options?: { acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[] }
+    ): Promise<void> => {
       const shown = shownRepair;
+      const baseChainId = repairBase;
       if (submittingRef.current || !account || !shown || shown.groups.length === 0) return;
 
       submittingRef.current = true;
@@ -481,7 +511,10 @@ export const RecoveryModal = ({
           const synced = await account.syncRecovery({
             chainIds,
             expected: shown,
-            ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+            ...(baseChainId !== undefined ? { baseChainId } : {}),
+            ...(options?.acknowledgeOpenableRequests
+              ? { acknowledgeOpenableRequests: options.acknowledgeOpenableRequests }
+              : {}),
           });
           setSyncOutcome({ batches: synced.batches, notSent: [], skipped: synced.skipped });
         } catch (error) {
@@ -507,14 +540,14 @@ export const RecoveryModal = ({
       }
       if (changed) {
         // Nothing was signed: the repair is read again and shown, and the user asked again.
-        await Promise.all([readNetworks(), planRepair(chainIds)]);
+        await Promise.all([readNetworks(), planRepair(chainIds, { baseChainId })]);
         setStatus(RECOVERY_PLAN_CHANGED_TEXT);
       }
       if (failedWith !== undefined) {
-        await fail(failedWith, 'repair', () => void handleSync(chainIds), chainIds);
+        await fail(failedWith, 'repair', () => void handleSync(chainIds), chainIds, baseChainId);
       }
     },
-    [account, shownRepair, fail, readNetworks, planRepair]
+    [account, shownRepair, repairBase, fail, readNetworks, planRepair]
   );
 
   // Read the networks until one can take a change, or the reads run out. Each read is live.
@@ -638,12 +671,15 @@ export const RecoveryModal = ({
       networkName={networkName}
       chainId={chainId}
       apiKey={extractedApiKey}
+      // The app chose the guardians: the person approves or declines the list, never edits it.
+      canEditGuardians={false}
       onConfirm={(options) => void submit(false, options)}
       onRetry={() => void submit(true)}
       onActivate={() => void handleActivate()}
       onSync={(chainIds, options) => void handleSync(chainIds, options)}
       onPlanRepair={planRepair}
       syncPlan={repair?.plan ?? null}
+      syncNetworks={repair?.networks ?? null}
       onRefreshNetworks={reload}
       isSyncing={isSyncing}
       syncOutcome={syncOutcome}
@@ -671,14 +707,16 @@ export const RecoveryModal = ({
               copy: failure.failed.copy,
               details: failure.failed.details,
               onRetry: failure.retry,
-              onCheck: () => void check(failure.failed, failure.retry, failure.step, failure.chainIds),
+              onCheck: () =>
+                void check(failure.failed, failure.retry, failure.step, failure.chainIds, failure.baseChainId),
               checking,
             }
           : repairReadFailure
             ? {
                 copy: repairReadFailure.failed.copy,
                 details: repairReadFailure.failed.details,
-                onRetry: () => void planRepair(repairReadFailure.chainIds),
+                onRetry: () =>
+                  void planRepair(repairReadFailure.chainIds, { baseChainId: repairReadFailure.baseChainId }),
               }
             : readFailure && {
                 copy: readFailure.copy,

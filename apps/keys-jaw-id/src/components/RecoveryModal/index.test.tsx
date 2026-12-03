@@ -2,9 +2,10 @@
 // The recovery setup screen in keys: it shows the plan core signs and hands that same plan back
 // when the user confirms, and when core refuses it because the networks changed after it was
 // shown, it shows the new plan and signs nothing until confirmed again. A change that would let a
-// request whose approvals are still valid be opened is acknowledged only when the screen says the
-// user chose to. It answers the app once, keeps the outcome per network on screen until Done, and
-// offers the activation, the repair and the old passkey's removal as the SDK's own screen does.
+// request whose approvals may still be valid be opened is acknowledged only with what the screen
+// says it showed. It answers the app once, keeps the outcome per network on screen until Done, and
+// offers the activation, the repair (planned from the guardian list the user picked, when they
+// picked one) and the old passkey's removal as the SDK's own screen does.
 // The dialog is stubbed and driven through its props; the account is a stub that plans and signs
 // the way core does, from its own read of the networks, and refuses a plan other than the one shown.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -18,6 +19,7 @@ import {
   describeRecoveryError,
   diffRecoveryConfig,
   jawPaymasterUrl,
+  planRecoveryNetworks,
   planRecoverySetup,
   planRecoverySync,
   RecoverySyncIncompleteError,
@@ -27,6 +29,7 @@ import {
   type AdminOp,
   type Chain,
   type ReachableRecoveryChainConfig,
+  type RecoveryAcknowledgement,
   type RecoveryConfig,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
@@ -45,11 +48,13 @@ import {
 } from '@jaw.id/ui';
 import { recoveryAnswer } from '../../lib/recovery-error';
 
-type Acknowledge = { acknowledgeOpenableRequests?: boolean };
+type Acknowledge = { acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[] };
 type DialogProps = Record<string, unknown> & {
   plan: RecoveryNetworksPlan | null;
   setupPlan?: RecoverySetupPlan | null;
   syncPlan?: RecoverySyncPlan | null;
+  syncNetworks?: RecoveryNetworksPlan | null;
+  canEditGuardians?: boolean;
   config: RecoveryConfig;
   status?: string;
   failure?: RecoveryFailureView | null;
@@ -59,7 +64,7 @@ type DialogProps = Record<string, unknown> & {
   onRetry: () => void;
   onActivate: () => void;
   onSync: (chainIds?: number[], options?: Acknowledge) => void;
-  onPlanRepair: (chainIds?: number[]) => Promise<void>;
+  onPlanRepair: (chainIds?: number[], options?: { baseChainId?: number }) => Promise<void>;
   onCancel: () => void;
   onDone: (result: RecoverySetupResult) => void;
 };
@@ -151,13 +156,23 @@ let onChain: RecoveryNetworksPlan;
 let openable: RecoveryOpenableRequest[];
 /** Each signature core gave: the change and the networks, from its own read. */
 let signed: Array<{ ops: AdminOp[]; chainIds: number[] }>;
+/** The networks as core reads them, planned from `baseChainId` when one is named. */
+const networksFor = (baseChainId?: number): RecoveryNetworksPlan =>
+  baseChainId === undefined
+    ? onChain
+    : planRecoveryNetworks(
+        onChain.networks.map((entry) => entry.config),
+        new Map(onChain.networks.map((entry) => [entry.chainId, entry.status !== 'not-owner'])),
+        84_532,
+        baseChainId
+      );
 /** Core's plans, from its own read of the networks. */
 const setupPlanOf = (desired: RecoveryConfig): RecoverySetupPlan => ({
   ...planRecoverySetup(onChain, desired, []),
   openableRequests: openable,
 });
-const syncPlanOf = (chainIds?: number[]): RecoverySyncPlan => ({
-  ...planRecoverySync(onChain, chainIds, []),
+const syncPlanOf = (chainIds?: number[], baseChainId?: number): RecoverySyncPlan => ({
+  ...planRecoverySync(networksFor(baseChainId), chainIds, []),
   openableRequests: openable,
 });
 const sameBatch = (a: RecoveryShownBatch, b: RecoveryShownBatch) =>
@@ -170,7 +185,7 @@ const CHANGED = () =>
 const assertSigns = (
   shown: { groups?: readonly RecoveryShownBatch[] } | RecoveryShownBatch | undefined,
   planned: { groups: RecoveryShownBatch[] } | RecoveryShownBatch,
-  acknowledged?: boolean
+  acknowledged?: readonly RecoveryAcknowledgement[]
 ) => {
   if (shown) {
     const same =
@@ -180,10 +195,13 @@ const assertSigns = (
         : sameBatch(shown as RecoveryShownBatch, planned);
     if (!same) throw CHANGED();
   }
-  if (openable.length > 0 && acknowledged !== true) {
+  // Every request the plan names must be acknowledged by its id, as core does.
+  const given = new Set((acknowledged ?? []).map((value) => value.toLowerCase()));
+  const missing = openable.filter((request) => !given.has(request.requestId.toLowerCase()));
+  if (missing.length > 0) {
     throw standardErrors.rpc.invalidParams({
       message: 'This change would let recovery requests whose guardian approvals are still valid be opened',
-      data: { openableRequests: openable },
+      data: { openableRequests: openable, unreadRequests: false },
     });
   }
 };
@@ -195,9 +213,11 @@ const RELAYED = (chainIds: number[]): RecoverySetupResult => ({
 
 const account = {
   address: ACCOUNT,
-  getRecoveryNetworks: vi.fn(async () => onChain),
+  getRecoveryNetworks: vi.fn(async (options?: { baseChainId?: number }) => networksFor(options?.baseChainId)),
   getRecoverySetupPlan: vi.fn(async (desired: RecoveryConfig) => setupPlanOf(desired)),
-  getRecoverySyncPlan: vi.fn(async ({ chainIds }: { chainIds?: number[] } = {}) => syncPlanOf(chainIds)),
+  getRecoverySyncPlan: vi.fn(async ({ chainIds, baseChainId }: { chainIds?: number[]; baseChainId?: number } = {}) =>
+    syncPlanOf(chainIds, baseChainId)
+  ),
   // As core does: plan again from its own read, refuse a plan other than the one shown, then sign
   // that change for the networks it reaches.
   setupRecovery: vi.fn(async (desired: RecoveryConfig, options?: { expected?: RecoveryShownBatch } & Acknowledge) => {
@@ -213,8 +233,13 @@ const account = {
       chainIds,
       expected,
       acknowledgeOpenableRequests,
-    }: { chainIds?: number[]; expected?: { groups: readonly RecoveryShownBatch[] } } & Acknowledge) => {
-      const planned = syncPlanOf(chainIds);
+      baseChainId,
+    }: {
+      chainIds?: number[];
+      expected?: { groups: readonly RecoveryShownBatch[] };
+      baseChainId?: number;
+    } & Acknowledge) => {
+      const planned = syncPlanOf(chainIds, baseChainId);
       assertSigns(expected, planned, acknowledgeOpenableRequests);
       return {
         batches: planned.groups.map((group) => ({
@@ -348,17 +373,45 @@ describe('signing what the screen shows', () => {
     expect(account.setupRecovery.mock.calls[0][1]?.expected).toBe(plan);
   });
 
-  it('acknowledges a request the change would let be opened only when the screen says the user chose to', async () => {
+  it('acknowledges a request the change would let be opened only with the ids the screen says it showed', async () => {
     openable = [{ requestId: `0x${'0a'.repeat(32)}`, expiry: '2030-01-31T00:00:00.000Z', chainIds: [84_532, 8453] }];
     await open();
     const plan = shown().setupPlan;
     expect(plan?.openableRequests).toEqual(openable);
 
-    await act(async () => shown().onConfirm({ acknowledgeOpenableRequests: true }));
+    await act(async () => shown().onConfirm({ acknowledgeOpenableRequests: [openable[0].requestId] }));
 
     expect(account.setupRecovery.mock.calls).toEqual([
-      [DESIRED, { expected: plan, acknowledgeOpenableRequests: true }],
+      [DESIRED, { expected: plan, acknowledgeOpenableRequests: [openable[0].requestId] }],
     ]);
+    expect(signed).toHaveLength(1);
+  });
+
+  it('tells the screen the app chose the guardians, so the person can go back but not edit them', async () => {
+    await open();
+
+    expect(shown().canEditGuardians).toBe(false);
+  });
+
+  it('signs nothing more and shows the new requests when core refuses for one the screen did not show', async () => {
+    const first = { requestId: `0x${'0a'.repeat(32)}` as Hex, expiry: '2030-01-31T00:00:00.000Z', chainIds: [84_532] };
+    const later = { requestId: `0x${'0b'.repeat(32)}` as Hex, expiry: '2030-02-28T00:00:00.000Z', chainIds: [8453] };
+    openable = [first];
+    await open();
+    // A request is made after the screen read the plan.
+    openable = [first, later];
+
+    await act(async () => shown().onConfirm({ acknowledgeOpenableRequests: [first.requestId] }));
+    await settle();
+
+    expect(account.setupRecovery).toHaveBeenCalledTimes(1);
+    expect(signed).toEqual([]);
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(shown().setupPlan?.openableRequests).toEqual([first, later]);
+    expect(shown().status).toBe(RECOVERY_PLAN_CHANGED_TEXT);
+
+    // Confirmed again on the new notice, with both requests it now shows.
+    await act(async () => shown().onConfirm({ acknowledgeOpenableRequests: [first.requestId, later.requestId] }));
     expect(signed).toHaveLength(1);
   });
 
@@ -1086,18 +1139,42 @@ describe('a repair the user starts', () => {
     expect(shown().syncOutcome?.batches.map((batch) => batch.chainIds)).toEqual([[10]]);
   });
 
-  it('acknowledges a request the repair would let be opened only when the screen says the user chose to', async () => {
+  it('acknowledges a request the repair would let be opened only with the ids the screen says it showed', async () => {
     onChain = drifted();
     openable = [{ requestId: `0x${'0a'.repeat(32)}`, expiry: '2030-01-31T00:00:00.000Z', chainIds: [8453] }];
     await open();
     const offer = await openRepair([8453]);
 
-    await act(async () => shown().onSync([8453], { acknowledgeOpenableRequests: true }));
+    await act(async () => shown().onSync([8453], { acknowledgeOpenableRequests: [openable[0].requestId] }));
 
     expect(account.syncRecovery.mock.calls).toEqual([
-      [{ chainIds: [8453], expected: offer, acknowledgeOpenableRequests: true }],
+      [{ chainIds: [8453], expected: offer, acknowledgeOpenableRequests: [openable[0].requestId] }],
     ]);
     expect(shown().syncOutcome?.batches.map((batch) => batch.chainIds)).toEqual([[8453]]);
+  });
+
+  it('reads the networks and the repair planned from the list the user picked, and signs the repair with it', async () => {
+    onChain = drifted();
+    await open();
+    account.getRecoveryNetworks.mockClear();
+
+    await act(async () => shown().onPlanRepair(undefined, { baseChainId: 10 }));
+
+    expect(account.getRecoveryNetworks.mock.calls).toEqual([[{ baseChainId: 10 }]]);
+    expect(account.getRecoverySyncPlan.mock.calls).toEqual([[{ chainIds: undefined, baseChainId: 10 }]]);
+    expect(shown().syncNetworks).toEqual(networksFor(10));
+    const offer = shown().syncPlan;
+    expect(offer?.base?.chainId).toBe(10);
+    expect(offer?.groups.flatMap((group) => group.chainIds).sort((a, b) => a - b)).toEqual([8453, 84_532]);
+
+    await act(async () => shown().onSync());
+
+    expect(account.syncRecovery.mock.calls).toEqual([[{ chainIds: undefined, expected: offer, baseChainId: 10 }]]);
+    expect(
+      shown()
+        .syncOutcome?.batches.flatMap((batch) => batch.chainIds)
+        .sort((a, b) => a - b)
+    ).toEqual([8453, 84_532]);
   });
 
   it('closes from the repair’s outcome once the change it followed was answered, answering nothing again', async () => {

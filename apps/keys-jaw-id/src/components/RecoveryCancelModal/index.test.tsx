@@ -10,7 +10,9 @@ import { act, type ReactNode } from 'react';
 import {
   Account,
   RecoveryBackendError,
+  RecoveryNetworkCancelError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  buildCancelRecoveryRequestCall,
   computeRequestId,
   standardErrorCodes,
   type Ceremony,
@@ -353,14 +355,30 @@ describe('the cancel review in keys', () => {
 
 describe('cancelling with a transaction in keys, where the relay can’t reach the request', () => {
   const cancelRecoveryOnNetwork = vi.fn();
+  const listOwners = vi.fn();
+  const calculateGasCost = vi.fn();
+  const TX = `0x${'ee'.repeat(32)}` as Hex;
   const PAUSED_ON_ETHEREUM = { ...REQUEST, chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'DISABLED', DUE)] };
+  /** The session passkey's account on Ethereum. */
+  const restoreOnEthereum = () =>
+    vi.spyOn(Account, 'restore').mockResolvedValue({
+      address: ACCOUNT,
+      cancelRecoveryOnNetwork,
+      listOwners,
+      calculateGasCost,
+    } as unknown as Account);
+
+  beforeEach(() => {
+    cancelRecoveryOnNetwork.mockReset();
+    // The request's new passkey owns the account nowhere: the recovery has not completed.
+    listOwners.mockReset().mockResolvedValue([{ index: 0, ownerBytes: OTHER_KEY, kind: 'other' }]);
+    calculateGasCost.mockReset().mockResolvedValue('0.0004');
+  });
 
   it('cancels on a paused network with the session passkey’s account there, and answers the app with it', async () => {
     getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
-    cancelRecoveryOnNetwork.mockResolvedValue(`0x${'ee'.repeat(32)}`);
-    const restore = vi
-      .spyOn(Account, 'restore')
-      .mockResolvedValue({ address: ACCOUNT, cancelRecoveryOnNetwork } as unknown as Account);
+    cancelRecoveryOnNetwork.mockResolvedValue({ chainId: 1, transactionHash: TX, gone: true });
+    const restore = restoreOnEthereum();
     const text = await open();
     expect(text).toContain('This is a transaction on Ethereum with a network fee.');
 
@@ -387,23 +405,83 @@ describe('cancelling with a transaction in keys, where the relay can’t reach t
     restore.mockRestore();
   });
 
-  it('keeps a transaction that failed on screen in plain words, answering nothing', async () => {
+  it('keeps a transaction that failed on screen in plain words, answering nothing, and offers to send it again', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
     cancelRecoveryOnNetwork.mockRejectedValue(new Error('execution reverted'));
-    const restore = vi
-      .spyOn(Account, 'restore')
-      .mockResolvedValue({ address: ACCOUNT, cancelRecoveryOnNetwork } as unknown as Account);
+    const restore = restoreOnEthereum();
     await open();
 
     await act(async () => button('Cancel on Ethereum with a transaction')?.click());
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
     const text = container.textContent ?? '';
+    expect(text).toContain('The cancel may not have gone through on Ethereum.');
     expect(text).toContain('Something went wrong');
     expect(text).not.toContain('execution reverted');
-    expect(button('Cancel on Ethereum with a transaction')?.disabled).toBe(true);
+    expect(text).not.toContain('Cancelled on Ethereum');
+    expect(button('Cancel on Ethereum with a transaction')?.disabled).toBe(false);
     expect(onCancelled).not.toHaveBeenCalled();
+
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    expect(cancelRecoveryOnNetwork).toHaveBeenCalledTimes(2);
+    restore.mockRestore();
+  });
+
+  it('never says cancelled while the manager there still holds the request, answers the app nothing, and offers to send it again', async () => {
+    getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
+    cancelRecoveryOnNetwork.mockResolvedValue({ chainId: 1, transactionHash: TX, gone: false });
+    const restore = restoreOnEthereum();
+    await open();
+
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain(
+      'The transaction went through, but the request is still open on Ethereum. Try again to cancel it there.'
+    );
+    expect(text).not.toContain('Cancelled on Ethereum');
+    expect(button('Cancel on Ethereum with a transaction')?.disabled).toBe(false);
+    expect(onCancelled).not.toHaveBeenCalled();
+    restore.mockRestore();
+  });
+
+  it('says the transaction reverted, and that the recovery already completed there once its new passkey owns the account', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
+    cancelRecoveryOnNetwork.mockRejectedValue(new RecoveryNetworkCancelError(REQUEST_ID, 1, TX));
+    const restore = restoreOnEthereum();
+    await open();
+
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(container.textContent).toContain(
+      'The cancel didn’t go through on Ethereum. The request is still open there. Try again to cancel it there.'
+    );
+
+    listOwners.mockResolvedValue([{ index: 4, ownerBytes: SUBJECT.toUpperCase().replace('0X', '0x'), kind: 'other' }]);
+    await act(async () => button('Cancel on Ethereum with a transaction')?.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    const text = container.textContent ?? '';
+    expect(text).toContain(
+      'The recovery already completed on Ethereum. Its new passkey is an owner of this account there.'
+    );
+    expect(text).not.toContain('Cancelled on Ethereum');
+    expect(button('Cancel on Ethereum with a transaction')).toBeUndefined();
+    expect(onCancelled).not.toHaveBeenCalled();
+    restore.mockRestore();
+  });
+
+  it('shows the network fee of the transaction, estimated with the account on that network', async () => {
+    getCeremony.mockResolvedValue(PAUSED_ON_ETHEREUM);
+    const restore = restoreOnEthereum();
+    const text = await open();
+
+    expect(calculateGasCost).toHaveBeenCalledWith([buildCancelRecoveryRequestCall(REQUEST_ID)]);
+    expect(text).toContain('Network fee');
+    expect(text).toContain('0.0004 ETH');
     restore.mockRestore();
   });
 });

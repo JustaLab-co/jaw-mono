@@ -493,6 +493,7 @@ function RequestModal({
         onDone={closeRecovery}
         onError={rejectRecovery}
         onFailed={pendingRequest.onRecoveryStartFailed}
+        onStartActive={pendingRequest.onRecoveryStartActive}
       />
     );
   }

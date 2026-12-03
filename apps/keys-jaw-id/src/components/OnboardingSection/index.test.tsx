@@ -234,6 +234,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
   axios.defaults.adapter = original;
   vi.unstubAllGlobals();
@@ -457,6 +458,42 @@ describe('a passkey a recovery added, signing in before it finished', () => {
 
     await act(async () => (dialogs.onboarding?.onImportAccount as () => Promise<void>)());
 
+    expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    expect(dialogs.onboarding?.signInError).toBe(
+      'Recovery hasn’t finished on Base Sepolia. Your new passkey can’t sign for the account there yet. It can once your guardians approve and the wait passes. Its request couldn’t be loaded just now, so try again in a moment.'
+    );
+  });
+
+  // A server error on that read is tried again after a wait, as every recovery read is; the waits
+  // pass on a fake clock, and the sign-in screen says why once the last try fails.
+  it('says why on the sign-in screen when a server error keeps that request from loading, after reading it again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let reads = 0;
+    axios.defaults.adapter = async (request) => {
+      reads += 1;
+      throw Object.assign(
+        new axios.AxiosError('Internal', 'ERR_BAD_RESPONSE', request, null, {
+          data: { result: { data: null, error: 'internal_error' } },
+          status: 500,
+          statusText: '',
+          headers: {},
+          config: request,
+        })
+      );
+    };
+    passkeyLogin.mockRejectedValue(new RecoveryNotFinishedError(ACCOUNT, 84532, NEW_KEY));
+    await render();
+
+    let signingIn: Promise<void> = Promise.resolve();
+    await act(async () => {
+      signingIn = (dialogs.onboarding?.onImportAccount as () => Promise<void>)();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await signingIn;
+    });
+
+    expect(reads).toBeGreaterThan(1);
     expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
     expect(dialogs.onboarding?.signInError).toBe(
       'Recovery hasn’t finished on Base Sepolia. Your new passkey can’t sign for the account there yet. It can once your guardians approve and the wait passes. Its request couldn’t be loaded just now, so try again in a moment.'

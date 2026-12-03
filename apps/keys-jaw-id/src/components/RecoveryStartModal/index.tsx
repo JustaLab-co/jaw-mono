@@ -43,7 +43,7 @@ export function recoveryApproveUrl(sent?: unknown): string {
   }
   if (!isRecoveryApproveUrl(sent)) {
     throw standardErrors.rpc.invalidParams(
-      'wallet_startRecovery: approveUrl must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password and a host written in plain ASCII (an internationalized name in its xn-- form)'
+      'wallet_startRecovery: approveUrl must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password, a host written in plain ASCII (an internationalized name in its xn-- form), and no query string or fragment'
     );
   }
   return sent;
@@ -72,6 +72,13 @@ export interface RecoveryStartFlowProps {
   onFailed?: (error: unknown) => void;
   /** A start failed after its request opened: the screen follows that request. */
   onRequestOpen: (requestId: Hex) => void;
+  /**
+   * True when a start goes ahead (the passkey prompt is about to open, and a request may open after
+   * it), false when it ends having opened nothing: the passkey prompt was dismissed, or the start
+   * moved to a popup. A start that opens its request or fails is reported by `onStarted` or
+   * `onFailed` instead.
+   */
+  onStartActive?: (active: boolean) => void;
   /** Back to the sign-in screen. Absent, the first screen has no Back. */
   onBack?: () => void;
   /** The close button before anything was started. */
@@ -114,6 +121,7 @@ export function RecoveryStartFlow({
   onStarted,
   onFailed,
   onRequestOpen,
+  onStartActive,
   onBack,
   onClose,
   onDone,
@@ -141,6 +149,7 @@ export function RecoveryStartFlow({
       submittingRef.current = true;
       setIsStarting(true);
       setFailure(null);
+      onStartActive?.(true);
       try {
         const started = await Account.startRecovery(
           { chainId, apiKey, rpId: window.location.hostname, rpName: 'JAW' },
@@ -156,11 +165,15 @@ export function RecoveryStartFlow({
         });
       } catch (startError) {
         console.error('Recovery start failed:', startError);
-        // A dismissed passkey prompt leaves the screen as it was: nothing failed.
-        if (isPasskeyCancel(startError)) return;
+        // A dismissed passkey prompt leaves the screen as it was: nothing failed, nothing opened.
+        if (isPasskeyCancel(startError)) {
+          onStartActive?.(false);
+          return;
+        }
         // This browser or extension cannot create a passkey inside the embedded dialog: as at
         // sign-up, the shell continues in a popup, and nothing was started here.
         if (isWebAuthnIframeUnsupportedError(startError) && typeof window !== 'undefined') {
+          onStartActive?.(false);
           window.dispatchEvent(new Event(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT));
           return;
         }
@@ -172,7 +185,7 @@ export function RecoveryStartFlow({
         setIsStarting(false);
       }
     },
-    [chainId, apiKey, onStarted, onFailed, onRequestOpen]
+    [chainId, apiKey, onStarted, onFailed, onRequestOpen, onStartActive]
   );
 
   const handleClose = useCallback(() => {
@@ -237,6 +250,8 @@ export interface RecoveryStartModalProps {
   onError: (error: unknown) => void;
   /** A start failed and its failure is held on screen, to be answered on close. */
   onFailed?: (error: unknown) => void;
+  /** Whether a start is going ahead: see `RecoveryStartFlowProps.onStartActive`. */
+  onStartActive?: (active: boolean) => void;
 }
 
 /**
@@ -260,6 +275,7 @@ export const RecoveryStartModal = ({
   onDone,
   onError,
   onFailed,
+  onStartActive,
 }: RecoveryStartModalProps) => {
   const { mutateAsync: passkeyLogin, isPending: isLoggingIn } = usePasskeyLogin();
   const { refetchAccounts, restoreAccount } = usePasskeys({ apiKey });
@@ -383,6 +399,7 @@ export const RecoveryStartModal = ({
       onStarted={handleStarted}
       onFailed={handleFailed}
       onRequestOpen={setFollowing}
+      onStartActive={onStartActive}
       onClose={handleClose}
       onDone={handleClose}
       onOpenAccount={handleOpenAccount}

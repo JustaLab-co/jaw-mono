@@ -23,7 +23,7 @@ import { PopupCommunicator, type Message } from '../lib/popup-communicator';
 import { EmbeddedShell } from '../components/EmbeddedShell';
 import { CryptoHandler } from '../lib/crypto-handler';
 import { applyAccountHint } from '../lib/account-hint';
-import { iframeBlocksPasskeyCreation } from '../lib/embedded-ui';
+import { WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, iframeBlocksPasskeyCreation } from '../lib/embedded-ui';
 import { isSilentContinueAsConnect } from '../lib/continue-as-connect';
 import { sendSessionHandoff, registerSessionHandoffListener } from '../lib/session-handoff';
 import type { SessionAuthState } from '../lib/session-manager';
@@ -273,6 +273,16 @@ function KeysJawIdAppContent({
       },
     });
   }, [communicator, cryptoHandler]);
+
+  // Embedded only: a start whose passkey this browser cannot create here moves to a popup (the
+  // shell asks the SDK on this event), and the SDK sends the popup the same request, which the
+  // popup answers. The start open here then answers nothing, so a later request sends nothing for it.
+  useEffect(() => {
+    if (!communicator.isEmbedded()) return;
+    const onMoved = () => openStartRef.current?.moved();
+    window.addEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onMoved);
+    return () => window.removeEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onMoved);
+  }, [communicator]);
 
   // Single useEffect for all message handling
   useEffect(() => {

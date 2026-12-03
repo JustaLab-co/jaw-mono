@@ -185,6 +185,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
   axios.defaults.adapter = original;
   delete (window as unknown as { ethereum?: unknown }).ethereum;
@@ -535,9 +536,16 @@ describe('guardian page', () => {
   });
 
   it('hands core the request as it is on screen when approving with a passkey, and approves once', async () => {
+    // The page reads the request again every 5 seconds. Its clock moves only when the test moves
+    // it, so a read counted between the click and the signature is one the approval made.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const { approveRecovery } = storedGuardian();
     let release: () => void = () => undefined;
-    approveRecovery.mockImplementation(() => new Promise((resolve) => (release = () => resolve(APPROVAL))));
+    let readsWhenSigned: number | undefined;
+    approveRecovery.mockImplementation(() => {
+      readsWhenSigned = reads();
+      return new Promise((resolve) => (release = () => resolve(APPROVAL)));
+    });
     await show();
     await vi.waitFor(() => expect(button('Approve with passkey')).toBeDefined());
     await checkAll();
@@ -557,7 +565,13 @@ describe('guardian page', () => {
     expect(id).toBe(REQUEST_ID);
     // The request the page rendered, with the expiry it showed, not one read again.
     expect(signed).toEqual(expect.objectContaining({ requestId: REQUEST_ID, expiry: EXPIRY }));
+    expect(readsWhenSigned).toBe(readsBefore);
     expect(reads()).toBe(readsBefore);
+
+    // The page still reads the request on its timer once the clock moves, so a read is counted
+    // when there is one.
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(reads()).toBeGreaterThan(readsBefore);
   });
 
   it('signs in on the network the request reads its guardians from, not the lowest one', async () => {

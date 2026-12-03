@@ -56,4 +56,9 @@ export interface PendingRequest {
    * the screen first answers the start with it (`openRecoveryStart`).
    */
   onRecoveryStartFailed?: (error: unknown) => void;
+  /**
+   * Whether a recovery start's screen has a start going ahead, which may open a request: kept so
+   * that a request taking the screen says truthfully whether one may be open (`openRecoveryStart`).
+   */
+  onRecoveryStartActive?: (active: boolean) => void;
 }

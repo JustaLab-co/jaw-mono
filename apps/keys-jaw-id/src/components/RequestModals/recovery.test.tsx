@@ -198,7 +198,7 @@ async function open(
   type: (typeof SDKRequestType)[keyof typeof SDKRequestType],
   method: string,
   params: unknown[],
-  answers: Partial<Pick<PendingRequest, 'onApprove' | 'onReject'>> = {}
+  answers: Partial<Pick<PendingRequest, 'onApprove' | 'onReject' | 'onRecoveryStartActive'>> = {}
 ) {
   await act(async () => {
     root.render(
@@ -328,6 +328,45 @@ describe('wallet_startRecovery', () => {
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).toHaveBeenCalledTimes(1);
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
+
+  // What a request taking this screen tells the app depends on whether a start may have opened one.
+  it('reports a start going ahead from the tap until it ends having opened nothing, when the passkey prompt is dismissed', async () => {
+    let dismiss!: (error: Error) => void;
+    vi.spyOn(Account, 'startRecovery').mockImplementation(() => new Promise((_resolve, reject) => (dismiss = reject)));
+    const onRecoveryStartActive = vi.fn();
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS, { onRecoveryStartActive });
+
+    let started!: Promise<void>;
+    await act(async () => {
+      started = (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth');
+    });
+    expect(onRecoveryStartActive.mock.calls).toEqual([[true]]);
+
+    await act(async () => {
+      dismiss(notAllowed());
+      await started;
+    });
+    expect(onRecoveryStartActive.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('reports a start going ahead and never that it ended, when it opens its request', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({
+      requestId: `0x${'cd'.repeat(32)}`,
+      account: ACCOUNT,
+      subject: `0x${'66'.repeat(64)}`,
+      salt: `0x${'11'.repeat(32)}`,
+      expiry: '2030-01-01T00:00:00.000Z',
+      credentialId: 'credential-1',
+      publicKey: `0x${'66'.repeat(64)}`,
+    } as never);
+    const onRecoveryStartActive = vi.fn();
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS, { onRecoveryStartActive });
+
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+
+    expect(onRecoveryStartActive.mock.calls).toEqual([[true]]);
+    expect(onApprove).toHaveBeenCalledTimes(1);
   });
 
   // The error the sign-up flow switches to a popup on: this browser cannot create a passkey here.
