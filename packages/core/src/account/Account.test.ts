@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { createPublicClient, decodeFunctionData, encodeFunctionData, erc20Abi } from 'viem';
+import {
+    InvalidParamsRpcError,
+    RpcRequestError,
+    createPublicClient,
+    decodeFunctionData,
+    encodeFunctionData,
+    erc20Abi,
+} from 'viem';
 import { Account } from './Account.js';
+import { Erc20EstimationError } from './erc20Paymaster.js';
 import { spenderPrefundCall } from './spenderPrefund.js';
+import { serializeError } from '../errors/index.js';
 import { ERC20_PAYMASTER_ADDRESS, jawPaymasterUrl } from '../constants.js';
 import { deriveAccountRecordV1 } from './accountRecord.js';
 
@@ -29,8 +38,15 @@ vi.mock('../passkey-manager/index.js', async (importOriginal) => {
 });
 
 vi.mock('./erc20Paymaster.js', async (importOriginal) => {
-    const { withApprovalMargin } = await importOriginal<typeof import('./erc20Paymaster.js')>();
-    return { fetchTokenQuotes: vi.fn(), calculateTokenCostFromGas: vi.fn(), withApprovalMargin };
+    const { withApprovalMargin, isFeeRefusal, Erc20EstimationError } =
+        await importOriginal<typeof import('./erc20Paymaster.js')>();
+    return {
+        fetchTokenQuotes: vi.fn(),
+        calculateTokenCostFromGas: vi.fn(),
+        withApprovalMargin,
+        isFeeRefusal,
+        Erc20EstimationError,
+    };
 });
 
 vi.mock('./smartAccount.js', () => ({
@@ -1587,6 +1603,18 @@ describe('Account — ERC-20 paymaster approval', () => {
         ]);
     });
 
+    it('prepends the approve to the calls sendTransaction puts on the wire', async () => {
+        const { sendTransaction } = await import('./smartAccount.js');
+        const account = await makeAccount();
+
+        await account.sendTransaction([{ to: RECIPIENT }]);
+
+        expect(vi.mocked(sendTransaction).mock.calls[0][1]).toEqual([
+            expectedApproval(),
+            { to: RECIPIENT, value: undefined, data: undefined },
+        ]);
+    });
+
     it('hands the approve to a permission send at the spender level', async () => {
         const { sendCallsWithPermission } = await import('./smartAccount.js');
         const account = await makeAccount();
@@ -1662,6 +1690,105 @@ describe('Account — ERC-20 paymaster approval', () => {
             /Could not size the ERC-20 paymaster approval/
         );
         expect(sendCalls).not.toHaveBeenCalled();
+    });
+
+    // What viem throws when pm_getPaymasterData answers with an error.
+    const paymasterRefusal = (message: string, data?: unknown) =>
+        new InvalidParamsRpcError(
+            new RpcRequestError({
+                body: { method: 'pm_getPaymasterData' },
+                error: { code: -32602, message, ...(data ? { data } : {}) },
+                url: PAYMASTER_URL,
+            })
+        );
+    const FEE_REFUSAL = paymasterRefusal('insufficient fee balance: the paymaster may take 10 of USDC', {
+        reason: 'FEE_BALANCE_AFTER_CALLS',
+        token: USDC,
+    });
+
+    async function sendFailure(send: Promise<unknown>) {
+        const error = await send.then(
+            () => undefined,
+            (e: unknown) => e
+        );
+        expect(error).toBeInstanceOf(Erc20EstimationError);
+        return error as Erc20EstimationError;
+    }
+
+    it('types a fee refused after the calls while sizing the approval, naming the token', async () => {
+        const { sendCalls } = await import('./smartAccount.js');
+        prepareUserOperation.mockRejectedValue(FEE_REFUSAL);
+        const account = await makeAccount();
+
+        const error = await sendFailure(account.sendCalls([{ to: RECIPIENT }]));
+
+        expect(error.reason).toBe('fee-not-payable-after-calls');
+        expect(error.token).toBe(USDC);
+        // keys reads the message to tell a funds failure apart.
+        expect(error.message).toMatch(/Could not size the ERC-20 paymaster approval.*insufficient fee balance/s);
+        expect(sendCalls).not.toHaveBeenCalled();
+    });
+
+    it('types a fee refused after the calls at the send itself', async () => {
+        const { sendCalls } = await import('./smartAccount.js');
+        vi.mocked(sendCalls).mockRejectedValue(FEE_REFUSAL);
+        const account = await makeAccount();
+
+        const error = await sendFailure(account.sendCalls([{ to: RECIPIENT }]));
+
+        expect(error.reason).toBe('fee-not-payable-after-calls');
+        expect(error.token).toBe(USDC);
+        expect(error.message).toContain('insufficient fee balance');
+    });
+
+    it('types a fee refused after the calls on a permission send', async () => {
+        const { sendCallsWithPermission } = await import('./smartAccount.js');
+        vi.mocked(sendCallsWithPermission).mockRejectedValue(
+            paymasterRefusal('insufficient fee allowance: the paymaster may take 10 of USDC')
+        );
+        const account = await makeAccount();
+
+        const error = await sendFailure(account.sendCalls([{ to: RECIPIENT }], { permissionId: PERMISSION_ID }));
+
+        expect(error.reason).toBe('fee-not-payable-after-calls');
+        expect(error.token).toBe(USDC);
+    });
+
+    it('types a fee refused after the calls on sendTransaction', async () => {
+        const { sendTransaction } = await import('./smartAccount.js');
+        vi.mocked(sendTransaction).mockRejectedValue(FEE_REFUSAL);
+        const account = await makeAccount();
+
+        const error = await sendFailure(account.sendTransaction([{ to: RECIPIENT }]));
+
+        expect(error.reason).toBe('fee-not-payable-after-calls');
+        expect(error.token).toBe(USDC);
+    });
+
+    it.each(['sendCalls', 'sendTransaction'] as const)(
+        'keeps the -32602 code of a fee refused at %s, for callers and serializeError',
+        async (method) => {
+            const smartAccount = await import('./smartAccount.js');
+            vi.mocked(smartAccount[method]).mockRejectedValue(FEE_REFUSAL);
+            const account = await makeAccount();
+
+            const error = await account[method]([{ to: RECIPIENT }]).then(
+                () => undefined,
+                (e: unknown) => e
+            );
+
+            expect((error as { code?: number }).code).toBe(-32602);
+            expect(serializeError(error).code).toBe(-32602);
+        }
+    );
+
+    it('passes any other send failure through as it came', async () => {
+        const { sendCalls } = await import('./smartAccount.js');
+        const other = paymasterRefusal('sender is not deployed');
+        vi.mocked(sendCalls).mockRejectedValue(other);
+        const account = await makeAccount();
+
+        await expect(account.sendCalls([{ to: RECIPIENT }])).rejects.toBe(other);
     });
 
     it('throws rather than sending unapproved when the paymaster quotes no price', async () => {

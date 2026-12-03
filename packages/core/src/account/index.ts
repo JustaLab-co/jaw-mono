@@ -52,6 +52,7 @@ export {
     Erc20EstimationError,
     type Erc20EstimationPhase,
     type Erc20EstimationReason,
+    type FeeAfterCalls,
     type TokenQuote,
     type TokenEstimate,
     type TokenInfo,

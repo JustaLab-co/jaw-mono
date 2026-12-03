@@ -450,6 +450,10 @@ export function useGasEstimation({
           // An empty token is never estimated, and one the paymaster left out has nothing proven.
           if (token.balance === 0n || !estimate) return unpriced(token);
 
+          // Core folds a short verdict into hasSufficientBalance, so the balance before the calls
+          // tells a batch that drains the token from a balance that never covered the fee.
+          const short = estimate.feeAfterCalls?.status === 'short';
+          const coversBefore = short ? token.balance >= estimate.tokenCostApproved : estimate.hasSufficientBalance;
           const leftCovers =
             !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
             paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
@@ -464,7 +468,7 @@ export function useGasEstimation({
             exchangeRate: estimate.exchangeRate,
             exchangeRateNativeToUsd: estimate.exchangeRateNativeToUsd,
             isSelectable: estimate.hasSufficientBalance && leftCovers,
-            usedByTransaction: estimate.hasSufficientBalance && !leftCovers,
+            usedByTransaction: coversBefore && !leftCovers,
           };
         });
 
