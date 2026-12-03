@@ -153,6 +153,14 @@ export function SignInScreen({
           (entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase())
         )
       : [];
+  // What the read could not cover: said under whatever the warning lists, and alone when it lists nothing.
+  const readGaps =
+    pendingRecoveries.status === 'pending' || pendingRecoveries.status === 'none'
+      ? {
+          pendingIncomplete: !!pendingRecoveries.pendingIncomplete,
+          recentIncomplete: !!pendingRecoveries.recentIncomplete,
+        }
+      : { pendingIncomplete: false, recentIncomplete: false };
   const recoveryChainId = chainConfig?.id ?? chainId ?? 1;
 
   // Safari can't create a passkey in the embedded dialog, and a recovery start creates one: it
@@ -455,11 +463,13 @@ export function SignInScreen({
     <RecoveryCheckFailed onRetry={warnedAddressCheck.retry} />
   ) : warnedAddressCheck.status === 'resolving' ? (
     <RecoveryChecking />
-  ) : openRequests.length > 0 ? (
+  ) : openRequests.length > 0 || readGaps.pendingIncomplete || readGaps.recentIncomplete ? (
     <RecoveryWarning
       requests={openRequests}
       onReview={(requestId) => setCancelling({ requestId, account: warnedAccount })}
       stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
+      {...readGaps}
+      onRetry={pendingRecoveries.retry}
     />
   ) : pendingRecoveries.status === 'failed' ? (
     <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />

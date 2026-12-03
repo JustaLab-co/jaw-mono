@@ -31,6 +31,8 @@ const dialogs: Record<'onboarding' | 'start' | 'cancel', Props | null> = {
 };
 /** What the account's open requests read as: a list, none, or a read that failed. */
 let pending: PendingRecovery[] | 'failed' | null = null;
+/** What that read could not cover, with a list or none. */
+let gaps: { pendingIncomplete?: true; recentIncomplete?: true } = {};
 const retryPending = vi.fn();
 /** Every account the open requests were read for, in order. */
 const readFor: Array<Address | undefined> = [];
@@ -60,8 +62,8 @@ vi.mock('@jaw.id/ui', async (importActual) => {
           : pending === 'failed'
             ? { status: 'failed' }
             : pending.length === 0
-              ? { status: 'none' }
-              : { status: 'pending', requests: pending }),
+              ? { status: 'none', ...gaps }
+              : { status: 'pending', requests: pending, ...gaps }),
         retry: retryPending,
       };
     },
@@ -184,6 +186,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   dialogs.onboarding = dialogs.start = dialogs.cancel = null;
   pending = null;
+  gaps = {};
   retryPending.mockReset();
   readFor.length = 0;
   stored = [STORED];
@@ -657,6 +660,47 @@ describe("the owner's warning", () => {
 
     expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(false);
     expect(container.textContent).not.toContain('We couldn’t check');
+  });
+
+  it('says it couldn’t check every recent request, with a retry, when it lists none, never that none is open', async () => {
+    pending = [];
+    gaps = { recentIncomplete: true };
+    await render();
+
+    expect(container.textContent).toContain(
+      'We couldn’t check every recent recovery request for this account. Try again.'
+    );
+    expect([...container.querySelectorAll('button')].some((b) => b.textContent === 'Review and cancel')).toBe(false);
+    const retry = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Try again');
+    await act(async () => retry?.click());
+    expect(retryPending).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it couldn’t check every recent request under the request it warns about', async () => {
+    pending = [OPEN_REQUEST];
+    gaps = { recentIncomplete: true };
+    await render();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('Someone is recovering this account');
+    expect(
+      text.indexOf('We couldn’t check every recent recovery request for this account. Try again.')
+    ).toBeGreaterThan(text.indexOf('Someone is recovering this account'));
+  });
+
+  it('warns about the requests it read, says there may be more, and cancels the one it shows', async () => {
+    pending = [OPEN_REQUEST];
+    gaps = { pendingIncomplete: true };
+    const cancelRecovery = vi.fn().mockResolvedValue({ door: 'relay', chains: [], networks: [] });
+    restoreAccount.mockResolvedValue({ cancelRecovery });
+    await render();
+
+    expect(container.textContent).toContain('Someone is recovering this account');
+    expect(container.textContent).toContain('There may be more requests than we could read. Try again.');
+    const review = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Review and cancel');
+    await act(async () => review?.click());
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+    expect(cancelRecovery).toHaveBeenCalledWith(REQUEST_ID);
   });
 
   // An entry stored without its address or record (one an account hint wrote, say): the account it
