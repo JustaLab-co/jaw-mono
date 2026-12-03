@@ -18,6 +18,9 @@
   "targetDefaults": {
     "test": {
       "dependsOn": ["^generate-sdk-info", "^build"]
+    },
+    "nx-release-publish": {
+      "dependsOn": ["build"]
     }
   },
   "plugins": [
