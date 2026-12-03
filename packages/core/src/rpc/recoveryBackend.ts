@@ -65,7 +65,8 @@ function mayResend(route: RecoveryRoute, code: RecoveryBackendCode): boolean {
  * server asked for when it named one: it doubles from there with each
  * attempt up to `RECOVERY_RETRY_CAP_MS`, never below `afterMs`, and jitter
  * only adds to it, up to half of it and at most half the cap. An `afterMs`
- * past `RECOVERY_RETRY_BUDGET_MS` is not retried.
+ * past `RECOVERY_RETRY_BUDGET_MS` is not retried, and a call stops before a
+ * retry whose wait would take its waits past that budget in all.
  *
  * Pure: the time to wait is returned, never slept, and `random` is injected.
  *
@@ -100,8 +101,11 @@ const sleepFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resol
 /**
  * The one way a recovery backend call is made: `send` is called, retried as
  * `decideRecoveryRetry` decides, and anything it throws becomes a
- * `RecoveryBackendError`. `stored` on the error that ends the call is the most
- * any attempt proved: true when one did, null when one could not tell.
+ * `RecoveryBackendError`. The waits between attempts add up to at most
+ * `RECOVERY_RETRY_BUDGET_MS`: a retry that would wait past it is not sent,
+ * and the call ends with the error that asked for it. `stored` on the error
+ * that ends the call is the most any attempt proved: true when one did, null
+ * when one could not tell.
  * @internal
  */
 export async function recoveryCall<T>(
@@ -111,6 +115,7 @@ export async function recoveryCall<T>(
 ): Promise<T> {
     let kept = false;
     let unsure = false;
+    let waited = 0;
     for (let attempt = 1; ; attempt++) {
         let error: RecoveryBackendError;
         try {
@@ -134,7 +139,10 @@ export async function recoveryCall<T>(
         unsure ||= error.stored === null;
 
         const decision = decideRecoveryRetry(error, attempt, random);
-        if (!decision.retry) throw withStored(error, kept ? true : unsure ? null : false);
+        if (!decision.retry || waited + decision.afterMs > RECOVERY_RETRY_BUDGET_MS) {
+            throw withStored(error, kept ? true : unsure ? null : false);
+        }
+        waited += decision.afterMs;
         await sleep(decision.afterMs);
     }
 }

@@ -663,4 +663,26 @@ export class AppSpecificSigner extends JAWSigner {
             await super.cleanup();
         }
     }
+
+    /**
+     * On disconnect the UI handler removes every screen, one that already answered included, so
+     * nothing stays up that acts for the account signed out of. A handler with no `disconnect`
+     * gets `cleanup`.
+     */
+    override async disconnect(): Promise<void> {
+        try {
+            if (this.uiHandler.disconnect) await this.uiHandler.disconnect();
+            else await this.uiHandler.cleanup?.();
+        } finally {
+            await super.cleanup();
+        }
+    }
+
+    /**
+     * After a session-less request (a recovery start): the UI handler's cleanup, which leaves up
+     * the screen that answered. The stored session is left as it is.
+     */
+    override async releaseSessionless(): Promise<void> {
+        await this.uiHandler.cleanup?.();
+    }
 }

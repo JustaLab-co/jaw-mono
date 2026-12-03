@@ -645,6 +645,23 @@ export abstract class JAWSigner implements Signer {
     }
 
     /**
+     * Ends the session on disconnect: what `cleanup` clears. A signer whose screens can stay up
+     * after they answered closes them here too.
+     */
+    async disconnect(): Promise<void> {
+        await this.cleanup();
+    }
+
+    /**
+     * After a request served with no session and no handshake (a recovery start). Such a request
+     * stores no session, so nothing stored is cleared here: the stored account, signer type and
+     * keys may be the session another tab of the same app is using.
+     */
+    async releaseSessionless(): Promise<void> {
+        return Promise.resolve();
+    }
+
+    /**
      * Handles wallet_switchEthereumChain request.
      * @returns `null` if the request was successful.
      * https://eips.ethereum.org/EIPS/eip-3326#wallet_switchethereumchain

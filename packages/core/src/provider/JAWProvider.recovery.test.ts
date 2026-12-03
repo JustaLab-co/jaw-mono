@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { JAWProvider } from './JAWProvider.js';
 import { Mode, type JawProviderPreference } from './interface.js';
 import { store } from '../store/index.js';
-import { clearSignerType } from '../signer/index.js';
+import { clearSignerType, loadSignerType, storeSignerType } from '../signer/index.js';
 import { restCall } from '../api/index.js';
 import { Communicator } from '../communicator/index.js';
 import { describeRecoveryError } from '../rpc/recoveryErrors.js';
@@ -260,6 +260,71 @@ describe('the recovery start in CrossPlatform mode', () => {
         ]);
         expect(Communicator.prototype.waitForPopupLoaded).toHaveBeenCalledWith('wallet_startRecovery');
         await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+    });
+
+    // This tab has no session, while another tab of the same app connected after it loaded: the
+    // stored account, signer type and session keys are that tab's, shared through storage.
+    it('leaves the session another tab of the same app stored when a start with no session ends', async () => {
+        keysAnswersStarts();
+        const provider = newCrossPlatformProvider();
+        const otherTab = new KeyManager();
+        const otherTabKey = await exportKeyToHexString('public', await otherTab.getOwnPublicKey());
+        store.account.set({ accounts: [GUARDIAN], chain: { id: 1 } });
+        storeSignerType('crossPlatform');
+
+        await expect(provider.request({ method: 'wallet_startRecovery', params: [{}] })).resolves.toEqual(CREATED);
+
+        expect(store.account.get().accounts).toEqual([GUARDIAN]);
+        expect(loadSignerType()).toBe('crossPlatform');
+        expect(await exportKeyToHexString('public', await new KeyManager().getOwnPublicKey())).toBe(otherTabKey);
+    });
+});
+
+describe('the recovery start and the session another tab stored, in AppSpecific mode', () => {
+    it('leaves the stored session as it is and cleans up only the screens of the start', async () => {
+        const provider = newProvider({ recoveryApproveUrl: 'https://wallet.example/recover' });
+        store.account.set({ accounts: [GUARDIAN], chain: { id: 1 } });
+        storeSignerType('appSpecific');
+
+        await provider.request({ method: 'wallet_startRecovery', params: [{}] });
+
+        expect(store.account.get().accounts).toEqual([GUARDIAN]);
+        expect(loadSignerType()).toBe('appSpecific');
+        expect(uiHandler.cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('still clears what a session-less approval stored when it ends', async () => {
+        const provider = newProvider();
+
+        await provider.request({ method: 'wallet_approveRecovery', params: [{ requestId: REQUEST_ID }] });
+
+        expect(store.account.get().accounts ?? []).toEqual([]);
+        expect(uiHandler.cleanup).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('disconnect and the UI handler', () => {
+    it("removes every screen through the UI handler's disconnect, and not its cleanup, when it has one", async () => {
+        const disconnect = vi.fn(async () => undefined);
+        uiHandler = { ...uiHandler, disconnect } as never;
+        const provider = newProvider();
+        await provider.request({ method: 'eth_requestAccounts' });
+
+        await provider.disconnect();
+
+        expect(disconnect).toHaveBeenCalledTimes(1);
+        expect(uiHandler.cleanup).not.toHaveBeenCalled();
+        expect(store.account.get().accounts ?? []).toEqual([]);
+    });
+
+    it('calls cleanup on disconnect for a UI handler that has no disconnect', async () => {
+        const provider = newProvider();
+        await provider.request({ method: 'eth_requestAccounts' });
+
+        await provider.disconnect();
+
+        expect(uiHandler.cleanup).toHaveBeenCalledTimes(1);
+        expect(store.account.get().accounts ?? []).toEqual([]);
     });
 });
 

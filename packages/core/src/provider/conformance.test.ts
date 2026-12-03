@@ -189,6 +189,21 @@ function casesOf<K extends NoSessionOutcome['kind']>(kind: K) {
 
 let signer: Signer;
 
+/**
+ * What the throwaway signer let go of once its request settled: a signer that signed in clears the
+ * session it made; one with no account behind it made none, so it releases only what its request
+ * left and never clears the stored session, which another tab of the app may be using.
+ */
+function expectReleased(outcome: { withoutAccount?: true }) {
+    if (outcome.withoutAccount) {
+        expect(signer.releaseSessionless).toHaveBeenCalledTimes(1);
+        expect(signer.cleanup).not.toHaveBeenCalled();
+    } else {
+        expect(signer.cleanup).toHaveBeenCalled();
+        expect(signer.releaseSessionless).not.toHaveBeenCalled();
+    }
+}
+
 const ACCOUNT = '0x1234567890123456789012345678901234567890';
 
 function newProvider(mode: ModeType = Mode.CrossPlatform): JAWProvider {
@@ -207,7 +222,12 @@ function connectedProvider(
 
 beforeEach(() => {
     vi.clearAllMocks();
-    signer = { request: vi.fn(), handshake: vi.fn(), cleanup: vi.fn() } as unknown as Signer;
+    signer = {
+        request: vi.fn(),
+        handshake: vi.fn(),
+        cleanup: vi.fn(),
+        releaseSessionless: vi.fn(),
+    } as unknown as Signer;
     (createSigner as Mock).mockReturnValue(signer);
     (loadSignerType as Mock).mockReturnValue(null);
     store.account.clear();
@@ -274,7 +294,7 @@ describe('EIP-1193 conformance', () => {
                 // would show onboarding to a user who has nothing to sign in to.
                 const handshake = outcome.withoutAccount ? accountlessHandshake : ephemeralHandshake;
                 expect((signer.handshake as Mock).mock.calls).toEqual(handshake ? [[handshake]] : []);
-                expect(signer.cleanup).toHaveBeenCalled();
+                expectReleased(outcome);
 
                 // Throwaway means throwaway: signing this way must not leave the
                 // ephemeral signer installed, or every later read would route
@@ -313,7 +333,7 @@ describe('EIP-1193 conformance', () => {
                     await expect(provider.request({ method, params: outcome.params })).rejects.toMatchObject({
                         code: standardErrorCodes.provider.userRejectedRequest,
                     });
-                    expect(signer.cleanup).toHaveBeenCalled();
+                    expectReleased(outcome);
                     await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
                 }
             );

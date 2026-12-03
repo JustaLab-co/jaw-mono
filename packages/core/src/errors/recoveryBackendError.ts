@@ -343,11 +343,13 @@ const SOON_MS = {
 } as const;
 
 /**
- * The retry budget: the longest wait a server may ask for (`Retry-After`) that
- * a recovery call waits out before it sends again, in ms. A longer one ends
- * the call at once, marked to try later.
+ * The retry budget: the most one recovery call waits in all across its
+ * retries, in ms, and so the longest wait a server may ask for
+ * (`Retry-After`) that it waits out. A longer one ends the call at once,
+ * marked to try later; a retry whose wait would take the call past the
+ * budget is not sent.
  */
-export const RECOVERY_RETRY_BUDGET_MS = 60_000;
+export const RECOVERY_RETRY_BUDGET_MS = 15_000;
 
 /** The first wait after a proxy's 429 that names none, in ms. */
 const RATE_LIMIT_MS = 5_000;

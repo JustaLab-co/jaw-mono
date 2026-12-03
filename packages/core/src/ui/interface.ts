@@ -454,11 +454,20 @@ export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
 
     /**
-     * Optional cleanup when a signer is done with the handler: on disconnect, and as soon as the
-     * dApp has the answer to a request served without a session. A screen that already answered
-     * and is still showing, such as a recovery status, is the user's to close: leave it up.
+     * Optional cleanup when a signer made for one request is done with the handler: as soon as the
+     * dApp has the answer to a request served without a session. Remove the screens still open,
+     * but leave up a screen that already answered and is still showing, such as a recovery status:
+     * it is the user's to close. On disconnect the SDK calls `disconnect` instead, when the handler
+     * has one.
      */
     cleanup?(): Promise<void>;
+
+    /**
+     * Optional teardown when the session ends: the dApp disconnects or the user signs out. Remove
+     * every screen, a screen that already answered included, so nothing stays up that acts for the
+     * account that was signed in. When a handler has none, the SDK calls `cleanup` on disconnect.
+     */
+    disconnect?(): Promise<void>;
 }
 
 /**

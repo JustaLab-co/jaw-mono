@@ -2262,7 +2262,7 @@ export const RECOVERY_MANAGER_ABI: readonly [{
 export const RECOVERY_MANAGER_ADDRESS: `0x${string}`;
 
 // @public
-export const RECOVERY_RETRY_BUDGET_MS = 60000;
+export const RECOVERY_RETRY_BUDGET_MS = 15000;
 
 // @public (undocumented)
 export type RecoveryAdminMessage = {
@@ -3325,6 +3325,7 @@ export enum UIErrorCode {
 export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
     cleanup?(): Promise<void>;
+    disconnect?(): Promise<void>;
     init?(config: UIHandlerConfig): void;
     request<T = unknown>(request: UIRequest): Promise<UIResponse<T>>;
 }

@@ -121,7 +121,10 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
 
     async disconnect() {
         try {
-            await (this.signer ?? this.expiredSigner)?.cleanup();
+            // The session ends: the signer's screens close too, one that already answered included.
+            const ending = this.signer ?? this.expiredSigner;
+            if (ending?.disconnect) await ending.disconnect();
+            else await ending?.cleanup();
         } catch (cleanupError) {
             // Log cleanup error but continue with disconnection
             console.warn('Signer cleanup failed during disconnect:', cleanupError);
@@ -251,9 +254,15 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                             // (CrossPlatform) or a persisted account (AppSpecific) behind.
                             // Skipped when a connect finished meanwhile: that session
                             // now owns the stored account, signer type and keys, and
-                            // the cleanup would wipe them page-wide.
+                            // the cleanup would wipe them page-wide. A recovery start
+                            // made no handshake and stored no session, so it releases
+                            // only what it left in its own signer: the stored session
+                            // may be another tab's of the same app.
                             try {
-                                if (!this.signer) await ephemeralSigner.cleanup();
+                                if (!this.signer) {
+                                    if (handshake) await ephemeralSigner.cleanup();
+                                    else await ephemeralSigner.releaseSessionless?.();
+                                }
                             } catch (cleanupError) {
                                 console.warn('Ephemeral signer cleanup failed:', cleanupError);
                             }
