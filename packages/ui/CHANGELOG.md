@@ -1,3 +1,13 @@
+## 1.22.2 (2026-12-03)
+
+### 🩹 Fixes
+
+- **ui:** stop typecheck racing build over ui declarations ([619f6ad1](https://github.com/JustaLab-co/jaw-mono/commit/619f6ad1))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.22.1 (2026-12-03)
 
 ### 🧱 Updated Dependencies
