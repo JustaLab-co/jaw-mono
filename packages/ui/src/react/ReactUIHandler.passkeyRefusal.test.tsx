@@ -33,6 +33,7 @@ vi.mock('../hooks/useGasEstimation', () => ({
     setSelectedFeeToken: () => undefined,
     isPayingWithErc20: false,
     refetch: () => undefined,
+    markFeeRefused: () => false,
   }),
 }));
 vi.mock('../hooks/useAssetPreview', () => ({
