@@ -930,6 +930,9 @@ describe('a repair when the networks hold different guardian lists', () => {
   const TIE = [config(84_532, [method(ALICE)]), config(8453, [method(BOB)])];
   // Base and OP Mainnet hold Bob, Base Sepolia (connected) holds Alice: most networks hold Bob.
   const MAJORITY = [config(84_532, [method(ALICE)]), config(8453, [method(BOB)]), config(10, [method(BOB)])];
+  // Base and OP Mainnet hold Bob, Base Sepolia (connected) Alice and Arbitrum Mallory: Bob is held
+  // most, by two of the four, not by more than half.
+  const PLURALITY = [...MAJORITY, config(42_161, [method(MALLORY)])];
 
   let planned: Array<[number[] | undefined, { baseChainId?: number } | undefined]>;
   let onSync: ReturnType<typeof vi.fn>;
@@ -1017,6 +1020,31 @@ describe('a repair when the networks hold different guardian lists', () => {
     expect(radios()[1].textContent).not.toContain('On most of your networks');
     expect(container.textContent).toContain('These networks get the same guardians as OP Mainnet.');
     expect(button('Confirm')?.disabled).toBe(false);
+  });
+
+  it('labels each list with how many networks hold it, and picks none, when the list held most is not on more than half', async () => {
+    await host(PLURALITY);
+    expect(networksOf(PLURALITY).baseChoice).toBe('plurality');
+    await click('Choose the guardians to keep');
+
+    expect(radios().map(label)).toEqual(['On OP Mainnet and Base', 'On Arbitrum One', 'On Base Sepolia']);
+    expect(picked()).toEqual([]);
+    expect(container.textContent).not.toContain('On most of your networks');
+    expect(radios().map((radio) => radio.querySelector('span > span:last-child')?.textContent)).toEqual([
+      'On 2 of your 4 networks',
+      'On 1 of your 4 networks',
+      'On 1 of your 4 networks',
+    ]);
+  });
+
+  it('says how many of the networks hold the guardians shown, never "most", when the list held most is not on more than half', async () => {
+    const text = await show({
+      plan: networksOf(PLURALITY),
+      config: { recoveries: [{ commitment: BOB, delay: 2 * DAY }], threshold: 1 },
+    });
+
+    expect(text).toContain('These are the guardians 2 of your 4 networks have. Base Sepolia has a different list.');
+    expect(text).not.toContain('most of your networks');
   });
 
   it('plans from another list when the user picks it over the one most networks hold', async () => {

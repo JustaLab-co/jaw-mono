@@ -211,24 +211,28 @@ export const RecoveryDialog = ({
     [isLoadingConfig, problem, isFirstSetup, base, config, setupPlan, planned]
   );
   // The base is another network's when the connected one holds another list: the screen says so
-  // above the guardians, "most" only when more networks hold the base's list than any other, else
-  // naming the network the change is planned from, and offers the repair for it like any other.
+  // above the guardians, "most" only when more than half of the networks with guardians hold the
+  // base's list, how many of them when it is only the list held most, else naming the network the
+  // change is planned from, and offers the repair for it like any other.
   const connected = plan?.networks.find((network) => network.chainId === chainId);
   const connectedDiffers =
     !!plan?.base &&
     plan.connectedIsBase === false &&
     (connected?.status === 'behind' || connected?.status === 'out-of-sync');
+  const baseHeldBy = plan?.base && recoveryListShare(plan.baseOptions ?? [], plan.base.chainId);
   const baseNote =
     connectedDiffers && plan?.base
       ? plan.baseChoice === 'majority'
         ? `These are the guardians most of your networks have. ${chainName(chainId ?? 0)} has a different list.`
-        : `These are the guardians ${chainName(plan.base.chainId)} has. ${chainName(chainId ?? 0)} has a different list.`
+        : plan.baseChoice === 'plurality' && baseHeldBy
+          ? `These are the guardians ${baseHeldBy.held} of your ${baseHeldBy.of} networks have. ${chainName(chainId ?? 0)} has a different list.`
+          : `These are the guardians ${chainName(plan.base.chainId)} has. ${chainName(chainId ?? 0)} has a different list.`
       : null;
 
   // The guardian lists the networks hold, when they hold more than one: the repair asks which to
-  // keep before it shows what changes. With a list most networks hold, that one is picked to start
-  // with; on a tie, none is. Picking needs the repair to be read again, so only with `onPlanRepair`,
-  // and only a list with guardians can be the one a repair copies.
+  // keep before it shows what changes. With a list more than half of them hold, that one is picked
+  // to start with; otherwise none is. Picking needs the repair to be read again, so only with
+  // `onPlanRepair`, and only a list with guardians can be the one a repair copies.
   const baseOptions = (ready?.baseOptions ?? []).filter((option) => option.config.recoveries.length > 0);
   const choosing = !!onPlanRepair && baseOptions.length > 1;
   const majority = ready?.baseChoice === 'majority';
@@ -739,11 +743,27 @@ function RecoveryDone({
   );
 }
 
+/**
+ * How many of the networks that hold a guardian list hold the one `chainId` holds; undefined when
+ * no list names it.
+ */
+function recoveryListShare(
+  options: readonly RecoveryBaseOption[],
+  chainId: number
+): { held: number; of: number } | undefined {
+  const option = options.find((candidate) => candidate.chainIds.includes(chainId));
+  if (!option) return undefined;
+  return { held: option.chainIds.length, of: options.reduce((sum, candidate) => sum + candidate.chainIds.length, 0) };
+}
+
 /** The guardian lists a repair can keep, and which one is picked. */
 type RepairBaseChoice = {
   /** Every list the networks hold, most held first (`RecoveryNetworksPlan.baseOptions`) */
   options: readonly RecoveryBaseOption[];
-  /** More networks hold the first list than any other: it reads "On most of your networks" */
+  /**
+   * More than half of the networks hold the first list: it reads "On most of your networks".
+   * Otherwise every list reads how many of them hold it.
+   */
   majority: boolean;
   /** The lowest network of the list picked; none yet on a tie */
   picked?: number;
@@ -767,6 +787,7 @@ function RepairBaseChoiceList({
   chainId?: number;
   mainnetRpcUrl: string;
 }) {
+  const networkCount = choice.options.reduce((sum, option) => sum + option.chainIds.length, 0);
   return (
     <div className="flex flex-col gap-2">
       <SectionHeading label="Guardians to keep" />
@@ -793,7 +814,11 @@ function RepairBaseChoiceList({
             >
               <span className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2">
                 <span className="text-foreground text-body-sm font-medium">{`On ${chainNames(option.chainIds)}`}</span>
-                {choice.majority && index === 0 && <Badge tone="muted">On most of your networks</Badge>}
+                {choice.majority ? (
+                  index === 0 && <Badge tone="muted">On most of your networks</Badge>
+                ) : (
+                  <Badge tone="muted">{`On ${option.chainIds.length} of your ${networkCount} networks`}</Badge>
+                )}
               </span>
               {option.config.recoveries.map((method) => (
                 <span

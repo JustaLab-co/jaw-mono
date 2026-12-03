@@ -63,10 +63,11 @@ export const RECOVERY_DETAILS_UNREAD_TEXT = 'Couldn’t be loaded';
 
 /**
  * The page a guardian opens for this request, as a screen shows it: `href` is core's
- * `buildRecoveryApproveLink`, the request id encoded as the last path segment, in the form the
- * browser normalizes it to, never the string the app sent; `host` is the link's host as core reads
- * it (`recoveryApproveUrlHost`), in its ASCII form. Null when core refuses to build the link, for a
- * page its rule refuses (`isRecoveryApproveUrl`) or an id it can't place: no link is shown then.
+ * `buildRecoveryApproveLink`, the request id as the last path segment, in the form the browser
+ * normalizes it to, never the string the app sent; `host` is the link's host as core reads it
+ * (`recoveryApproveUrlHost`), in its ASCII form. Null when core refuses to build the link, for a
+ * page its rule refuses (`isRecoveryApproveUrl`) or one that already ends with a request id, an id
+ * that is not 32 bytes of hex, or a link too long: no link is shown then.
  */
 export function recoveryApproveLink(approveUrl: string, requestId: Hex): { href: string; host: string } | null {
   let href: string;

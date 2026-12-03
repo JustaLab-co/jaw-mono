@@ -2,10 +2,11 @@
 // The owner's warning and the guardian's "more than one open request" read the account's requests
 // that are open somewhere, as core's `readRecoveryRequests` sorts them: nothing pending, these
 // requests (each with the manager's answer per network, and its approvals while collecting), or
-// could not check. Every request of the account is read, page by page, whatever the backend calls
-// it, so a request it lists as failed that a network still holds is warned about. A failed read is
-// never taken as nothing pending; the hook tries again on its own a few times, then waits for a
-// retry. The backend and the managers are faked at the network edge, so core's own client runs.
+// could not check, with what the read could not cover. The requests the backend lists as open are
+// read page by page, and the recent ones whatever the backend calls them, so a recent request it
+// lists as failed that a network still holds is warned about. A failed read is never taken as
+// nothing pending; the hook tries again on its own a few times, then waits for a retry. The backend
+// and the managers are faked at the network edge, so core's own client runs.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -52,11 +53,51 @@ const ceremony = (overrides: Partial<Ceremony> = {}): Ceremony => ({
   ...overrides,
 });
 
+/** The statuses the backend's `pending` filter keeps a request for, on any of its networks. */
+const LISTED_PENDING: readonly CeremonyChain['status'][] = [
+  'COLLECTING',
+  'QUEUE_BLOCKED',
+  'PENDING',
+  'REQUESTED',
+  'DISABLED',
+  'CANCEL_NOT_DELIVERED',
+];
+
 /**
- * The fake backend: the list pages it serves by cursor (the first page when none), the ceremony it
- * answers with, and whether it is down.
+ * One page of `all`, newest first, as the backend's list route pages it: it reads on from the
+ * cursor 50 requests at a time, keeps those the `pending` filter keeps, and ends once it keeps 50
+ * or has read 500, with a cursor while any are left.
  */
-let pages: Record<string, { ceremonies: CeremonyListEntry[]; nextCursor: string | null }>;
+function listPage(
+  all: readonly CeremonyListEntry[],
+  { before, pending }: { before?: string; pending?: string }
+): { ceremonies: CeremonyListEntry[]; nextCursor: string | null } {
+  const keeps = (item: CeremonyListEntry) =>
+    pending === undefined || item.chains.some((c) => LISTED_PENDING.includes(c.status)) === (pending === 'true');
+  const ceremonies: CeremonyListEntry[] = [];
+  let from = before === undefined ? 0 : Number(before);
+  for (let scanned = 50; ; scanned += 50) {
+    const chunk = all.slice(from, from + 50);
+    for (const [i, item] of chunk.entries()) {
+      if (keeps(item)) ceremonies.push(item);
+      if (ceremonies.length === 50) {
+        const next = from + i + 1;
+        return { ceremonies, nextCursor: next < all.length ? String(next) : null };
+      }
+    }
+    from += chunk.length;
+    if (from >= all.length) return { ceremonies, nextCursor: null };
+    if (scanned >= 500) return { ceremonies, nextCursor: String(from) };
+  }
+}
+
+/**
+ * The fake backend: every request of the account, newest first, which its list route pages as the
+ * real one does; the ceremony it answers with; whether it is down, and whether only the read
+ * through the `pending` filter is.
+ */
+let history: CeremonyListEntry[];
+let filteredDown: boolean;
 let served: Ceremony;
 let down: boolean;
 let sent: InternalAxiosRequestConfig[];
@@ -99,8 +140,9 @@ const backend: AxiosAdapter = async (request) => {
     return answer({ chains: [] });
   }
   if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
-    const { before } = request.params as { before?: string };
-    return answer(pages[before ?? 'first']);
+    const params = request.params as { before?: string; pending?: string };
+    if (filteredDown && params.pending === 'true') throw new Error('Network Error');
+    return answer(listPage(history, params));
   }
   if (request.method === 'get' && request.url === `/recovery/v2/ceremonies/${encodeURIComponent(REQUEST_ID)}`) {
     return answer(served);
@@ -143,7 +185,8 @@ let chainReads: ManagerReads;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
-  pages = { first: { ceremonies: [], nextCursor: null } };
+  history = [];
+  filteredDown = false;
   served = ceremony();
   down = false;
   refusal = null;
@@ -188,22 +231,28 @@ describe('the account’s pending requests', () => {
   });
 
   it('include a request the backend serves past the first page', async () => {
-    pages = {
-      first: { ceremonies: [], nextCursor: 'page-2' },
-      'page-2': { ceremonies: [entry(['REQUESTED'])], nextCursor: null },
-    };
+    // 55 open requests, newest first: a page holds 50, so the last one is on the second.
+    const idOf = (n: number) => computeRequestId(ACCOUNT, SUBJECT, `0x${(n + 1).toString(16).padStart(64, '0')}`);
+    history = Array.from({ length: 55 }, (_, n) => ({
+      ...entry(['REQUESTED']),
+      requestId: idOf(n),
+      createdAt: new Date(Date.UTC(2030, 0, 1) - n * 60_000).toISOString(),
+    }));
     await render();
+    await settleReads();
 
-    expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+    expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual(
+      history.map((item) => item.requestId)
+    );
     // Both reads follow the cursor to the page that holds it.
     const params = listReads().map((request) => request.params);
     expect(params).toHaveLength(4);
-    expect(params).toContainEqual({ account: ACCOUNT, pending: 'true', before: 'page-2' });
-    expect(params).toContainEqual({ account: ACCOUNT, before: 'page-2' });
+    expect(params).toContainEqual({ account: ACCOUNT, pending: 'true', before: '50' });
+    expect(params).toContainEqual({ account: ACCOUNT, before: '50' });
   });
 
   it('gives each pending request with the manager’s answer per network, and its approvals while collecting', async () => {
-    pages = { first: { ceremonies: [entry(['COLLECTING'])], nextCursor: null } };
+    history = [entry(['COLLECTING'])];
     await render();
 
     expect(latest?.status).toBe('pending');
@@ -216,7 +265,7 @@ describe('the account’s pending requests', () => {
   });
 
   it('leaves the approvals unknown when the request read back is not the one its id names', async () => {
-    pages = { first: { ceremonies: [entry(['COLLECTING'])], nextCursor: null } };
+    history = [entry(['COLLECTING'])];
     served = ceremony({ salt: `0x${'09'.repeat(32)}` });
     await render();
 
@@ -224,7 +273,7 @@ describe('the account’s pending requests', () => {
   });
 
   it('reads no approvals for a request past collecting them', async () => {
-    pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
+    history = [entry(['REQUESTED'])];
     await render();
 
     expect(chainReads).toEqual([{ chainId: 1, requestId: REQUEST_ID }]);
@@ -236,13 +285,6 @@ describe('the account’s pending requests', () => {
 describe('when the read fails', () => {
   it('says it could not check, never that nothing is pending, when the backend did not answer', async () => {
     down = true;
-    await render();
-
-    expect(latest?.status).toBe('failed');
-  });
-
-  it('says it could not check when the list could not be read in full', async () => {
-    pages = { first: { ceremonies: [], nextCursor: 'more' }, more: { ceremonies: [], nextCursor: 'more' } };
     await render();
 
     expect(latest?.status).toBe('failed');
@@ -268,7 +310,7 @@ describe('when the read fails', () => {
   });
 
   it('keeps the requests it found on screen, marked stale, when a read again fails', async () => {
-    pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
+    history = [entry(['REQUESTED'])];
     await render();
     expect(latest?.status).toBe('pending');
 
@@ -334,7 +376,7 @@ describe('when the read fails', () => {
     expect(latest?.status).toBe('failed');
 
     down = false;
-    pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
+    history = [entry(['REQUESTED'])];
     await wait(PENDING_RECOVERIES_RETRY_MS[0]);
     // The list and the chain reads that follow it land after the try starts.
     await settleReads();
@@ -342,40 +384,14 @@ describe('when the read fails', () => {
   });
 });
 
-describe('a request the backend lists as failed', () => {
-  // The backend's `pending` filter, as the list route documents it: a request with one of these
-  // statuses on a network is pending, any other is not.
-  const LISTED_PENDING: readonly CeremonyChain['status'][] = [
-    'COLLECTING',
-    'QUEUE_BLOCKED',
-    'PENDING',
-    'REQUESTED',
-    'DISABLED',
-    'CANCEL_NOT_DELIVERED',
-  ];
-  /** Every request of the account: the list route serves them filtered as the backend does. */
-  let ceremonies: CeremonyListEntry[];
-  const filtering: AxiosAdapter = async (request) => {
-    if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
-      const { pending } = request.params as { pending?: string };
-      const listed = (item: CeremonyListEntry) => item.chains.some((c) => LISTED_PENDING.includes(c.status));
-      pages = {
-        first: {
-          ceremonies: ceremonies.filter((item) => pending === undefined || listed(item) === (pending === 'true')),
-          nextCursor: null,
-        },
-      };
-    }
-    return backend(request);
-  };
+describe('a recent request the backend lists as failed', () => {
   /** Whether each network's manager still holds the request. */
   const managerHolds = (holds: boolean) => {
     held = () => (holds ? { account: ACCOUNT, executeAt: '2030-01-03T00:00:00.000Z' } : null);
   };
 
   beforeEach(() => {
-    ceremonies = [entry(['FAILED'])];
-    axios.defaults.adapter = filtering;
+    history = [entry(['FAILED'])];
   });
 
   it('says nothing is pending when no network holds the request', async () => {
@@ -400,7 +416,6 @@ describe('a request the backend lists as failed', () => {
 
   // Its approvals are valid until 2030, so a manager may hold it on a network that did not answer.
   it('shows the request, naming the network it could not check, never that nothing is pending, when the network that may hold it did not answer', async () => {
-    ceremonies = [entry(['FAILED'])];
     held = () => 'fails';
     await render();
 
@@ -430,7 +445,7 @@ describe('the approvals of requests still collecting them', () => {
       requestId: idOf(n),
       createdAt: new Date(Date.UTC(2030, 0, 1) - n * 60_000).toISOString(),
     }));
-    pages = { first: { ceremonies: listed, nextCursor: null } };
+    history = listed;
     axios.defaults.adapter = async (request) => {
       const prefix = '/recovery/v2/ceremonies/';
       const url = request.url ?? '';
@@ -472,21 +487,7 @@ describe('the approvals of requests still collecting them', () => {
 
 describe('the owner’s warning over an account with a long history', () => {
   const DAY = 86_400_000;
-  /** Requests the backend lists as open, as its pending filter keeps them. */
-  const LISTED_PENDING: readonly CeremonyChain['status'][] = [
-    'COLLECTING',
-    'QUEUE_BLOCKED',
-    'PENDING',
-    'REQUESTED',
-    'DISABLED',
-    'CANCEL_NOT_DELIVERED',
-  ];
-  /** How many requests the backend scans for one page of the pending filter, and serves unfiltered. */
-  const SCANNED_PER_FILTERED_PAGE = 500;
-  const PER_PAGE = 50;
   const EXECUTE_AT = new Date(Date.now() + 2 * DAY).toISOString();
-  let history: CeremonyListEntry[];
-  let filteredDown: boolean;
 
   /** 1,200 requests that ended more than 30 days ago, newest first, then one still waiting on chain. */
   const longHistory = (): CeremonyListEntry[] => {
@@ -507,11 +508,18 @@ describe('the owner’s warning over an account with a long history', () => {
     return [...old, waiting];
   };
 
+  /** The connect screen's warning area, as both connect screens fill it from the hook. */
   function Warning() {
     const pending = usePendingRecoveries(ACCOUNT, 'test-key');
     latest = pending;
-    if (pending.status === 'pending') {
-      return createElement(RecoveryWarning, { requests: pending.requests, onReview: () => undefined });
+    if (pending.status === 'pending' || pending.status === 'none') {
+      return createElement(RecoveryWarning, {
+        requests: pending.status === 'pending' ? pending.requests : [],
+        onReview: () => undefined,
+        pendingIncomplete: !!pending.pendingIncomplete,
+        recentIncomplete: !!pending.recentIncomplete,
+        onRetry: pending.retry,
+      });
     }
     if (pending.status === 'failed') return createElement(RecoveryCheckFailed, { onRetry: pending.retry });
     return null;
@@ -519,33 +527,7 @@ describe('the owner’s warning over an account with a long history', () => {
 
   beforeEach(() => {
     history = longHistory();
-    filteredDown = false;
     held = () => null;
-    axios.defaults.adapter = async (request) => {
-      if (request.method !== 'get' || request.url !== '/recovery/v2/ceremonies') return backend(request);
-      sent.push(request);
-      const { pending, before } = request.params as { pending?: string; before?: string };
-      const start = before === undefined ? 0 : Number(before);
-      let ceremonies: CeremonyListEntry[];
-      let end: number;
-      if (pending === 'true') {
-        if (filteredDown) throw new Error('Network Error');
-        end = Math.min(start + SCANNED_PER_FILTERED_PAGE, history.length);
-        ceremonies = history
-          .slice(start, end)
-          .filter((item) => item.chains.some((c) => LISTED_PENDING.includes(c.status)));
-      } else {
-        end = Math.min(start + PER_PAGE, history.length);
-        ceremonies = history.slice(start, end);
-      }
-      return {
-        data: { result: { data: { ceremonies, nextCursor: end < history.length ? String(end) : null }, error: null } },
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        config: request,
-      };
-    };
   });
 
   async function show() {
@@ -580,6 +562,69 @@ describe('the owner’s warning over an account with a long history', () => {
     expect(text).toContain('We couldn’t check for recovery requests on this account. Try again.');
     expect(text).not.toContain('Someone is recovering this account');
   });
+
+  it('shows the request it read, says there may be more, and tries again on Try again, when the open requests run past the page cap', async () => {
+    // The pending filter reads 500 requests a page, so 20 pages end after 10,000.
+    const ended = (n: number): CeremonyListEntry => ({
+      requestId: `0x${(n + 1).toString(16).padStart(64, '0')}` as Hex,
+      account: ACCOUNT,
+      subject: SUBJECT,
+      createdAt: new Date(Date.now() - (40 * DAY + n * 60_000)).toISOString(),
+      expiry: new Date(Date.now() - (10 * DAY + n * 60_000)).toISOString(),
+      chains: [chain(1, 'EXPIRED')],
+    });
+    const old = Array.from({ length: 10_020 }, (_, n) => ended(n));
+    history = [...old.slice(0, 700), longHistory().at(-1) as CeremonyListEntry, ...old.slice(700)];
+    held = (chainId, requestId) =>
+      chainId === 1 && requestId === REQUEST_ID ? { account: ACCOUNT, executeAt: EXECUTE_AT } : null;
+    const text = await show();
+
+    expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+    expect(latest?.status === 'pending' && latest.pendingIncomplete).toBe(true);
+    expect(text).toContain('Someone is recovering this account');
+    expect(text).toContain('There may be more requests than we could read. Try again.');
+    const reads = accountReads().length;
+    const tryAgain = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await act(async () => tryAgain?.click());
+    await settleReads();
+    expect(accountReads()).toHaveLength(reads + 1);
+  });
+
+  it('says it couldn’t check every recent request, never that nothing is open, when the recent ones run past their page cap', async () => {
+    // 210 requests opened this month, every one cancelled: more than the read of recent requests follows.
+    history = Array.from({ length: 210 }, (_, n) => ({
+      requestId: `0x${(n + 1).toString(16).padStart(64, '0')}` as Hex,
+      account: ACCOUNT,
+      subject: SUBJECT,
+      createdAt: new Date(Date.now() - (DAY + n * 60_000)).toISOString(),
+      expiry: new Date(Date.now() + 29 * DAY - n * 60_000).toISOString(),
+      chains: [{ ...chain(1, 'CANCELLED'), requestTxHash: `0x${'aa'.repeat(32)}` as Hex }],
+    }));
+    const text = await show();
+
+    expect(latest?.status).toBe('none');
+    expect(latest?.status === 'none' && latest.recentIncomplete).toBe(true);
+    expect(text).toBe('We couldn’t check every recent recovery request for this account. Try again.Try again');
+  });
+
+  // A request the backend lists as closed is read only while it is recent.
+  it.fails(
+    'warns about a request a network still holds that the backend lists as failed, after its approvals expired',
+    async () => {
+      history = [
+        {
+          ...entry(['FAILED']),
+          createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
+          expiry: new Date(Date.now() - 15 * DAY).toISOString(),
+          chains: [{ ...chain(1, 'FAILED'), requestTxHash: `0x${'aa'.repeat(32)}` as Hex }],
+        },
+      ];
+      held = () => ({ account: ACCOUNT, executeAt: EXECUTE_AT });
+      const text = await show();
+
+      expect(text).toContain('Someone is recovering this account');
+    }
+  );
 
   it('warns about a request open only because the network that may hold it did not answer, naming that network', async () => {
     history = [{ ...entry(['FAILED']), createdAt: new Date(Date.now() - DAY).toISOString() }];

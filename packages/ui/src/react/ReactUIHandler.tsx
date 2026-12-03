@@ -1451,6 +1451,14 @@ function OnboardingDialogWrapper({
           (entry) => !vetoed.some((id) => id.toLowerCase() === entry.requestId.toLowerCase())
         )
       : [];
+  // What the read could not cover: said under whatever the warning lists, and alone when it lists nothing.
+  const readGaps =
+    pendingRecoveries.status === 'pending' || pendingRecoveries.status === 'none'
+      ? {
+          pendingIncomplete: !!pendingRecoveries.pendingIncomplete,
+          recentIncomplete: !!pendingRecoveries.recentIncomplete,
+        }
+      : { pendingIncomplete: false, recentIncomplete: false };
 
   // Get rpId from current domain
   const rpId = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
@@ -2041,11 +2049,13 @@ function OnboardingDialogWrapper({
     <RecoveryCheckFailed onRetry={welcomeAddress.retry} />
   ) : welcomeAddress.status === 'resolving' ? (
     <RecoveryChecking />
-  ) : openRequests.length > 0 ? (
+  ) : openRequests.length > 0 || readGaps.pendingIncomplete || readGaps.recentIncomplete ? (
     <RecoveryWarning
       requests={openRequests}
       onReview={(requestId) => welcomeAccount && setCancelling({ requestId, account: welcomeAccount })}
       stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
+      {...readGaps}
+      onRetry={pendingRecoveries.retry}
     />
   ) : pendingRecoveries.status === 'failed' ? (
     <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The owner's warning where they sign in: what it says for each stage of a request, which request
-// it describes and opens when there are several, and the notice shown when the requests could not
-// be checked.
+// it describes and opens when there are several, the notice shown when the requests could not be
+// checked, and the one shown under it when the read did not cover every request.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -9,7 +9,7 @@ import type { CeremonyChain, RecoveryRequestOnChain } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import type { PendingRecovery } from '../../utils/recoveryRequest';
 
-const { RecoveryCheckFailed, RecoveryChecking, RecoveryWarning } = await import('./index');
+const { RecoveryCheckFailed, RecoveryCheckIncomplete, RecoveryChecking, RecoveryWarning } = await import('./index');
 
 const HOUR = 3_600_000;
 const chain = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null): CeremonyChain => ({
@@ -178,5 +178,67 @@ describe('when the requests could not be checked', () => {
     await act(async () => root.render(<RecoveryCheckFailed onRetry={onRetry} checking />));
 
     expect(button('Try again')?.disabled).toBe(true);
+  });
+});
+
+describe('when the read did not cover every request', () => {
+  const RECENT = 'We couldn’t check every recent recovery request for this account. Try again.';
+  const MORE = 'There may be more requests than we could read. Try again.';
+
+  it('says it couldn’t check every recent request under the request it warns about, and tries again on Try again', async () => {
+    await act(async () =>
+      root.render(
+        <RecoveryWarning requests={[request(FIRST)]} onReview={onReview} recentIncomplete onRetry={onRetry} />
+      )
+    );
+
+    const text = container.textContent ?? '';
+    expect(text.indexOf(RECENT)).toBeGreaterThan(text.indexOf('Someone is recovering this account'));
+    expect(text.indexOf('Someone is recovering this account')).toBeGreaterThanOrEqual(0);
+    await act(async () => button('Try again')?.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it couldn’t check every recent request when it lists none, rather than nothing', async () => {
+    await act(async () =>
+      root.render(<RecoveryWarning requests={[]} onReview={onReview} recentIncomplete onRetry={onRetry} />)
+    );
+
+    expect(container.textContent).toBe(`${RECENT}Try again`);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+  });
+
+  it('shows the most urgent request it read, says there may be more, and opens that request', async () => {
+    const soon = new Date(Date.now() + 2 * HOUR).toISOString();
+    await act(async () =>
+      root.render(
+        <RecoveryWarning
+          requests={[request(FIRST), request(SECOND, { chains: [chain(8453, 'REQUESTED', soon)] })]}
+          onReview={onReview}
+          pendingIncomplete
+          onRetry={onRetry}
+        />
+      )
+    );
+
+    expect(container.textContent).toContain('2 recovery requests are open for this account');
+    expect(container.textContent).toContain(MORE);
+    await act(async () => button('Review and cancel')?.click());
+    expect(onReview).toHaveBeenCalledWith(SECOND);
+  });
+
+  it('says both when neither list could be read in full, with one Try again', async () => {
+    await act(async () =>
+      root.render(<RecoveryCheckIncomplete pendingIncomplete recentIncomplete onRetry={onRetry} />)
+    );
+
+    expect(container.textContent).toBe(
+      'There may be more requests than we could read. We couldn’t check every recent recovery request for this account. Try again.Try again'
+    );
+    expect(container.querySelectorAll('button')).toHaveLength(1);
+  });
+
+  it('shows nothing when the read covered every request and none is open', async () => {
+    expect(await show([])).toBe('');
   });
 });

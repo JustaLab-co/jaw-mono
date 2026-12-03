@@ -33,15 +33,28 @@ export const PENDING_APPROVALS_IN_FLIGHT = 4;
 export const MAX_PENDING_APPROVAL_READS = 20;
 
 /**
+ * What a read of the account's requests could not cover, as core's `readRecoveryRequests` says it;
+ * each is set only when true:
+ * - `pendingIncomplete`: the requests the backend lists as open could not all be read, so there
+ *   may be more than these.
+ * - `recentIncomplete`: the recent requests could not all be read, so a recent request the backend
+ *   lists as closed that a network still holds may be missing.
+ *
+ * A screen says so under whatever it lists, and offers `retry`.
+ */
+export type PendingRecoveriesGaps = { pendingIncomplete?: true; recentIncomplete?: true };
+
+/**
  * The account's open recovery requests, or why they are not known:
  * - `idle`: no account to read.
  * - `checking`: the read is on its way.
- * - `none`: no request is open, as core's `pending` read says: none is listed as open, held by a
- *   manager, or possibly held where a network could not be read. It says nothing of closed
- *   requests whose guardian approvals are still valid.
- * - `pending`: these are open, newest first.
- * - `failed`: they could not be read, in full or at all. Nothing is known, so a screen says it
- *   could not check, never that nothing is pending. `error` is what the read failed with.
+ * - `none`: no request read is open, as core's `pending` read says: none is listed as open, held
+ *   by a manager, or possibly held where a network could not be read. It says nothing of closed
+ *   requests whose guardian approvals are still valid. With a gap (`PendingRecoveriesGaps`) the
+ *   read did not cover everything, so a screen never says nothing is open.
+ * - `pending`: these are open, newest first; with a gap, there may be others.
+ * - `failed`: they could not be read at all. Nothing is known, so a screen says it could not
+ *   check, never that nothing is pending. `error` is what the read failed with.
  *
  * `stale` on `none` and `pending`: the read again failed, so this is the answer of the read
  * before, kept on screen rather than dropped.
@@ -49,8 +62,8 @@ export const MAX_PENDING_APPROVAL_READS = 20;
 export type PendingRecoveriesCheck =
   | { status: 'idle' }
   | { status: 'checking' }
-  | { status: 'none'; stale?: boolean }
-  | { status: 'pending'; requests: PendingRecovery[]; stale?: boolean }
+  | ({ status: 'none'; stale?: boolean } & PendingRecoveriesGaps)
+  | ({ status: 'pending'; requests: PendingRecovery[]; stale?: boolean } & PendingRecoveriesGaps)
   | { status: 'failed'; error?: unknown };
 
 export type UsePendingRecoveriesResult = PendingRecoveriesCheck & {
@@ -75,11 +88,19 @@ async function approvalsOf(
 /**
  * Every request open somewhere, as core's `readRecoveryRequests` sorts them, with the manager's
  * answer per network and, while collecting, its approvals: read `PENDING_APPROVALS_IN_FLIGHT` at a
- * time, for the newest `MAX_PENDING_APPROVAL_READS` requests still collecting.
+ * time, for the newest `MAX_PENDING_APPROVAL_READS` requests still collecting. With them, what the
+ * read could not cover.
  */
-async function readPending(account: Address, apiKey?: string): Promise<PendingRecovery[]> {
+async function readPending(
+  account: Address,
+  apiKey?: string
+): Promise<{ requests: PendingRecovery[]; gaps: PendingRecoveriesGaps }> {
   const { chains } = await getRecoveryConfig(account, apiKey);
-  const { pending } = await readRecoveryRequests(account, chains, apiKey);
+  const { pending, pendingIncomplete, recentIncomplete } = await readRecoveryRequests(account, chains, apiKey);
+  const gaps: PendingRecoveriesGaps = {
+    ...(pendingIncomplete ? { pendingIncomplete: true } : {}),
+    ...(recentIncomplete ? { recentIncomplete: true } : {}),
+  };
   const requests = pending.map((entry) => ({ ...entry, onChain: entry.onChain ?? [] }));
   const collecting = requests
     .filter((entry) => recoveryWarningStage(entry) === 'collecting')
@@ -93,7 +114,13 @@ async function readPending(account: Address, apiKey?: string): Promise<PendingRe
     }
   };
   await Promise.all(Array.from({ length: Math.min(PENDING_APPROVALS_IN_FLIGHT, collecting.length) }, reader));
-  return requests.map((entry) => ({ ...entry, ...(approvals.get(entry) ?? { threshold: null, collected: null }) }));
+  return {
+    requests: requests.map((entry) => ({
+      ...entry,
+      ...(approvals.get(entry) ?? { threshold: null, collected: null }),
+    })),
+    gaps,
+  };
 }
 
 /** The retry rule a recovery backend error carries, when the error is one. */
@@ -122,13 +149,13 @@ function nextTryAfter(error: unknown, attempt: number): number | null {
  * The account's open recovery requests, newest first: what `Account.getRecovery` returns as
  * `pending`, read with no session behind it (`getRecoveryConfig`, then `readRecoveryRequests`), so
  * the owner's warning and the guardian's "more than one open request" can read it before anyone
- * signs in. A request the backend calls failed, cancelled, skipped or not included is in it while a
- * network's manager still holds it, or may hold it where the network could not be read
- * (`uncheckedChainIds`).
+ * signs in. A recent request the backend calls failed, cancelled, skipped or not included is in it
+ * while a network's manager still holds it, or may hold it where the network could not be read
+ * (`uncheckedChainIds`). A list that could not be read in full gives what was read, with
+ * `pendingIncomplete` or `recentIncomplete` set.
  *
- * A read that fails, or a list that could not be read in full (`RecoveryListIncompleteError`),
- * is `failed`, never `none`; a read again for the same account that fails keeps the last answer
- * on screen, marked `stale`. The hook then tries again on its own, after each of
+ * A read that fails is `failed`, never `none`; a read again for the same account that fails keeps
+ * the last answer on screen, marked `stale`. The hook then tries again on its own, after each of
  * `PENDING_RECOVERIES_RETRY_MS`, or for an error that passes soon the wait `decideRecoveryRetry`
  * gives it, never sooner than the server asked; after that it waits for `retry`. A failure the
  * backend says will not pass, or passes only later, is not tried again on its own.
@@ -155,10 +182,10 @@ export function usePendingRecoveries(account: Address | undefined, apiKey?: stri
 
     const read = async (attempt: number) => {
       try {
-        const requests = await readPending(account, apiKey);
+        const { requests, gaps } = await readPending(account, apiKey);
         if (cancelled) return;
         answeredFor.current = account;
-        setCheck(requests.length === 0 ? { status: 'none' } : { status: 'pending', requests });
+        setCheck(requests.length === 0 ? { status: 'none', ...gaps } : { status: 'pending', requests, ...gaps });
       } catch (error) {
         if (cancelled) return;
         const known = answeredFor.current === account;

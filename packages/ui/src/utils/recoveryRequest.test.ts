@@ -750,19 +750,14 @@ describe('the link a guardian opens', () => {
     }
   });
 
-  it('keeps an id with a slash in one path segment that decodes back to the id', () => {
-    const id = 'ab/cd' as Hex;
-    const link = recoveryApproveLink('https://keys.jaw.id/recover/approve', id);
-
-    expect(link).not.toBeNull();
-    const segments = new URL(link?.href ?? '').pathname.split('/');
-    expect(segments).toHaveLength(4);
-    expect(decodeURIComponent(segments[segments.length - 1])).toBe(id);
+  it('shows no link for an id that is not 32 bytes of hex', () => {
+    for (const id of ['ab/cd', '..', '', `0x${'7f'.repeat(31)}`]) {
+      expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', id as Hex)).toBeNull();
+    }
   });
 
-  it('shows no link for an id that can’t be a path segment', () => {
-    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', '..' as Hex)).toBeNull();
-    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', '' as Hex)).toBeNull();
+  it('shows no link for a page that is already a guardian link', () => {
+    expect(recoveryApproveLink(`https://keys.jaw.id/recover/approve/${ID}`, ID)).toBeNull();
   });
 });
 

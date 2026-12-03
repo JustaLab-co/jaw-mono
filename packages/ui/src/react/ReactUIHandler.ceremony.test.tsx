@@ -46,6 +46,8 @@ const getRecoveryConfig = vi.fn();
 // The account's requests open somewhere, as core's reader sorts them: here every request the list
 // mock serves, with the managers' answers the network mock gives.
 const readRecoveryRequests = vi.fn();
+/** What that read could not cover: the open requests past its page cap, or the recent ones. */
+let readGaps = { pendingIncomplete: false, recentIncomplete: false };
 const currentAccount = vi.fn();
 const authenticatedAddress = vi.fn();
 const storedAccounts = vi.fn();
@@ -271,8 +273,9 @@ beforeEach(() => {
     const pending = await Promise.all(
       listed.map(async (request) => ({ ...request, onChain: await readRecoveryRequestNetworks(request, apiKey) }))
     );
-    return { pending, closedWithValidApprovals: [] };
+    return { pending, closedWithValidApprovals: [], ...readGaps };
   });
+  readGaps = { pendingIncomplete: false, recentIncomplete: false };
   readRecoveryRequestNetworks.mockImplementation(async (request: { chains: CeremonyChain[] }) =>
     request.chains.map((entryChain) => ({ chainId: entryChain.chainId, pending: false, executeAt: null }))
   );
@@ -1255,6 +1258,37 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     await act(async () => reviewButton()?.click());
     expect(getCeremony).toHaveBeenCalledWith(OLDER_ID, 'test-key');
     expect(cancelDialog?.ceremony?.requestId).toBe(OLDER_ID);
+  });
+
+  it('says it couldn’t check every recent request, never that none is open, and checks again on Try again', async () => {
+    readGaps = { pendingIncomplete: false, recentIncomplete: true };
+    await openConnect();
+
+    expect(document.body.textContent).toContain(
+      'We couldn’t check every recent recovery request for this account. Try again.'
+    );
+    expect(reviewButton()).toBeUndefined();
+    readGaps = { pendingIncomplete: false, recentIncomplete: false };
+    const tryAgain = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+    await act(async () => tryAgain?.click());
+
+    expect(readRecoveryRequests).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).not.toContain('We couldn’t check every recent recovery request');
+  });
+
+  it('warns about the requests it read, says there may be more under it, and opens the cancel of the one it shows', async () => {
+    readGaps = { pendingIncomplete: true, recentIncomplete: false };
+    listAllCeremonies.mockResolvedValue([entry(REQUEST_ID, '2026-11-04T14:36:00.000Z')]);
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    await openConnect();
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('Someone is recovering this account');
+    expect(text.indexOf('There may be more requests than we could read. Try again.')).toBeGreaterThan(
+      text.indexOf('Someone is recovering this account')
+    );
+    await act(async () => reviewButton()?.click());
+    expect(cancelDialog?.ceremony?.requestId).toBe(REQUEST_ID);
   });
 
   it('says it could not check for requests, never nothing, and checks again on Try again', async () => {
