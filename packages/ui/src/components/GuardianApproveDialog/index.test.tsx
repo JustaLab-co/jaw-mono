@@ -154,6 +154,13 @@ describe('reviewing the request', () => {
     expect(text).toContain('Contact them yourself before you approve.');
   });
 
+  it('says the end of the approval couldn’t be checked, never a date, when the request’s expiry can’t be read', async () => {
+    const text = await show({ ceremony: { ...ceremony(), expiry: 'not a date' } });
+
+    expect(text).toContain('Approval valid untilCouldn’t be checked');
+    expect(text).not.toContain('Invalid Date');
+  });
+
   it('turns Approve on only once both confirmations are ticked', async () => {
     await show();
     const [contacted, calm] = checkboxes();

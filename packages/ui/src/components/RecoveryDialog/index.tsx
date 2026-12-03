@@ -5,6 +5,7 @@ import {
   isFirstRecoverySetup,
   minimumRecoveryDelay,
   planRecoveryChanges,
+  type RecoveryBaseOption,
   type RecoveryNetworksPlan,
   type RecoveryOpenableRequest,
   type RecoverySetupResult,
@@ -23,14 +24,18 @@ import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
 import { useChainIconURI, useFeeTokenPrice } from '../../hooks';
 import { useRecoveryRelayBatches, useRecoveryRelayStatus } from '../../hooks/useRecoveryRelayStatus';
 import { useChainIcons } from '../../hooks/useChainIcons';
+import { cn } from '../../lib/utils';
 import { resolveFeeBlock } from '../../utils/transactionFailure';
 import {
   RECOVERY_NETWORK_NOTE_TEXT,
   RECOVERY_SETUP_PROBLEM_TEXT,
   RECOVERY_UNAVAILABLE_TEXT,
+  RECOVERY_UNREAD_REQUESTS_TEXT,
   formatRecoveryApprovals,
+  recoveryAcknowledgements,
   recoveryChangeRows,
   recoveryDriftedNetworks,
+  recoveryFewerApprovalsText,
   recoveryGuardianRows,
   recoveryNetworkNote,
   recoveryOpenableRequestLines,
@@ -42,6 +47,7 @@ import {
   recoverySyncOffer,
   recoveryUnavailable,
   recoveryUnreachableNetworkIds,
+  unrecognizedRecoveryMethods,
 } from '../../utils/recoverySetup';
 import { formatRecoveryDateTime } from '../../utils/recoveryRequest';
 import type { RecoveryDialogProps, RecoverySyncOutcome } from './types';
@@ -94,6 +100,7 @@ export const RecoveryDialog = ({
   chainId,
   chainIcon,
   apiKey,
+  canEditGuardians = false,
   onConfirm,
   onActivate,
   onCancel,
@@ -102,6 +109,7 @@ export const RecoveryDialog = ({
   onSync,
   onPlanRepair,
   syncPlan,
+  syncNetworks,
   onRefreshNetworks,
   isSyncing = false,
   syncOutcome,
@@ -127,17 +135,20 @@ export const RecoveryDialog = ({
   nativeCurrencySymbol,
 }: RecoveryDialogProps) => {
   const [zeroDelayConfirmed, setZeroDelayConfirmed] = useState(false);
-  // The repair's own screen, and the networks it is for: every one that differs, or those the
-  // last change left behind.
-  const [repair, setRepair] = useState<{ chainIds?: number[] } | null>(null);
+  // The repair's own screen, the networks it is for (every one that differs, or those the last
+  // change left behind), and the network whose guardian list the user picked to keep, if they did.
+  const [repair, setRepair] = useState<{ chainIds?: number[]; baseChainId?: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  // The requests a change would let be opened, shown in place of the confirm step: for the setup,
-  // or for the repair of `chainIds`. Only "Add anyway" goes ahead from it.
-  const [prompt, setPrompt] = useState<
-    | { kind: 'setup'; requests: RecoveryOpenableRequest[] }
-    | { kind: 'repair'; requests: RecoveryOpenableRequest[]; chainIds?: number[] }
-    | null
-  >(null);
+  // What a change would let be opened, shown in place of the confirm step, as the plan on screen
+  // named it when the step opened: the requests, and whether some couldn't be checked. For the
+  // setup, or for the repair of `chainIds`. Only "Add anyway" goes ahead from it, acknowledging
+  // exactly what it shows.
+  const [prompt, setPrompt] = useState<{
+    kind: 'setup' | 'repair';
+    requests: RecoveryOpenableRequest[];
+    unread: boolean;
+    chainIds?: number[];
+  } | null>(null);
 
   const defaultChainIcon = useChainIconURI(chainId || 1, apiKey, 24);
   const displayChainIcon = chainIcon || defaultChainIcon;
@@ -199,13 +210,29 @@ export const RecoveryDialog = ({
       (setupPlan ? setupPlan.changes.length === 0 : !planned && planRecoveryChanges(base, config).length === 0),
     [isLoadingConfig, problem, isFirstSetup, base, config, setupPlan, planned]
   );
-  // The base is another network's when most of the networks hold another list than the connected
-  // one: the screen says so above the guardians, and offers the repair for it like any other.
+  // The base is another network's when the connected one holds another list: the screen says so
+  // above the guardians, "most" only when more networks hold the base's list than any other, else
+  // naming the network the change is planned from, and offers the repair for it like any other.
   const connected = plan?.networks.find((network) => network.chainId === chainId);
   const connectedDiffers =
     !!plan?.base &&
     plan.connectedIsBase === false &&
     (connected?.status === 'behind' || connected?.status === 'out-of-sync');
+  const baseNote =
+    connectedDiffers && plan?.base
+      ? plan.baseChoice === 'majority'
+        ? `These are the guardians most of your networks have. ${chainName(chainId ?? 0)} has a different list.`
+        : `These are the guardians ${chainName(plan.base.chainId)} has. ${chainName(chainId ?? 0)} has a different list.`
+      : null;
+
+  // The guardian lists the networks hold, when they hold more than one: the repair asks which to
+  // keep before it shows what changes. With a list most networks hold, that one is picked to start
+  // with; on a tie, none is. Picking needs the repair to be read again, so only with `onPlanRepair`,
+  // and only a list with guardians can be the one a repair copies.
+  const baseOptions = (ready?.baseOptions ?? []).filter((option) => option.config.recoveries.length > 0);
+  const choosing = !!onPlanRepair && baseOptions.length > 1;
+  const majority = ready?.baseChoice === 'majority';
+  const pickedBase = repair?.baseChainId ?? (majority ? baseOptions[0]?.chainIds[0] : undefined);
 
   // Same fee rules as the transaction and permission screens, for the activation transaction
   // only: a change is relayed.
@@ -227,10 +254,12 @@ export const RecoveryDialog = ({
   // A failure on screen offers its own next step: the buttons that sign wait until it is cleared.
   const canConfirm =
     !isLoadingConfig && !problem && !!base && !busy && !failure && (minimumDelay !== 0 || zeroDelayConfirmed);
-  // A change that would let a request be opened asks first; anything else is signed at once.
+  // A change that would let a request be opened, or that could let one that couldn't be checked be
+  // opened, asks first; anything else is signed at once.
   const confirm = () => {
     const requests = setupPlan?.openableRequests ?? [];
-    if (requests.length > 0) setPrompt({ kind: 'setup', requests });
+    const unread = setupPlan?.unreadRequests === true;
+    if (requests.length > 0 || unread) setPrompt({ kind: 'setup', requests, unread });
     else onConfirm();
   };
 
@@ -276,6 +305,20 @@ export const RecoveryDialog = ({
     setRepair({ chainIds });
   };
 
+  // The list the user picked to keep: the repair is read again planned from that network, and its
+  // review waits for it, so it never shows a repair planned from another list.
+  const pickBase = async (baseChainId: number) => {
+    if (!repair || !onPlanRepair) return;
+    const { chainIds } = repair;
+    setRepair({ chainIds, baseChainId });
+    setRefreshing(true);
+    try {
+      await onPlanRepair(chainIds, { baseChainId });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const repairNotice = syncOffer && ready && (
     <RecoveryNotice
       tone="warning"
@@ -287,7 +330,10 @@ export const RecoveryDialog = ({
           disabled={busy || refreshing}
           className="rounded-box text-button h-11 px-4 font-semibold"
         >
-          {recoverySyncActionText(ready, syncOffer, chainNames)}
+          {/* On a tie the networks the repair changes depend on the list picked on its screen. */}
+          {choosing && !majority
+            ? 'Choose the guardians to keep'
+            : recoverySyncActionText(ready, syncOffer, chainNames)}
         </Button>
       }
     >
@@ -336,11 +382,7 @@ export const RecoveryDialog = ({
                 {shortfall}
               </RecoveryNotice>
             )}
-            {connectedDiffers && (
-              <p className="text-muted-foreground text-body-sm">
-                {`These are the guardians most of your networks have. ${chainName(chainId ?? 0)} has a different list.`}
-              </p>
-            )}
+            {baseNote && <p className="text-muted-foreground text-body-sm">{baseNote}</p>}
             <GuardianList rows={rows} approvals={approvals} chainId={chainId} mainnetRpcUrl={mainnetRpcUrl} />
             {!alreadyInPlace && <RecoveryTerms minimumDelay={minimumDelay} />}
             {base && plan && (!alreadyInPlace || drifted.length > 0) && (
@@ -446,9 +488,10 @@ export const RecoveryDialog = ({
     </div>
   );
 
-  // The repair under review: as core planned it when the screen read it, else planned here.
+  // The repair under review: as core planned it when the screen read it, else planned here. With
+  // lists to choose from, none until one is picked, and none while it is read.
   const repairOffer =
-    repair && ready
+    repair && ready && (!choosing || (pickedBase !== undefined && !refreshing))
       ? onPlanRepair
         ? syncPlan && syncPlan.groups.length > 0
           ? syncPlan
@@ -498,34 +541,55 @@ export const RecoveryDialog = ({
       ) : prompt ? (
         <OpenableRequestsPrompt
           requests={prompt.requests}
+          unread={prompt.unread}
+          canEditGuardians={canEditGuardians}
           header={header}
           onWait={() => {
             setPrompt(null);
             onCancel();
           }}
-          onChangeGuardians={() => {
+          onBack={() => {
+            // Changing the guardians starts from the list; going back returns to the step before.
             setPrompt(null);
-            setRepair(null);
+            if (canEditGuardians) setRepair(null);
           }}
           onAddAnyway={() => {
             setPrompt(null);
-            if (prompt.kind === 'setup') onConfirm({ acknowledgeOpenableRequests: true });
-            else onSync?.(prompt.chainIds, { acknowledgeOpenableRequests: true });
+            const acknowledgeOpenableRequests = recoveryAcknowledgements(prompt.requests, prompt.unread);
+            if (prompt.kind === 'setup') onConfirm({ acknowledgeOpenableRequests });
+            else onSync?.(prompt.chainIds, { acknowledgeOpenableRequests });
           }}
         />
-      ) : repairOffer && ready ? (
+      ) : repair && ready && (repairOffer || choosing) ? (
         <RepairReview
-          plan={ready}
+          plan={syncNetworks ?? ready}
           offer={repairOffer}
+          choice={
+            choosing
+              ? {
+                  options: baseOptions,
+                  majority,
+                  picked: pickedBase,
+                  reading: refreshing,
+                  onPick: (baseChainId) => void pickBase(baseChainId),
+                }
+              : undefined
+          }
+          nothingToChange={
+            choosing && pickedBase !== undefined && !refreshing && !!syncPlan && syncPlan.groups.length === 0
+          }
           header={header}
           chainId={chainId}
           mainnetRpcUrl={mainnetRpcUrl}
           error={errorLine}
           onBack={() => setRepair(null)}
           onConfirm={() => {
+            if (!repairOffer) return;
             const requests = repairOffer.openableRequests ?? [];
-            if (requests.length > 0) setPrompt({ kind: 'repair', requests, chainIds: repair?.chainIds });
-            else onSync?.(repair?.chainIds);
+            const unread = repairOffer.unreadRequests === true;
+            if (requests.length > 0 || unread) {
+              setPrompt({ kind: 'repair', requests, unread, chainIds: repair.chainIds });
+            } else onSync?.(repair.chainIds);
           }}
           disabled={busy}
           confirmDisabled={!!failure}
@@ -675,13 +739,96 @@ function RecoveryDone({
   );
 }
 
+/** The guardian lists a repair can keep, and which one is picked. */
+type RepairBaseChoice = {
+  /** Every list the networks hold, most held first (`RecoveryNetworksPlan.baseOptions`) */
+  options: readonly RecoveryBaseOption[];
+  /** More networks hold the first list than any other: it reads "On most of your networks" */
+  majority: boolean;
+  /** The lowest network of the list picked; none yet on a tie */
+  picked?: number;
+  /** The repair for the list picked is being read */
+  reading: boolean;
+  onPick: (baseChainId: number) => void;
+};
+
+/**
+ * The guardian lists the networks hold, each with the networks that hold it, to pick the one the
+ * repair keeps. Picked by the lowest network that holds it, which the repair is planned from.
+ */
+function RepairBaseChoiceList({
+  choice,
+  disabled,
+  chainId,
+  mainnetRpcUrl,
+}: {
+  choice: RepairBaseChoice;
+  disabled: boolean;
+  chainId?: number;
+  mainnetRpcUrl: string;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <SectionHeading label="Guardians to keep" />
+      <p className="text-muted-foreground text-body-sm">
+        Your networks have different guardians. Pick the list to keep.
+      </p>
+      <div role="radiogroup" aria-label="Guardians to keep" className="flex flex-col gap-2">
+        {choice.options.map((option, index) => {
+          const value = option.chainIds[0];
+          const checked = choice.picked === value;
+          const unrecognized = unrecognizedRecoveryMethods(option.config);
+          return (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              disabled={disabled}
+              onClick={() => choice.onPick(value)}
+              className={cn(
+                'rounded-box focus-visible:ring-ring flex w-full flex-col overflow-hidden border text-left focus-visible:outline-none focus-visible:ring-1 disabled:cursor-not-allowed',
+                checked ? 'border-primary' : 'border-border'
+              )}
+            >
+              <span className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2">
+                <span className="text-foreground text-body-sm font-medium">{`On ${chainNames(option.chainIds)}`}</span>
+                {choice.majority && index === 0 && <Badge tone="muted">On most of your networks</Badge>}
+              </span>
+              {option.config.recoveries.map((method) => (
+                <span
+                  key={`${method.provider}:${method.commitment}`}
+                  className="border-border/40 flex w-full items-center gap-2 border-t px-3 py-2"
+                >
+                  {unrecognized.includes(method) ? (
+                    <UnrecognizedMethodIdentity provider={method.provider} />
+                  ) : (
+                    <GuardianIdentity commitment={method.commitment} chainId={chainId} mainnetRpcUrl={mainnetRpcUrl} />
+                  )}
+                </span>
+              ))}
+              <span className="border-border/40 text-foreground text-body-sm w-full border-t px-3 py-2 font-medium">
+                {formatRecoveryApprovals(option.config.threshold, option.config.recoveries.length)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The repair before it is signed: which networks get the base network's guardians, what changes
- * on each, how many confirmations it takes and that JAW pays. Nothing is signed until Confirm.
+ * on each, how many confirmations it takes and that JAW pays. A network left needing fewer
+ * approvals than now says so on its row. When the networks hold different lists, the lists come
+ * first, and what changes shows once one is picked. Nothing is signed until Confirm.
  */
 function RepairReview({
   plan,
   offer,
+  choice,
+  nothingToChange,
   header,
   chainId,
   mainnetRpcUrl,
@@ -692,7 +839,11 @@ function RepairReview({
   onConfirm,
 }: {
   plan: RecoveryNetworksPlan;
-  offer: RecoverySyncPlan;
+  /** The repair to show; null while a list is still to be picked or read */
+  offer: RecoverySyncPlan | null;
+  choice?: RepairBaseChoice;
+  /** The list picked is the one the networks asked about already hold */
+  nothingToChange: boolean;
   header: (title: string) => ReactNode;
   chainId?: number;
   mainnetRpcUrl: string;
@@ -703,18 +854,36 @@ function RepairReview({
   onBack: () => void;
   onConfirm: () => void;
 }) {
-  const base = offer.base;
+  const base = offer?.base;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {header(recoverySyncActionText(plan, offer, chainNames))}
+      {header(offer ? recoverySyncActionText(plan, offer, chainNames) : 'Choose the guardians to keep')}
 
       <div className="jaw-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pb-3 pt-6">
+        {choice && (
+          <RepairBaseChoiceList
+            choice={choice}
+            disabled={disabled || choice.reading}
+            chainId={chainId}
+            mainnetRpcUrl={mainnetRpcUrl}
+          />
+        )}
+        {choice?.reading && (
+          <div className="flex min-h-[80px] items-center justify-center">
+            <Spinner className="size-5" />
+          </div>
+        )}
+        {nothingToChange && (
+          <p className="text-muted-foreground text-body-sm">
+            Nothing to change: these networks already have this list.
+          </p>
+        )}
         {base && (
           <p className="text-muted-foreground text-body-sm">
             {`These networks get the same guardians as ${chainName(base.chainId)}. Nothing else in the account changes.`}
           </p>
         )}
-        {offer.groups.map((group) => {
+        {offer?.groups.map((group) => {
           // What the group's one signature does, as core planned it; a removal is named by the
           // guardian the network holds under that id.
           const target = plan.networks.find((network) => network.chainId === group.chainIds[0])?.config;
@@ -725,6 +894,22 @@ function RepairReview({
             planned.threshold !== null && (!current || current.threshold !== planned.threshold)
               ? planned.threshold
               : null;
+          // Each network of the group left needing fewer approvals than it needs now.
+          const fewer =
+            threshold === null
+              ? []
+              : group.chainIds.flatMap((id) => {
+                  const held = plan.networks.find((network) => network.chainId === id)?.config;
+                  return held?.status === 'OK' && held.threshold > threshold
+                    ? [
+                        recoveryFewerApprovalsText(
+                          threshold,
+                          held.threshold,
+                          group.chainIds.length > 1 ? chainName(id) : undefined
+                        ),
+                      ]
+                    : [];
+                });
           return (
             <div key={group.chainIds.join(',')} className="flex flex-col gap-2">
               <SectionHeading label={chainNames(group.chainIds)} />
@@ -760,20 +945,30 @@ function RepairReview({
                     <Badge tone="warning">Changed</Badge>
                   </div>
                 )}
+                {fewer.map((line) => (
+                  <div
+                    key={line}
+                    className="border-border/40 text-warning text-body-sm flex min-h-11 items-center border-t px-3 py-2 font-medium"
+                  >
+                    {line}
+                  </div>
+                ))}
               </div>
             </div>
           );
         })}
-        <div className="border-border rounded-box overflow-hidden border">
-          <div className="flex min-h-11 items-center justify-between gap-3 px-3 py-2">
-            <span className="text-muted-foreground text-body-sm">Confirmations</span>
-            <span className="text-foreground text-body-sm font-semibold">
-              {recoverySyncConfirmationsText(offer.groups.length)}
-            </span>
+        {offer && (
+          <div className="border-border rounded-box overflow-hidden border">
+            <div className="flex min-h-11 items-center justify-between gap-3 px-3 py-2">
+              <span className="text-muted-foreground text-body-sm">Confirmations</span>
+              <span className="text-foreground text-body-sm font-semibold">
+                {recoverySyncConfirmationsText(offer.groups.length)}
+              </span>
+            </div>
+            <NetworkFeesRow />
           </div>
-          <NetworkFeesRow />
-        </div>
-        <SkippedLines skipped={offer.skipped} />
+        )}
+        {offer && <SkippedLines skipped={offer.skipped} />}
         {error}
       </div>
 
@@ -788,7 +983,7 @@ function RepairReview({
         </Button>
         <Button
           onClick={onConfirm}
-          disabled={disabled || confirmDisabled}
+          disabled={disabled || confirmDisabled || !offer}
           className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
         >
           Confirm
@@ -799,22 +994,29 @@ function RepairReview({
 }
 
 /**
- * In place of the confirm step, for a change that would let a request be opened: a request closed
- * everywhere whose guardian approvals are still valid could be opened on a network where the change
- * adds the same guardians. "Wait" closes the screen, "Change guardians first" goes back to the
- * list, and only "Add anyway" goes ahead.
+ * In place of the confirm step, for a change that would let a request be opened: a request whose
+ * guardian approvals may still be valid could be opened on a network where the change adds the
+ * same guardians, and when some requests couldn't be checked, adding guardians or lowering the
+ * approvals needed could let one of them be opened. "Wait" closes the screen; "Change guardians
+ * first" goes back to the list where the person can edit it, else "Go back" returns to the step
+ * before; only "Add anyway" goes ahead.
  */
 function OpenableRequestsPrompt({
   requests,
+  unread,
+  canEditGuardians,
   header,
   onWait,
-  onChangeGuardians,
+  onBack,
   onAddAnyway,
 }: {
   requests: readonly RecoveryOpenableRequest[];
+  /** Some requests couldn't be checked: says so in its own notice */
+  unread: boolean;
+  canEditGuardians: boolean;
   header: (title: string) => ReactNode;
   onWait: () => void;
-  onChangeGuardians: () => void;
+  onBack: () => void;
   onAddAnyway: () => void;
 }) {
   const lines = recoveryOpenableRequestLines(requests, chainNames, formatRecoveryDateTime);
@@ -828,6 +1030,7 @@ function OpenableRequestsPrompt({
             {line}
           </RecoveryNotice>
         ))}
+        {unread && <RecoveryNotice tone="warning">{RECOVERY_UNREAD_REQUESTS_TEXT}</RecoveryNotice>}
       </div>
 
       <div className="border-border/40 flex-none space-y-2 border-t px-6 pb-5 pt-3">
@@ -841,10 +1044,10 @@ function OpenableRequestsPrompt({
           </Button>
           <Button
             variant="secondary"
-            onClick={onChangeGuardians}
+            onClick={onBack}
             className="rounded-box text-button h-10 flex-1 font-semibold focus-visible:ring-1"
           >
-            Change guardians first
+            {canEditGuardians ? 'Change guardians first' : 'Go back'}
           </Button>
         </div>
         <Button

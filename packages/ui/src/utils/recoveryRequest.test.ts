@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   RecoveryListIncompleteError,
+  RecoveryNetworkCancelError,
   recoveryCancelNetworks,
   recoveryRequestCode,
   standardErrors,
@@ -29,13 +30,19 @@ import {
   recoveryCancelHeadline,
   recoveryCancelOutcomes,
   recoveryCancelPausedChainIds,
+  recoveryApproveLink,
+  recoveryNetworkCancelOutcome,
   recoveryNetworkCancelResult,
+  recoveryNetworkCancelRetryable,
+  recoveryNetworkCancelText,
+  recoveryNewPasskeyIsOwner,
   recoveryCodeOf,
   recoveryNetworkText,
   recoveryNothingToCancel,
   recoveryOnNetworks,
   recoveryRequestEndingText,
   recoveryRequestStage,
+  recoveryWarningSaysCancel,
   recoveryWarningStage,
   recoveryWarningText,
   sortRecoveryWarnings,
@@ -223,6 +230,10 @@ describe('what core’s refusal of an approval says', () => {
     expect(guardianApprovalRefusal(refused('Recovery request 0x01 does not match the ceremony returned for it'))).toBe(
       'unverified'
     );
+  });
+
+  it('never takes a request whose expiry can’t be read as expired', () => {
+    expect(guardianApprovalRefusal(refused('Recovery request 0x01 has no valid expiry'))).toBeNull();
   });
 
   it('is no refusal for an error that is not -32602, such as the network failing', () => {
@@ -658,6 +669,174 @@ describe('the owner’s warning', () => {
       later.requestId,
       collecting.requestId,
     ]);
+  });
+
+  // The backend calls it failed on #1, and #1 and #10 did not answer: a manager there may hold it,
+  // so it counts as open and the owner is told where it could not be checked.
+  it('shows a request open only because a network that may hold it could not be read, naming the networks it couldn’t check', () => {
+    const unchecked = request({
+      chains: [chain(1, 'FAILED')],
+      onChain: [unread(1), unread(10)],
+      uncheckedChainIds: [1, 10],
+    });
+
+    expect(recoveryWarningStage(unchecked)).toBe('unchecked');
+    expect(recoveryWarningText(unchecked, names, NOW)).toBe(
+      'Someone asked to add a new passkey to this account. We couldn’t check #1 and #10, so it may still be open there.'
+    );
+    // The warning still adds its "If this wasn't you, cancel it now."
+    expect(recoveryWarningSaysCancel(unchecked)).toBe(false);
+  });
+
+  it('names the networks it couldn’t check whatever else it says about the request', () => {
+    const collecting = request({ chains: [chain(1, 'COLLECTING')], uncheckedChainIds: [10] });
+    const reportedClosed = request({
+      chains: [chain(1, 'FAILED')],
+      onChain: [held(1, null), unread(10)],
+      uncheckedChainIds: [10],
+    });
+
+    expect(recoveryWarningStage(collecting)).toBe('collecting');
+    expect(recoveryWarningText(collecting, names, NOW)).toBe(
+      'Someone asked to add a new passkey to this account. It needs 1 more guardian approval. We couldn’t check #10, so it may still be open there.'
+    );
+    expect(recoveryWarningText(reportedClosed, names, NOW)).toBe(
+      'A recovery request is still open on #1 although it was reported as closed. It can complete once its waiting period ends. We couldn’t check #10, so it may still be open there. Cancel it now.'
+    );
+  });
+
+  it('puts a request it couldn’t check after the ones whose stage is known, and before one only listed as open', () => {
+    const unchecked = request({
+      requestId: `0x${'04'.repeat(32)}`,
+      chains: [chain(1, 'FAILED')],
+      uncheckedChainIds: [1],
+      createdAt: at(4, 14),
+    });
+    const collecting = request({ requestId: `0x${'05'.repeat(32)}`, createdAt: at(4, 10) });
+    const listed = request({ requestId: `0x${'06'.repeat(32)}`, chains: [chain(1, 'SKIPPED')], createdAt: at(4, 15) });
+
+    expect(sortRecoveryWarnings([listed, unchecked, collecting]).map((entry) => entry.requestId)).toEqual([
+      collecting.requestId,
+      unchecked.requestId,
+      listed.requestId,
+    ]);
+  });
+});
+
+describe('the link a guardian opens', () => {
+  const ID = `0x${'7f'.repeat(32)}` as Hex;
+
+  it('is the guardian page with the request id as its last path segment, and the page’s host', () => {
+    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', ID)).toEqual({
+      href: `https://keys.jaw.id/recover/approve/${ID}`,
+      host: 'keys.jaw.id',
+    });
+  });
+
+  it('puts one slash before the id after a page that ends with one', () => {
+    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve/', ID)?.href).toBe(
+      `https://keys.jaw.id/recover/approve/${ID}`
+    );
+  });
+
+  it('shows no link for a page with a query string or a fragment, even an empty one', () => {
+    for (const page of [
+      'https://keys.jaw.id/recover/approve?',
+      'https://keys.jaw.id/recover/approve#x',
+      'https://keys.jaw.id/recover/approve#',
+      'https://keys.jaw.id/recover/approve?from=app',
+    ]) {
+      expect(recoveryApproveLink(page, ID)).toBeNull();
+    }
+  });
+
+  it('keeps an id with a slash in one path segment that decodes back to the id', () => {
+    const id = 'ab/cd' as Hex;
+    const link = recoveryApproveLink('https://keys.jaw.id/recover/approve', id);
+
+    expect(link).not.toBeNull();
+    const segments = new URL(link?.href ?? '').pathname.split('/');
+    expect(segments).toHaveLength(4);
+    expect(decodeURIComponent(segments[segments.length - 1])).toBe(id);
+  });
+
+  it('shows no link for an id that can’t be a path segment', () => {
+    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', '..' as Hex)).toBeNull();
+    expect(recoveryApproveLink('https://keys.jaw.id/recover/approve', '' as Hex)).toBeNull();
+  });
+});
+
+describe('a cancel sent as a transaction on one network', () => {
+  const reverted = new RecoveryNetworkCancelError(`0x${'7f'.repeat(32)}`, 1, `0x${'ee'.repeat(32)}`);
+
+  it('is done only when the manager there no longer holds the request', () => {
+    expect(recoveryNetworkCancelOutcome({ gone: true }, false)).toBe('done');
+    expect(recoveryNetworkCancelOutcome({ gone: true }, null)).toBe('done');
+    expect(recoveryNetworkCancelOutcome({ gone: false }, false)).toBe('still-open');
+    expect(recoveryNetworkCancelOutcome({ gone: null }, null)).toBe('unchecked');
+  });
+
+  it('tells a transaction that reverted from one that failed some other way', () => {
+    expect(recoveryNetworkCancelOutcome({ error: reverted }, false)).toBe('reverted');
+    // As it crosses the provider, by its data.
+    expect(recoveryNetworkCancelOutcome({ error: { code: -32003, data: reverted.data } }, null)).toBe('reverted');
+    expect(recoveryNetworkCancelOutcome({ error: new Error('execution reverted') }, null)).toBe('failed');
+  });
+
+  it('says the recovery already completed once its new passkey owns the account there, whatever the transaction did', () => {
+    expect(recoveryNetworkCancelOutcome({ error: reverted }, true)).toBe('completed');
+    expect(recoveryNetworkCancelOutcome({ gone: true }, true)).toBe('completed');
+    expect(recoveryNetworkCancelOutcome({ gone: null }, true)).toBe('completed');
+  });
+
+  it('reads the owners there and compares the new passkey case-insensitively', async () => {
+    const subject = `0x04A1${'00'.repeat(60)}77C2` as Hex;
+    const owners = (ownerBytes: Hex[]) => ({
+      listOwners: async () => ownerBytes.map((bytes, index) => ({ index, ownerBytes: bytes, kind: 'other' as const })),
+    });
+
+    expect(await recoveryNewPasskeyIsOwner(owners([`0x04a1${'00'.repeat(60)}77c2`]), subject)).toBe(true);
+    expect(await recoveryNewPasskeyIsOwner(owners([`0x${'cc'.repeat(64)}`]), subject)).toBe(false);
+    expect(
+      await recoveryNewPasskeyIsOwner(
+        {
+          listOwners: async () => {
+            throw new Error('no code');
+          },
+        },
+        subject
+      )
+    ).toBeNull();
+  });
+
+  it('offers to send it again unless the request is gone or the recovery completed there', () => {
+    expect(recoveryNetworkCancelRetryable('done')).toBe(false);
+    expect(recoveryNetworkCancelRetryable('completed')).toBe(false);
+    for (const outcome of ['still-open', 'unchecked', 'reverted', 'failed'] as const) {
+      expect(recoveryNetworkCancelRetryable(outcome)).toBe(true);
+    }
+  });
+
+  it('says cancelled only for a request that is gone, and plainly what happened otherwise', () => {
+    expect(recoveryNetworkCancelText('done', 'Ethereum')).toBe(
+      'Cancelled on Ethereum. The request can no longer complete there.'
+    );
+    expect(recoveryNetworkCancelText('completed', 'Ethereum')).toBe(
+      'The recovery already completed on Ethereum. Its new passkey is an owner of this account there.'
+    );
+    expect(recoveryNetworkCancelText('still-open', 'Ethereum')).toBe(
+      'The transaction went through, but the request is still open on Ethereum. Try again to cancel it there.'
+    );
+    expect(recoveryNetworkCancelText('unchecked', 'Ethereum')).toBe(
+      'The transaction went through, but we couldn’t check Ethereum afterwards, so the request may still be open there. Try again to cancel it there.'
+    );
+    expect(recoveryNetworkCancelText('reverted', 'Ethereum')).toBe(
+      'The cancel didn’t go through on Ethereum. The request is still open there. Try again to cancel it there.'
+    );
+    expect(recoveryNetworkCancelText('failed', 'Ethereum')).toBe('The cancel may not have gone through on Ethereum.');
+    for (const outcome of ['still-open', 'unchecked', 'reverted', 'failed'] as const) {
+      expect(recoveryNetworkCancelText(outcome, 'Ethereum')).not.toContain('Cancelled');
+    }
   });
 });
 

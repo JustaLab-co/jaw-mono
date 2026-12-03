@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
@@ -9,16 +9,21 @@ import {
   type ReachableRecoveryChainConfig,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
+  type RecoverySyncPlan,
 } from '@jaw.id/core';
 import {
   RECOVERY_DELAY_WARNING_TEXT,
   RECOVERY_RELAY_STATE_TEXT,
   RECOVERY_UNAVAILABLE_TEXT,
+  RECOVERY_UNREAD_REQUESTS_TEXT,
   formatRecoveryApprovals,
   formatRecoveryDelay,
   isRecoveryPlanChanged,
+  readRecoveryRepair,
+  recoveryAcknowledgements,
   recoveryChangeRows,
   recoveryDelayWarning,
+  recoveryFewerApprovalsText,
   recoveryOpenableRequestLines,
   recoveryMethodAddress,
   recoveryMethodLabel,
@@ -488,8 +493,14 @@ describe('a plan core refused because it is not the one shown', () => {
       data: { openableRequests: [] },
     });
 
+    const unread = standardErrors.rpc.invalidParams({
+      message: 'Some of the account’s recent recovery requests could not be read',
+      data: { openableRequests: [], unreadRequests: true },
+    });
+
     expect(isRecoveryPlanChanged(changed)).toBe(true);
     expect(isRecoveryPlanChanged(openable)).toBe(true);
+    expect(isRecoveryPlanChanged(unread)).toBe(true);
     expect(isRecoveryPlanChanged(standardErrors.rpc.invalidParams({ message: 'No network can take this' }))).toBe(
       false
     );
@@ -499,19 +510,110 @@ describe('a plan core refused because it is not the one shown', () => {
 });
 
 describe('the requests a change would let be opened', () => {
+  const names = (chainIds: number[]) => chainIds.map((chainId) => `#${chainId}`).join(' and ');
+
   it('asks to wait, one line per request, soonest first, naming when and where', () => {
     const lines = recoveryOpenableRequestLines(
       [
         { requestId: `0x${'02'.repeat(32)}`, expiry: '2026-12-20T10:00:00.000Z', chainIds: [8453] },
         { requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453, 10] },
       ],
-      (chainIds) => chainIds.map((chainId) => `#${chainId}`).join(' and '),
+      names,
       (iso) => iso.slice(0, 10)
     );
 
     expect(lines).toEqual([
-      'A cancelled recovery request for this account still has valid approvals until 2026-12-10. Adding the same guardians on #10 and #8453 before then would let that request be opened there.',
-      'A cancelled recovery request for this account still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.',
+      'A recovery request for this account still has valid approvals until 2026-12-10. Adding the same guardians on #10 and #8453 before then would let that request be opened there.',
+      'A recovery request for this account still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.',
     ]);
+  });
+
+  it('never calls a request cancelled, since it may still be open', () => {
+    const [line] = recoveryOpenableRequestLines(
+      [{ requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] }],
+      names,
+      (iso) => iso.slice(0, 10)
+    );
+
+    expect(line).not.toMatch(/cancel/i);
+  });
+
+  it('says approvals whose end can’t be read may still be valid, with no date and never as expired, after the others', () => {
+    const when = (iso: string) => `on ${iso}`;
+    const lines = recoveryOpenableRequestLines(
+      [
+        { requestId: `0x${'03'.repeat(32)}`, expiry: 'not a date', chainIds: [10] },
+        { requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] },
+      ],
+      names,
+      when
+    );
+
+    expect(lines).toEqual([
+      'A recovery request for this account still has valid approvals until on 2026-12-10T10:00:00.000Z. Adding the same guardians on #8453 before then would let that request be opened there.',
+      'A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on #10 could let that request be opened there.',
+    ]);
+    expect(lines[1]).not.toMatch(/expired|not a date|until/i);
+  });
+
+  it('says some recent requests couldn’t be checked, and what could let one of them be opened', () => {
+    expect(RECOVERY_UNREAD_REQUESTS_TEXT).toBe(
+      'Some recent recovery requests for this account couldn’t be checked. Adding guardians or lowering the number of approvals needed could let one of them be opened.'
+    );
+  });
+});
+
+describe('what a screen acknowledges when the user goes ahead', () => {
+  const first = { requestId: `0x${'01'.repeat(32)}` as const, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] };
+  const second = { requestId: `0x${'02'.repeat(32)}` as const, expiry: '2026-12-20T10:00:00.000Z', chainIds: [10] };
+
+  it('is the id of each request it showed, and nothing else', () => {
+    expect(recoveryAcknowledgements([first, second], false)).toEqual([first.requestId, second.requestId]);
+    expect(recoveryAcknowledgements([], false)).toEqual([]);
+  });
+
+  it('adds the unread requests only when it showed that they couldn’t be checked', () => {
+    expect(recoveryAcknowledgements([first], true)).toEqual([first.requestId, 'unread-requests']);
+    expect(recoveryAcknowledgements([], true)).toEqual(['unread-requests']);
+  });
+});
+
+describe('a repair that leaves a network needing fewer approvals', () => {
+  it('says so in plain words, naming the network when the row covers several', () => {
+    expect(recoveryFewerApprovalsText(1, 2)).toBe('Fewer approvals needed: 1 instead of 2');
+    expect(recoveryFewerApprovalsText(1, 3, 'Base')).toBe('Fewer approvals needed on Base: 1 instead of 3');
+  });
+});
+
+describe('reading the repair a screen is about to show', () => {
+  type Reader = Parameters<typeof readRecoveryRepair>[0];
+  const syncPlan: RecoverySyncPlan = { groups: [], skipped: [] };
+  const networks: RecoveryNetworksPlan = { networks: [] };
+
+  it('reads the networks and the repair planned from the list the user picked', async () => {
+    const account = {
+      getRecoveryNetworks: vi.fn<Reader['getRecoveryNetworks']>(async () => networks),
+      getRecoverySyncPlan: vi.fn<Reader['getRecoverySyncPlan']>(async () => syncPlan),
+    };
+
+    const read = await readRecoveryRepair(account, [8453], 10);
+
+    expect(account.getRecoveryNetworks.mock.calls).toEqual([[{ baseChainId: 10 }]]);
+    expect(account.getRecoverySyncPlan.mock.calls).toEqual([[{ chainIds: [8453], baseChainId: 10 }]]);
+    expect(read).toEqual({ chainIds: [8453], baseChainId: 10, plan: syncPlan, networks });
+  });
+
+  it('reads only the repair, planned from the list most networks share, when none was picked', async () => {
+    const account = {
+      getRecoveryNetworks: vi.fn<Reader['getRecoveryNetworks']>(async () => networks),
+      getRecoverySyncPlan: vi.fn<Reader['getRecoverySyncPlan']>(async () => syncPlan),
+    };
+
+    const read = await readRecoveryRepair(account, undefined);
+
+    expect(account.getRecoveryNetworks).not.toHaveBeenCalled();
+    expect(account.getRecoverySyncPlan.mock.calls).toEqual([[{ chainIds: undefined }]]);
+    expect(account.getRecoverySyncPlan.mock.calls[0][0]).not.toHaveProperty('baseChainId');
+    expect(read).toEqual({ chainIds: undefined, plan: syncPlan });
   });
 });

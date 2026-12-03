@@ -30,6 +30,7 @@ import {
   formatRecoveryTimeLeft,
   recoveryApproveLink,
   recoveryCodeOf,
+  recoveryExpiryKnown,
   recoveryNetworkText,
   recoveryPausedChainIds,
   recoveryRequestEndingText,
@@ -234,8 +235,9 @@ export function RecoveryStatus({
         {link ? (
           <div className="flex flex-col gap-2">
             <SectionHeading label="Link for your guardians" />
-            <p className="text-muted-foreground text-body-sm">
-              This link opens a page on <span className="text-foreground font-mono font-medium">{link.host}</span>.
+            <p className="text-muted-foreground text-body-sm min-w-0">
+              This link opens a page on{' '}
+              <span className="text-foreground break-all font-mono font-medium">{link.host}</span>.
             </p>
             <div className="border-border rounded-box flex min-w-0 items-center gap-2 border p-1 pl-3">
               <span className="text-secondary-foreground text-body-xs min-w-0 flex-1 truncate font-mono">
@@ -334,7 +336,11 @@ export function RecoveryStatus({
           <AccountPill>{`${name} · recovery paused`}</AccountPill>
           <RecoveryScreenTitle title="Paused.">
             {`Recovery is paused on ${chainNames(recoveryPausedChainIds(ceremony))}. It picks up again there once it’s switched back on.${
-              landed ? '' : ` If it stays paused, the request expires on ${formatRecoveryDueAt(ceremony.expiry)}.`
+              landed
+                ? ''
+                : recoveryExpiryKnown(ceremony.expiry)
+                  ? ` If it stays paused, the request expires on ${formatRecoveryDueAt(ceremony.expiry)}.`
+                  : ' We couldn’t check when the request expires if it stays paused.'
             } Nothing for you to do now.`}
           </RecoveryScreenTitle>
         </div>

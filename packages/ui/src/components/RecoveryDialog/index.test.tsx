@@ -5,13 +5,16 @@
 // and the activation when the account is deployed nowhere. The review signs nothing until its
 // button is pressed, and for a guardian with no wait only once the person says they understand.
 // Given the plan core signs, the screen shows that plan, and a change that would let a request
-// whose approvals are still valid be opened asks first, going ahead only on "Add anyway".
+// whose approvals may still be valid be opened, or one that couldn't be checked, asks first, going
+// ahead only on "Add anyway" and acknowledging exactly what it showed. When the networks hold
+// different guardian lists, the repair asks which one to keep before it shows what changes.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { act, type ReactNode } from 'react';
+import { act, useMemo, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
+  planRecoveryNetworks,
   planRecoverySetup,
   planRecoverySync,
   type ReachableRecoveryChainConfig,
@@ -19,6 +22,7 @@ import {
   type RecoveryNetworksPlan,
   type RecoveryOpenableRequest,
   type RecoverySetupResult,
+  type RecoverySyncPlan,
 } from '@jaw.id/core';
 import { formatRecoveryDateTime } from '../../utils/recoveryRequest';
 import type { RecoveryDialogProps } from './types';
@@ -616,7 +620,7 @@ describe('the plan core signs, shown before anything is signed', () => {
     expiry: '2030-01-31T10:00:00.000Z',
     chainIds: [84_532],
   };
-  const sentence = `A cancelled recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
+  const sentence = `A recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
     OPENABLE.expiry
   )}. Adding the same guardians on Base Sepolia before then would let that request be opened there.`;
 
@@ -644,7 +648,7 @@ describe('the plan core signs, shown before anything is signed', () => {
     expect(onConfirm.mock.calls).toEqual([[]]);
   });
 
-  it('shows when a cancelled request’s approvals end and where, before anything is signed', async () => {
+  it('shows when a request’s approvals end and where, before anything is signed', async () => {
     const onConfirm = vi.fn();
     await show({
       plan: FIRST,
@@ -654,13 +658,14 @@ describe('the plan core signs, shown before anything is signed', () => {
     await click('Set up recovery');
 
     expect(container.textContent).toContain(sentence);
+    expect(container.textContent).not.toMatch(/cancel/i);
     expect(onConfirm).not.toHaveBeenCalled();
     expect(button('Wait')).toBeDefined();
-    expect(button('Change guardians first')).toBeDefined();
+    expect(button('Go back')).toBeDefined();
     expect(button('Add anyway')).toBeDefined();
   });
 
-  it('goes ahead, acknowledging the request, only on Add anyway', async () => {
+  it('goes ahead, acknowledging the request it showed by its id, only on Add anyway', async () => {
     const onConfirm = vi.fn();
     await show({
       plan: FIRST,
@@ -670,7 +675,7 @@ describe('the plan core signs, shown before anything is signed', () => {
     await click('Set up recovery');
     await click('Add anyway');
 
-    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: true }]]);
+    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: [OPENABLE.requestId] }]]);
   });
 
   it('closes on Wait, signing nothing', async () => {
@@ -695,6 +700,7 @@ describe('the plan core signs, shown before anything is signed', () => {
       plan: FIRST,
       setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE] },
       onConfirm,
+      canEditGuardians: true,
     });
     await click('Set up recovery');
     await click('Change guardians first');
@@ -704,6 +710,112 @@ describe('the plan core signs, shown before anything is signed', () => {
     expect(button('Set up recovery')).toBeDefined();
   });
 
+  it('reads Go back, not Change guardians first, when the app chose the guardians, and returns to the review', async () => {
+    const onConfirm = vi.fn();
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE] },
+      onConfirm,
+      canEditGuardians: false,
+    });
+    await click('Set up recovery');
+
+    expect(button('Change guardians first')).toBeUndefined();
+    await click('Go back');
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain(sentence);
+    expect(button('Set up recovery')).toBeDefined();
+  });
+
+  it('acknowledges only the requests it showed, never one a later read added', async () => {
+    const later: RecoveryOpenableRequest = {
+      requestId: `0x${'0b'.repeat(32)}`,
+      expiry: '2030-03-15T10:00:00.000Z',
+      chainIds: [84_532],
+    };
+    const onConfirm = vi.fn();
+    const shownPlan = { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE] };
+    await show({ plan: FIRST, setupPlan: shownPlan, onConfirm });
+    await click('Set up recovery');
+    // The plan is read again while the prompt is open, and now names one more request.
+    await show({ plan: FIRST, setupPlan: { ...shownPlan, openableRequests: [OPENABLE, later] }, onConfirm });
+
+    expect(container.textContent).toContain(sentence);
+    expect(container.textContent).not.toContain(formatRecoveryDateTime(later.expiry));
+    await click('Add anyway');
+    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: [OPENABLE.requestId] }]]);
+  });
+
+  it('says a request’s approvals may still be valid when their end can’t be read, giving no date', async () => {
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [{ ...OPENABLE, expiry: '' }] },
+    });
+    await click('Set up recovery');
+
+    expect(container.textContent).toContain(
+      'A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on Base Sepolia could let that request be opened there.'
+    );
+    expect(container.textContent).not.toMatch(/expired|Invalid Date|until/i);
+  });
+
+  const UNREAD =
+    'Some recent recovery requests for this account couldn’t be checked. Adding guardians or lowering the number of approvals needed could let one of them be opened.';
+
+  it('asks first when a request that couldn’t be checked could be opened, and acknowledges that it said so', async () => {
+    const onConfirm = vi.fn();
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [], unreadRequests: true },
+      onConfirm,
+    });
+    await click('Set up recovery');
+
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(UNREAD);
+    await click('Add anyway');
+    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: ['unread-requests'] }]]);
+  });
+
+  it('shows the unread notice beside the requests, and acknowledges each request and the notice', async () => {
+    const onConfirm = vi.fn();
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE], unreadRequests: true },
+      onConfirm,
+    });
+    await click('Set up recovery');
+
+    expect(container.textContent).toContain(sentence);
+    expect(container.textContent).toContain(UNREAD);
+    await click('Add anyway');
+    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: [OPENABLE.requestId, 'unread-requests'] }]]);
+  });
+
+  it('never acknowledges unread requests when it did not say some couldn’t be checked', async () => {
+    const onConfirm = vi.fn();
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE], unreadRequests: false },
+      onConfirm,
+    });
+    await click('Set up recovery');
+
+    expect(container.textContent).not.toContain(UNREAD);
+    await click('Add anyway');
+    expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: [OPENABLE.requestId] }]]);
+  });
+
+  it('names the network the change is planned from, without "most", when no list is held by more networks', async () => {
+    const chains = [config(84_532, []), config(8453, [method(BOB)]), config(10, [method(ALICE)])];
+    const plan = planRecoveryNetworks(chains, new Map(chains.map((chain) => [chain.chainId, true])), 84_532);
+    expect(plan.baseChoice).toBe('tie');
+    const text = await show({ plan });
+
+    expect(text).toContain('These are the guardians OP Mainnet has. Base Sepolia has a different list.');
+    expect(text).not.toContain('most of your networks');
+  });
+
   describe('when most networks hold another list than the connected one', () => {
     const MOST = config(8453, [method(BOB)]);
     const ALSO = config(10, [method(BOB)]);
@@ -711,6 +823,7 @@ describe('the plan core signs, shown before anything is signed', () => {
     const plan: RecoveryNetworksPlan = {
       base: MOST,
       connectedIsBase: false,
+      baseChoice: 'majority',
       networks: [network('out-of-sync', CONNECTED), network('ready', MOST), network('ready', ALSO)],
     };
 
@@ -773,12 +886,29 @@ describe('the plan core signs, shown before anything is signed', () => {
 
       expect(onSync).not.toHaveBeenCalled();
       expect(container.textContent).toContain(
-        `A cancelled recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
+        `A recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
           OPENABLE.expiry
         )}. Adding the same guardians on Base before then would let that request be opened there.`
       );
       await click('Add anyway');
-      expect(onSync.mock.calls).toEqual([[undefined, { acknowledgeOpenableRequests: true }]]);
+      expect(onSync.mock.calls).toEqual([[undefined, { acknowledgeOpenableRequests: [OPENABLE.requestId] }]]);
+    });
+
+    it('asks first for a repair that could let a request that couldn’t be checked be opened, going back to the repair on Go back', async () => {
+      const onSync = vi.fn();
+      const syncPlan = { ...planRecoverySync(plan, undefined, []), unreadRequests: true };
+      await show({ plan, onPlanRepair: async () => undefined, onSync, syncPlan });
+      await click('Set up on Base');
+      await click('Confirm');
+
+      expect(container.textContent).toContain(UNREAD);
+      await click('Go back');
+      expect(onSync).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('1 confirmation');
+
+      await click('Confirm');
+      await click('Add anyway');
+      expect(onSync.mock.calls).toEqual([[undefined, { acknowledgeOpenableRequests: ['unread-requests'] }]]);
     });
 
     it('shows no review while core has planned no repair', async () => {
@@ -788,5 +918,159 @@ describe('the plan core signs, shown before anything is signed', () => {
       expect(button('Confirm')).toBeUndefined();
       expect(button('Set up on Base')).toBeDefined();
     });
+  });
+});
+
+describe('a repair when the networks hold different guardian lists', () => {
+  const owned = (chains: ReachableRecoveryChainConfig[]) => new Map(chains.map((chain) => [chain.chainId, true]));
+  /** The networks as core plans them, from Base Sepolia, planned from `baseChainId` when given. */
+  const networksOf = (chains: ReachableRecoveryChainConfig[], baseChainId?: number) =>
+    planRecoveryNetworks(chains, owned(chains), 84_532, baseChainId);
+  // Base Sepolia (connected) holds Alice and Base holds Bob: no list is held by more networks.
+  const TIE = [config(84_532, [method(ALICE)]), config(8453, [method(BOB)])];
+  // Base and OP Mainnet hold Bob, Base Sepolia (connected) holds Alice: most networks hold Bob.
+  const MAJORITY = [config(84_532, [method(ALICE)]), config(8453, [method(BOB)]), config(10, [method(BOB)])];
+
+  let planned: Array<[number[] | undefined, { baseChainId?: number } | undefined]>;
+  let onSync: ReturnType<typeof vi.fn>;
+
+  /** The screen as a host shows it: the repair read through `onPlanRepair` with core's own planners. */
+  function Host({ chains }: { chains: ReachableRecoveryChainConfig[] }) {
+    const plan = useMemo(() => networksOf(chains), [chains]);
+    const [read, setRead] = useState<{ plan: RecoverySyncPlan; networks?: RecoveryNetworksPlan } | null>(null);
+    return (
+      <RecoveryDialog
+        {...defaults()}
+        plan={plan}
+        onSync={onSync}
+        syncPlan={read?.plan ?? null}
+        syncNetworks={read?.networks ?? null}
+        onPlanRepair={async (chainIds, options) => {
+          planned.push([chainIds, options]);
+          const networks = networksOf(chains, options?.baseChainId);
+          setRead({
+            plan: planRecoverySync(networks, chainIds, []),
+            networks: options?.baseChainId === undefined ? undefined : networks,
+          });
+        }}
+      />
+    );
+  }
+  const host = async (chains: ReachableRecoveryChainConfig[]) => {
+    await act(async () => root.render(<Host chains={chains} />));
+  };
+  const radios = () => [...container.querySelectorAll('[role="radio"]')] as HTMLButtonElement[];
+  /** What a list says it is: the networks that hold it. */
+  const label = (radio: HTMLElement) => radio.querySelector('span > span')?.textContent;
+  const picked = () => radios().filter((radio) => radio.getAttribute('aria-checked') === 'true');
+  const pick = async (networks: string) => {
+    const target = radios().find((radio) => label(radio) === `On ${networks}`);
+    expect(target, `a list held on ${networks}`).toBeDefined();
+    await act(async () => target?.click());
+  };
+
+  beforeEach(() => {
+    planned = [];
+    onSync = vi.fn();
+  });
+
+  it('shows every list with the networks that hold it, picks none on a tie, and shows no change until one is picked', async () => {
+    await host(TIE);
+    await click('Choose the guardians to keep');
+
+    expect(radios().map(label)).toEqual(['On Base', 'On Base Sepolia']);
+    expect(picked()).toEqual([]);
+    expect(container.textContent).not.toContain('On most of your networks');
+    expect(container.textContent).not.toContain('get the same guardians as');
+    expect(container.textContent).not.toContain('Confirmations');
+    expect(button('Confirm')?.disabled).toBe(true);
+    await act(async () => button('Confirm')?.click());
+    expect(onSync).not.toHaveBeenCalled();
+  });
+
+  it('reads the repair again planned from the list picked, shows that one, and confirms it', async () => {
+    await host(TIE);
+    await click('Choose the guardians to keep');
+    await pick('Base');
+
+    expect(planned).toEqual([
+      [undefined, undefined],
+      [undefined, { baseChainId: 8453 }],
+    ]);
+    expect(picked().map(label)).toEqual(['On Base']);
+    expect(container.textContent).toContain('Bring Base Sepolia in line');
+    expect(container.textContent).toContain(
+      'These networks get the same guardians as Base. Nothing else in the account changes.'
+    );
+    expect(container.textContent).toContain('1 confirmation');
+    await click('Confirm');
+    expect(onSync.mock.calls).toEqual([[undefined]]);
+  });
+
+  it('picks the list most networks hold to start with, labelled so, and shows what it changes', async () => {
+    await host(MAJORITY);
+    await click('Bring Base Sepolia in line');
+
+    expect(radios().map(label)).toEqual(['On OP Mainnet and Base', 'On Base Sepolia']);
+    expect(picked().map(label)).toEqual(['On OP Mainnet and Base']);
+    expect(picked()[0].textContent).toContain('On most of your networks');
+    expect(radios()[1].textContent).not.toContain('On most of your networks');
+    expect(container.textContent).toContain('These networks get the same guardians as OP Mainnet.');
+    expect(button('Confirm')?.disabled).toBe(false);
+  });
+
+  it('plans from another list when the user picks it over the one most networks hold', async () => {
+    await host(MAJORITY);
+    await click('Bring Base Sepolia in line');
+    await pick('Base Sepolia');
+
+    expect(planned[planned.length - 1]).toEqual([undefined, { baseChainId: 84_532 }]);
+    expect(picked().map(label)).toEqual(['On Base Sepolia']);
+    expect(container.textContent).toContain('Bring OP Mainnet and Base in line');
+    expect(container.textContent).toContain('These networks get the same guardians as Base Sepolia.');
+    await click('Confirm');
+    expect(onSync.mock.calls).toEqual([[undefined]]);
+  });
+});
+
+describe('what a repair changes on each network', () => {
+  const both = (threshold: number, chainId: number) => config(chainId, [method(ALICE), method(BOB)], threshold);
+
+  it('says when a network would need fewer approvals than it needs now', async () => {
+    const base = both(1, 84_532);
+    await show({
+      plan: { base, networks: [network('ready', base), network('out-of-sync', both(2, 8453))] },
+      onSync: vi.fn(),
+    });
+    await click('Bring Base in line');
+
+    expect(container.textContent).toContain('Fewer approvals needed: 1 instead of 2');
+  });
+
+  it('names each network when one row covers several', async () => {
+    const base = both(1, 84_532);
+    await show({
+      plan: {
+        base,
+        networks: [network('ready', base), network('out-of-sync', both(2, 8453)), network('out-of-sync', both(2, 10))],
+      },
+      onSync: vi.fn(),
+    });
+    await click('Bring OP Mainnet and Base in line');
+
+    expect(container.textContent).toContain('Fewer approvals needed on OP Mainnet: 1 instead of 2');
+    expect(container.textContent).toContain('Fewer approvals needed on Base: 1 instead of 2');
+  });
+
+  it('says nothing of the kind when a network would need more approvals', async () => {
+    const base = both(2, 84_532);
+    await show({
+      plan: { base, networks: [network('ready', base), network('out-of-sync', both(1, 8453))] },
+      onSync: vi.fn(),
+    });
+    await click('Bring Base in line');
+
+    expect(container.textContent).toContain('2 of 2 guardians must approve');
+    expect(container.textContent).not.toContain('Fewer approvals needed');
   });
 });

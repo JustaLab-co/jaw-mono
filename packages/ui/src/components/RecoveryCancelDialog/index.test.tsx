@@ -54,6 +54,8 @@ vi.mock('../../hooks/useReverseIdentity', () => ({
   }),
 }));
 vi.mock('../../hooks/useChainIcons', () => ({ useChainIcons: () => ({}) }));
+// The coin's price is the network, stubbed here: one ETH is 2,000 dollars.
+vi.mock('../../hooks/useFeeTokenPrice', () => ({ useFeeTokenPrice: (symbol?: string) => (symbol ? 2_000 : 0) }));
 vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 
 const { RecoveryCancelDialog } = await import('./index');
@@ -134,6 +136,8 @@ async function show(
     canCancelOnNetwork?: (chainId: number) => boolean;
     connectedChainId?: number;
     networkCancel?: RecoveryNetworkCancel | null;
+    estimateCancelOnNetwork?: (chainId: number) => Promise<string>;
+    sponsoredOn?: (chainId: number) => boolean;
   } = {}
 ) {
   await act(async () =>
@@ -160,6 +164,8 @@ async function show(
         canCancelOnNetwork={props.canCancelOnNetwork}
         connectedChainId={props.connectedChainId}
         networkCancel={props.networkCancel}
+        estimateCancelOnNetwork={props.estimateCancelOnNetwork}
+        sponsoredOn={props.sponsoredOn}
       />
     )
   );
@@ -798,10 +804,11 @@ describe('cancelling with a transaction where a relayed cancel can’t reach the
     expect(readRecoveryRequestNetworks.mock.calls.length).toBeGreaterThan(reads);
   });
 
-  it('says why the transaction failed, with its own way to try again', async () => {
+  it('says why the transaction failed and offers to send it again', async () => {
     const onRetry = vi.fn();
+    const request = pausedOnEthereum();
     const text = await show({
-      ceremony: pausedOnEthereum(),
+      ceremony: request,
       onCancelOnNetwork: sendOnNetwork,
       connectedChainId: 1,
       networkCancel: {
@@ -821,8 +828,109 @@ describe('cancelling with a transaction where a relayed cancel can’t reach the
       },
     });
 
+    expect(text).toContain('The cancel may not have gone through on Ethereum.');
     expect(text).toContain('Ethereum didn’t answer. Nothing was sent.');
-    expect(offer('Ethereum')?.disabled).toBe(true);
+    expect(text).not.toContain('Cancelled on Ethereum');
+    // One way to send it again: the offer's own button, never turned off for good.
+    expect(button('Try again')).toBeUndefined();
+    expect(offer('Ethereum')?.disabled).toBe(false);
+    await act(async () => offer('Ethereum')?.click());
+    expect(sendOnNetwork).toHaveBeenCalledWith(1, expect.any(Array));
+  });
+
+  it.each([
+    [
+      'the transaction reverted',
+      'reverted' as const,
+      'The cancel didn’t go through on Ethereum. The request is still open there. Try again to cancel it there.',
+    ],
+    [
+      'the manager there still holds the request after it landed',
+      'still-open' as const,
+      'The transaction went through, but the request is still open on Ethereum. Try again to cancel it there.',
+    ],
+    [
+      'the manager there could not be read again after it landed',
+      'unchecked' as const,
+      'The transaction went through, but we couldn’t check Ethereum afterwards, so the request may still be open there. Try again to cancel it there.',
+    ],
+  ])('never says cancelled when %s, and offers to send it again', async (_, state, line) => {
+    const text = await show({
+      ceremony: pausedOnEthereum(),
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state },
+    });
+
+    expect(text).toContain(line);
+    expect(text).not.toContain('Cancelled on Ethereum');
+    expect(offer('Ethereum')?.disabled).toBe(false);
+    await act(async () => offer('Ethereum')?.click());
+    expect(sendOnNetwork).toHaveBeenCalledTimes(1);
+  });
+
+  it('says the recovery already completed on the network once its new passkey owns the account there, with nothing to send', async () => {
+    const text = await show({
+      ceremony: pausedOnEthereum(),
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state: 'completed' },
+    });
+
+    expect(text).toContain(
+      'The recovery already completed on Ethereum. Its new passkey is an owner of this account there.'
+    );
+    expect(text).not.toContain('Cancelled on Ethereum');
+    expect(offer('Ethereum')).toBeUndefined();
+  });
+
+  describe('the network fee of the transaction', () => {
+    it('shows the estimate for that network in the fee row, in its coin and in dollars', async () => {
+      const estimate = vi.fn().mockResolvedValue('0.0004');
+      const text = await show({
+        ceremony: pausedOnEthereum(),
+        onCancelOnNetwork: sendOnNetwork,
+        connectedChainId: 1,
+        estimateCancelOnNetwork: estimate,
+      });
+
+      expect(estimate).toHaveBeenCalledWith(1);
+      expect(text).toContain('This is a transaction on Ethereum with a network fee.Network fee');
+      expect(text).toContain('$0.8000');
+      expect(text).toContain('0.0004 ETH');
+    });
+
+    it('says the fee couldn’t be estimated, and estimates again on Retry', async () => {
+      const estimate = vi.fn().mockRejectedValueOnce(new Error('bundler down')).mockResolvedValue('0.0004');
+      const text = await show({
+        ceremony: pausedOnEthereum(),
+        onCancelOnNetwork: sendOnNetwork,
+        connectedChainId: 1,
+        estimateCancelOnNetwork: estimate,
+      });
+
+      expect(text).toContain('Fee estimation failed');
+      // The transaction can still be sent: the fee is only shown.
+      expect(offer('Ethereum')?.disabled).toBe(false);
+      await act(async () => button('Retry')?.click());
+      await act(async () => undefined);
+
+      expect(estimate).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('0.0004 ETH');
+    });
+
+    it('says the app pays the fee where its paymaster does', async () => {
+      const text = await show({
+        ceremony: pausedOnEthereum(),
+        onCancelOnNetwork: sendOnNetwork,
+        connectedChainId: 1,
+        estimateCancelOnNetwork: async () => '0.0004',
+        sponsoredOn: (chainId) => chainId === 1,
+      });
+
+      expect(text).toContain('This is a transaction on Ethereum. Its network fee is paid by this app.');
+      expect(text).toContain('Sponsored');
+    });
   });
 
   it('uses the time the network holds the request to for when it could finish, not a wait after the next approval', async () => {

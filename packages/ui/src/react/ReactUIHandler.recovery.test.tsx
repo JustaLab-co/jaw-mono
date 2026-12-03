@@ -18,10 +18,12 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
   describeRecoveryError,
+  planRecoveryNetworks,
   planRecoverySetup,
   planRecoverySync,
   standardErrors,
   type ReachableRecoveryChainConfig,
+  type RecoveryAcknowledgement,
   type RecoveryConfig,
   type RecoveryNetworksPlan,
   type RecoverySetupPlan,
@@ -104,19 +106,21 @@ vi.mock('../hooks/useGasEstimation', () => ({
   },
 }));
 
-type Acknowledge = { acknowledgeOpenableRequests?: boolean };
+type Acknowledge = { acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[] };
 type DialogProps = {
   config?: RecoveryConfig;
   plan?: RecoveryNetworksPlan | null;
   setupPlan?: RecoverySetupPlan | null;
   syncPlan?: RecoverySyncPlan | null;
+  syncNetworks?: RecoveryNetworksPlan | null;
+  canEditGuardians?: boolean;
   problem?: string | null;
   status?: string;
   onConfirm?: (options?: Acknowledge) => void;
   onRetry?: () => void;
   onActivate?: () => Promise<void>;
   onSync?: (chainIds?: number[], options?: Acknowledge) => Promise<void>;
-  onPlanRepair?: (chainIds?: number[]) => Promise<void>;
+  onPlanRepair?: (chainIds?: number[], options?: { baseChainId?: number }) => Promise<void>;
   onSyncDone?: () => void;
   onCancel?: () => void;
   onDone?: (result: RecoverySetupResult) => void;
@@ -311,7 +315,7 @@ describe('ReactUIHandler signs and settles the recovery the user reviewed', () =
     expect(setupRecovery.mock.calls[0][1]).not.toHaveProperty('acknowledgeOpenableRequests');
   });
 
-  it('acknowledges the requests the change would let be opened only when the screen says the user chose to', async () => {
+  it('hands setupRecovery exactly what the screen says it showed and the user went ahead from', async () => {
     const OPENABLE = {
       requestId: `0x${'0a'.repeat(32)}` as const,
       expiry: '2030-01-31T00:00:00.000Z',
@@ -320,15 +324,54 @@ describe('ReactUIHandler signs and settles the recovery the user reviewed', () =
     getRecoverySetupPlan.mockImplementation(async (config: RecoveryConfig) => ({
       ...planRecoverySetup(planNetworks, config, []),
       openableRequests: [OPENABLE],
+      unreadRequests: true,
     }));
     await openSetup();
     expect(dialogProps.setupPlan?.openableRequests).toEqual([OPENABLE]);
-    await act(async () => dialogProps.onConfirm?.({ acknowledgeOpenableRequests: true }));
+    const shown: RecoveryAcknowledgement[] = [OPENABLE.requestId, 'unread-requests'];
+    await act(async () => dialogProps.onConfirm?.({ acknowledgeOpenableRequests: shown }));
 
     expect(setupRecovery.mock.calls[0]).toEqual([
       CONFIG,
-      { expected: dialogProps.setupPlan, acknowledgeOpenableRequests: true },
+      { expected: dialogProps.setupPlan, acknowledgeOpenableRequests: [OPENABLE.requestId, 'unread-requests'] },
     ]);
+  });
+
+  it('tells the screen the app chose the guardians, so the person can go back but not edit them', async () => {
+    await openSetup();
+
+    expect(dialogProps.canEditGuardians).toBe(false);
+  });
+
+  it('reads the plan again and signs nothing more when core refuses for a request the screen did not show', async () => {
+    const SHOWN = {
+      requestId: `0x${'0a'.repeat(32)}` as const,
+      expiry: '2030-01-31T00:00:00.000Z',
+      chainIds: [84_532],
+    };
+    const NEW = { requestId: `0x${'0b'.repeat(32)}` as const, expiry: '2030-02-28T00:00:00.000Z', chainIds: [84_532] };
+    let openable = [SHOWN];
+    getRecoverySetupPlan.mockImplementation(async (config: RecoveryConfig) => ({
+      ...planRecoverySetup(planNetworks, config, []),
+      openableRequests: openable,
+    }));
+    const { isSettled } = await openSetup();
+    openable = [SHOWN, NEW];
+    setupRecovery.mockRejectedValueOnce(
+      standardErrors.rpc.invalidParams({
+        message: 'This change would let recovery requests whose guardian approvals are still valid be opened',
+        data: { openableRequests: [NEW], unreadRequests: false },
+      })
+    );
+    await act(async () => dialogProps.onConfirm?.({ acknowledgeOpenableRequests: [SHOWN.requestId] }));
+
+    expect(setupRecovery).toHaveBeenCalledTimes(1);
+    expect(setupRecovery.mock.calls[0][1].acknowledgeOpenableRequests).toEqual([SHOWN.requestId]);
+    expect(dialogProps.setupPlan?.openableRequests).toEqual([SHOWN, NEW]);
+    expect(dialogProps.status).toBe(
+      'Error: Recovery settings changed since this screen opened. Check the change above and confirm again.'
+    );
+    expect(isSettled()).toBe(false);
   });
 
   // Answered the moment the change is relayed, so nothing after it (closing the window, a crash
@@ -772,14 +815,52 @@ describe('ReactUIHandler brings networks into line only when the user confirms',
     expect(syncRecovery.mock.calls).toEqual([[{ chainIds: [8453], expected: shown }]]);
   });
 
-  it('acknowledges the requests the repair would let be opened only when the screen says the user chose to', async () => {
+  it('hands syncRecovery exactly what the screen says it showed and the user went ahead from', async () => {
     await openSetup();
     const shown = await openRepair([8453]);
-    await act(async () => dialogProps.onSync?.([8453], { acknowledgeOpenableRequests: true }));
+    const REQUEST = `0x${'0a'.repeat(32)}` as const;
+    await act(async () => dialogProps.onSync?.([8453], { acknowledgeOpenableRequests: [REQUEST] }));
 
     expect(syncRecovery.mock.calls).toEqual([
-      [{ chainIds: [8453], expected: shown, acknowledgeOpenableRequests: true }],
+      [{ chainIds: [8453], expected: shown, acknowledgeOpenableRequests: [REQUEST] }],
     ]);
+  });
+
+  it('reads the networks and the repair planned from the list the user picked, and signs the repair with it', async () => {
+    const CHAINS = [ENROLLED, BEHIND, DIFFERENT];
+    const networksFrom = (baseChainId?: number) =>
+      planRecoveryNetworks(CHAINS, new Map(CHAINS.map((chain) => [chain.chainId, true])), 84_532, baseChainId);
+    getRecoveryNetworks.mockImplementation(async (options?: { baseChainId?: number }) =>
+      networksFrom(options?.baseChainId)
+    );
+    getRecoverySyncPlan.mockImplementation(
+      async ({ chainIds, baseChainId }: { chainIds?: number[]; baseChainId?: number }) =>
+        planRecoverySync(networksFrom(baseChainId), chainIds, [])
+    );
+    await openSetup();
+    getRecoveryNetworks.mockClear();
+
+    await act(async () => dialogProps.onPlanRepair?.(undefined, { baseChainId: 10 }));
+
+    expect(getRecoveryNetworks.mock.calls).toEqual([[{ baseChainId: 10 }]]);
+    expect(getRecoverySyncPlan.mock.calls).toEqual([[{ chainIds: undefined, baseChainId: 10 }]]);
+    expect(dialogProps.syncNetworks).toEqual(networksFrom(10));
+    const shown = dialogProps.syncPlan;
+    expect(shown).toEqual(planRecoverySync(networksFrom(10), undefined, []));
+    expect(shown?.base?.chainId).toBe(10);
+
+    await act(async () => dialogProps.onSync?.());
+    expect(syncRecovery.mock.calls).toEqual([[{ chainIds: undefined, expected: shown, baseChainId: 10 }]]);
+    expect(syncRecovery.mock.calls[0][0].expected).toBe(shown);
+  });
+
+  it('signs a repair read without a pick from the list most networks share, naming no network', async () => {
+    await openSetup();
+    await openRepair();
+    await act(async () => dialogProps.onSync?.());
+
+    expect(dialogProps.syncNetworks ?? null).toBeNull();
+    expect(syncRecovery.mock.calls[0][0]).not.toHaveProperty('baseChainId');
   });
 
   it('closes on Done after a repair opened from the outcome of a change the app already has', async () => {

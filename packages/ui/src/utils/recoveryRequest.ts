@@ -1,9 +1,10 @@
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
-  isRecoveryApproveUrl,
+  buildRecoveryApproveLink,
   recoveryApproveUrlHost,
   recoveryRequestCode,
   standardErrorCodes,
+  type AccountOwner,
   type AdminBatchChain,
   type Ceremony,
   type CeremonyChain,
@@ -61,17 +62,21 @@ export function ceremonyDetailsKnown<T extends Pick<Ceremony, 'threshold' | 'col
 export const RECOVERY_DETAILS_UNREAD_TEXT = 'Couldn’t be loaded';
 
 /**
- * The page a guardian opens for this request, the request id as the last path segment, as a screen
- * shows it: `href` in the form the browser normalizes it to (`new URL(...).href`), never the string
- * the app sent, and `host` as core reads it (`recoveryApproveUrlHost`), in its ASCII form. Null for
- * a page core's rule refuses (`isRecoveryApproveUrl`): no link is shown for it.
+ * The page a guardian opens for this request, as a screen shows it: `href` is core's
+ * `buildRecoveryApproveLink`, the request id encoded as the last path segment, in the form the
+ * browser normalizes it to, never the string the app sent; `host` is the link's host as core reads
+ * it (`recoveryApproveUrlHost`), in its ASCII form. Null when core refuses to build the link, for a
+ * page its rule refuses (`isRecoveryApproveUrl`) or an id it can't place: no link is shown then.
  */
 export function recoveryApproveLink(approveUrl: string, requestId: Hex): { href: string; host: string } | null {
-  if (!isRecoveryApproveUrl(approveUrl)) return null;
-  const link = `${approveUrl.replace(/\/+$/, '')}/${requestId}`;
-  const host = recoveryApproveUrlHost(link);
-  if (!isRecoveryApproveUrl(link) || host === undefined) return null;
-  return { href: new URL(link).href, host };
+  let href: string;
+  try {
+    href = buildRecoveryApproveLink(approveUrl, requestId);
+  } catch {
+    return null;
+  }
+  const host = recoveryApproveUrlHost(href);
+  return host === undefined ? null : { href, host };
 }
 
 /**
@@ -274,8 +279,20 @@ export function formatRecoveryTimeLeft(iso: string, now: Date = new Date()): str
   return hours > 0 ? `${hours}h ${minutes}m left` : `${Math.max(minutes, 1)}m left`;
 }
 
-/** When the request closes, and in how many days: "Thu, Dec 4 · 30 days" in American English. */
+/** What a screen says for a request's expiry that can't be read: never that it expired. */
+export const RECOVERY_EXPIRY_UNREAD_TEXT = 'Couldn’t be checked';
+
+/** Whether a request's expiry reads as a moment. One that doesn't is never taken as expired. */
+export function recoveryExpiryKnown(expiry: string): boolean {
+  return Number.isFinite(Date.parse(expiry));
+}
+
+/**
+ * When the request closes, and in how many days: "Thu, Dec 4 · 30 days" in American English;
+ * `RECOVERY_EXPIRY_UNREAD_TEXT` for an expiry that can't be read.
+ */
 export function formatRecoveryOpenUntil(iso: string, now: Date = new Date()): string {
+  if (!recoveryExpiryKnown(iso)) return RECOVERY_EXPIRY_UNREAD_TEXT;
   const date = new Date(iso);
   const days = Math.max(0, Math.ceil((date.getTime() - now.getTime()) / DAY));
   const day = formatRecoveryLocale(date, { weekday: 'short', day: 'numeric', month: 'short' });
@@ -385,13 +402,15 @@ export function guardianApprovalBlock(
  * What core's refusal of an approval (-32602, before any prompt) says, as a block: the signer is
  * none of the guardians, the request expired, its guardians' network did not answer, or the
  * ceremony is not the one its id names. Null for any other error, which is no refusal of this
- * guardian: the network, say.
+ * guardian: the network, say. A request whose expiry can't be read is never taken as expired: its
+ * refusal is null too, and the screen says core refused it in the words for any refusal.
  */
 export function guardianApprovalRefusal(error: unknown): GuardianApprovalBlock | null {
   if ((error as { code?: unknown } | null)?.code !== standardErrorCodes.rpc.invalidParams) return null;
   const message = error instanceof Error ? error.message : String((error as { message?: unknown }).message ?? '');
   if (/not a guardian/i.test(message)) return 'not-guardian';
-  if (/expired at|no valid expiry/i.test(message)) return 'expired';
+  if (/no valid expiry/i.test(message)) return null;
+  if (/expired at/i.test(message)) return 'expired';
   if (/could not be read|did not answer/i.test(message)) return 'unreadable';
   return 'unverified';
 }
@@ -613,6 +632,86 @@ export function recoveryNetworkCancelResult(
 }
 
 /**
+ * Where a cancel sent as a transaction on one network (`Account.cancelRecoveryOnNetwork`) left the
+ * request there:
+ * - `done`: the transaction landed and the manager there no longer holds the request.
+ * - `still-open`: the transaction landed, but the manager there still holds the request.
+ * - `unchecked`: the transaction landed, but the manager there couldn't be read again.
+ * - `reverted`: the transaction reverted (`RecoveryNetworkCancelError`); the request is as it was.
+ * - `failed`: it failed some other way: before anything was sent, or with no result back.
+ * - `completed`: the request's new passkey is an owner of the account there: the recovery already
+ *   completed there, whatever the transaction did.
+ */
+export type RecoveryNetworkCancelOutcome = 'done' | 'still-open' | 'unchecked' | 'reverted' | 'failed' | 'completed';
+
+/** Whether an error is core's `RecoveryNetworkCancelError`, from this copy of core or another. */
+function isNetworkCancelReverted(error: unknown): boolean {
+  const fields = error as { name?: unknown; data?: { name?: unknown } } | null;
+  return fields?.name === 'RecoveryNetworkCancelError' || fields?.data?.name === 'RecoveryNetworkCancelError';
+}
+
+/**
+ * The outcome of a cancel sent as a transaction on one network, from what
+ * `Account.cancelRecoveryOnNetwork` answered (`gone`) or threw, and whether the request's new
+ * passkey is now an owner of the account there (`recoveryNewPasskeyIsOwner`; null when that is not
+ * known).
+ */
+export function recoveryNetworkCancelOutcome(
+  sent: { gone: boolean | null } | { error: unknown },
+  newPasskeyIsOwner: boolean | null
+): RecoveryNetworkCancelOutcome {
+  if (newPasskeyIsOwner === true) return 'completed';
+  if ('error' in sent) return isNetworkCancelReverted(sent.error) ? 'reverted' : 'failed';
+  if (sent.gone === true) return 'done';
+  return sent.gone === false ? 'still-open' : 'unchecked';
+}
+
+/**
+ * Whether the request's new passkey (its `subject`) is an owner of the account on the network
+ * `account` is on, from the owners read there; null when they could not be read.
+ */
+export async function recoveryNewPasskeyIsOwner(
+  account: { listOwners: () => Promise<AccountOwner[]> },
+  subject: Hex
+): Promise<boolean | null> {
+  try {
+    const owners = await account.listOwners();
+    return owners.some((owner) => owner.ownerBytes.toLowerCase() === subject.toLowerCase());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the screen offers to send a cancel as a transaction on the network again: it may not have
+ * stopped the request there.
+ */
+export function recoveryNetworkCancelRetryable(outcome: RecoveryNetworkCancelOutcome): boolean {
+  return outcome !== 'done' && outcome !== 'completed';
+}
+
+/**
+ * What a cancel sent as a transaction on one network came to, as its line says it. `name` is the
+ * network's name.
+ */
+export function recoveryNetworkCancelText(outcome: RecoveryNetworkCancelOutcome, name: string): string {
+  switch (outcome) {
+    case 'done':
+      return `Cancelled on ${name}. The request can no longer complete there.`;
+    case 'completed':
+      return `The recovery already completed on ${name}. Its new passkey is an owner of this account there.`;
+    case 'still-open':
+      return `The transaction went through, but the request is still open on ${name}. Try again to cancel it there.`;
+    case 'unchecked':
+      return `The transaction went through, but we couldn’t check ${name} afterwards, so the request may still be open there. Try again to cancel it there.`;
+    case 'reverted':
+      return `The cancel didn’t go through on ${name}. The request is still open there. Try again to cancel it there.`;
+    case 'failed':
+      return `The cancel may not have gone through on ${name}.`;
+  }
+}
+
+/**
  * The soonest a request could take effect, as the cancel screen says it: the earliest time a
  * network or the backend already knows for a request it holds (the manager's own `executeAt` where
  * it holds the request, whatever the backend says there, and the backend's for a request waiting
@@ -661,12 +760,15 @@ export function formatRecoveryCouldFinish(
 // ============================================================================
 
 /**
- * One of the account's requests that can still complete, as the warning reads it: the list entry,
- * the request as the manager holds it on each network, and the approvals so far when the request
- * is still collecting them (null when they could not be read).
+ * One of the account's open requests, as the warning reads it: the list entry, the request as the
+ * manager holds it on each network, the networks where a manager may hold it that could not be
+ * read (`uncheckedChainIds`, as core's `readRecoveryRequests` gives them; absent when there are
+ * none), and the approvals so far when the request is still collecting them (null when they were
+ * not read).
  */
 export type PendingRecovery = CeremonyListEntry & {
   onChain: RecoveryRequestOnChain[];
+  uncheckedChainIds?: number[];
   threshold: number | null;
   collected: number | null;
 };
@@ -682,6 +784,8 @@ export type PendingRecovery = CeremonyListEntry & {
  * - `held`: enough guardians approved, but a daily limit held it back.
  * - `collecting`: guardians are still approving.
  * - `paused`: recovery is switched off where the request would move.
+ * - `unchecked`: a network where a manager may hold the request could not be read, with none of
+ *   the above: it counts as open until it can be checked.
  * - `open`: listed as open with none of the above.
  */
 export type RecoveryWarningStage =
@@ -691,6 +795,7 @@ export type RecoveryWarningStage =
   | 'held'
   | 'collecting'
   | 'paused'
+  | 'unchecked'
   | 'open';
 
 /**
@@ -704,7 +809,9 @@ export function recoveryReportedClosedChainIds(request: Pick<PendingRecovery, 'c
   });
 }
 
-export function recoveryWarningStage(request: Pick<PendingRecovery, 'chains' | 'onChain'>): RecoveryWarningStage {
+export function recoveryWarningStage(
+  request: Pick<PendingRecovery, 'chains' | 'onChain' | 'uncheckedChainIds'>
+): RecoveryWarningStage {
   const has = (status: CeremonyChainStatus) => request.chains.some((chain) => chain.status === status);
   if (has('CANCEL_NOT_DELIVERED')) return 'cancel-failed';
   if (recoveryReportedClosedChainIds(request).length > 0) return 'reported-closed';
@@ -717,6 +824,7 @@ export function recoveryWarningStage(request: Pick<PendingRecovery, 'chains' | '
   if (has('QUEUE_BLOCKED')) return 'held';
   if (has('COLLECTING')) return 'collecting';
   if (has('DISABLED')) return 'paused';
+  if ((request.uncheckedChainIds ?? []).length > 0) return 'unchecked';
   return 'open';
 }
 
@@ -737,6 +845,7 @@ const WARNING_ORDER: readonly RecoveryWarningStage[] = [
   'held',
   'collecting',
   'paused',
+  'unchecked',
   'open',
 ];
 
@@ -744,9 +853,9 @@ const WARNING_ORDER: readonly RecoveryWarningStage[] = [
  * The requests in the order the warning takes them: the one that can complete soonest first, then
  * by stage, the newest first among the rest.
  */
-export function sortRecoveryWarnings<T extends Pick<PendingRecovery, 'chains' | 'onChain' | 'createdAt'>>(
-  requests: readonly T[]
-): T[] {
+export function sortRecoveryWarnings<
+  T extends Pick<PendingRecovery, 'chains' | 'onChain' | 'uncheckedChainIds' | 'createdAt'>,
+>(requests: readonly T[]): T[] {
   const due = (request: T) => {
     const at = recoveryWarningDueAt(request);
     return at === undefined ? Number.POSITIVE_INFINITY : Date.parse(at);
@@ -773,32 +882,37 @@ export function recoveryWarningSaysCancel(request: Pick<PendingRecovery, 'chains
 
 /**
  * The warning's line for one request, before "If this wasn't you, cancel it now." unless
- * `recoveryWarningSaysCancel`. `names` turns network ids into a sentence's names.
+ * `recoveryWarningSaysCancel`. Whatever the stage, the line names the networks it couldn't check
+ * where the request may still be open (`uncheckedChainIds`). `names` turns network ids into a
+ * sentence's names.
  */
 export function recoveryWarningText(
   request: PendingRecovery,
   names: (chainIds: number[]) => string,
   now: Date = new Date()
 ): string {
+  const unchecked = request.uncheckedChainIds ?? [];
+  const uncheckedLine =
+    unchecked.length > 0 ? ` We couldn’t check ${names(unchecked)}, so it may still be open there.` : '';
   const stage = recoveryWarningStage(request);
   switch (stage) {
     case 'cancel-failed': {
       const undelivered = request.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED');
-      return `A cancel didn’t go through on ${names(undelivered.map((chain) => chain.chainId))}. The request is still open there.`;
+      return `A cancel didn’t go through on ${names(undelivered.map((chain) => chain.chainId))}. The request is still open there.${uncheckedLine}`;
     }
     case 'reported-closed': {
       const where = recoveryReportedClosedChainIds(request);
       const due = earliest(
         request.onChain.filter((entry) => where.includes(entry.chainId)).map((entry) => entry.executeAt)
       );
-      return `A recovery request is still open on ${names(where)} although it was reported as closed. It can complete ${completesWhen(due, now)}. Cancel it now.`;
+      return `A recovery request is still open on ${names(where)} although it was reported as closed. It can complete ${completesWhen(due, now)}.${uncheckedLine} Cancel it now.`;
     }
     case 'waiting': {
       const when = completesWhen(recoveryWarningDueAt(request), now);
-      return `Your guardians approved a request to add a new passkey. It completes ${when} unless you cancel it.`;
+      return `Your guardians approved a request to add a new passkey. It completes ${when} unless you cancel it.${uncheckedLine}`;
     }
     case 'held':
-      return 'Your guardians approved a request to add a new passkey. A daily limit is holding it for now, and it goes ahead if a guardian approves again later today.';
+      return `Your guardians approved a request to add a new passkey. A daily limit is holding it for now, and it goes ahead if a guardian approves again later today.${uncheckedLine}`;
     case 'collecting': {
       const missing =
         request.threshold !== null && request.collected !== null
@@ -808,13 +922,14 @@ export function recoveryWarningText(
         missing === null
           ? 'It still needs guardian approvals.'
           : `It needs ${missing} more guardian ${missing === 1 ? 'approval' : 'approvals'}.`
-      }`;
+      }${uncheckedLine}`;
     }
     case 'paused':
       return `Someone asked to add a new passkey to this account. Recovery is paused on ${names(
         recoveryPausedChainIds(request)
-      )}, so the request can’t move there until recovery is back on.`;
+      )}, so the request can’t move there until recovery is back on.${uncheckedLine}`;
+    case 'unchecked':
     case 'open':
-      return 'Someone asked to add a new passkey to this account.';
+      return `Someone asked to add a new passkey to this account.${uncheckedLine}`;
   }
 }

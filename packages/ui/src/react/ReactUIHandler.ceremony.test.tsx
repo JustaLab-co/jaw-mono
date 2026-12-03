@@ -14,6 +14,8 @@ import {
   JAW,
   Mode,
   RecoveryBackendError,
+  RecoveryNetworkCancelError,
+  buildCancelRecoveryRequestCall,
   describeRecoveryError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
@@ -33,6 +35,8 @@ import type { RecoveryFailureView } from '../components/RecoveryErrorNotice';
 const approveRecovery = vi.fn();
 const cancelRecovery = vi.fn();
 const cancelRecoveryOnNetwork = vi.fn();
+const listOwners = vi.fn();
+const calculateGasCost = vi.fn();
 const getAccount = vi.fn();
 const restoreAccount = vi.fn();
 const getCeremony = vi.fn();
@@ -104,6 +108,8 @@ type CancelProps = {
   onCancelOnNetwork?: (chainId: number, shown: RecoveryCancelResult['networks']) => void;
   canCancelOnNetwork?: (chainId: number) => boolean;
   networkCancel?: { chainId: number; state: string } | null;
+  estimateCancelOnNetwork?: (chainId: number) => Promise<string>;
+  sponsoredOn?: (chainId: number) => boolean;
 };
 let cancelDialog: CancelProps | null = null;
 vi.mock('../components/RecoveryCancelDialog', () => ({
@@ -245,6 +251,8 @@ beforeEach(() => {
     approveRecovery,
     cancelRecovery,
     cancelRecoveryOnNetwork,
+    listOwners,
+    calculateGasCost,
     getAccount,
     restoreAccount,
     getCeremony,
@@ -256,6 +264,8 @@ beforeEach(() => {
     mock.mockReset();
   }
   getRecoveryConfig.mockResolvedValue({ chains: [] });
+  // The owners on the network a cancel is sent on: the request's new passkey is none of them.
+  listOwners.mockResolvedValue([{ index: 0, ownerBytes: `0x${'cc'.repeat(64)}`, kind: 'signer' }]);
   readRecoveryRequests.mockImplementation(async (account: Address, _chains: unknown, apiKey?: string) => {
     const listed = (await listAllCeremonies(account, undefined, apiKey)) as CeremonyListEntry[];
     const pending = await Promise.all(
@@ -272,6 +282,8 @@ beforeEach(() => {
     approveRecovery,
     cancelRecovery,
     cancelRecoveryOnNetwork,
+    listOwners,
+    calculateGasCost,
   }));
   restoreAccount.mockResolvedValue({ address: ACCOUNT, cancelRecovery });
   getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
@@ -810,7 +822,7 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
 
   it('cancels with a transaction from the same account on the network the screen names, and answers the app with it', async () => {
     getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(8453, 'DISABLED')]));
-    cancelRecoveryOnNetwork.mockResolvedValue(`0x${'ee'.repeat(32)}`);
+    cancelRecoveryOnNetwork.mockResolvedValue({ chainId: 8453, transactionHash: `0x${'ee'.repeat(32)}`, gone: true });
     const { answer } = await openCancel();
     expect(cancelDialog?.canCancelOnNetwork?.(8453)).toBe(true);
     const shown: RecoveryCancelResult['networks'] = [
@@ -836,6 +848,80 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
         ],
       },
     });
+  });
+
+  describe('a cancel sent as a transaction that did not leave the request gone', () => {
+    const SHOWN: RecoveryCancelResult['networks'] = [
+      { chainId: 84_532, status: 'cancel-requested' },
+      { chainId: 8453, status: 'skipped', reason: 'switched-off' },
+    ];
+    const TX = `0x${'ee'.repeat(32)}` as Hex;
+
+    beforeEach(() => {
+      getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(8453, 'DISABLED')]));
+    });
+
+    it.each([
+      ['the manager there still holds the request', { chainId: 8453, transactionHash: TX, gone: false }, 'still-open'],
+      ['the manager there could not be read again', { chainId: 8453, transactionHash: TX, gone: null }, 'unchecked'],
+    ])('answers the app nothing when %s, and closing answers as it did before', async (_, sent, state) => {
+      cancelRecoveryOnNetwork.mockResolvedValue(sent);
+      const { answer, isSettled } = await openCancel();
+
+      await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, SHOWN));
+
+      expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state });
+      expect(isSettled()).toBe(false);
+      await act(async () => cancelDialog?.onCancel?.());
+      await expect(answer).resolves.toMatchObject({ approved: false });
+    });
+
+    it('says the transaction reverted, answering the app nothing, and sends it again when asked', async () => {
+      cancelRecoveryOnNetwork
+        .mockRejectedValueOnce(new RecoveryNetworkCancelError(REQUEST_ID, 8453, TX))
+        .mockResolvedValueOnce({ chainId: 8453, transactionHash: TX, gone: true });
+      const { answer, isSettled } = await openCancel();
+
+      await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, SHOWN));
+      expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state: 'reverted' });
+      expect(isSettled()).toBe(false);
+
+      await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, SHOWN));
+      expect(cancelRecoveryOnNetwork).toHaveBeenCalledTimes(2);
+      expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state: 'done' });
+      await expect(answer).resolves.toMatchObject({ approved: true });
+    });
+
+    it('says the recovery already completed there once the request’s new passkey owns the account there', async () => {
+      cancelRecoveryOnNetwork.mockRejectedValue(new RecoveryNetworkCancelError(REQUEST_ID, 8453, TX));
+      listOwners.mockResolvedValue([
+        { index: 0, ownerBytes: `0x${'cc'.repeat(64)}`, kind: 'signer' },
+        { index: 3, ownerBytes: SUBJECT.toUpperCase().replace('0X', '0x'), kind: 'other' },
+      ]);
+      const { isSettled } = await openCancel();
+
+      await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, SHOWN));
+
+      expect(listOwners).toHaveBeenCalled();
+      expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state: 'completed' });
+      expect(isSettled()).toBe(false);
+    });
+  });
+
+  it('estimates the fee of a cancel sent as a transaction with the account on that network, and says where the app pays it', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(8453, 'DISABLED')]));
+    calculateGasCost.mockResolvedValue('0.0004');
+    await send(
+      'wallet_cancelRecovery',
+      { address: ACCOUNT, chainId: 84_532, requestId: REQUEST_ID },
+      { paymasters: { 84_532: { url: 'https://paymaster.example' } } }
+    );
+
+    await expect(cancelDialog?.estimateCancelOnNetwork?.(8453)).resolves.toBe('0.0004');
+    expect(getAccount).toHaveBeenLastCalledWith(expect.objectContaining({ chainId: 8453, apiKey: 'test-key' }));
+    expect(calculateGasCost).toHaveBeenCalledWith([buildCancelRecoveryRequestCall(REQUEST_ID)]);
+    expect(cancelDialog?.sponsoredOn?.(84_532)).toBe(true);
+    expect(cancelDialog?.sponsoredOn?.(8453)).toBe(false);
   });
 
   it('sends nothing on another network when the passkey there signs for another account, and says why', async () => {

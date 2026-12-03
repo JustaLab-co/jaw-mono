@@ -14,11 +14,13 @@ import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import { formatRecoveryDelay } from '../../utils/recoverySetup';
 import {
   RECOVERY_DETAILS_UNREAD_TEXT,
+  RECOVERY_EXPIRY_UNREAD_TEXT,
   RECOVERY_REQUEST_ENDING_TEXT,
   ceremonyDetailsKnown,
   formatRecoveryDueAt,
   formatRecoveryOpened,
   recoveryCodeOf,
+  recoveryExpiryKnown,
   recoveryPausedChainIds,
   recoveryRequestStage,
   type GuardianApprovalBlock,
@@ -106,7 +108,9 @@ export function GuardianRequestFacts({
             ? 'Not set'
             : `${wait} before it works`}
       </RecoveryFact>
-      <RecoveryFact label="Approval valid until">{formatRecoveryDueAt(ceremony.expiry)}</RecoveryFact>
+      <RecoveryFact label="Approval valid until">
+        {recoveryExpiryKnown(ceremony.expiry) ? formatRecoveryDueAt(ceremony.expiry) : RECOVERY_EXPIRY_UNREAD_TEXT}
+      </RecoveryFact>
       {guardian && (
         <RecoveryFact label="Approving as">
           <GuardianValue address={guardian} mainnetRpcUrl={mainnetRpcUrl} />
@@ -241,7 +245,9 @@ export function GuardianBlockNotice({
     return (
       <RecoveryNotice tone="info" title="This request is paused">
         {`Recovery is paused on ${chainNames(paused)}. It picks up again there once it’s switched back on.${
-          landed ? '' : ` If it stays paused, the request expires on ${formatRecoveryDueAt(ceremony.expiry)}.`
+          landed || !recoveryExpiryKnown(ceremony.expiry)
+            ? ''
+            : ` If it stays paused, the request expires on ${formatRecoveryDueAt(ceremony.expiry)}.`
         }`}
       </RecoveryNotice>
     );

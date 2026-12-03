@@ -121,6 +121,22 @@ describe('what the warning says about a request', () => {
     expect(text).toContain('A cancel didn’t go through on Base. The request is still open there.');
   });
 
+  it('shows a request open only because a network that may hold it could not be read, naming that network, and says to cancel it if it wasn’t you', async () => {
+    const text = await show([
+      request(FIRST, {
+        chains: [chain(8453, 'FAILED')],
+        onChain: [{ chainId: 8453, pending: null, executeAt: null }],
+        uncheckedChainIds: [8453],
+      }),
+    ]);
+
+    expect(text).toContain('Someone is recovering this account');
+    expect(text).toContain(
+      'Someone asked to add a new passkey to this account. We couldn’t check Base, so it may still be open there. If this wasn’t you, cancel it now.'
+    );
+    expect(button('Review and cancel')).toBeDefined();
+  });
+
   it('says what holding and pausing mean', async () => {
     expect(await show([request(FIRST, { chains: [chain(8453, 'QUEUE_BLOCKED')] })])).toContain(
       'A daily limit is holding it for now, and it goes ahead if a guardian approves again later today.'

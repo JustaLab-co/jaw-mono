@@ -1,15 +1,18 @@
 import type { Ceremony, RecoveryCancelNetwork, RecoveryCancelResult } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
+import type { RecoveryNetworkCancelOutcome } from '../../utils/recoveryRequest';
 import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
 /**
- * A cancel sent as a transaction from the account on one network: on its way, landed, or failed
- * with why, in `recoveryErrorCopy`'s words with the one action it allows.
+ * A cancel sent as a transaction from the account on one network: on its way (`sending`), or where
+ * it left the request there (`recoveryNetworkCancelOutcome`). Only `done` says the request is
+ * cancelled there. A cancel that `failed` carries why, in `recoveryErrorCopy`'s words. Every
+ * outcome but `done` and `completed` offers to send it again.
  */
 export interface RecoveryNetworkCancel {
   chainId: number;
-  state: 'sending' | 'done' | 'failed';
+  state: 'sending' | RecoveryNetworkCancelOutcome;
   failure?: RecoveryFailureView | null;
 }
 
@@ -90,4 +93,13 @@ export interface RecoveryCancelDialogProps {
   connectedChainId?: number;
   /** The last cancel sent as a transaction, while it is on screen. */
   networkCancel?: RecoveryNetworkCancel | null;
+  /**
+   * The network fee of a cancel sent as a transaction on a network, in that network's own coin, as
+   * a decimal string: `Account.calculateGasCost([buildCancelRecoveryRequestCall(requestId)])` with
+   * the account there. Shown in the fee row the transaction screens use. Absent, the offer only
+   * says the transaction has a network fee.
+   */
+  estimateCancelOnNetwork?: (chainId: number) => Promise<string>;
+  /** Whether the app's paymaster pays the network fee of a transaction on a network. */
+  sponsoredOn?: (chainId: number) => boolean;
 }

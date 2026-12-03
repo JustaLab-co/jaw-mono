@@ -2,6 +2,7 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   planRecoverySync,
   standardErrorCodes,
+  type Account,
   type AdminBatchChain,
   type AdminBatchStatus,
   type ReachableRecoveryChainConfig,
@@ -9,6 +10,7 @@ import {
   type RecoveryMethod,
   type RecoveryMethodInput,
   type RecoveryNetwork,
+  type RecoveryAcknowledgement,
   type RecoveryNetworksPlan,
   type RecoveryOpenableRequest,
   type RecoverySyncPlan,
@@ -368,6 +370,35 @@ export function recoverySyncOffer(plan: RecoveryNetworksPlan, chainIds?: readonl
   }
 }
 
+/** A repair read for its review: what `Account.syncRecovery` signs for it, and where from. */
+export type RecoveryRepairRead = {
+  /** The networks it is for; every one that differs when absent */
+  chainIds?: number[];
+  /** The network whose guardian list the user picked to keep; the one most networks share when absent */
+  baseChainId?: number;
+  plan: RecoverySyncPlan;
+  /** The networks as read planned from `baseChainId`, when it is set */
+  networks?: RecoveryNetworksPlan;
+};
+
+/**
+ * Reads the repair a screen is about to show for `chainIds`, as `Account.syncRecovery` would sign
+ * it. With `baseChainId` (the list the user picked to keep), the networks and the repair are both
+ * read planned from that network, and the repair is signed with it.
+ */
+export async function readRecoveryRepair(
+  account: Pick<Account, 'getRecoveryNetworks' | 'getRecoverySyncPlan'>,
+  chainIds?: number[],
+  baseChainId?: number
+): Promise<RecoveryRepairRead> {
+  if (baseChainId === undefined) return { chainIds, plan: await account.getRecoverySyncPlan({ chainIds }) };
+  const [networks, plan] = await Promise.all([
+    account.getRecoveryNetworks({ baseChainId }),
+    account.getRecoverySyncPlan({ chainIds, baseChainId }),
+  ]);
+  return { chainIds, baseChainId, plan, networks };
+}
+
 /**
  * What the repair action says: "Set up on Base and OP Mainnet" when every network it reaches holds
  * no guardians yet, else "Bring Base in line". `names` turns network ids into a sentence's names.
@@ -446,9 +477,10 @@ export function recoveryChangeRows(
 
 /**
  * Whether core refused a setup or a repair because the plan it would sign now is not the one the
- * screen showed (`expected`), or because a request whose approvals are still valid could now be
- * opened where the screen showed none: nothing was signed, and the screen reads the plan again,
- * shows it and asks again.
+ * screen showed (`expected`), or because a request whose approvals may be valid, or requests that
+ * could not be read, now need acknowledging where the screen did not show them
+ * (`data.openableRequests`, `data.unreadRequests`): nothing was signed, and the screen reads the
+ * plan again, shows it and asks again.
  */
 export function isRecoveryPlanChanged(error: unknown): boolean {
   const refusal = error as { code?: unknown; message?: unknown; data?: { openableRequests?: unknown } } | null;
@@ -457,10 +489,18 @@ export function isRecoveryPlanChanged(error: unknown): boolean {
   return typeof refusal.message === 'string' && /changed since it was shown/.test(refusal.message);
 }
 
+/** When a request's approvals end, as a time to sort by: one that can't be read sorts last. */
+function approvalsEnd(request: RecoveryOpenableRequest): number {
+  const end = Date.parse(request.expiry);
+  return Number.isFinite(end) ? end : Number.POSITIVE_INFINITY;
+}
+
 /**
  * The lines that ask the user to wait before adding guardians: one per request whose approvals,
- * still valid, the change would let be opened, soonest expiry first. `names` turns network ids
- * into a sentence's names, and `when` an ISO 8601 moment into the words a row uses.
+ * still valid, the change would let be opened, soonest end first. A request whose end can't be
+ * read says its approvals may still be valid and that their end couldn't be checked, and comes
+ * last. `names` turns network ids into a sentence's names, and `when` an ISO 8601 moment into the
+ * words a row uses.
  */
 export function recoveryOpenableRequestLines(
   requests: readonly RecoveryOpenableRequest[],
@@ -468,11 +508,41 @@ export function recoveryOpenableRequestLines(
   when: (iso: string) => string
 ): string[] {
   return [...requests]
-    .sort((a, b) => Date.parse(a.expiry) - Date.parse(b.expiry))
-    .map(
-      (request) =>
-        `A cancelled recovery request for this account still has valid approvals until ${when(request.expiry)}. Adding the same guardians on ${names(
-          [...request.chainIds].sort((a, b) => a - b)
-        )} before then would let that request be opened there.`
-    );
+    .sort((a, b) => {
+      const [left, right] = [approvalsEnd(a), approvalsEnd(b)];
+      return left === right ? 0 : left < right ? -1 : 1;
+    })
+    .map((request) => {
+      const where = names([...request.chainIds].sort((a, b) => a - b));
+      return Number.isFinite(Date.parse(request.expiry))
+        ? `A recovery request for this account still has valid approvals until ${when(request.expiry)}. Adding the same guardians on ${where} before then would let that request be opened there.`
+        : `A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on ${where} could let that request be opened there.`;
+    });
+}
+
+/**
+ * The notice for a change that could let a request that was not read be opened (a plan's
+ * `unreadRequests`): shown with the requests' lines, and acknowledged as `'unread-requests'`.
+ */
+export const RECOVERY_UNREAD_REQUESTS_TEXT =
+  'Some recent recovery requests for this account couldn’t be checked. Adding guardians or lowering the number of approvals needed could let one of them be opened.';
+
+/**
+ * What a screen acknowledges once the user went ahead from the notices it showed: the id of each
+ * request it listed, and `'unread-requests'` when it showed `RECOVERY_UNREAD_REQUESTS_TEXT`.
+ * Nothing it didn't show.
+ */
+export function recoveryAcknowledgements(
+  shown: readonly RecoveryOpenableRequest[],
+  unreadShown: boolean
+): RecoveryAcknowledgement[] {
+  return [...shown.map((request) => request.requestId), ...(unreadShown ? (['unread-requests'] as const) : [])];
+}
+
+/**
+ * A repair that leaves a network needing fewer approvals than it needs now, in plain words:
+ * "Fewer approvals needed: 1 instead of 2", with the network's name when the row covers several.
+ */
+export function recoveryFewerApprovalsText(to: number, from: number, network?: string): string {
+  return `Fewer approvals needed${network ? ` on ${network}` : ''}: ${to} instead of ${from}`;
 }

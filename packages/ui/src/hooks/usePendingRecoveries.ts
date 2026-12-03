@@ -10,23 +10,36 @@ import {
   isRecoveryBackendError,
   readRecoveryRequests,
   type CeremonyListEntry,
+  type RecoveryRetry,
 } from '@jaw.id/core';
 import type { Address } from 'viem';
 import { recoveryWarningStage, type PendingRecovery } from '../utils/recoveryRequest';
 
 /**
- * After a failed check, how long the hook waits before each try of its own, for a failure that
- * is no recovery error that passes soon; one that does waits what `decideRecoveryRetry` gives it.
- * Once the tries are spent it waits for `retry`.
+ * After a failed check, how long the hook waits before each try of its own. A failure the backend
+ * says passes soon waits what `decideRecoveryRetry` gives it, and never less than the wait the
+ * server asked for; one it says passes later is not tried again on its own. Once the tries are
+ * spent the hook waits for `retry`.
  */
 export const PENDING_RECOVERIES_RETRY_MS: readonly number[] = [2_000, 4_000, 8_000];
 
+/** How many requests' approvals the hook reads at once. */
+export const PENDING_APPROVALS_IN_FLIGHT = 4;
+
 /**
- * The account's recovery requests that can still complete, or why that is not known:
+ * How many requests' approvals the hook reads at most, the newest first. A request past it is
+ * shown without its count, as one whose approvals were not read.
+ */
+export const MAX_PENDING_APPROVAL_READS = 20;
+
+/**
+ * The account's open recovery requests, or why they are not known:
  * - `idle`: no account to read.
  * - `checking`: the read is on its way.
- * - `none`: the account has no request that can still complete.
- * - `pending`: it has these, newest first.
+ * - `none`: no request is open, as core's `pending` read says: none is listed as open, held by a
+ *   manager, or possibly held where a network could not be read. It says nothing of closed
+ *   requests whose guardian approvals are still valid.
+ * - `pending`: these are open, newest first.
  * - `failed`: they could not be read, in full or at all. Nothing is known, so a screen says it
  *   could not check, never that nothing is pending. `error` is what the read failed with.
  *
@@ -61,34 +74,64 @@ async function approvalsOf(
 
 /**
  * Every request open somewhere, as core's `readRecoveryRequests` sorts them, with the manager's
- * answer per network and, while collecting, its approvals.
+ * answer per network and, while collecting, its approvals: read `PENDING_APPROVALS_IN_FLIGHT` at a
+ * time, for the newest `MAX_PENDING_APPROVAL_READS` requests still collecting.
  */
 async function readPending(account: Address, apiKey?: string): Promise<PendingRecovery[]> {
   const { chains } = await getRecoveryConfig(account, apiKey);
   const { pending } = await readRecoveryRequests(account, chains, apiKey);
-  return await Promise.all(
-    pending.map(async (entry) => {
-      const onChain = entry.onChain ?? [];
-      const stage = recoveryWarningStage({ chains: entry.chains, onChain });
-      const approvals =
-        stage === 'collecting' ? await approvalsOf(entry, apiKey) : { threshold: null, collected: null };
-      return { ...entry, onChain, ...approvals };
-    })
-  );
+  const requests = pending.map((entry) => ({ ...entry, onChain: entry.onChain ?? [] }));
+  const collecting = requests
+    .filter((entry) => recoveryWarningStage(entry) === 'collecting')
+    .slice(0, MAX_PENDING_APPROVAL_READS);
+  const approvals = new Map<CeremonyListEntry, { threshold: number | null; collected: number | null }>();
+  let next = 0;
+  const reader = async () => {
+    while (next < collecting.length) {
+      const entry = collecting[next++];
+      approvals.set(entry, await approvalsOf(entry, apiKey));
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PENDING_APPROVALS_IN_FLIGHT, collecting.length) }, reader));
+  return requests.map((entry) => ({ ...entry, ...(approvals.get(entry) ?? { threshold: null, collected: null }) }));
+}
+
+/** The retry rule a recovery backend error carries, when the error is one. */
+function retryOf(error: unknown): RecoveryRetry | undefined {
+  return isRecoveryBackendError(error) ? error.retry : undefined;
 }
 
 /**
- * The account's recovery requests that can still complete, newest first: what `Account.getRecovery`
- * returns as `pending`, read with no session behind it (`getRecoveryConfig`, then
- * `readRecoveryRequests`), so the owner's warning and the guardian's "more than one open request"
- * can read it before anyone signs in. A request the backend calls failed, cancelled, skipped or not
- * included is in it while a network's manager still holds it.
+ * How long the hook waits before its own next try after the `attempt`-th failure, counted from 0;
+ * null when it leaves the next one to `retry`. A failure that passes later gave no wait, so it is
+ * not tried again on its own. One that passes soon waits what `decideRecoveryRetry` gives it, else
+ * the hook's own wait, and never less than the wait the server asked for. Any other failure waits
+ * the hook's own `PENDING_RECOVERIES_RETRY_MS`.
+ */
+function nextTryAfter(error: unknown, attempt: number): number | null {
+  const own = PENDING_RECOVERIES_RETRY_MS[attempt];
+  if (own === undefined) return null;
+  const rule = retryOf(error);
+  if (rule?.kind === 'later') return null;
+  if (rule?.kind !== 'soon' || !isRecoveryBackendError(error)) return own;
+  const decision = decideRecoveryRetry(error, attempt + 1);
+  return Math.max(decision.retry ? decision.afterMs : own, rule.afterMs);
+}
+
+/**
+ * The account's open recovery requests, newest first: what `Account.getRecovery` returns as
+ * `pending`, read with no session behind it (`getRecoveryConfig`, then `readRecoveryRequests`), so
+ * the owner's warning and the guardian's "more than one open request" can read it before anyone
+ * signs in. A request the backend calls failed, cancelled, skipped or not included is in it while a
+ * network's manager still holds it, or may hold it where the network could not be read
+ * (`uncheckedChainIds`).
  *
  * A read that fails, or a list that could not be read in full (`RecoveryListIncompleteError`),
  * is `failed`, never `none`; a read again for the same account that fails keeps the last answer
  * on screen, marked `stale`. The hook then tries again on its own, after each of
- * `PENDING_RECOVERIES_RETRY_MS` or the wait `decideRecoveryRetry` gives an error that passes soon,
- * and after that waits for `retry`. A failure the backend says will not pass is not tried again.
+ * `PENDING_RECOVERIES_RETRY_MS`, or for an error that passes soon the wait `decideRecoveryRetry`
+ * gives it, never sooner than the server asked; after that it waits for `retry`. A failure the
+ * backend says will not pass, or passes only later, is not tried again on its own.
  *
  * @param account - The account to read; nothing is read without one
  */
@@ -126,11 +169,9 @@ export function usePendingRecoveries(account: Address | undefined, apiKey?: stri
             : { status: 'failed', error }
         );
         if (isFinalRecoveryError(error)) return;
-        const fallback = PENDING_RECOVERIES_RETRY_MS[attempt];
-        if (fallback === undefined) return;
-        const decision =
-          isRecoveryBackendError(error) && error.retry.kind === 'soon' ? decideRecoveryRetry(error, attempt + 1) : null;
-        timer = setTimeout(() => void read(attempt + 1), decision?.retry ? decision.afterMs : fallback);
+        const wait = nextTryAfter(error, attempt);
+        if (wait === null) return;
+        timer = setTimeout(() => void read(attempt + 1), wait);
       }
     };
     setCheck((previous) =>

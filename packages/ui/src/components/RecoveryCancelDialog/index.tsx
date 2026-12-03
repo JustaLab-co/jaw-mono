@@ -28,11 +28,14 @@ import {
   chainNames,
 } from '../RecoveryDialog/Sections';
 import { RecoveryScreen } from '../RecoveryStartDialog/RecoveryScreen';
-import { RecoveryErrorNotice } from '../RecoveryErrorNotice';
+import { RecoveryErrorNotice, type RecoveryFailureView } from '../RecoveryErrorNotice';
+import { NetworkFeeRow } from '../NetworkFeeRow';
 import { useRecoveryName } from '../GuardianApproveDialog/GuardianApproval';
 import { cn } from '../../lib/utils';
 import { getDisplayAddress } from '../../utils';
+import { resolveNativeSymbol } from '../../utils/nativeSymbol';
 import { useChainIcons } from '../../hooks/useChainIcons';
+import { useFeeTokenPrice } from '../../hooks/useFeeTokenPrice';
 import { useRecoveryRelayStatus } from '../../hooks/useRecoveryRelayStatus';
 import { formatRecoveryDelay, recoveryMethodAddress } from '../../utils/recoverySetup';
 import {
@@ -48,6 +51,8 @@ import {
   recoveryCancelOutcomes,
   recoveryCancelPausedChainIds,
   recoveryLiveOnChain,
+  recoveryNetworkCancelRetryable,
+  recoveryNetworkCancelText,
   recoveryNothingToCancel,
   recoveryRequestStage,
   type RecoveryCancelNetworkOutcome,
@@ -82,6 +87,67 @@ const HEADLINE_TEXT = {
   nothing: 'Nothing left to cancel',
 } as const;
 
+/** A failure's words and Details, without a button of its own: the offer's button sends again. */
+const wordsOnly = (failure: RecoveryFailureView): RecoveryFailureView => ({
+  copy: { ...failure.copy, action: { kind: 'none' }, check: false },
+  details: failure.details,
+});
+
+/**
+ * The network fee of a cancel sent as a transaction on one network, in the fee row the transaction
+ * screens use: estimated when the offer shows, and again on its Retry.
+ */
+function NetworkCancelFee({
+  chainId,
+  estimate,
+  sponsored,
+  icon,
+}: {
+  chainId: number;
+  estimate: (chainId: number) => Promise<string>;
+  sponsored: boolean;
+  icon?: string;
+}) {
+  const symbol = resolveNativeSymbol({ chainId });
+  const price = useFeeTokenPrice(symbol);
+  const [fee, setFee] = useState<{ gasFee?: string; failed?: boolean } | null>(null);
+  const [round, setRound] = useState(0);
+  // The host's latest estimate: a new function on each render does not estimate again.
+  const estimateRef = useRef(estimate);
+  estimateRef.current = estimate;
+  useEffect(() => {
+    let live = true;
+    setFee(null);
+    estimateRef.current(chainId).then(
+      (gasFee) => live && setFee({ gasFee }),
+      () => live && setFee({ failed: true })
+    );
+    return () => {
+      live = false;
+    };
+  }, [chainId, round]);
+
+  // A coin this SDK doesn't know is never labelled or priced as another.
+  if (!symbol) return null;
+  return (
+    <div className="w-full">
+      <NetworkFeeRow
+        blockReason={fee?.failed ? 'estimation-failed' : null}
+        onRetryEstimation={() => setRound((value) => value + 1)}
+        gasFee={fee?.gasFee}
+        gasFeeLoading={fee === null}
+        sponsored={sponsored}
+        nativeSymbol={symbol}
+        nativeTokenPrice={price}
+        networkName={chainName(chainId)}
+        chainId={chainId}
+        chainIcon={<NetworkIcon icon={icon} />}
+        hasSelectablePaymentOption={false}
+      />
+    </div>
+  );
+}
+
 /**
  * The owner's cancel: someone asked to add a new passkey to the account, and the owner, still
  * holding a key, stops it. One signature, relayed to every network where the request can still
@@ -94,8 +160,10 @@ const HEADLINE_TEXT = {
  *
  * Where the request can still complete but a relayed cancel can't reach it (recovery is paused
  * there, or the request isn't listed for that network), the screen offers a cancel sent as a
- * transaction from the account on that network, when the host can send one there, and otherwise
- * says to connect on that network.
+ * transaction from the account on that network, with its network fee, when the host can send one
+ * there, and otherwise says to connect on that network. That cancel reads cancelled only once the
+ * manager there no longer holds the request; otherwise the screen says what happened and offers to
+ * send it again, unless the recovery already completed there.
  *
  * What is signed is the cancel of the request this screen shows, by its id.
  */
@@ -124,6 +192,8 @@ export const RecoveryCancelDialog = ({
   canCancelOnNetwork,
   connectedChainId,
   networkCancel,
+  estimateCancelOnNetwork,
+  sponsoredOn,
 }: RecoveryCancelDialogProps) => {
   const { name: owner, avatar } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
   const icons = useChainIcons(apiKey);
@@ -177,7 +247,13 @@ export const RecoveryCancelDialog = ({
 
   // A network the host can send a transaction on now.
   const actsOn = (chainId: number) => (canCancelOnNetwork ? canCancelOnNetwork(chainId) : chainId === connectedChainId);
-  const cancelledOnNetwork = (chainId: number) => networkCancel?.chainId === chainId && networkCancel.state === 'done';
+  // A cancel sent as a transaction left nothing more to send there: the request is gone, or the
+  // recovery already completed.
+  const settledOnNetwork = (chainId: number) =>
+    networkCancel?.chainId === chainId && (networkCancel.state === 'done' || networkCancel.state === 'completed');
+  // The last cancel sent as a transaction may not have stopped the request: it is offered again.
+  const networkCancelRetryable =
+    !!networkCancel && networkCancel.state !== 'sending' && recoveryNetworkCancelRetryable(networkCancel.state);
   // The networks a relayed cancel can't reach where the request can still complete, after the
   // outcome: paused there, or held there without being listed.
   const unreachableByRelay: Array<{ chainId: number; why: 'paused' | 'unlisted' }> = [
@@ -200,12 +276,12 @@ export const RecoveryCancelDialog = ({
   const offersTransaction =
     !!onCancelOnNetwork &&
     (result ? unreachableByRelay.map((network) => network.chainId) : reviewUnreachable).some(
-      (chainId) => actsOn(chainId) && !cancelledOnNetwork(chainId)
+      (chainId) => actsOn(chainId) && !settledOnNetwork(chainId)
     );
   const answered = !!result || networkCancel?.state === 'done';
   const awaitingUser =
     networkCancel?.state === 'sending' ||
-    (answered && (offersCancelAgain || offersTransaction || !!error || !!failure || networkCancel?.state === 'failed'));
+    (answered && (offersCancelAgain || offersTransaction || !!error || !!failure || networkCancelRetryable));
   useEffect(() => {
     onAwaitingUserChange?.(awaitingUser);
   }, [awaitingUser, onAwaitingUserChange]);
@@ -232,17 +308,26 @@ export const RecoveryCancelDialog = ({
 
   /**
    * What the screen offers for a network where the request can still complete while a relayed
-   * cancel can't reach it: a cancel sent as a transaction from the account there, when the host
-   * can send one now; otherwise where to go to send it. Null when the host sends none.
+   * cancel can't reach it: a cancel sent as a transaction from the account there, with its network
+   * fee, when the host can send one now; otherwise where to go to send it. Null when the host sends
+   * none. After one was sent: cancelled only once the request is gone there, the recovery already
+   * completed once its new passkey owns the account there, and otherwise what happened, with the
+   * button to send it again.
    */
   const transactionOffer = (chainId: number, shown: RecoveryCancelNetwork[]): ReactNode => {
     if (!onCancelOnNetwork) return null;
     const name = chainName(chainId);
     const state: RecoveryNetworkCancel | null = networkCancel?.chainId === chainId ? networkCancel : null;
-    if (state?.state === 'done') {
+    if (state?.state === 'done' || state?.state === 'completed') {
       return (
-        <p key={`tx-${chainId}`} className="text-success text-body-sm font-medium">
-          {`Cancelled on ${name}. The request can no longer complete there.`}
+        <p
+          key={`tx-${chainId}`}
+          className={cn(
+            'text-body-sm font-medium',
+            state.state === 'done' ? 'text-success' : 'text-destructive dark:text-negative'
+          )}
+        >
+          {recoveryNetworkCancelText(state.state, name)}
         </p>
       );
     }
@@ -254,19 +339,38 @@ export const RecoveryCancelDialog = ({
       );
     }
     const sending = state?.state === 'sending';
+    const outcome = state && state.state !== 'sending' ? state.state : null;
+    const sponsored = sponsoredOn?.(chainId) ?? false;
     return (
-      <div key={`tx-${chainId}`} className="flex flex-col gap-2">
-        <p className="text-muted-foreground text-body-sm">{`This is a transaction on ${name} with a network fee.`}</p>
+      <div key={`tx-${chainId}`} className="flex w-full flex-col gap-2">
+        {outcome && (
+          <p className="text-destructive dark:text-negative text-body-sm font-medium">
+            {recoveryNetworkCancelText(outcome, name)}
+          </p>
+        )}
+        {outcome === 'failed' && state?.failure && <RecoveryErrorNotice failure={wordsOnly(state.failure)} />}
+        <p className="text-muted-foreground text-body-sm">
+          {sponsored
+            ? `This is a transaction on ${name}. Its network fee is paid by this app.`
+            : `This is a transaction on ${name} with a network fee.`}
+        </p>
+        {estimateCancelOnNetwork && (
+          <NetworkCancelFee
+            chainId={chainId}
+            estimate={estimateCancelOnNetwork}
+            sponsored={sponsored}
+            icon={icons[chainId]}
+          />
+        )}
         <Button
           variant="destructive"
           onClick={() => onCancelOnNetwork(chainId, shown)}
-          disabled={sending || networkCancel?.state === 'sending' || isCancelling || !!state?.failure}
+          disabled={sending || networkCancel?.state === 'sending' || isCancelling}
           className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
         >
           {sending && <Spinner className="size-4" />}
           {`Cancel on ${name} with a transaction`}
         </Button>
-        {state?.failure && <RecoveryErrorNotice failure={state.failure} />}
       </div>
     );
   };

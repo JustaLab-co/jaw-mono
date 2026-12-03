@@ -238,6 +238,53 @@ describe('where the guardians are sent', () => {
       expect(text).toContain('Ask the app for the link to send your guardians.');
     }
   });
+
+  it('shows no link for a page with a query string or a fragment, even an empty one', async () => {
+    for (const approveUrl of ['https://keys.jaw.id/recover/approve?', 'https://keys.jaw.id/recover/approve#x']) {
+      const text = await show(ceremony(), { approveUrl });
+
+      expect(text).not.toContain('This link opens a page on');
+      expect(text).not.toContain(REQUEST_ID);
+      expect(text).toContain('Ask the app for the link to send your guardians.');
+    }
+  });
+
+  it('puts one slash before the request id after a page that ends with one', async () => {
+    const text = await show(ceremony(), { approveUrl: 'https://keys.jaw.id/recover/approve/' });
+
+    expect(text).toContain(`https://keys.jaw.id/recover/approve/${REQUEST_ID}`);
+    expect(text).not.toContain('approve//');
+  });
+
+  // A host this long runs past the screen's width on one line: it wraps, whole, and is never cut
+  // short with an ellipsis, so the guardian's destination reads in full.
+  it('shows a long host whole, wrapping instead of being cut short', async () => {
+    const host = `${Array.from({ length: 6 }, (_, n) => `guardian-approvals-${n}`).join('.')}.example`;
+    const text = await show(ceremony(), { approveUrl: `https://${host}/recover` });
+
+    expect(text).toContain(`This link opens a page on ${host}.`);
+    const shown = [...container.querySelectorAll('span')].find((span) => span.textContent === host);
+    expect(shown).toBeDefined();
+    expect(shown?.className).toContain('break-all');
+    expect(shown?.className).not.toContain('truncate');
+    expect(shown?.className).not.toContain('text-ellipsis');
+  });
+});
+
+describe('a request whose expiry can’t be read', () => {
+  it('says it couldn’t be checked where the screen shows when the request is open until, never a date or that it expired', async () => {
+    const text = await show(ceremony({ expiry: 'not a date' }));
+
+    expect(text).toContain('Open untilCouldn’t be checked');
+    expect(text).not.toMatch(/Invalid Date|NaN|expired/i);
+  });
+
+  it('says it couldn’t check when a paused request expires', async () => {
+    const text = await show(ceremony({ expiry: '', collected: 2, chains: [chain(8453, 'DISABLED')] }));
+
+    expect(text).toContain('We couldn’t check when the request expires if it stays paused.');
+    expect(text).not.toMatch(/Invalid Date|NaN|expires on/i);
+  });
 });
 
 describe('a failure on the status screen', () => {
