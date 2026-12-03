@@ -138,8 +138,19 @@ function requestCode(requestId: Hex): string {
   return `${symbols.slice(0, 3).join('')}-${symbols.slice(3).join('')}`;
 }
 
-/** Seeds the playground origin with the account, as an App-Specific sign-up there leaves it. */
-async function seedPlayground(context: BrowserContext, passkey: Passkey) {
+/**
+ * A passkey's key as an account and the recovery contracts hold it: x and y, 64 bytes, without the
+ * 0x04 that marks an uncompressed point.
+ */
+function ownerBytesOf(passkey: Passkey): Hex {
+  return slice(passkey.publicKey, 1);
+}
+
+/**
+ * Seeds the playground origin with the account, as an App-Specific sign-up there leaves it, its
+ * key stored as `publicKey`.
+ */
+async function seedPlayground(context: BrowserContext, passkey: Passkey, publicKey: Hex = passkey.publicKey) {
   const page = await context.newPage();
   await page.goto(`${PLAYGROUND_URL}/core`);
   await page.evaluate(
@@ -150,7 +161,7 @@ async function seedPlayground(context: BrowserContext, passkey: Passkey) {
           { credentialId, publicKey, username: 'e2e', creationDate: new Date().toISOString(), isImported: false },
         ])
       ),
-    { credentialId: passkey.credentialId, publicKey: passkey.publicKey }
+    { credentialId: passkey.credentialId, publicKey }
   );
   await page.close();
 }
@@ -329,6 +340,71 @@ test.describe('start a recovery', () => {
     await (dialog as Page).close();
     await expect(dapp.result()).toHaveText(/^Error/, { timeout: SETTLES });
   });
+
+  /** Finds the account on the start screen and creates the new passkey that recovers it. */
+  async function startFor(dialog: Dialog, account: Address) {
+    await expect(dialog.getByText('Recover your account.')).toBeVisible({ timeout: SETTLES });
+    const field = dialog.getByPlaceholder('Name or address');
+    await field.fill(account);
+    await field.press('Enter');
+    await expect(dialog.getByText('Recovery on', { exact: true })).toBeVisible({ timeout: SETTLES });
+    await dialog.getByRole('button', { name: 'Continue', exact: true }).click();
+    await expect(dialog.getByText('New key, same account.')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Create new passkey' }).click();
+  }
+
+  /** The request the backend opened, once the app has its answer, and that the answer names it. */
+  async function answeredWithRequest(dapp: Dapp, recovery: RecoveryBackend): Promise<Hex> {
+    await expect(dapp.result()).toHaveText(/^OK/, { timeout: SETTLES });
+    expect(recovery.received.ceremonies).toHaveLength(1);
+    const [opened] = recovery.received.ceremonies;
+    const requestId = requestIdOf(opened.account, opened.subject, opened.salt);
+    await expect(dapp.response()).toContainText(requestId);
+    return requestId;
+  }
+
+  test('App-Specific: the wallet_startRecovery entry of an app that never connected keeps the status and the guardian link up after the app has its answer', async ({
+    page,
+    context,
+    passkey,
+    recovery,
+  }) => {
+    recovery.setUp([BASE_SEPOLIA], [ALICE, BOB], 2);
+    const dapp = new Dapp(page, context);
+    await page.goto('/core?mode=app-specific');
+    await expect(page.getByRole('button', { name: /^Execute/ }).last()).toBeEnabled();
+    await dapp.select('Recovery', 'wallet_startRecovery');
+    await dapp.executeWithoutDialog();
+    await startFor(page, passkey.account);
+
+    const requestId = await answeredWithRequest(dapp, recovery);
+    await expect(page.getByText('Ask your guardians.')).toBeVisible();
+    await expect(page.getByText(requestCode(requestId))).toBeVisible();
+    const link = `${PLAYGROUND_URL}/recover/approve/${requestId}`;
+    await expect(page.getByText(link.replace(/^https?:\/\//, ''), { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Done for now' }).click();
+    await expect(page.getByText('Ask your guardians.')).toHaveCount(0);
+  });
+
+  test('Cross-Platform: the wallet_startRecovery entry of an app that never connected keeps the status up in keys after the app has its answer', async ({
+    dapp,
+    passkey,
+    recovery,
+  }) => {
+    recovery.setUp([BASE_SEPOLIA], [ALICE, BOB], 2);
+    await dapp.select('Recovery', 'wallet_startRecovery');
+    const dialog = await dapp.execute();
+    await startFor(dialog, passkey.account);
+
+    const requestId = await answeredWithRequest(dapp, recovery);
+    await expect(dialog.getByText('Ask your guardians.')).toBeVisible();
+    await expect(dialog.getByText(requestCode(requestId))).toBeVisible();
+    await expect(dialog.getByText(new RegExp(`/recover/approve/${requestId}$`))).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Done for now' }).click();
+    await dapp.closed(dialog);
+  });
 });
 
 test.describe('guardian page', () => {
@@ -415,11 +491,13 @@ test.describe('App-Specific guardian page', () => {
     context,
     passkey,
   }) => {
-    // The account being recovered lost its passkey; the test's passkey is one of its two guardians.
+    // The account being recovered lost its passkey; the test's passkey is one of its two guardians,
+    // registered by its key as the contracts hold it.
     const lost = new Passkey();
     const recovery = new RecoveryBackend(lost.account, lost.publicKey);
     await recovery.install(context);
-    recovery.setUp([BASE_SEPOLIA], [passkey.publicKey, BOB], 2);
+    const guardianKey = ownerBytesOf(passkey);
+    recovery.setUp([BASE_SEPOLIA], [guardianKey, BOB], 2);
 
     // The recovering user starts from the playground's own sign-in screen.
     const dapp = new Dapp(page, context);
@@ -452,7 +530,7 @@ test.describe('App-Specific guardian page', () => {
       await new Network().install(guardianContext);
       await recovery.install(guardianContext);
       guardianContext.on('page', (tab) => passkey.watch(guardianContext, tab));
-      await seedPlayground(guardianContext, passkey);
+      await seedPlayground(guardianContext, passkey, guardianKey);
 
       const guardian = await guardianContext.newPage();
       await guardian.goto(link);
@@ -468,16 +546,21 @@ test.describe('App-Specific guardian page', () => {
       await guardian.getByText('No one is rushing me.', { exact: false }).click();
       await guardian.getByRole('button', { name: 'Approve', exact: true }).click();
 
-      // The page shows what wallet_approveRecovery answered.
+      // The page shows what wallet_approveRecovery answered, and the outcome stays up until Done.
       await expect(guardian.locator('main pre')).toHaveText(/^OK/, { timeout: SETTLES });
       await expect(guardian.locator('main pre')).toContainText('"collected": 1');
+      await expect(guardian.getByText('You approved.')).toBeVisible();
+      await expect(guardian.getByText('1 of 2', { exact: true })).toBeVisible();
       expect(recovery.received.approvals).toHaveLength(1);
       const [approval] = recovery.received.approvals;
       expect(approval.requestId).toBe(requestId);
-      expect(approval.recoveryId).toBe(recoveryIdOf(lost.account, passkey.publicKey));
+      expect(approval.recoveryId).toBe(recoveryIdOf(lost.account, guardianKey));
       const ceremony = recovery.ceremony(requestId);
       if (!ceremony) throw new Error('the backend holds no request under the link’s id');
       expect(passkeySigned(passkey, hashTypedData(recoverTypedData(ceremony)), approval.proof)).toBe(true);
+
+      await guardian.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(guardian.getByText('You approved.')).toHaveCount(0);
     } finally {
       await guardianContext.close();
     }
