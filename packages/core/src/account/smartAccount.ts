@@ -425,6 +425,36 @@ export async function sendTransaction(
     apiKey?: string,
     ownerSetup?: OwnerSetup
 ): Promise<Hash> {
+    return (
+        await sendTransactionForResult(
+            smartAccount,
+            calls,
+            chain,
+            paymasterUrlOverride,
+            paymasterContextOverride,
+            apiKey,
+            ownerSetup
+        )
+    ).transactionHash;
+}
+
+/**
+ * What `sendTransaction` does, answering also whether the operation succeeded:
+ * a reverted operation lands in a transaction like a successful one.
+ */
+export async function sendTransactionForResult(
+    smartAccount: SmartAccount,
+    calls: Array<{
+        to: Address;
+        value?: bigint;
+        data?: Hex;
+    }>,
+    chain: Chain,
+    paymasterUrlOverride?: string,
+    paymasterContextOverride?: Record<string, unknown>,
+    apiKey?: string,
+    ownerSetup?: OwnerSetup
+): Promise<{ transactionHash: Hash; success: boolean }> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(smartAccount, calls, chain, ownerSetup);
@@ -448,7 +478,7 @@ export async function sendTransaction(
         apiKey,
     });
 
-    return receipt.receipt.transactionHash;
+    return { transactionHash: receipt.receipt.transactionHash, success: receipt.success };
 }
 
 type OnUserOpSigned = (userOpHash: Hash) => void | Promise<void>;

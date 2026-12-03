@@ -4,7 +4,7 @@
  */
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { isRecoveryApproveUrl, recoveryApproveUrlHost } from './recoveryApproveUrl.js';
+import { buildRecoveryApproveLink, isRecoveryApproveUrl, recoveryApproveUrlHost } from './recoveryApproveUrl.js';
 
 fc.configureGlobal({ seed: 0x7ec, numRuns: 300 });
 
@@ -32,6 +32,10 @@ describe('isRecoveryApproveUrl', () => {
         ['plain http on a host that only starts like localhost', 'http://localhost.evil.example/x'],
         ['a relative path', '/recover'],
         ['a host written as a number', 'https://2130706433/x'],
+        ['a query string', 'https://keys.jaw.id/recover/approve?next=1'],
+        ['an empty query string', 'https://keys.jaw.id/recover/approve?'],
+        ['a fragment', 'https://keys.jaw.id/recover/approve#x'],
+        ['an empty fragment', 'https://keys.jaw.id/recover/approve#'],
         ['not text', 42],
     ])('refuses %s', (_, url) => {
         expect(isRecoveryApproveUrl(url)).toBe(false);
@@ -63,6 +67,70 @@ describe('recoveryApproveUrlHost', () => {
             fc.property(fc.webUrl({ withQueryParameters: true, withFragments: true }), (url) => {
                 const host = recoveryApproveUrlHost(url);
                 if (host !== undefined) expect(host).toBe(new URL(url).host);
+            })
+        );
+    });
+});
+
+describe('buildRecoveryApproveLink', () => {
+    const ID = `0x${'ab'.repeat(32)}`;
+
+    /** The last segment of a link's path, as the page reading it gets it back. */
+    const lastSegment = (link: string) => decodeURIComponent(new URL(link).pathname.split('/').pop() ?? '');
+
+    it('puts the request id last in the path of the guardian page', () => {
+        expect(buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', ID)).toBe(
+            `https://keys.jaw.id/recover/approve/${ID}`
+        );
+    });
+
+    it('does not double a trailing slash on the guardian page', () => {
+        expect(buildRecoveryApproveLink('https://keys.jaw.id/recover/approve/', ID)).toBe(
+            `https://keys.jaw.id/recover/approve/${ID}`
+        );
+    });
+
+    it('puts the id right after the host of a page with no path', () => {
+        expect(buildRecoveryApproveLink('https://wallet.example', ID)).toBe(`https://wallet.example/${ID}`);
+    });
+
+    it.each([
+        ['ends in a question mark', 'https://keys.jaw.id/recover/approve?'],
+        ['carries a fragment', 'https://keys.jaw.id/recover/approve#x'],
+        ['carries a query string', 'https://keys.jaw.id/recover/approve?ref=1'],
+        ['is not https', 'http://evil.example/recover/approve'],
+    ])('refuses, with -32602, a guardian page that %s, rather than build a link whose path lacks the id', (_, url) => {
+        expect(() => buildRecoveryApproveLink(url, ID)).toThrow(expect.objectContaining({ code: -32602 }));
+    });
+
+    it('escapes a slash in the id, so the whole id is the last segment of the path', () => {
+        const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', '0xab/cd');
+
+        expect(link).toBe('https://keys.jaw.id/recover/approve/0xab%2Fcd');
+        expect(lastSegment(link)).toBe('0xab/cd');
+    });
+
+    it('escapes an id that already holds an encoded slash, so it reads back as it was given', () => {
+        const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', '0xab%2Fcd');
+
+        expect(link).toBe('https://keys.jaw.id/recover/approve/0xab%252Fcd');
+        expect(lastSegment(link)).toBe('0xab%2Fcd');
+    });
+
+    it.each(['', '.', '..'])('refuses, with -32602, the request id %j, which no path segment can carry', (id) => {
+        expect(() => buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', id)).toThrow(
+            expect.objectContaining({ code: -32602 })
+        );
+    });
+
+    it('builds, for any page it takes and any id, a link on the same host whose last path segment is the id', () => {
+        fc.assert(
+            fc.property(fc.webUrl(), fc.string({ minLength: 1 }), (url, id) => {
+                if (!isRecoveryApproveUrl(url) || id === '.' || id === '..') return;
+                const link = buildRecoveryApproveLink(url, id);
+                expect(isRecoveryApproveUrl(link)).toBe(true);
+                expect(recoveryApproveUrlHost(link)).toBe(recoveryApproveUrlHost(url));
+                expect(lastSegment(link)).toBe(id);
             })
         );
     });

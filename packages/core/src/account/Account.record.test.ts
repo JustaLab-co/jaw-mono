@@ -46,6 +46,8 @@ vi.mock('../analytics/index.js', () => ({ logAccountIssuance: vi.fn() }));
 const { ownerReads } = vi.hoisted(() => ({
     ownerReads: {
         owner: false as boolean | Error,
+        /** When set, answers the owner read per account address instead of `owner` */
+        ownerOf: undefined as ((address: string) => Promise<boolean>) | undefined,
         asked: [] as Array<{ chainId: number; address: string; args: unknown }>,
         /** The account's code; undefined is an address with none */
         code: '0x6080' as `0x${string}` | undefined | Error,
@@ -67,6 +69,7 @@ vi.mock('viem', async (importOriginal) => {
             }) => {
                 if (functionName !== 'isOwnerBytes') throw new Error(`unexpected read ${functionName}`);
                 ownerReads.asked.push({ chainId: chain.id, address, args });
+                if (ownerReads.ownerOf) return await ownerReads.ownerOf(address);
                 if (ownerReads.owner instanceof Error) throw ownerReads.owner;
                 return ownerReads.owner;
             },
@@ -137,6 +140,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(authenticateWithWebAuthnUtils).mockResolvedValue({} as never);
     ownerReads.owner = false;
+    ownerReads.ownerOf = undefined;
     ownerReads.asked = [];
     ownerReads.code = '0x6080';
 });
@@ -166,6 +170,8 @@ describe('Account.get with a credential id', () => {
     it('refuses a stored record that belongs to another key while the chain does not list this key as its owner', async () => {
         const foreign = deriveAccountRecordV1(OTHER_PUBLIC_KEY);
         const storage = storageWith([storedEntry({ address: foreign.address, account: foreign })]);
+        // Resolved again, the passkey service answers the same record.
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(foreign);
 
         const error = await Account.get(config(storage), CREDENTIAL_ID).catch((e: unknown) => e);
 
@@ -173,6 +179,38 @@ describe('Account.get with a credential id', () => {
         expect((error as RecoveryNotFinishedError).account).toBe(foreign.address);
         expect((error as RecoveryNotFinishedError).publicKey).toBe(PUBLIC_KEY);
         expect(createSmartAccount).not.toHaveBeenCalled();
+        expect(storedAccounts(storage)).toEqual([storedEntry({ address: foreign.address, account: foreign })]);
+    });
+
+    // A stored record its key does not pass the check for is no record to sign in with.
+    it('resolves again, signs in with and stores in its place, a stored record its key does not pass the check for', async () => {
+        const foreign = deriveAccountRecordV1(OTHER_PUBLIC_KEY);
+        const storage = storageWith([storedEntry({ address: ADDRESS, account: foreign })]);
+
+        const account = await Account.get(config(storage), CREDENTIAL_ID);
+
+        expect(account.address).toBe(ADDRESS);
+        expect(recordUsed()).toEqual(deriveAccountRecordV1(PUBLIC_KEY));
+        expect(storedAccounts(storage)[0]).toMatchObject({
+            address: ADDRESS,
+            account: deriveAccountRecordV1(PUBLIC_KEY),
+        });
+    });
+
+    it('replaces a stored record that does not pass, and its address, with the passkey service’s record once the chain confirms it', async () => {
+        const foreign = deriveAccountRecordV1(OTHER_PUBLIC_KEY);
+        const recovered = deriveAccountRecordV2(OTHER_PUBLIC_KEY);
+        const storage = storageWith([storedEntry({ address: foreign.address, account: foreign })]);
+        // The chain lists the key at the account the service records, and nowhere else.
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(recovered);
+        ownerReads.owner = false;
+        const read = vi.fn(async (address: string) => address.toLowerCase() === recovered.address.toLowerCase());
+        ownerReads.ownerOf = read;
+
+        const account = await Account.get(config(storage), CREDENTIAL_ID);
+
+        expect(account.address).toBe(recovered.address);
+        expect(storedAccounts(storage)[0]).toMatchObject({ address: recovered.address, account: recovered });
     });
 
     it('signs in when the record cannot be stored', async () => {
@@ -672,10 +710,11 @@ describe('Account.backfillStoredAccountAddresses', () => {
         });
     });
 
-    it('keeps a stored address no recipe derives, and fills the record the passkey service holds', async () => {
+    it('keeps a stored address no recipe derives, and fills the record the passkey service holds once the chain says the key is an owner there', async () => {
         const stored = '0x00000000000000000000000000000000000000aa';
         const storage = storageWith([storedEntry({ address: stored })]);
         vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(OTHER_PUBLIC_KEY));
+        ownerReads.owner = true;
 
         await Account.backfillStoredAccountAddresses(config(storage));
 
@@ -683,6 +722,61 @@ describe('Account.backfillStoredAccountAddresses', () => {
             address: stored,
             account: deriveAccountRecordV2(OTHER_PUBLIC_KEY),
         });
+        expect(ownerReads.asked).toEqual([
+            {
+                chainId: 8453,
+                address: deriveAccountRecordV2(OTHER_PUBLIC_KEY).address,
+                args: [PUBLIC_KEY],
+            },
+        ]);
+    });
+
+    it('does not store a passkey service record that is not its key’s own while the chain does not list the key as an owner', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(OTHER_PUBLIC_KEY));
+        ownerReads.owner = false;
+
+        const accounts = await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(accounts[0]).toEqual(storedEntry());
+        expect(storedAccounts(storage)).toEqual([storedEntry()]);
+    });
+
+    it('does not store a passkey service record that is not its key’s own when no network is given to check it on', async () => {
+        const storage = storageWith([storedEntry()]);
+        vi.mocked(fetchAccountRecordFromBackend).mockResolvedValue(deriveAccountRecordV2(OTHER_PUBLIC_KEY));
+        ownerReads.owner = true;
+
+        await Account.backfillStoredAccountAddresses({ apiKey: 'k1', storage });
+
+        expect(storedAccounts(storage)).toEqual([storedEntry()]);
+        expect(ownerReads.asked).toEqual([]);
+    });
+
+    it('replaces a stored record that does not pass with the one its stored address derives', async () => {
+        const storage = storageWith([
+            storedEntry({ address: ADDRESS, account: deriveAccountRecordV1(OTHER_PUBLIC_KEY) }),
+        ]);
+        ownerReads.owner = false;
+
+        await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(storedAccounts(storage)[0]).toMatchObject({
+            address: ADDRESS,
+            account: deriveAccountRecordV1(PUBLIC_KEY),
+        });
+    });
+
+    it('keeps a stored record that is not its key’s own once the chain says the key is an owner there', async () => {
+        const recovered = deriveAccountRecordV2(OTHER_PUBLIC_KEY);
+        const entry = storedEntry({ address: recovered.address, account: recovered });
+        const storage = storageWith([entry]);
+        ownerReads.owner = true;
+
+        await Account.backfillStoredAccountAddresses(config(storage));
+
+        expect(storedAccounts(storage)).toEqual([entry]);
+        expect(fetchAccountRecordFromBackend).not.toHaveBeenCalled();
     });
 
     it('writes nothing for an entry whose record the passkey service cannot give, and leaves it for the next call', async () => {

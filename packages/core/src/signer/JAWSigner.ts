@@ -269,8 +269,8 @@ export abstract class JAWSigner implements Signer {
      * app set it in the `recoveryApproveUrl` preference; undefined when it set
      * none. The page ends up in a link people share and open, so it is held to
      * `isRecoveryApproveUrl`: an absolute https URL, or http on localhost or
-     * 127.0.0.1 for development, with no user name or password and a host
-     * written in plain ASCII.
+     * 127.0.0.1 for development, with no user name or password, a host
+     * written in plain ASCII, and no query string or fragment.
      * @throws -32602 when the preference is set to anything else
      */
     protected configuredRecoveryApproveUrl(): string | undefined {
@@ -278,7 +278,7 @@ export abstract class JAWSigner implements Signer {
         if (configured === undefined) return undefined;
         if (!isRecoveryApproveUrl(configured)) {
             throw standardErrors.rpc.invalidParams(
-                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password and a host written in plain ASCII (an internationalized name in its xn-- form)'
+                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password, a host written in plain ASCII (an internationalized name in its xn-- form), and no query string or fragment'
             );
         }
         return configured;

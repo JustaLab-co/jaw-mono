@@ -33,7 +33,7 @@ export class Account {
         address?: Address_2;
     }): Promise<string>;
     cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult>;
-    cancelRecoveryOnNetwork(requestId: Hex): Promise<Hash>;
+    cancelRecoveryOnNetwork(requestId: Hex): Promise<RecoveryNetworkCancelResult>;
     get chainId(): number;
     static create(config: AccountConfig, options: CreateAccountOptions): Promise<Account>;
     estimateGas(calls: TransactionCall[], options?: {
@@ -52,10 +52,15 @@ export class Account {
     getMetadata(): AccountMetadata | null;
     getPermission(permissionId: Hex): Promise<WalletGrantPermissionsResponse>;
     getRecovery(): Promise<RecoveryState>;
-    getRecoveryNetworks(): Promise<RecoveryNetworksPlan>;
-    getRecoverySetupPlan(config: RecoveryConfig): Promise<RecoverySetupPlan>;
+    getRecoveryNetworks(options?: {
+        baseChainId?: number;
+    }): Promise<RecoveryNetworksPlan>;
+    getRecoverySetupPlan(config: RecoveryConfig, options?: {
+        baseChainId?: number;
+    }): Promise<RecoverySetupPlan>;
     getRecoverySyncPlan(options?: {
         chainIds?: number[];
+        baseChainId?: number;
     }): Promise<RecoverySyncPlan>;
     getSmartAccount(): SmartAccount;
     getSmartAccountFor(address?: Address_2): Promise<SmartAccount>;
@@ -308,6 +313,9 @@ export function buildGrantPermissionCall(account: Address_2, spender: Address_2,
 
 // @public
 export function buildHandleJawRpcUrl(baseUrl: string, apiKey?: string): string;
+
+// @public
+export function buildRecoveryApproveLink(approveUrl: string, requestId: string): string;
 
 // @public
 export function buildRemoveRecoveryCall(account: Address_2, recoveryId: Hex): {
@@ -1192,6 +1200,9 @@ export function lookupPasskeyFromBackend(credentialId: string, apiKey?: string, 
 export const MAINNET_CHAINS: readonly Chain_2[];
 
 // @public
+export const MAX_RECENT_REQUEST_PAGES = 4;
+
+// @public
 export const MAX_RECOVERY_ADMIN_CHAINS = 32;
 
 // @public
@@ -1199,6 +1210,9 @@ export const MAX_RECOVERY_ADMIN_OPS = 16;
 
 // @public
 export const MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS = 2678400;
+
+// @public
+export const MAX_RECOVERY_APPROVER_READS = 20;
 
 // @public (undocumented)
 export interface Message {
@@ -1374,6 +1388,7 @@ export class PasskeyManager {
         credentialId: string;
         address: `0x${string}`;
         account?: AccountRecord;
+        replace?: boolean;
     }>): void;
     storeAuthState(address: Address_2, credentialId: string): void;
     storePasskeyAccount(name: string, credentialId: string, publicKey: `0x${string}`, address: Address_2, dev?: boolean, account?: AccountRecord, authenticator?: PasskeyAuthenticatorInfo): Promise<void>;
@@ -1407,6 +1422,7 @@ export function peekCapabilities(request: RequestArguments, apiKey: string | und
 // @public
 export type PendingRecoveryRequest = CeremonyListEntry & {
     onChain?: RecoveryRequestOnChain[];
+    uncheckedChainIds?: number[];
 };
 
 // @public
@@ -1477,13 +1493,13 @@ export interface PersonalSignRequestData {
 export function planRecoveryChanges(current: ReachableRecoveryChainConfig, desired: RecoveryConfig): RecoveryChange[];
 
 // @public
-export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean | null>, connectedChainId: number): RecoveryNetworksPlan;
+export function planRecoveryNetworks(chains: RecoveryChainConfig[], signerIsOwner: ReadonlyMap<number, boolean | null>, connectedChainId: number, baseChainId?: number): RecoveryNetworksPlan;
 
 // @public
-export function planRecoverySetup(plan: RecoveryNetworksPlan, desired: RecoveryConfig, approvals?: readonly RecoveryApprovalsInForce[]): RecoverySetupPlan;
+export function planRecoverySetup(plan: RecoveryNetworksPlan, desired: RecoveryConfig, approvals?: readonly RecoveryApprovalsInForce[], approvalsIncomplete?: boolean): RecoverySetupPlan;
 
 // @public
-export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[], approvals?: readonly RecoveryApprovalsInForce[]): RecoverySyncPlan;
+export function planRecoverySync(plan: RecoveryNetworksPlan, chainIds?: readonly number[], approvals?: readonly RecoveryApprovalsInForce[], approvalsIncomplete?: boolean): RecoverySyncPlan;
 
 // @public (undocumented)
 export interface ProviderConnectInfo {
@@ -1539,7 +1555,7 @@ export function readRecoveryRequest(requestId: Hex, chainId: number, apiKey?: st
 export function readRecoveryRequestNetworks(ceremony: Pick<Ceremony, 'requestId' | 'chains'>, apiKey?: string): Promise<RecoveryRequestOnChain[]>;
 
 // @public
-export function readRecoveryRequests(account: Address_2, chains: readonly RecoveryChainConfig[], apiKey?: string): Promise<RecoveryRequests>;
+export function readRecoveryRequests(account: Address_2, chains: readonly RecoveryChainConfig[], apiKey?: string, now?: number): Promise<RecoveryRequests>;
 
 // @public
 export const RECONNECT_REQUIRED: "JAW_RECONNECT_REQUIRED";
@@ -1601,6 +1617,9 @@ export const RECOVERY_ADMIN_TYPES: {
         readonly type: "bytes";
     }];
 };
+
+// @public
+export const RECOVERY_APPROVAL_LIFETIME_SECONDS = 2592000;
 
 // @public
 export const RECOVERY_MANAGER_ABI: readonly [{
@@ -2264,6 +2283,9 @@ export const RECOVERY_MANAGER_ADDRESS: `0x${string}`;
 // @public
 export const RECOVERY_RETRY_BUDGET_MS = 15000;
 
+// @public
+export type RecoveryAcknowledgement = Hex | 'unread-requests';
+
 // @public (undocumented)
 export type RecoveryAdminMessage = {
     account: Address_2;
@@ -2335,6 +2357,15 @@ export interface RecoveryBackendErrorInit {
     // (undocumented)
     stored: boolean | null;
 }
+
+// @public
+export type RecoveryBaseChoice = 'majority' | 'tie' | 'chosen';
+
+// @public
+export type RecoveryBaseOption = {
+    chainIds: number[];
+    config: ReachableRecoveryChainConfig;
+};
 
 // @public
 export type RecoveryCancelNetwork = {
@@ -2510,10 +2541,34 @@ export type RecoveryNetwork = {
 };
 
 // @public
+export class RecoveryNetworkCancelError extends Error {
+    constructor(requestId: Hex, chainId: number, transactionHash: Hex);
+    readonly chainId: number;
+    readonly code: -32003;
+    readonly data: {
+        name: 'RecoveryNetworkCancelError';
+        requestId: Hex;
+        chainId: number;
+        transactionHash: Hex;
+    };
+    readonly requestId: Hex;
+    readonly transactionHash: Hex;
+}
+
+// @public
+export type RecoveryNetworkCancelResult = {
+    chainId: number;
+    transactionHash: Hex;
+    gone: boolean | null;
+};
+
+// @public
 export type RecoveryNetworksPlan = {
     base?: ReachableRecoveryChainConfig;
     networks: RecoveryNetwork[];
     connectedIsBase?: boolean;
+    baseChoice?: RecoveryBaseChoice;
+    baseOptions?: RecoveryBaseOption[];
 };
 
 // @public
@@ -2583,6 +2638,7 @@ export type RecoveryRequestOnChain = {
 export type RecoveryRequests = {
     pending: PendingRecoveryRequest[];
     closedWithValidApprovals: ClosedRecoveryRequest[];
+    recentIncomplete: boolean;
 };
 
 // @public
@@ -2611,7 +2667,8 @@ export type RecoveryRoute = 'GET_RECOVERY_CONFIG' | 'SUBMIT_ADMIN_BATCH' | 'GET_
 // @public
 export type RecoverySetupOptions = {
     expected?: RecoveryShownBatch;
-    acknowledgeOpenableRequests?: boolean;
+    acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[];
+    baseChainId?: number;
 };
 
 // @public
@@ -2622,6 +2679,7 @@ export type RecoverySetupPlan = {
     chainIds: number[];
     skipped: RecoverySkippedNetwork[];
     openableRequests?: RecoveryOpenableRequest[];
+    unreadRequests?: boolean;
 };
 
 // @public
@@ -2649,6 +2707,7 @@ export type RecoveryState = {
     chains: RecoveryChainConfig[];
     pending: PendingRecoveryRequest[];
     closedWithValidApprovals?: ClosedRecoveryRequest[];
+    recentIncomplete?: boolean;
 };
 
 // @public
@@ -2678,7 +2737,8 @@ export type RecoverySyncOptions = {
     expected?: {
         groups: readonly RecoveryShownBatch[];
     };
-    acknowledgeOpenableRequests?: boolean;
+    acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[];
+    baseChainId?: number;
 };
 
 // @public
@@ -2687,6 +2747,7 @@ export type RecoverySyncPlan = {
     groups: RecoverySyncGroup[];
     skipped: RecoverySkippedNetwork[];
     openableRequests?: RecoveryOpenableRequest[];
+    unreadRequests?: boolean;
 };
 
 // @public

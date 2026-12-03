@@ -299,9 +299,13 @@ function describeNamed(fields: Record<string, unknown>): RecoveryErrorDescriptio
         }
         case 'RecoverySyncIncompleteError': {
             // What stopped the repair, thrown or as its `data` carries it; the batches before it are in `sent`.
-            const { cause } = fields;
-            if (!isRecord(cause)) return undefined;
-            return (isRecoveryRetry(cause.retry) ? describeBackendFields(cause) : undefined) ?? describeOne(cause);
+            const { cause, sent } = fields;
+            const stopped = isRecord(cause)
+                ? ((isRecoveryRetry(cause.retry) ? describeBackendFields(cause) : undefined) ?? describeOne(cause))
+                : undefined;
+            if (!Array.isArray(sent) || sent.length === 0) return stopped;
+            // A batch relayed before the stop is kept, whatever stopped the ones after it.
+            return stopped ? { ...stopped, stored: true } : { kind: 'unknown', retry: NO, stored: true };
         }
         case 'RecoveryPasskeyNotLinkedError': {
             const { requestId, account, credentialId } = fields;
@@ -352,7 +356,8 @@ function describeOne(error: unknown): RecoveryErrorDescription | undefined {
  * Takes a `RecoveryBackendError`; core's own `RecoveryNotFinishedError`,
  * `AccountNotOnNetworkError`, `RecoveryListIncompleteError`,
  * `RecoveryPasskeyNotLinkedError` and `RecoveryConfigMismatchError`; a
- * `RecoverySyncIncompleteError`, described by what stopped it; and any of
+ * `RecoverySyncIncompleteError`, described by what stopped it and kept
+ * (`stored` true) when it relayed a batch first; and any of
  * them as a JSON-RPC error after
  * it crossed the provider (read from its `data`), or wrapped as the `cause`
  * of another error, so the keys popup and the app describe the same failure

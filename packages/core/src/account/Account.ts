@@ -19,6 +19,7 @@ import {
     createSmartAccount,
     createSmartAccountForAddress,
     sendTransaction as sendSmartAccountTransaction,
+    sendTransactionForResult as sendSmartAccountTransactionForResult,
     sendCalls as sendSmartAccountCalls,
     sendCallsWithPermission as sendSmartAccountCallsWithPermission,
     buildPermissionManagerCall,
@@ -51,6 +52,7 @@ import {
 } from './accountRecord.js';
 import { recordOfEntryWithoutRecord } from './storedAccountRecord.js';
 import { jawHttp } from '../utils/jawHttp.js';
+import { mapWithConcurrency } from '../utils/mapWithConcurrency.js';
 import { withoutApiKey } from '../utils/redact.js';
 import {
     PasskeyManager,
@@ -98,6 +100,8 @@ import {
     type RecoveryNetworkStatus,
     type RecoveryNetworksPlan,
     type RecoveryOpenableRequest,
+    type RecoveryAcknowledgement,
+    type RecoveryNetworkCancelResult,
     type RecoverySetupOptions,
     type RecoverySetupPlan,
     type RecoverySetupResult,
@@ -107,7 +111,10 @@ import {
     type RecoverySyncPlan,
     type RecoverySyncResult,
     type StartedRecovery,
+    MAX_RECOVERY_APPROVER_READS,
+    RECOVERY_APPROVER_READ_CONCURRENCY,
     RecoveryConfigMismatchError,
+    RecoveryNetworkCancelError,
     RecoverySyncIncompleteError,
     approveCeremonyAs,
     assertCeremonyForRequest,
@@ -118,7 +125,6 @@ import {
     getCeremony,
     getRecoveryConfig,
     isRecoveryConfigHeld,
-    listAllCeremonies,
     normalizeRecoveryConfig,
     planRecoveryNetworks,
     planRecoverySetup,
@@ -128,9 +134,10 @@ import {
     readRecoveryState,
     recoveryAdminExpirySeconds,
     recoveryAdminTypedData,
+    readRecoveryRequests,
+    recoveryApprovalsValid,
     recoveryCancelNetworks,
     recoveryCancelOwnershipChainIds,
-    recoveryRequestsOf,
     sameRecoveryBatch,
     submitAdminBatch,
     toOwnerBytes,
@@ -434,31 +441,40 @@ export class Account {
      * the recipe whose address it stored (offline), else the passkey service's
      * record for its credential. Nothing is derived by assuming a recipe, so an
      * entry with neither a record nor an address needs the passkey service. A
-     * stored address is kept as it is. Failures are per-record and non-fatal:
-     * an entry whose record cannot be read is left as it is, with nothing
-     * written, and retried on the next call.
+     * record is stored only once it passes the check sign-in applies: it is
+     * the one its key derives, or the chain says the key is an owner at its
+     * address on `chainId`. Without a `chainId` only the first can be checked,
+     * so another record is not stored. With a `chainId`, an entry whose stored
+     * record does not pass is resolved again and its stored address and
+     * record are replaced. A stored address is otherwise kept as it is.
+     * Failures are per-record and non-fatal: an entry whose record cannot be
+     * read or does not pass is left as it is, with nothing written, and
+     * retried on the next call.
      *
-     * Only `storage`, `serverUrl` and `apiKey` are read; no chain is involved,
-     * so `chainId` and the paymaster options may be left out.
+     * Only `storage`, `serverUrl`, `apiKey` and `chainId` are read; the
+     * paymaster options may be left out.
      */
     static async backfillStoredAccountAddresses(config: Partial<AccountConfig>): Promise<PasskeyAccount[]> {
         const passkeyManager = Account.passkeyManager(config);
         const accounts = passkeyManager.fetchAccounts();
-        const missing = accounts.filter((account) => !account.address || !account.account);
+        const { chainId, apiKey } = config;
+        const missing = accounts.filter(
+            (account) =>
+                !account.address ||
+                !account.account ||
+                (chainId !== undefined && !isAccountRecordOf(account.account, account.publicKey))
+        );
         if (missing.length === 0) return accounts;
 
         const resolved = await Promise.all(
             missing.map(async (account) => {
                 try {
-                    const record =
-                        account.account ??
-                        (await recordOfEntryWithoutRecord(account, (credentialId) =>
-                            passkeyManager.fetchAccountRecord(credentialId)
-                        ));
-                    const address = account.address ?? getAddress(record.address);
+                    const { record, replace } = await Account.storedRecordOf(passkeyManager, account, chainId, apiKey);
+                    if (!replace && account.address && account.account) return null;
+                    const address = replace ? record.address : (account.address ?? record.address);
                     account.address = address;
-                    account.account ??= record;
-                    return { credentialId: account.credentialId, address, account: record };
+                    if (replace || !account.account) account.account = record;
+                    return { credentialId: account.credentialId, address, account: record, replace };
                 } catch {
                     /* leave the entry as it is; next call retries */
                     return null;
@@ -466,7 +482,7 @@ export class Account {
             })
         );
 
-        // One batched write: a setAccountAddress per result would race the reads
+        // One batched write: a setAccountAddresses per result would race the reads
         // and drop all but the last address.
         passkeyManager.setAccountAddresses(
             resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== null)
@@ -502,50 +518,76 @@ export class Account {
     }
 
     /**
-     * The record a stored entry signs in with. A stored record is checked like
-     * a fetched one. An entry with none is never resolved by assuming a recipe:
-     * the address it stored names the recipe its key created the account with,
-     * offline; with no such address, the passkey service's record is read and
-     * checked like any fetched one.
+     * The record a stored entry signs in with, and whether it replaces the
+     * stored one. A stored record is checked like a fetched one
+     * (`confirmedRecordOf`); one that does not pass for the entry's own key
+     * is treated as no record. An entry with
+     * none is never resolved by assuming a recipe: the address it stored names
+     * the recipe its key created the account with, offline; with no such
+     * address, the passkey service's record is read and checked like any
+     * fetched one.
+     *
+     * @param chainId - The network the check reads the chain on; without one, only the key's own record passes
+     * @returns The record, and `replace` when the entry stored another that did not pass
      * @throws {PasskeyLookupError} when the passkey service's record is needed and cannot be read
+     * @throws what `confirmedRecordOf` throws for the record resolved
      */
     private static async storedRecordOf(
         passkeyManager: PasskeyManager,
         passkeyAccount: PasskeyAccount,
-        chainId: number,
+        chainId: number | undefined,
         apiKey?: string
-    ): Promise<AccountRecord> {
-        const record =
-            passkeyAccount.account ??
-            (await recordOfEntryWithoutRecord(passkeyAccount, (credentialId) =>
-                passkeyManager.fetchAccountRecord(credentialId)
-            ));
-        return await Account.confirmedRecordOf(record, passkeyAccount.publicKey, chainId, apiKey);
+    ): Promise<{ record: AccountRecord; replace: boolean }> {
+        const stored = passkeyAccount.account;
+        if (stored) {
+            try {
+                return {
+                    record: await Account.confirmedRecordOf(stored, passkeyAccount.publicKey, chainId, apiKey),
+                    replace: false,
+                };
+            } catch (error) {
+                if (!(error instanceof RecoveryNotFinishedError || error instanceof PasskeyLookupError)) throw error;
+                // Not a record this key signs in with: resolved again below, as for an entry without one.
+            }
+        }
+        const record = await recordOfEntryWithoutRecord(passkeyAccount, (credentialId) =>
+            passkeyManager.fetchAccountRecord(credentialId)
+        );
+        return {
+            record: await Account.confirmedRecordOf(record, passkeyAccount.publicKey, chainId, apiKey),
+            replace: stored !== undefined,
+        };
     }
 
     /**
      * A record from the backend or this device, before anything signs in with
-     * it. The key's own record is used as it is, with no chain read. Any other
-     * record is the account a recovery added this key to, accepted only once
-     * the chain says the key is an owner at its address on `chainId`, so a
-     * record naming someone else's account never opens it.
+     * it or stores it. The key's own record is used as it is, with no chain
+     * read. Any other record is the account a recovery added this key to,
+     * accepted only once the chain says the key is an owner at its address on
+     * `chainId`, so a record naming someone else's account never opens it.
      *
      * An account with no code on `chainId` cannot answer the owner read. That
      * is a definite answer, not a failed read: the key cannot sign for it on
      * this network.
      * @throws RecoveryNotFinishedError when the key is not an owner there
      * @throws AccountNotOnNetworkError when the account has no code there
+     * @throws {PasskeyLookupError} when the record holds no valid address, or it is not the key's own and no `chainId` was given to check it on
      * @throws -32603 when the chain cannot be read; trying again may help
      */
     private static async confirmedRecordOf(
         record: AccountRecord,
         publicKey: Hex,
-        chainId: number,
+        chainId: number | undefined,
         apiKey?: string
     ): Promise<AccountRecord> {
         if (isAccountRecordOf(record, publicKey)) return resolveAccountRecord(record, publicKey);
         if (typeof record?.address !== 'string' || !isAddress(record.address, { strict: false })) {
             throw new PasskeyLookupError('The account record for this passkey is not valid');
+        }
+        if (chainId === undefined) {
+            throw new PasskeyLookupError(
+                'The account record for this passkey is not its own, and no network was given to check it on'
+            );
         }
 
         const address = getAddress(record.address);
@@ -562,22 +604,23 @@ export class Account {
     }
 
     /**
-     * Store `record` on a stored entry that has none yet, so the next sign-in
-     * reads it instead of deriving.
+     * Store `record` on a stored entry that has none yet, or in place of one
+     * that did not pass (`replace`), so the next sign-in reads it instead of
+     * deriving. Only a record `storedRecordOf` checked reaches here.
      *
      * The record is a cache derived again on every call, so a failed write
      * (a full localStorage, a storage that rejects writes) is ignored rather
      * than failing sign-in.
      */
-    private static persistRecordIfMissing(
+    private static persistRecord(
         passkeyManager: PasskeyManager,
         passkeyAccount: PasskeyAccount | undefined,
-        record: AccountRecord
+        { record, replace }: { record: AccountRecord; replace: boolean }
     ): void {
-        if (!passkeyAccount || passkeyAccount.account) return;
+        if (!passkeyAccount || (passkeyAccount.account && !replace)) return;
         try {
             passkeyManager.setAccountAddresses([
-                { credentialId: passkeyAccount.credentialId, address: record.address, account: record },
+                { credentialId: passkeyAccount.credentialId, address: record.address, account: record, replace },
             ]);
         } catch {
             /* left as it is; the next call derives and retries */
@@ -647,14 +690,14 @@ export class Account {
 
             const chain = Account.buildChainConfig(chainId, apiKey, paymasterUrl, paymasterContext);
             const bundlerClient = getBundlerClient(chain);
-            const record = await Account.storedRecordOf(passkeyManager, passkeyAccount, chainId, apiKey);
+            const resolved = await Account.storedRecordOf(passkeyManager, passkeyAccount, chainId, apiKey);
             const smartAccount = await createSmartAccount(
                 webAuthnAccount,
                 bundlerClient as JustanAccountImplementation['client'],
-                record
+                resolved.record
             );
             const address = await smartAccount.getAddress();
-            Account.persistRecordIfMissing(passkeyManager, passkeyAccount, record);
+            Account.persistRecord(passkeyManager, passkeyAccount, resolved);
 
             // Store auth state
             passkeyManager.storeAuthState(address, credentialId);
@@ -678,13 +721,13 @@ export class Account {
 
                 const chain = Account.buildChainConfig(chainId, apiKey, paymasterUrl, paymasterContext);
                 const bundlerClient = getBundlerClient(chain);
-                const record = await Account.storedRecordOf(passkeyManager, currentAccount, chainId, apiKey);
+                const resolved = await Account.storedRecordOf(passkeyManager, currentAccount, chainId, apiKey);
                 const smartAccount = await createSmartAccount(
                     webAuthnAccount,
                     bundlerClient as JustanAccountImplementation['client'],
-                    record
+                    resolved.record
                 );
-                Account.persistRecordIfMissing(passkeyManager, currentAccount, record);
+                Account.persistRecord(passkeyManager, currentAccount, resolved);
 
                 return new Account(smartAccount, chain, apiKey, webAuthnAccount, currentAccount);
             }
@@ -754,15 +797,18 @@ export class Account {
         const chain = Account.buildChainConfig(chainId, apiKey, paymasterUrl, paymasterContext);
         const bundlerClient = getBundlerClient(chain);
         // A credential with no entry on this device asks the backend.
-        const record = passkeyAccount
+        const checked = passkeyAccount
             ? await Account.storedRecordOf(passkeyManager, passkeyAccount, chainId, apiKey)
-            : await Account.fetchAccountRecordOf(passkeyManager, credentialId, publicKey, chainId, apiKey);
+            : {
+                  record: await Account.fetchAccountRecordOf(passkeyManager, credentialId, publicKey, chainId, apiKey),
+                  replace: false,
+              };
         const smartAccount = await createSmartAccount(
             webAuthnAccount,
             bundlerClient as JustanAccountImplementation['client'],
-            record
+            checked.record
         );
-        Account.persistRecordIfMissing(passkeyManager, passkeyAccount, record);
+        Account.persistRecord(passkeyManager, passkeyAccount, checked);
 
         // Use passkeyAccount if found, otherwise create minimal metadata
         const accountMetadata = passkeyAccount ?? {
@@ -1231,6 +1277,36 @@ export class Account {
         paymasterContextOverride?: Record<string, unknown>,
         from?: Address
     ): Promise<Hash> {
+        return await this.sendWithPaymaster(
+            calls,
+            sendSmartAccountTransaction,
+            paymasterUrlOverride,
+            paymasterContextOverride,
+            from
+        );
+    }
+
+    /**
+     * Send calls from this account, wait for their result, and say whether the
+     * operation succeeded: what `sendTransaction` does, without taking a
+     * reverted operation for a landed one.
+     */
+    private async sendCallsForResult(calls: TransactionCall[]): Promise<{ transactionHash: Hash; success: boolean }> {
+        return await this.sendWithPaymaster(calls, sendSmartAccountTransactionForResult);
+    }
+
+    /**
+     * The send path of `sendTransaction`: the effective paymaster, the ERC-20
+     * approval it needs prepended, the owner setup, and a refusal over the fee
+     * typed; `send` sends the final calls and waits.
+     */
+    private async sendWithPaymaster<T>(
+        calls: TransactionCall[],
+        send: (...args: Parameters<typeof sendSmartAccountTransactionForResult>) => Promise<T>,
+        paymasterUrlOverride?: string,
+        paymasterContextOverride?: Record<string, unknown>,
+        from?: Address
+    ): Promise<T> {
         const smartAccount = await this.resolveSmartAccount(from);
         const isOverride = this.isAddressOverride(from);
 
@@ -1253,7 +1329,7 @@ export class Account {
             );
             const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
 
-            return await sendSmartAccountTransaction(
+            return await send(
                 smartAccount,
                 finalCalls,
                 this._chain,
@@ -1919,9 +1995,12 @@ export class Account {
      *   the change goes to are read on chain and must be the ones the backend
      *   answered, which the change was planned from;
      * - with `options.expected`, the change planned now must be the one shown;
-     * - a request closed everywhere whose approvals have not expired must not
-     *   be openable on a network the change writes to (`openableRequests` in
-     *   the plan), unless `options.acknowledgeOpenableRequests` is set;
+     * - a request whose approvals have not expired, open somewhere or closed
+     *   everywhere, must not be openable on a network the change writes to
+     *   (`openableRequests` in the plan) unless its id is in
+     *   `options.acknowledgeOpenableRequests`; and when some requests could
+     *   not be read while the change adds a guardian or lowers a threshold
+     *   (`unreadRequests` in the plan), that list must hold `'unread-requests'`;
      * - every method uses `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, which verifies
      *   an address guardian with plain ecrecover, so each address guardian
      *   being added is read on every network the change goes to, and refused
@@ -1935,13 +2014,15 @@ export class Account {
      *
      * @param config - The desired methods and threshold
      * @param options.expected - The plan a screen showed; refused when the one planned now differs
-     * @param options.acknowledgeOpenableRequests - Go ahead although the plan names requests the change would let be opened
+     * @param options.acknowledgeOpenableRequests - The ids of the openable requests the screen showed, and `'unread-requests'` when it said some could not be read
+     * @param options.baseChainId - The network to plan from instead of the one most networks share
      * @returns The status per network; a change that changes nothing sends nothing
      * @throws -32602 before anything is read when the config has no methods, a method listed twice, a commitment the provider cannot verify, a wait that is not a whole number of seconds from 0 to 4294967295, another provider, or a threshold that is not a whole number from 1 to the number of methods; nothing is signed
-     * @throws -32602 when an address guardian being added is a contract or this account, no network can take the change (for example the account is deployed nowhere), the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks, the plan changed since it was shown, or it would let a request be opened while its approvals are valid (`data.openableRequests` names each and its expiry); nothing is signed
+     * @throws -32602 when an address guardian being added is a contract or this account, no network can take the change (for example the account is deployed nowhere), `baseChainId` names a network that cannot take a change or holds no guardians, the change exceeds `MAX_RECOVERY_ADMIN_OPS` ops or `MAX_RECOVERY_ADMIN_CHAINS` networks, the plan changed since it was shown, or it would let a request be opened while its approvals are valid and the request, or `'unread-requests'`, is not acknowledged (`data.openableRequests` names each request and its expiry, `data.unreadRequests` says whether some could not be read); nothing is signed
      * @throws -32603 when the guardians on chain, or the code at a guardian's address, cannot be read; nothing is signed
      * @throws {RecoveryConfigMismatchError} when a network's manager holds other guardians than the backend answered; nothing is signed
-     * @throws {RecoveryBackendError} when the config or the account's requests cannot be read (nothing is signed), or the backend refuses or does not answer the signed batch
+     * @throws {RecoveryListIncompleteError} when the account's open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages; nothing is signed
+     * @throws {RecoveryBackendError} when the config or the account's open requests cannot be read (nothing is signed), or the backend refuses or does not answer the signed batch
      *
      * @example
      * ```typescript
@@ -1956,7 +2037,7 @@ export class Account {
      */
     async setupRecovery(config: RecoveryConfig, options?: RecoverySetupOptions): Promise<RecoverySetupResult> {
         const desired = normalizeRecoveryConfig(config?.recoveries, config?.threshold, 'Account.setupRecovery');
-        const { networks, plan } = await this.planSetup(desired);
+        const { networks, plan } = await this.planSetup(desired, options?.baseChainId);
         const { base } = plan;
         if (!base) {
             const unanswered = networks.networks
@@ -1969,7 +2050,7 @@ export class Account {
             });
         }
         if (options?.expected && !sameRecoveryBatch(options.expected, plan)) throw Account.planChanged();
-        Account.assertNoOpenableRequests(plan.openableRequests, options?.acknowledgeOpenableRequests);
+        Account.assertNoOpenableRequests(plan, options?.acknowledgeOpenableRequests);
         if (plan.ops.length === 0) return { door: 'relay', chains: [], skipped: plan.skipped };
 
         await this.assertManagersHold(Account.configsOf(networks, plan.chainIds));
@@ -1980,30 +2061,39 @@ export class Account {
     /**
      * What `setupRecovery` would sign for `config`, and where, without signing:
      * the changes and ops from the base network's config, the networks the
-     * change is relayed to, the networks it leaves as they are, and in
-     * `openableRequests` the requests closed everywhere whose approvals, still
-     * valid, the change would let be opened on a network it writes to. Pass it
-     * back as `setupRecovery`'s `options.expected`, so what is signed is what
-     * the screen showed.
+     * change is relayed to, the networks it leaves as they are, in
+     * `openableRequests` the requests whose approvals, still valid, the change
+     * would let be opened on a network it writes to, and in `unreadRequests`
+     * whether requests that could not be read could be. Pass it back as
+     * `setupRecovery`'s `options.expected`, so what is signed is what the
+     * screen showed, with the ids of the requests it listed as
+     * `options.acknowledgeOpenableRequests`.
      *
      * @param config - The desired methods and threshold, held to `setupRecovery`'s rules
-     * @throws -32602 when the config breaks one of `setupRecovery`'s rules
-     * @throws {RecoveryBackendError} when the config or the account's requests cannot be read
+     * @param options.baseChainId - The network to plan from instead of the one most networks share
+     * @throws -32602 when the config breaks one of `setupRecovery`'s rules, or `baseChainId` names a network that cannot take a change or holds no guardians
+     * @throws {RecoveryListIncompleteError} when the account's open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages
+     * @throws {RecoveryBackendError} when the config or the account's open requests cannot be read
      */
-    async getRecoverySetupPlan(config: RecoveryConfig): Promise<RecoverySetupPlan> {
+    async getRecoverySetupPlan(config: RecoveryConfig, options?: { baseChainId?: number }): Promise<RecoverySetupPlan> {
         const desired = normalizeRecoveryConfig(config?.recoveries, config?.threshold, 'Account.getRecoverySetupPlan');
-        return (await this.planSetup(desired)).plan;
+        return (await this.planSetup(desired, options?.baseChainId)).plan;
     }
 
     /** The networks read and the setup planned from them, with the approvals in force when there is a change. */
     private async planSetup(
-        desired: RecoveryConfig
+        desired: RecoveryConfig,
+        baseChainId?: number
     ): Promise<{ networks: RecoveryNetworksPlan; plan: RecoverySetupPlan }> {
-        const networks = await this.getRecoveryNetworks();
+        const networks = await this.getRecoveryNetworks({ baseChainId });
         const bare = planRecoverySetup(networks, desired);
-        if (!bare.base || bare.ops.length === 0) return { networks, plan: { ...bare, openableRequests: [] } };
-        const approvals = await this.recoveryApprovalsInForce(networks.networks.map((network) => network.config));
-        return { networks, plan: planRecoverySetup(networks, desired, approvals) };
+        if (!bare.base || bare.ops.length === 0) {
+            return { networks, plan: { ...bare, openableRequests: [], unreadRequests: false } };
+        }
+        const { approvals, incomplete } = await this.recoveryApprovalsInForce(
+            networks.networks.map((network) => network.config)
+        );
+        return { networks, plan: planRecoverySetup(networks, desired, approvals, incomplete) };
     }
 
     /**
@@ -2027,18 +2117,23 @@ export class Account {
      * every network it goes to, no batch exceeds `MAX_RECOVERY_ADMIN_OPS` ops
      * or `MAX_RECOVERY_ADMIN_CHAINS` networks, `options.expected` must match,
      * and a request whose valid approvals the repair would let be opened
-     * refuses it unless acknowledged. A network where this key is not an
-     * owner, or that did not answer, is left as it is and listed in `skipped`.
+     * refuses it unless its id is acknowledged, as is `'unread-requests'` when
+     * the plan's `unreadRequests` is set. The base is the config most networks
+     * share unless `options.baseChainId` names another. A network where this
+     * key is not an owner, or that did not answer, is left as it is and listed
+     * in `skipped`.
      *
      * @param options.chainIds - The networks to repair; every one that differs from the base when omitted
      * @param options.expected - The repair a screen showed; refused when the groups planned now differ
-     * @param options.acknowledgeOpenableRequests - Go ahead although the plan names requests the repair would let be opened
+     * @param options.acknowledgeOpenableRequests - The ids of the openable requests the screen showed, and `'unread-requests'` when it said some could not be read
+     * @param options.baseChainId - The network whose guardians and threshold the repair copies, instead of the one most networks share
      * @returns One entry per signed group, with its batch id and networks, and the networks skipped
-     * @throws -32602 when the base's config cannot be copied, a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops, an address guardian added is a contract or this account on a network it goes to, the plan changed since it was shown, or it would let a request be opened while its approvals are valid; nothing is signed
+     * @throws -32602 when the base's config cannot be copied, `baseChainId` names a network that cannot take a change or holds no guardians, a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops, an address guardian added is a contract or this account on a network it goes to, the plan changed since it was shown, or it would let a request be opened while its approvals are valid and it is not acknowledged; nothing is signed
      * @throws -32603 when the guardians on chain, or the code at a guardian's address, cannot be read; nothing is signed
      * @throws {RecoveryConfigMismatchError} when a network's manager holds other guardians than the backend answered; nothing is signed
      * @throws {RecoverySyncIncompleteError} when a group after the first is refused or fails; `sent` lists the batches already relayed
-     * @throws {RecoveryBackendError} when the config or the account's requests cannot be read (nothing is signed), or the backend refuses or does not answer the first signed batch
+     * @throws {RecoveryListIncompleteError} when the account's open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages; nothing is signed
+     * @throws {RecoveryBackendError} when the config or the account's open requests cannot be read (nothing is signed), or the backend refuses or does not answer the first signed batch
      *
      * @example
      * ```typescript
@@ -2049,10 +2144,10 @@ export class Account {
      * ```
      */
     async syncRecovery(options?: RecoverySyncOptions): Promise<RecoverySyncResult> {
-        const { networks, plan } = await this.planSync(options?.chainIds);
+        const { networks, plan } = await this.planSync(options?.chainIds, options?.baseChainId);
         const { base, groups, skipped } = plan;
         if (options?.expected && !Account.sameGroups(options.expected.groups, groups)) throw Account.planChanged();
-        Account.assertNoOpenableRequests(plan.openableRequests, options?.acknowledgeOpenableRequests);
+        Account.assertNoOpenableRequests(plan, options?.acknowledgeOpenableRequests);
         if (!base || groups.length === 0) return { batches: [], skipped };
 
         await this.assertManagersHold([
@@ -2082,25 +2177,36 @@ export class Account {
     /**
      * What `syncRecovery` would sign, group by group, without signing: the
      * base it copies, one group per signature, the networks it leaves as they
-     * are, and in `openableRequests` the requests closed everywhere whose
-     * approvals, still valid, the repair would let be opened on a network it
-     * writes to. Pass it back as `syncRecovery`'s `options.expected`.
+     * are, in `openableRequests` the requests whose approvals, still valid,
+     * the repair would let be opened on a network it writes to, and in
+     * `unreadRequests` whether requests that could not be read could be. Pass
+     * it back as `syncRecovery`'s `options.expected`, with the same
+     * `baseChainId`.
      *
      * @param options.chainIds - The networks to repair; every one that differs from the base when omitted
-     * @throws -32602 when the base's config cannot be copied, or a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops
-     * @throws {RecoveryBackendError} when the config or the account's requests cannot be read
+     * @param options.baseChainId - The network whose guardians and threshold the repair copies, instead of the one most networks share
+     * @throws -32602 when the base's config cannot be copied, `baseChainId` names a network that cannot take a change or holds no guardians, or a network needs more than `MAX_RECOVERY_ADMIN_OPS` ops
+     * @throws {RecoveryListIncompleteError} when the account's open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages
+     * @throws {RecoveryBackendError} when the config or the account's open requests cannot be read
      */
-    async getRecoverySyncPlan(options?: { chainIds?: number[] }): Promise<RecoverySyncPlan> {
-        return (await this.planSync(options?.chainIds)).plan;
+    async getRecoverySyncPlan(options?: { chainIds?: number[]; baseChainId?: number }): Promise<RecoverySyncPlan> {
+        return (await this.planSync(options?.chainIds, options?.baseChainId)).plan;
     }
 
     /** The networks read and the repair planned from them, with the approvals in force when there is one. */
-    private async planSync(chainIds?: number[]): Promise<{ networks: RecoveryNetworksPlan; plan: RecoverySyncPlan }> {
-        const networks = await this.getRecoveryNetworks();
+    private async planSync(
+        chainIds?: number[],
+        baseChainId?: number
+    ): Promise<{ networks: RecoveryNetworksPlan; plan: RecoverySyncPlan }> {
+        const networks = await this.getRecoveryNetworks({ baseChainId });
         const bare = planRecoverySync(networks, chainIds);
-        if (bare.groups.length === 0) return { networks, plan: { ...bare, openableRequests: [] } };
-        const approvals = await this.recoveryApprovalsInForce(networks.networks.map((network) => network.config));
-        return { networks, plan: planRecoverySync(networks, chainIds, approvals) };
+        if (bare.groups.length === 0) {
+            return { networks, plan: { ...bare, openableRequests: [], unreadRequests: false } };
+        }
+        const { approvals, incomplete } = await this.recoveryApprovalsInForce(
+            networks.networks.map((network) => network.config)
+        );
+        return { networks, plan: planRecoverySync(networks, chainIds, approvals, incomplete) };
     }
 
     /** The -32602 for a plan that differs from the one a screen showed. */
@@ -2118,20 +2224,46 @@ export class Account {
 
     /**
      * Refuses a change that would let a request be opened while its approvals
-     * are valid, unless the caller acknowledged it.
-     * @throws -32602 naming each request and when its approvals expire, with `data.openableRequests`
+     * are valid, unless the caller acknowledged that request by its id, and a
+     * change that could let a request that was not read be opened, unless the
+     * caller acknowledged `'unread-requests'`. An acknowledgement that is not
+     * a list acknowledges nothing.
+     * @throws -32602 naming each request not acknowledged and when its approvals expire, with `data.openableRequests` and `data.unreadRequests`
      */
     private static assertNoOpenableRequests(
-        openable: readonly RecoveryOpenableRequest[] | undefined,
-        acknowledged: boolean | undefined
+        plan: { openableRequests?: readonly RecoveryOpenableRequest[]; unreadRequests?: boolean },
+        acknowledged: readonly RecoveryAcknowledgement[] | undefined
     ): void {
-        if (!openable || openable.length === 0 || acknowledged === true) return;
-        const named = openable
+        const openable = plan.openableRequests ?? [];
+        const unread = plan.unreadRequests === true;
+        const given = new Set(
+            (Array.isArray(acknowledged) ? acknowledged : [])
+                .filter((value): value is string => typeof value === 'string')
+                .map((value) => value.toLowerCase())
+        );
+        const missing = openable.filter((request) => !given.has(request.requestId.toLowerCase()));
+        const unreadMissing = unread && !given.has('unread-requests');
+        if (missing.length === 0 && !unreadMissing) return;
+        const named = missing
             .map((request) => `${request.requestId} on chain ${request.chainIds.join(', ')} until ${request.expiry}`)
             .join('; ');
+        const reasons = [
+            ...(missing.length > 0
+                ? [
+                      `This change would let recovery requests whose guardian approvals are still valid be opened: ${named}.`,
+                  ]
+                : []),
+            ...(unreadMissing
+                ? [
+                      'Some of the account’s recent recovery requests could not be read, and this change adds a guardian or lowers a threshold, so one of them could be opened.',
+                  ]
+                : []),
+        ];
         throw standardErrors.rpc.invalidParams({
-            message: `This change would let recovery requests whose guardian approvals are still valid be opened: ${named}. Wait until their approvals expire, or change the guardians`,
-            data: { openableRequests: openable },
+            message: `${reasons.join(' ')} Wait until their approvals expire or change the guardians, or show this to the owner and pass what was shown as acknowledgeOpenableRequests: each request id${
+                unreadMissing ? ", and 'unread-requests'" : ''
+            }`,
+            data: { openableRequests: openable, unreadRequests: unread },
         });
     }
 
@@ -2147,22 +2279,49 @@ export class Account {
     }
 
     /**
-     * The requests closed everywhere whose guardian approvals have not
-     * expired, with the guardians that gave them and where each was opened.
-     * A request whose approvers cannot be read is kept with `approvedBy`
-     * null, which counts as reaching any threshold.
+     * Every request of the account whose guardian approvals may be valid, open
+     * somewhere or closed everywhere, with the guardians that gave them and
+     * where each was opened. A request whose approvers cannot be read is kept
+     * with `approvedBy` null (see `recoveryOpenableRequests`).
+     *
+     * The approvers are read one ceremony per request, a few at a time, for at
+     * most `MAX_RECOVERY_APPROVER_READS` requests: the open ones first, then
+     * the closed ones, each newest first. `incomplete`
+     * is true when the rest were not read, or the account's recent requests
+     * could not be read in full: requests with valid approvals may then be
+     * missing. A failed read of the open requests rejects.
      */
-    private async recoveryApprovalsInForce(chains: RecoveryChainConfig[]): Promise<RecoveryApprovalsInForce[]> {
-        const listed = await listAllCeremonies(this.address, undefined, this._apiKey);
-        const { closedWithValidApprovals } = await recoveryRequestsOf(listed, chains, this._apiKey);
-        return await Promise.all(
-            closedWithValidApprovals.map(async (request) => ({
+    private async recoveryApprovalsInForce(
+        chains: RecoveryChainConfig[]
+    ): Promise<{ approvals: RecoveryApprovalsInForce[]; incomplete: boolean }> {
+        const now = Date.now();
+        const { pending, closedWithValidApprovals, recentIncomplete } = await readRecoveryRequests(
+            this.address,
+            chains,
+            this._apiKey,
+            now
+        );
+        const valid = [...pending, ...closedWithValidApprovals].filter(
+            (request) => recoveryApprovalsValid(request, now) !== false
+        );
+        const read = valid.slice(0, MAX_RECOVERY_APPROVER_READS);
+        const approvedBy = await mapWithConcurrency(read, RECOVERY_APPROVER_READ_CONCURRENCY, (request) =>
+            this.approversOf(request.requestId)
+        );
+        return {
+            approvals: read.map((request, i) => ({
                 requestId: request.requestId,
                 expiry: request.expiry,
-                approvedBy: await this.approversOf(request.requestId),
-                openedOn: request.chains.filter((chain) => chain.requestTxHash !== null).map((chain) => chain.chainId),
-            }))
-        );
+                approvedBy: approvedBy[i],
+                openedOn: [
+                    ...new Set([
+                        ...request.chains.filter((chain) => chain.requestTxHash !== null).map((chain) => chain.chainId),
+                        ...(request.onChain ?? []).filter((held) => held.pending === true).map((held) => held.chainId),
+                    ]),
+                ],
+            })),
+            incomplete: recentIncomplete || valid.length > read.length,
+        };
     }
 
     /** The guardians whose approval of a request is recorded; null when they cannot be read. */
@@ -2297,12 +2456,15 @@ export class Account {
      * would not take it: what the recovery screen shows before the owner signs.
      * A network one ordinary transaction would fix is marked
      * `enabledByTransaction`. A network whose owner read fails is
-     * `unreachable`; the others are still read and planned.
+     * `unreachable`; the others are still read and planned. `baseChoice` and
+     * `baseOptions` say how the base was picked and what else it could be.
      *
+     * @param options.baseChainId - The network to plan from instead of the one most networks share
+     * @throws -32602 when `baseChainId` names a network that cannot take a change or holds no guardians
      * @throws {RecoveryBackendError} when the config cannot be read
      * @throws {RecoveryConfigMismatchError} when a guardian's id in the config does not hash from its own fields
      */
-    async getRecoveryNetworks(): Promise<RecoveryNetworksPlan> {
+    async getRecoveryNetworks(options?: { baseChainId?: number }): Promise<RecoveryNetworksPlan> {
         const { chains } = await getRecoveryConfig(this.address, this._apiKey);
         const readable = chains
             .filter((chain) => chain.status === 'OK' && chain.deployed && chain.enrolled)
@@ -2311,7 +2473,7 @@ export class Account {
             Account.readOwnershipSettled(this.address, this.recoveryOwnerBytes(), readable, this._apiKey),
             this.recoveryStatusesATransactionClears(),
         ]);
-        const plan = planRecoveryNetworks(chains, owned, this._chain.id);
+        const plan = planRecoveryNetworks(chains, owned, this._chain.id, options?.baseChainId);
         return {
             ...plan,
             networks: plan.networks.map((network) =>
@@ -2322,21 +2484,28 @@ export class Account {
 
     /**
      * The account's recovery config on every supported chain, and its
-     * requests in two groups, from every page of the list: what a veto banner
-     * needs. `pending` holds the requests open somewhere: the backend lists
-     * them as pending, or a manager holds them on a network whatever the
-     * backend says. `closedWithValidApprovals` holds the requests closed
-     * everywhere whose guardian approvals have not expired, which could still
-     * be opened where the same guardians are set up. A list that could not be
-     * read in full rejects; it is never returned in part or empty.
+     * requests in two groups: what the owner's warning needs. `pending` holds
+     * the requests open somewhere, of those the two reads below return: the
+     * backend lists them as pending, a manager holds them on a network
+     * whatever the backend says, or a network where one may could not be read
+     * (`uncheckedChainIds`). The open requests are read in full
+     * through the backend's `pending` filter, however many requests were ever
+     * opened, and a list that could not be read in full rejects; it is never
+     * returned in part or empty. `closedWithValidApprovals` holds the requests
+     * held nowhere whose guardian approvals have not expired, which could
+     * still be opened where the same guardians are set up, read from the
+     * requests opened within `RECOVERY_APPROVAL_LIFETIME_SECONDS`. When those
+     * could not be read in full, `recentIncomplete` is true and nothing
+     * rejects.
      *
      * Each request also carries `onChain`: the manager's own answer on every
-     * network of the request and of the account's recovery config, read in
-     * one batch per network. A network that could not be read says
+     * network of the request and of the account's recovery config, folded
+     * into one call per network where it has Multicall3, else one call per
+     * request. A network that could not be read says
      * `pending: null`.
      *
-     * @throws {RecoveryListIncompleteError} when the backend is still paging after `MAX_CEREMONY_LIST_PAGES` pages
-     * @throws {RecoveryBackendError} when the config or a page of the list cannot be read
+     * @throws {RecoveryListIncompleteError} when the open requests are still paging after `MAX_CEREMONY_LIST_PAGES` pages
+     * @throws {RecoveryBackendError} when the config or a page of the open requests cannot be read
      * @throws {RecoveryConfigMismatchError} when a guardian's id in the config does not hash from its own fields
      */
     async getRecovery(): Promise<RecoveryState> {
@@ -2345,26 +2514,32 @@ export class Account {
 
     /**
      * Cancel a recovery request on the connected network only, from the
-     * account itself: an ordinary transaction, through `sendTransaction` and
-     * paid like any other (by the account's paymaster when it has one), that
-     * calls the recovery manager's `cancelRecoveryRequest`. For a request the
-     * relayed cancel (`cancelRecovery`) cannot reach: recovery is paused on
-     * this network, or the request was never listed for it.
+     * account itself: an ordinary transaction, paid like any other (by the
+     * account's paymaster when it has one), that calls the recovery manager's
+     * `cancelRecoveryRequest`. For a request the relayed cancel
+     * (`cancelRecovery`) cannot reach: recovery is paused on this network, or
+     * the request was never listed for it.
      *
      * The manager on this network is read first and must hold the request,
-     * for this account.
+     * for this account. The method then waits for the transaction's result: a
+     * transaction that reverted is a `RecoveryNetworkCancelError`. Once it
+     * succeeded, the manager is read again, and the result says whether it
+     * still holds the request. `estimateGas` and `calculateGasCost` with
+     * `buildCancelRecoveryRequestCall(requestId)` give the fee beforehand.
      *
      * @param requestId - The request id, the same on every network
-     * @returns The transaction hash, once it landed
+     * @returns The network, the transaction, and whether the request is gone there
      * @throws -32602 when `requestId` is not 32 bytes of hex, or the manager on this network holds no request by this id for this account; nothing is sent
-     * @throws -32603 when the request cannot be read on this network
+     * @throws -32603 when the request cannot be read on this network before sending; nothing is sent
+     * @throws {RecoveryNetworkCancelError} (-32003) when the transaction reverted; the request is as it was
+     * @throws what `sendTransaction` throws when the transaction cannot be sent, or was sent and no result came back; read the request again before trying again
      *
      * @example
      * ```typescript
-     * const hash = await account.cancelRecoveryOnNetwork('0x…');
+     * const { gone } = await account.cancelRecoveryOnNetwork('0x…');
      * ```
      */
-    async cancelRecoveryOnNetwork(requestId: Hex): Promise<Hash> {
+    async cancelRecoveryOnNetwork(requestId: Hex): Promise<RecoveryNetworkCancelResult> {
         if (typeof requestId !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(requestId)) {
             throw standardErrors.rpc.invalidParams({ message: 'A recovery request id is 32 bytes of hex' });
         }
@@ -2373,14 +2548,16 @@ export class Account {
             chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
             transport: jawHttp(this._chain.rpcUrl),
         });
-        let held: { account: Address };
-        try {
-            held = await publicClient.readContract({
+        const readHeld = () =>
+            publicClient.readContract({
                 address: RECOVERY_MANAGER_ADDRESS,
                 abi: RECOVERY_MANAGER_ABI,
                 functionName: 'recoveryRequest',
                 args: [requestId],
             });
+        let held: { account: Address };
+        try {
+            held = await readHeld();
         } catch (error) {
             throw standardErrors.rpc.internal({
                 message: `Could not read recovery request ${requestId} on chain ${chainId}; try again`,
@@ -2397,7 +2574,16 @@ export class Account {
                 message: `Recovery request ${requestId} on chain ${chainId} is not for this account`,
             });
         }
-        return await this.sendTransaction([buildCancelRecoveryRequestCall(requestId)]);
+
+        const { transactionHash, success } = await this.sendCallsForResult([buildCancelRecoveryRequestCall(requestId)]);
+        if (!success) throw new RecoveryNetworkCancelError(requestId, chainId, transactionHash);
+        let gone: boolean | null;
+        try {
+            gone = (await readHeld()).account === zeroAddress;
+        } catch {
+            gone = null;
+        }
+        return { chainId, transactionHash, gone };
     }
 
     // ============================================

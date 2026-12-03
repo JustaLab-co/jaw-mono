@@ -766,13 +766,15 @@ describe('the recovery reads through the provider', () => {
 
             await expect(
                 provider.request({ method: 'wallet_getRecovery', params: [{ address: OWNER_KEY }] })
-            ).resolves.toEqual({ chains: [], pending: [], closedWithValidApprovals: [] });
+            ).resolves.toEqual({ chains: [], pending: [], closedWithValidApprovals: [], recentIncomplete: false });
 
             expect(backendReads()).toEqual([
                 ['GET_RECOVERY_CONFIG', { account: OWNER_KEY }],
+                ['LIST_CEREMONIES', { account: OWNER_KEY, pending: 'true' }],
                 ['LIST_CEREMONIES', { account: OWNER_KEY }],
             ]);
             expect(vi.mocked(restCall).mock.calls.map((call) => call[3])).toEqual([
+                { 'x-api-key': API_KEY },
                 { 'x-api-key': API_KEY },
                 { 'x-api-key': API_KEY },
             ]);
@@ -808,10 +810,12 @@ describe('the recovery reads through the provider', () => {
                 chains: [],
                 pending: [],
                 closedWithValidApprovals: [],
+                recentIncomplete: false,
             });
 
             expect(backendReads()).toEqual([
                 ['GET_RECOVERY_CONFIG', { account: GUARDIAN }],
+                ['LIST_CEREMONIES', { account: GUARDIAN, pending: 'true' }],
                 ['LIST_CEREMONIES', { account: GUARDIAN }],
             ]);
             nothingShown();

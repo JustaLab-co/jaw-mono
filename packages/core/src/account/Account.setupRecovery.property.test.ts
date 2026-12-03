@@ -15,7 +15,7 @@ import fc from 'fast-check';
 import { concat, numberToHex, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import * as P256 from 'ox/P256';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import { Account } from './Account.js';
 import { SIGNATURE_RECOVERY_PROVIDER_ADDRESS } from '../constants.js';
@@ -117,7 +117,7 @@ function outcomeOf(run: () => unknown): { refused: unknown } | { taken: true } {
 }
 
 let account: Account;
-let networksRead: ReturnType<typeof vi.spyOn>;
+let networksRead: MockInstance<Account['getRecoveryNetworks']>;
 
 beforeEach(async () => {
     account = await Account.fromLocalAccount({ chainId: 84_532, apiKey: 'api-key' }, OWNER);

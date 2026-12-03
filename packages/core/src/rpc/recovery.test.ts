@@ -779,7 +779,7 @@ describe('handleGetRecoveryRequest', () => {
         return vi.mocked(restCall).mock.calls.map((call) => [...call]);
     }
 
-    test('Given an address in params, When handled, Then both reads are for it, the list unfiltered, and the state is composed', async () => {
+    test('Given an address in params, When handled, Then every read is for it: the open requests through the pending filter, the recent ones unfiltered, and the state is composed', async () => {
         const state = await handleGetRecoveryRequest(
             { method: 'wallet_getRecovery', params: [{ address: ACCOUNT }] },
             KEY
@@ -789,11 +789,14 @@ describe('handleGetRecoveryRequest', () => {
             chains: [CHAIN],
             pending: [{ ...PENDING, onChain: [NOT_HELD] }],
             closedWithValidApprovals: [],
+            recentIncomplete: false,
         });
-        // Every request is listed: one the backend calls failed or cancelled can still be held on
-        // chain, and its approvals stay valid until its expiry.
+        // The open requests come through the backend's own filter, so how many were ever opened
+        // does not decide whether they are read; the recent ones come unfiltered, since one the
+        // backend calls failed or cancelled can still be held on chain while its approvals are valid.
         expect(reads()).toEqual([
             ['GET_RECOVERY_CONFIG', 'GET', {}, { 'x-api-key': KEY }, { account: ACCOUNT }],
+            ['LIST_CEREMONIES', 'GET', { account: ACCOUNT, pending: 'true' }, { 'x-api-key': KEY }],
             ['LIST_CEREMONIES', 'GET', { account: ACCOUNT }, { 'x-api-key': KEY }],
         ]);
     });
@@ -820,7 +823,11 @@ describe('handleGetRecoveryRequest', () => {
     test('Given no address but a connected account, When handled, Then the connected address is injected', async () => {
         await handleGetRecoveryRequest({ method: 'wallet_getRecovery', params: [] }, KEY, CONNECTED);
 
-        expect(reads().map((call) => call[4] ?? call[2])).toEqual([{ account: CONNECTED }, { account: CONNECTED }]);
+        expect(reads().map((call) => call[4] ?? call[2])).toEqual([
+            { account: CONNECTED },
+            { account: CONNECTED, pending: 'true' },
+            { account: CONNECTED },
+        ]);
     });
 
     test('Given no params at all and a connected account, When handled, Then the connected account is read', async () => {

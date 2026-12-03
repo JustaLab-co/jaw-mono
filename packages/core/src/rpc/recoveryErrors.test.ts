@@ -623,12 +623,13 @@ describe('across the provider', () => {
             { kind: 'config-mismatch', account: ACCOUNT, chainId: 8453, mismatch: 'chain', stored: false },
         ],
         [
-            'a repair stopped after its first group by the backend, by what stopped it',
+            'a repair stopped after its first group by the backend, by what stopped it, as kept',
             new RecoverySyncIncompleteError(
                 [{ batchId: REQUEST_ID, chainIds: [10], chains: [{ chainId: 10, status: 'PENDING', txHash: null }] }],
                 recoveryBackendError('SUBMIT_ADMIN_BATCH', 'expiry_out_of_range', 400, null)
             ),
-            { kind: 'device-clock-wrong', retry: { kind: 'after-fix' }, stored: false },
+            // The first group's batch was relayed, though the refusal that stopped the second kept nothing.
+            { kind: 'device-clock-wrong', retry: { kind: 'after-fix' }, stored: true },
         ],
     ])("describes core's own error for %s the same before and after it crossed", (_, error, expected) => {
         const described = describeRecoveryError(error);
@@ -688,6 +689,52 @@ describe('a repair that stopped part way', () => {
         const declined = Object.assign(new Error('User rejected the request'), { code: 4001 });
 
         expect(new RecoverySyncIncompleteError([], declined).code).toBe(4001);
+    });
+
+    const FIRST_GROUP = {
+        batchId: REQUEST_ID,
+        chainIds: [10],
+        chains: [{ chainId: 10, status: 'PENDING' as const, txHash: null }],
+    };
+
+    it('is described as kept when the user declined the second signature after the first group was relayed', () => {
+        const declined = Object.assign(new Error('User rejected the request'), { code: 4001 });
+        const error = new RecoverySyncIncompleteError([FIRST_GROUP], declined);
+
+        expect(describeRecoveryError(error)).toEqual({ kind: 'unknown', retry: { kind: 'no' }, stored: true });
+        expect(describeRecoveryError(crossed(error))).toEqual(describeRecoveryError(error));
+    });
+
+    it('is described as kept from the JSON-RPC error an app gets, whose data names it and lists what was sent', () => {
+        const rejection = {
+            code: 4001,
+            message: 'Repaired 1 group of networks, then stopped: User rejected the request',
+            data: { name: 'RecoverySyncIncompleteError', sent: [FIRST_GROUP], cause: null },
+        };
+
+        expect(describeRecoveryError(rejection)).toMatchObject({ stored: true });
+    });
+
+    it('is described as kept after a relayed group even when what stopped it says nothing was kept', () => {
+        const refusal = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'quota_exceeded', 429, 'workspace');
+        const error = new RecoverySyncIncompleteError([FIRST_GROUP], refusal);
+
+        expect(refusal.stored).toBe(false);
+        expect(describeRecoveryError(error)).toEqual({
+            kind: 'daily-limit',
+            bucket: 'workspace',
+            retry: { kind: 'later' },
+            stored: true,
+        });
+        expect(describeRecoveryError(crossed(error))).toEqual(describeRecoveryError(error));
+    });
+
+    it('is described by what stopped it alone when nothing was relayed before the stop', () => {
+        const refusal = recoveryBackendError('SUBMIT_ADMIN_BATCH', 'quota_exceeded', 429, 'workspace');
+        const error = new RecoverySyncIncompleteError([], refusal);
+
+        expect(describeRecoveryError(error)).toEqual(describeRecoveryError(refusal));
+        expect(describeRecoveryError(crossed(error))).toEqual(describeRecoveryError(refusal));
     });
 });
 

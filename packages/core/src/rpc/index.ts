@@ -93,6 +93,8 @@ export {
     type RecoveryNetwork,
     type RecoveryNetworkStatus,
     type RecoveryNetworksPlan,
+    type RecoveryBaseChoice,
+    type RecoveryBaseOption,
     type RecoveryConfigResponse,
     type RecoveryMethodInput,
     type RecoveryConfig,
@@ -137,6 +139,8 @@ export {
     type RecoverySetupOptions,
     type RecoverySyncOptions,
     type RecoveryConfigMismatch,
+    type RecoveryAcknowledgement,
+    type RecoveryNetworkCancelResult,
     type WalletSetupRecoveryRequest,
     type WalletCancelRecoveryRequest,
     type WalletGetRecoveryRequest,
@@ -153,11 +157,15 @@ export {
     MAX_RECOVERY_ADMIN_OPS,
     MAX_RECOVERY_ADMIN_CHAINS,
     MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS,
+    RECOVERY_APPROVAL_LIFETIME_SECONDS,
+    MAX_RECENT_REQUEST_PAGES,
+    MAX_RECOVERY_APPROVER_READS,
     RECOVERY_ADMIN_TYPES,
     RECOVER_TYPES,
     RecoveryListIncompleteError,
     RecoveryConfigMismatchError,
     RecoverySyncIncompleteError,
+    RecoveryNetworkCancelError,
     toOwnerBytes,
     computeRecoveryId,
     computeRequestId,
@@ -208,7 +216,7 @@ export {
 } from './recovery.js';
 
 export { decideRecoveryRetry, type RecoveryRetryDecision } from './recoveryBackend.js';
-export { isRecoveryApproveUrl, recoveryApproveUrlHost } from './recoveryApproveUrl.js';
+export { isRecoveryApproveUrl, recoveryApproveUrlHost, buildRecoveryApproveLink } from './recoveryApproveUrl.js';
 export {
     describeRecoveryError,
     type RecoveryErrorDescription,
