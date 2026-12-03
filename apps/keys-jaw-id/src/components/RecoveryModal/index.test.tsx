@@ -11,11 +11,14 @@ import { act } from 'react';
 import {
   RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
+  buildErc20PaymasterContext,
   computeRecoveryId,
   describeRecoveryError,
   diffRecoveryConfig,
+  jawPaymasterUrl,
   planRecoverySync,
   standardErrorCodes,
+  type TokenEstimate,
   type AdminOp,
   type Chain,
   type ReachableRecoveryChainConfig,
@@ -25,7 +28,7 @@ import {
   type RecoverySetupResult,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
-import { RecoveryErrorNotice, recoverySyncOffer, type RecoveryFailureView } from '@jaw.id/ui';
+import { RecoveryErrorNotice, recoverySyncOffer, type FeeTokenOption, type RecoveryFailureView } from '@jaw.id/ui';
 import { recoveryAnswer } from '../../lib/recovery-error';
 
 type DialogProps = Record<string, unknown> & {
@@ -44,6 +47,15 @@ type DialogProps = Record<string, unknown> & {
 let dialog: DialogProps | null = null;
 /** What the fee estimate was last asked to price: the calls the activation shows a fee for. */
 let priced: { transactionCalls: unknown[] } | null = null;
+/** The token the user picked to pay the activation with, and the estimates the screen holds for it. */
+let feeChoice: { selectedFeeToken: FeeTokenOption | null; tokenEstimates: TokenEstimate[] } = {
+  selectedFeeToken: null,
+  tokenEstimates: [],
+};
+/** What the capabilities read answers, per chain: the fee tokens the network takes. */
+let capabilities: Record<string, unknown> = {};
+/** The fee tokens the account holds, as the SDK's loader reads them. */
+let heldFeeTokens: FeeTokenOption[] = [];
 
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -59,20 +71,21 @@ vi.mock('@jaw.id/ui', async (importActual) => {
         gasFee: '',
         gasFeeLoading: false,
         gasEstimationError: '',
-        tokenEstimates: [],
+        tokenEstimates: feeChoice.tokenEstimates,
         estimatingTokenCosts: false,
-        selectedFeeToken: null,
+        selectedFeeToken: feeChoice.selectedFeeToken,
         setSelectedFeeToken: () => undefined,
         isPayingWithErc20: false,
         refetch: () => undefined,
       };
     },
+    loadFeeTokenOptions: async () => heldFeeTokens,
   };
 });
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
-  return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
+  return { ...actual, handleGetCapabilitiesRequest: async () => capabilities };
 });
 
 const ACCOUNT = '0x1111111111111111111111111111111111111111' as const;
@@ -210,6 +223,9 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   dialog = null;
   priced = null;
+  feeChoice = { selectedFeeToken: null, tokenEstimates: [] };
+  capabilities = {};
+  heldFeeTokens = [];
   onChain = planOf([ALICE]);
   signed = [];
   vi.clearAllMocks();
@@ -605,5 +621,358 @@ describe('the rest of the setup screen', () => {
     await open();
 
     expect(shown().ownersSection).toBeTruthy();
+  });
+});
+
+describe('closing the setup screen and its failures', () => {
+  it('answers the failure on screen once when the window is closed, and nothing while it stays open', async () => {
+    account.setupRecovery.mockRejectedValueOnce(
+      Object.assign(new Error('Guardian is a contract'), { code: standardErrorCodes.rpc.invalidParams })
+    );
+    await open();
+    await act(async () => shown().onConfirm());
+
+    await act(async () => (shown().onOpenChange as (open: boolean) => void)(true));
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => (shown().onOpenChange as (open: boolean) => void)(false));
+    await act(async () => (shown().onOpenChange as (open: boolean) => void)(false));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(answeredCode()).toBe(standardErrorCodes.rpc.invalidParams);
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it('says the networks could not be read, reads them again from the notice, and shows them', async () => {
+    account.getRecoveryNetworks.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'unknown',
+        status: 503,
+        detail: null,
+        route: 'GET_RECOVERY_CONFIG',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: false,
+      })
+    );
+    await open();
+
+    expect(shown().problem).toBe('lookup-failed');
+    expect(shown().plan).toBeNull();
+    expect(shown().failure?.copy.failed).toBe(true);
+
+    await act(async () => (shown().failure?.onRetry as () => void)());
+    await settle();
+
+    expect(shown().failure).toBeNull();
+    expect(shown().plan).toEqual(planOf([ALICE]));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('answers the read failure once when the screen is closed before the networks could be read', async () => {
+    account.getRecoveryNetworks.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'unknown',
+        status: 503,
+        detail: null,
+        route: 'GET_RECOVERY_CONFIG',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: false,
+      })
+    );
+    await open();
+
+    await act(async () => shown().onCancel());
+    await act(async () => shown().onCancel());
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(recoveryAnswer(onError.mock.calls[0][0]).data).toMatchObject({ code: 'unknown', status: 503 });
+    expect(account.setupRecovery).not.toHaveBeenCalled();
+  });
+
+  it('takes a change whose answer never arrived as in place when a second look finds it, sending nothing again', async () => {
+    account.setupRecovery.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    await open();
+    // Confirm reads the networks as the screen showed them; the look after the timeout gets no answer.
+    account.getRecoveryNetworks.mockResolvedValueOnce(planOf([ALICE])).mockRejectedValueOnce(new Error('offline'));
+
+    await act(async () => shown().onConfirm());
+    await settle();
+
+    // The look failed, so whether it went through is still not known: the screen offers another.
+    expect(shown().failure?.copy.check).toBe(true);
+    expect(shown().failure?.onCheck).toBeDefined();
+
+    // The change landed meanwhile.
+    onChain = planOf([ALICE, BOB]);
+    await act(async () => (shown().failure?.onCheck as () => void)());
+    await settle();
+
+    expect(shown().failure).toBeNull();
+    expect(shown().plan).toEqual(planOf([ALICE, BOB]));
+    expect(account.setupRecovery).toHaveBeenCalledTimes(1);
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+});
+
+describe('the activation transaction', () => {
+  const notDeployed: RecoveryNetwork = {
+    chainId: 84_532,
+    status: 'not-deployed',
+    enabledByTransaction: true,
+    config: { chainId: 84_532, status: 'OK', deployed: false, enrolled: false, threshold: 1, recoveries: [] },
+  };
+  const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const usdc: FeeTokenOption = {
+    uid: `84532:${USDC}`,
+    symbol: 'USDC',
+    address: USDC,
+    decimals: 6,
+    balance: 0n,
+    balanceFormatted: '0',
+    isNative: false,
+    isSelectable: true,
+  };
+
+  it('is sent through the paymaster the app named, with its context, so the account pays no fee', async () => {
+    onChain = { networks: [notDeployed] };
+    const paymasterService = { url: 'https://paymaster.example/rpc', context: { policy: 'recovery' } };
+    await open([{ ...DESIRED, capabilities: { paymasterService } }]);
+
+    expect(shown().sponsored).toBe(true);
+    await act(async () => shown().onActivate());
+
+    expect(account.sendTransaction).toHaveBeenCalledTimes(1);
+    expect(account.sendTransaction.mock.calls[0]).toEqual([
+      [{ to: ACCOUNT, value: 0n, data: '0x' }],
+      'https://paymaster.example/rpc',
+      { policy: 'recovery' },
+    ]);
+  });
+
+  it('is sent through JAW’s ERC-20 paymaster with the token the user picked and the fee it was quoted', async () => {
+    onChain = { networks: [notDeployed] };
+    const estimate = {
+      tokenAddress: USDC,
+      symbol: 'USDC',
+      decimals: 6,
+      tokenCost: 10_000n,
+      tokenCostFormatted: '0.01',
+      tokenCostMax: 20_000n,
+      tokenCostMaxFormatted: '0.02',
+      tokenCostApproved: 25_000n,
+      tokenCostApprovedFormatted: '0.025',
+      paymasterAddress: '0xcCE758d01775d6c9fc822A4e33B70f019DBDc963',
+      exchangeRate: 1n,
+      hasSufficientBalance: true,
+    } as TokenEstimate;
+    feeChoice = { selectedFeeToken: usdc, tokenEstimates: [estimate] };
+    await open();
+
+    await act(async () => shown().onActivate());
+
+    expect(account.sendTransaction.mock.calls[0]).toEqual([
+      [{ to: ACCOUNT, value: 0n, data: '0x' }],
+      jawPaymasterUrl(84_532, 'test-key'),
+      buildErc20PaymasterContext(estimate),
+    ]);
+  });
+
+  it('names only the token before its fee is quoted, so core sizes the approval itself', async () => {
+    onChain = { networks: [notDeployed] };
+    feeChoice = { selectedFeeToken: usdc, tokenEstimates: [] };
+    await open();
+
+    await act(async () => shown().onActivate());
+
+    expect(account.sendTransaction.mock.calls[0].slice(1)).toEqual([
+      jawPaymasterUrl(84_532, 'test-key'),
+      { token: USDC },
+    ]);
+  });
+
+  it('names the token the fee could not be paid in when the account holds too little of it', async () => {
+    onChain = { networks: [notDeployed] };
+    feeChoice = { selectedFeeToken: usdc, tokenEstimates: [] };
+    account.sendTransaction.mockRejectedValueOnce(new Error('ERC20: transfer amount exceeds balance'));
+    await open();
+
+    await act(async () => shown().onActivate());
+
+    expect(shown().status).toBe(
+      'Error: This account doesn’t hold enough USDC on Base Sepolia to pay the network fee. Add USDC there, or pick another token to pay with, and try again.'
+    );
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps any other activation failure in its own words, and answers nothing', async () => {
+    onChain = { networks: [notDeployed] };
+    account.sendTransaction.mockRejectedValueOnce(new Error('nonce too low'));
+    await open();
+
+    await act(async () => shown().onActivate());
+
+    expect(shown().status).toBe('Error: nonce too low');
+    expect(onSetUp).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('only shows the networks again, sending nothing, when they no longer need the activation', async () => {
+    onChain = { networks: [notDeployed] };
+    await open();
+    // Activated elsewhere meanwhile.
+    onChain = planOf([ALICE]);
+
+    await act(async () => shown().onActivate());
+
+    expect(account.sendTransaction).not.toHaveBeenCalled();
+    expect(shown().plan).toEqual(planOf([ALICE]));
+  });
+
+  it('offers the fee tokens the account holds on the network, as the network takes them', async () => {
+    onChain = { networks: [notDeployed] };
+    capabilities = { '0x14a34': { feeToken: { supported: true, tokens: [{ address: USDC, symbol: 'USDC' }] } } };
+    heldFeeTokens = [usdc];
+    await open();
+
+    expect(shown().feeTokens).toEqual([usdc]);
+    expect(shown().showFeeTokenSelector).toBe(true);
+    expect(shown().feeTokensLoading).toBe(false);
+  });
+
+  it('offers no fee token where the network takes none', async () => {
+    onChain = { networks: [notDeployed] };
+    capabilities = { '0x14a34': { feeToken: { supported: false } } };
+    heldFeeTokens = [usdc];
+    await open();
+
+    expect(shown().feeTokens).toEqual([]);
+    expect(shown().showFeeTokenSelector).toBe(false);
+  });
+});
+
+describe('a repair the user starts', () => {
+  const drifted = (): RecoveryNetworksPlan => ({
+    base: config(84_532, [ALICE]),
+    networks: [
+      network('ready', config(84_532, [ALICE])),
+      network('behind', config(8453, [])),
+      network('out-of-sync', config(10, [BOB])),
+    ],
+  });
+
+  it('says which networks it did not reach when it stopped part-way, and that it failed', async () => {
+    onChain = drifted();
+    await open();
+    const offer = recoverySyncOffer(shown().plan!);
+    account.syncRecovery
+      .mockResolvedValueOnce({
+        batches: [{ batchId: `0x${'5c'.repeat(32)}`, chainIds: [8453], chains: [] }],
+        skipped: [],
+      })
+      .mockRejectedValueOnce(new Error('relay down'));
+
+    await act(async () => shown().onSync());
+
+    expect(shown().syncOutcome).toEqual(
+      expect.objectContaining({ notSent: offer?.groups[1].chainIds, stopped: 'failed' })
+    );
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it('says the confirmation was refused when the second group’s passkey prompt is dismissed', async () => {
+    onChain = drifted();
+    await open();
+    const offer = recoverySyncOffer(shown().plan!);
+    account.syncRecovery
+      .mockResolvedValueOnce({
+        batches: [{ batchId: `0x${'5c'.repeat(32)}`, chainIds: [8453], chains: [] }],
+        skipped: [],
+      })
+      .mockRejectedValueOnce(Object.assign(new Error('The operation was not allowed.'), { name: 'NotAllowedError' }));
+
+    await act(async () => shown().onSync());
+
+    expect(shown().syncOutcome).toEqual(
+      expect.objectContaining({ notSent: offer?.groups[1].chainIds, stopped: 'refused' })
+    );
+  });
+
+  it('says nothing changed when the first confirmation is refused', async () => {
+    onChain = drifted();
+    await open();
+    account.syncRecovery.mockRejectedValueOnce(
+      Object.assign(new Error('The operation was not allowed.'), { name: 'NotAllowedError' })
+    );
+
+    await act(async () => shown().onSync());
+
+    expect(shown().status).toBe('Error: The confirmation was refused. Nothing was changed.');
+    expect(shown().syncOutcome).toBeNull();
+  });
+
+  it('looks for a repair whose answer never arrived on the networks before it offers to send it again', async () => {
+    onChain = drifted();
+    await open();
+    account.syncRecovery.mockRejectedValueOnce(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'SUBMIT_ADMIN_BATCH',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    const reads = account.getRecoveryNetworks.mock.calls.length;
+
+    await act(async () => shown().onSync());
+    await settle();
+
+    // Read again: the networks are still out of line, so sending again is offered, in plain words.
+    expect(account.getRecoveryNetworks.mock.calls.length).toBeGreaterThan(reads + 1);
+    expect(await failureText()).toContain('The change isn’t there yet');
+    expect(shown().failure?.copy.action).toEqual({ kind: 'retry-now' });
+    expect(account.syncRecovery).toHaveBeenCalledTimes(1);
+    expect(onSetUp).not.toHaveBeenCalled();
+  });
+
+  it('signs nothing and says so when the networks changed after the screen showed the repair', async () => {
+    onChain = drifted();
+    await open();
+    // Another device brought Base into line meanwhile.
+    onChain = {
+      base: config(84_532, [ALICE]),
+      networks: [network('ready', config(84_532, [ALICE])), network('ready', config(8453, [ALICE]))],
+    };
+
+    await act(async () => shown().onSync());
+
+    expect(account.syncRecovery).not.toHaveBeenCalled();
+    expect(shown().status).toBe('Error: Recovery settings changed since this screen opened. Close this and try again.');
+  });
+
+  it('closes from the repair’s outcome once the change it followed was answered, answering nothing again', async () => {
+    onChain = {
+      base: config(84_532, [ALICE]),
+      networks: [network('ready', config(84_532, [ALICE])), network('behind', config(8453, []))],
+    };
+    await open();
+    await act(async () => shown().onConfirm());
+    await act(async () => shown().onSync());
+
+    await act(async () => (shown().onSyncDone as () => void)());
+
+    expect(onSetUp).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
   });
 });

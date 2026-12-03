@@ -493,6 +493,21 @@ describe('wallet_startRecovery', () => {
     expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
   });
 
+  it('answers a 4001 once when the window is closed before anything started, and nothing while it stays open', async () => {
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    const openChange = dialogs.start?.onOpenChange as (open: boolean) => void;
+
+    await act(async () => openChange(true));
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => openChange(false));
+    await act(async () => openChange(false));
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
   it('refuses an account that is not an address with -32602, once, before anything shows', async () => {
     await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', [{ account: '0x1234' }]);
 
@@ -900,6 +915,52 @@ describe('wallet_approveRecovery', () => {
     expect(onApprove).not.toHaveBeenCalled();
     expect(onReject).not.toHaveBeenCalled();
   });
+
+  it('takes an approval a second look finds on the request as the approval, asking for no signature again', async () => {
+    approveRecovery.mockRejectedValue(
+      new RecoveryBackendError({
+        code: 'timeout',
+        status: null,
+        detail: null,
+        route: 'APPROVE_CEREMONY',
+        retry: { kind: 'soon', afterMs: 2_000 },
+        stored: null,
+      })
+    );
+    // The first look gets no answer; by the second, the approval is on the request.
+    getCeremony.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      ...COLLECTING,
+      collected: 1,
+      guardians: COLLECTING.guardians?.map((guardian) => ({ ...guardian, approvedAt: '2029-12-02T00:00:00.000Z' })),
+    });
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+    await act(async () => (dialogs.approve?.onApprove as (c: Ceremony) => Promise<void>)(COLLECTING));
+    expect(onApprove).not.toHaveBeenCalled();
+
+    await act(async () => ((dialogs.approve?.failure as RecoveryFailureView).onCheck as () => void)());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(approveRecovery).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith({ collected: 1, threshold: 2, queued: false });
+    expect(dialogs.approve?.approval).toEqual({ collected: 1, threshold: 2, queued: false });
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('answers a 4001 once when the guardian closes the window, and nothing while it stays open', async () => {
+    await open(SDKRequestType.APPROVE_RECOVERY, 'wallet_approveRecovery', PARAMS);
+    const openChange = dialogs.approve?.onOpenChange as (open: boolean) => void;
+
+    await act(async () => openChange(true));
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => openChange(false));
+    await act(async () => openChange(false));
+
+    expect(approveRecovery).not.toHaveBeenCalled();
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
+  });
 });
 
 describe('wallet_cancelRecovery', () => {
@@ -992,6 +1053,84 @@ describe('wallet_cancelRecovery', () => {
       retry: { kind: 'after-fix' },
       stored: false,
     });
+  });
+
+  const TIMED_OUT = () =>
+    new RecoveryBackendError({
+      code: 'timeout',
+      status: null,
+      detail: null,
+      route: 'SUBMIT_ADMIN_BATCH',
+      retry: { kind: 'soon', afterMs: 2_000 },
+      stored: null,
+    });
+
+  it('sends the cancel again from Try again once a look finds it is not there yet, and answers once', async () => {
+    cancelRecovery.mockRejectedValueOnce(TIMED_OUT()).mockResolvedValueOnce(RESULT);
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+    expect(await failureText(dialogs.cancel)).toBe(
+      'The cancel isn’t there yetA cancel can take a few minutes to reach the networks. If the request still isn’t cancelled after that, try again.Try again'
+    );
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => ((dialogs.cancel?.failure as RecoveryFailureView).onRetry as () => void)());
+
+    expect(cancelRecovery).toHaveBeenCalledTimes(2);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onApprove).toHaveBeenCalledWith(RESULT);
+    expect(dialogs.cancel?.failure).toBeFalsy();
+  });
+
+  it('says a cancel went through when a second look finds the request cancelled, signing nothing again', async () => {
+    cancelRecovery.mockRejectedValue(TIMED_OUT());
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+    // The first look gets no answer; by the second, every network reads the request cancelled.
+    getCeremony.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      ...COLLECTING,
+      chains: COLLECTING.chains.map((chain) => ({ ...chain, status: 'CANCELLED' })),
+    });
+
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+    expect((dialogs.cancel?.failure as RecoveryFailureView).copy.check).toBe(true);
+
+    await act(async () => ((dialogs.cancel?.failure as RecoveryFailureView).onCheck as () => void)());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+    expect(await failureText(dialogs.cancel)).toBe(
+      'Your cancel went throughEvery network that had the request reads it as cancelled. Nothing more to do.'
+    );
+    expect(cancelRecovery).toHaveBeenCalledTimes(1);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('takes closing the window on the outcome as Done, answering nothing again', async () => {
+    cancelRecovery.mockResolvedValue(RESULT);
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+    await act(async () => (dialogs.cancel?.onConfirm as () => Promise<void>)());
+    expect(onApprove).toHaveBeenCalledTimes(1);
+
+    await act(async () => (dialogs.cancel?.onOpenChange as (open: boolean) => void)(false));
+
+    expect(scheduleClose).toHaveBeenCalled();
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onReject).not.toHaveBeenCalled();
+  });
+
+  it('answers a 4001 once when the owner closes the window before cancelling, and nothing while it stays open', async () => {
+    await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', PARAMS);
+    const openChange = dialogs.cancel?.onOpenChange as (open: boolean) => void;
+
+    await act(async () => openChange(true));
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => openChange(false));
+    await act(async () => openChange(false));
+
+    expect(cancelRecovery).not.toHaveBeenCalled();
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
   });
 
   it('goes back to the review when the passkey prompt is cancelled, and rejects with 4001 on close', async () => {

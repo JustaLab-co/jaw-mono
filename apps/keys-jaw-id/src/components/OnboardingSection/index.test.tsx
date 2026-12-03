@@ -79,6 +79,10 @@ const STORED: PasskeyAccount = {
 };
 const passkeyLogin = vi.fn();
 const restoreAccount = vi.fn();
+/** Signing in with a stored passkey, and creating a new one. */
+const login = vi.fn();
+const register = vi.fn();
+const refetchAuth = vi.fn();
 /** The passkeys stored on this device, as the connect screen first reads them. */
 let stored: PasskeyAccount[] = [STORED];
 /** The passkeys stored on this device, as a refetch after an import reads them. */
@@ -90,10 +94,10 @@ vi.mock('../../hooks', () => ({
     refetchAccounts: async () => ({ data: storedAfterImport }),
     restoreAccount,
   }),
-  useLogin: () => ({ mutateAsync: vi.fn() }),
+  useLogin: () => ({ mutateAsync: login }),
   usePasskeyLogin: () => ({ mutateAsync: passkeyLogin, isPending: false }),
-  useCreatePasskey: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useAuth: () => ({ refetch: vi.fn() }),
+  useCreatePasskey: () => ({ mutateAsync: register, isPending: false }),
+  useAuth: () => ({ refetch: refetchAuth }),
 }));
 
 const { SignInScreen } = await import('./index');
@@ -177,6 +181,9 @@ beforeEach(() => {
   listed = [];
   passkeyLogin.mockReset();
   restoreAccount.mockReset();
+  login.mockReset();
+  register.mockReset();
+  refetchAuth.mockReset();
   onClose = vi.fn();
   onComplete = vi.fn();
   const backend: AxiosAdapter = async (request) => {
@@ -229,6 +236,27 @@ describe('"Lost your passkey?"', () => {
     await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
     await act(async () => (dialogs.start?.onDone as () => void)());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes back to the sign-in screen on Done when the screen has no request to decline', async () => {
+    await act(async () => {
+      root.render(
+        <SignInScreen
+          onComplete={onComplete}
+          chainId={11155111}
+          apiKey="test-key"
+          chainConfig={{ id: 84532, rpcUrl: 'https://rpc.example' }}
+          origin="https://dapp.example"
+        />
+      );
+    });
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+    expect(container.querySelector('[data-testid="start"]')).not.toBeNull();
+
+    await act(async () => (dialogs.start?.onDone as () => void)());
+
+    expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    expect(onComplete).not.toHaveBeenCalled();
   });
 
   it('switches to the popup instead where the embedded dialog cannot create a passkey (Safari)', async () => {
@@ -595,5 +623,108 @@ describe("the owner's warning", () => {
     await render();
 
     expect(readFor.at(-1)).toBe(ACCOUNT);
+  });
+});
+
+describe('signing in and creating an account on the connect screen', () => {
+  it('signs in with the stored passkey picked, on the request’s network, and goes on as that account', async () => {
+    login.mockResolvedValue({ address: ACCOUNT, username: 'alice.justan.id' });
+    await render();
+
+    await act(async () =>
+      (dialogs.onboarding?.onAccountSelect as (account: unknown) => Promise<void>)({
+        username: 'alice',
+        credentialId: 'cred-alice',
+        isImported: false,
+      })
+    );
+
+    expect(login).toHaveBeenCalledWith({
+      chainId: { id: 84532, rpcUrl: 'https://rpc.example' },
+      credentialId: 'cred-alice',
+      isImported: false,
+      apiKey: 'test-key',
+    });
+    expect(onComplete).toHaveBeenCalledWith({
+      address: ACCOUNT,
+      credentialId: 'cred-alice',
+      username: 'alice.justan.id',
+      publicKey: STORED.publicKey,
+    });
+  });
+
+  it('signs in through the paymaster the request names, keeping the stored name when the sign-in gives none', async () => {
+    login.mockResolvedValue({ address: ACCOUNT });
+    await render({ chainConfig: { id: 84532, rpcUrl: 'https://rpc.example', paymasterUrl: 'https://pm.example' } });
+
+    await act(async () =>
+      (dialogs.onboarding?.onAccountSelect as (account: unknown) => Promise<void>)({
+        username: 'alice',
+        credentialId: 'cred-alice',
+        isImported: true,
+      })
+    );
+
+    expect(login.mock.calls[0][0].chainId).toEqual({
+      id: 84532,
+      rpcUrl: 'https://rpc.example',
+      paymaster: { url: 'https://pm.example' },
+    });
+    // No name from the sign-in: the stored one.
+    expect(onComplete.mock.calls[0][0].username).toBe('alice');
+  });
+
+  it('stays on the sign-in screen when signing in fails, going on as nobody', async () => {
+    login.mockRejectedValue(new Error('The operation either timed out or was not allowed.'));
+    await render();
+
+    await act(async () =>
+      (dialogs.onboarding?.onAccountSelect as (account: unknown) => Promise<void>)({
+        username: 'alice',
+        credentialId: 'cred-alice',
+        isImported: false,
+      })
+    );
+
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="onboarding"]')).not.toBeNull();
+    expect(dialogs.onboarding?.loggingInAccount).toBeNull();
+  });
+
+  it('creates the passkey under the trimmed name with the app’s ENS name, and goes on as the new account', async () => {
+    register.mockResolvedValue({ address: ACCOUNT, credentialId: 'cred-new', publicKey: NEW_KEY });
+    await render({ ensConfig: 'justan.id' });
+
+    const created = await (dialogs.onboarding?.onCreateAccount as (username: string) => Promise<unknown>)('  bob  ');
+    await act(async () => (dialogs.onboarding?.onAccountCreationComplete as (data: unknown) => Promise<void>)(created));
+
+    expect(register).toHaveBeenCalledWith({ username: 'bob.justan.id', apiKey: 'test-key', defaultChainId: 11155111 });
+    expect(created).toEqual({
+      address: ACCOUNT,
+      credentialId: 'cred-new',
+      username: 'bob.justan.id',
+      publicKey: NEW_KEY,
+    });
+    expect(refetchAuth).toHaveBeenCalled();
+    expect(onComplete).toHaveBeenCalledWith(created);
+  });
+
+  it('refuses a blank name before any passkey prompt', async () => {
+    await render();
+
+    await expect(
+      (dialogs.onboarding?.onCreateAccount as (username: string) => Promise<unknown>)('   ')
+    ).rejects.toThrow('Username is required');
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it('fails the creation when the new passkey comes back with no account address', async () => {
+    register.mockResolvedValue({ address: undefined, credentialId: 'cred-new', publicKey: NEW_KEY });
+    await render();
+
+    await expect(
+      (dialogs.onboarding?.onCreateAccount as (username: string) => Promise<unknown>)('bob')
+    ).rejects.toThrow('Failed to get address from passkey registration');
+    expect(onComplete).not.toHaveBeenCalled();
   });
 });
