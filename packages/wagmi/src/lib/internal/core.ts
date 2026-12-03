@@ -24,6 +24,7 @@ import {
   type PersonalSignRequestData,
   type TypedDataRequestData,
   type WalletGetCallsHistoryResponse,
+  type RecoveryCancelResult,
   type RecoveryMethodInput,
   type RecoverySetupResult,
   type RecoveryState,
@@ -316,7 +317,11 @@ export namespace setupRecovery {
     recoveries: RecoveryMethodInput[];
     /** Approvals a recovery needs, between 1 and the number of methods */
     threshold: number;
-    /** Optional capabilities, such as a paymaster service for the account-door userOp */
+    /**
+     * Optional capabilities. The change itself is relayed and costs the user nothing; a paymaster
+     * service here pays for the activation transaction the wallet offers when no network can take
+     * the change yet.
+     */
     capabilities?: RequestCapabilities;
   };
 
@@ -332,9 +337,11 @@ export namespace setupRecovery {
  * passes the whole end state (letting its users pick guardians in its own UI
  * when it wants them to).
  *
- * Recovery is account-level: the config is the same on every enrolled chain,
- * and a first setup lands on the connected chain. There is no chainId here;
- * switch chains first to set up on another one.
+ * Recovery is account-level, so there is no chainId here. A first setup and an
+ * edit are both one owner signature, relayed by JAW to every network that can
+ * take the change; nothing is sent from the account. The result carries the
+ * relayed batch's id (absent when there was nothing to change) and, in
+ * `skipped`, the networks the change did not go to.
  *
  * @example
  * ```ts
@@ -380,17 +387,22 @@ export namespace cancelRecovery {
     connector?: Connector;
     /** The ceremony's request id, the same on every chain */
     requestId: Hex;
-    /** Optional capabilities, such as a paymaster service for the account-door userOp */
+    /**
+     * Passed to the wallet, which does not use it: the cancel is one owner signature, relayed by
+     * JAW, so there is no transaction to pay for.
+     */
     capabilities?: RequestCapabilities;
   };
 
-  export type ReturnType = RecoverySetupResult;
+  export type ReturnType = RecoveryCancelResult;
   export type ErrorType = Error;
 }
 
 /**
  * Vetoes a pending recovery request on every chain it reached.
- * This calls wallet_cancelRecovery on the connected wallet.
+ * This calls wallet_cancelRecovery on the connected wallet. The result is the
+ * relayed batch and `networks`: every network of the request, with whether the
+ * cancel was sent there or why it was skipped.
  *
  * @example
  * ```ts
@@ -437,7 +449,9 @@ export namespace getRecovery {
 
 /**
  * Gets the recovery state of an account: the config on every supported chain
- * and the ceremonies not executed anywhere.
+ * and, in `pending`, its requests that can still complete (collecting
+ * approvals, waiting out their delay, or with a cancel that did not land on a
+ * chain), newest first.
  * This calls wallet_getRecovery on the connector given, else the connected
  * wallet. An explicit address is read as it is, whichever account that wallet
  * is connected as: the read takes the account it names. With no address, the

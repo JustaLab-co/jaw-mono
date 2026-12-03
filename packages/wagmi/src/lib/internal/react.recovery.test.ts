@@ -7,7 +7,7 @@
  * answer it hands back, the refusal it passes through untouched, when it reads at all, the cache
  * entry it fills and the reads it refreshes after a change.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -26,6 +26,7 @@ import {
   type Ceremony,
   type CeremonyApproval,
   type CreatedCeremony,
+  type RecoveryCancelResult,
   type RecoverySetupResult,
   type RecoveryState,
   computeRequestId,
@@ -62,10 +63,14 @@ const SETUP: RecoverySetupResult = {
   chains: [{ chainId: 84_532, status: 'PENDING', txHash: null }],
   skipped: [],
 };
-const CANCEL: RecoverySetupResult = {
+const CANCEL: RecoveryCancelResult = {
   door: 'relay',
   batchId: `0x${'bb'.repeat(32)}`,
   chains: [{ chainId: 84_532, status: 'PENDING', txHash: null }],
+  networks: [
+    { chainId: 84_532, status: 'cancel-requested' },
+    { chainId: 8453, status: 'skipped', reason: 'not-owner' },
+  ],
 };
 const STARTED: CreatedCeremony = {
   requestId: REQUEST_ID,
@@ -330,6 +335,20 @@ describe('useCancelRecovery', () => {
     expect(hook().data).toBe(CANCEL);
     expect(jaw.requests).toEqual([
       { method: 'wallet_cancelRecovery', params: [{ requestId: REQUEST_ID, capabilities }] },
+    ]);
+  });
+
+  it('hands back every network of the request as the wallet reports it, typed as a cancel outcome', async () => {
+    connect(jaw, ACCOUNT);
+    const hook = await render(() => useCancelRecovery());
+
+    act(() => hook().mutate({ requestId: REQUEST_ID }));
+    await until(() => hook().isSuccess, 'the cancel to land');
+
+    expectTypeOf(hook().data).toEqualTypeOf<RecoveryCancelResult | undefined>();
+    expect(hook().data?.networks).toEqual([
+      { chainId: 84_532, status: 'cancel-requested' },
+      { chainId: 8453, status: 'skipped', reason: 'not-owner' },
     ]);
   });
 

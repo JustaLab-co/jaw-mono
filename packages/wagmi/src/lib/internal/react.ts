@@ -359,22 +359,23 @@ export namespace useSetupRecovery {
 }
 
 /**
- * Hook to set up or edit recovery for the connected account. The wallet shows
- * its recovery editor, prefilled with whatever is proposed; the user confirms.
- * On success every `useRecovery` query is invalidated, so the new config shows
- * without the app doing anything.
+ * Hook to set up or edit recovery for the connected account. The app passes
+ * the whole end state, every method and the threshold; the wallet shows the
+ * account's current config and the changes, and the user approves or declines.
+ * Nothing on that screen is editable. On success every `useRecovery` query is
+ * invalidated, so the new config shows without the app doing anything.
  *
  * @example
  * ```tsx
  * const { mutate, data, isPending } = useSetupRecovery();
  *
- * // Open the editor on the current config
- * mutate({});
- *
- * // Propose this app as a guardian
+ * // Two guardians, both of whom must approve
  * mutate({
- *   recoveries: [{ commitment: '0x...', delay: 48 * 3600 }],
- *   threshold: 1,
+ *   recoveries: [
+ *     { commitment: '0x...', delay: 48 * 3600 },
+ *     { commitment: '0x...', delay: 48 * 3600 },
+ *   ],
+ *   threshold: 2,
  * });
  * ```
  */
@@ -426,8 +427,10 @@ export namespace useCancelRecovery {
 }
 
 /**
- * Hook to veto a pending recovery request on every chain it reached.
- * On success every `useRecovery` query is invalidated.
+ * Hook to veto a pending recovery request on every chain it reached. Its data
+ * is the relayed batch and `networks`: every network of the request, with
+ * whether the cancel was sent there or why it was skipped. On success every
+ * `useRecovery` query is invalidated.
  *
  * @example
  * ```tsx
@@ -484,10 +487,14 @@ export namespace useRecovery {
 
 /**
  * Hook to get the recovery state of an account: the config on every supported
- * chain and the ceremonies not executed anywhere, which is what a veto banner
- * needs. Refreshed after `useSetupRecovery` and `useCancelRecovery` succeed,
- * and kept fresh for 30 seconds otherwise, since a pending ceremony is started
- * by someone else.
+ * chain and, in `pending`, its requests that can still complete (collecting
+ * approvals, waiting out their delay, or with a cancel that did not land on a
+ * chain), which is what a veto banner needs. Read again after
+ * `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery` and
+ * `useApproveRecovery` succeed. A read counts as fresh for 30 seconds: within
+ * them, a window focus or another component mounting the same query does not
+ * read again, and after them either one does. Set `query.refetchInterval` to
+ * follow a request someone else starts as it happens.
  *
  * @example
  * ```tsx
@@ -552,7 +559,9 @@ export function useRecovery<config extends Config = ResolvedRegister['config'], 
         }
       : skipToken,
     queryKey,
-    staleTime: 30_000, // A pending ceremony is started by someone else, so it has to show up without a local mutation
+    // Read again on a window focus or a new mount once 30 seconds have passed: a request someone
+    // else starts shows up without a local mutation.
+    staleTime: 30_000,
   }) as useRecovery.ReturnType<selectData>;
 }
 
@@ -650,9 +659,11 @@ export namespace useRecoveryStatus {
 
 /**
  * Hook to follow a recovery request: the approvals collected so far and its
- * state on every chain. Needs no connection. Refreshed after
- * `useApproveRecovery` succeeds for that request and kept fresh for 30 seconds
- * otherwise; set `query.refetchInterval` to follow it live.
+ * state on every chain. Needs no connection. Read again after
+ * `useApproveRecovery` succeeds for that request. A read counts as fresh for
+ * 30 seconds: within them, a window focus or another component mounting the
+ * same query does not read again, and after them either one does. Set
+ * `query.refetchInterval` to follow it live.
  *
  * @example
  * ```tsx
@@ -680,7 +691,9 @@ export function useRecoveryStatus<
     gcTime: 0,
     queryFn: requestId ? async () => getRecoveryStatus(config, { ...rest, requestId }) : skipToken,
     queryKey,
-    staleTime: 30_000, // Approvals come from other guardians, so they have to show up without a local mutation
+    // Read again on a window focus or a new mount once 30 seconds have passed: approvals from
+    // other guardians show up without a local mutation.
+    staleTime: 30_000,
   }) as useRecoveryStatus.ReturnType<selectData>;
 }
 

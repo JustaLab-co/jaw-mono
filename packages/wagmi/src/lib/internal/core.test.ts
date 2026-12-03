@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, test } from 'vitest';
 import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import { ConnectorNotConnectedError, type CreateConnectorFn, createConfig, createConnector, http } from '@wagmi/core';
 import { arbitrum, mainnet } from 'viem/chains';
@@ -6,6 +6,7 @@ import { type EIP1193Parameters, type Hex, recoverTypedDataAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts';
 import {
   type Ceremony,
+  type RecoveryCancelResult,
   RecoveryBackendError,
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
@@ -201,6 +202,37 @@ test('setupRecovery forwards the config and never an address or a chainId', asyn
     threshold: 1,
     capabilities,
   });
+});
+
+test('cancelRecovery resolves with the wallet’s cancel outcome, every network of the request included', async () => {
+  const outcome: RecoveryCancelResult = {
+    door: 'relay',
+    batchId: `0x${'bb'.repeat(32)}`,
+    chains: [{ chainId: 8453, status: 'PENDING', txHash: null }],
+    networks: [
+      { chainId: 8453, status: 'cancel-requested' },
+      { chainId: 1, status: 'skipped', reason: 'switched-off' },
+    ],
+  };
+  const requests: EIP1193Parameters[] = [];
+  const connector = {
+    getAccounts: async () => [ACCOUNT],
+    getChainId: async () => arbitrum.id,
+    getProvider: async () => ({
+      request: async (args: EIP1193Parameters) => {
+        requests.push(args);
+        return outcome;
+      },
+    }),
+  };
+
+  const result = await cancelRecovery(config, { connector: connector as never, requestId: `0x${'ab'.repeat(32)}` });
+
+  expectTypeOf(result).toEqualTypeOf<RecoveryCancelResult>();
+  expectTypeOf<cancelRecovery.ReturnType>().toEqualTypeOf<RecoveryCancelResult>();
+  expect(result).toEqual(outcome);
+  expect(result.networks).toEqual(outcome.networks);
+  expect(requests.map((request) => request.method)).toEqual(['wallet_cancelRecovery']);
 });
 
 test('cancelRecovery forwards the request id and never an address', async () => {
