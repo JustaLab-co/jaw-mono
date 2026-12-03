@@ -133,10 +133,17 @@ function describeFailure(error: unknown): string {
   return chars.length > MAX_FAILURE_LENGTH ? `${chars.slice(0, MAX_FAILURE_LENGTH - 1).join('')}…` : line;
 }
 
+/** HTTP statuses and JSON-RPC codes viem's own transport retries, besides a 5xx. */
+const RETRY_STATUSES = [408, 429];
+const RETRY_CODES = [-32000, -32005, -32603];
+
+/** What `fetch` rejects with on a network failure: Node, Chromium, WebKit, Firefox. */
+const FETCH_FAILURE = /fetch failed|failed to fetch|load failed|networkerror when attempting to fetch/i;
+
 /**
- * Whether sending the same estimate again may answer differently: a timeout, a network error, a
- * 5xx or no response, or a -32000 from a check that could not run. Read by name along the cause
- * chain, as `isRevert` does.
+ * Whether sending the same estimate again may answer differently: a timeout, a network error, no
+ * response, a 5xx, a rate limit, or a JSON-RPC code for a busy or failing server, such as the
+ * -32000 of a check that could not run. Read by name along the cause chain, as `isRevert` does.
  */
 function isTransient(error: unknown): boolean {
   const seen = new Set<Error>();
@@ -145,11 +152,11 @@ function isTransient(error: unknown): boolean {
     if (e.name === 'TimeoutError') return true;
     if (e.name === 'HttpRequestError') {
       const { status } = e as { status?: number };
-      return status === undefined || status >= 500;
+      return status === undefined || status >= 500 || RETRY_STATUSES.includes(status);
     }
-    if (e.name === 'RpcRequestError') return (e as { code?: number }).code === -32000;
+    if (e.name === 'RpcRequestError') return RETRY_CODES.includes((e as { code?: number }).code ?? 0);
   }
-  return /fetch failed|failed to fetch/i.test(messageOf(error));
+  return FETCH_FAILURE.test(messageOf(error));
 }
 
 /**
