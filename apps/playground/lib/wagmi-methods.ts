@@ -1075,7 +1075,8 @@ setupRecovery(${JSON.stringify(recoverySetupParams(params), null, 2)});`,
     method: 'wallet_getRecovery',
     hookType: 'useRecovery',
     category: 'recovery',
-    description: 'Recovery config on every supported chain, and the requests that can still complete',
+    description:
+      'Recovery config on every supported chain, the requests open somewhere, and those closed while their approvals are valid',
     requiresConnection: false,
     parameters: [
       {

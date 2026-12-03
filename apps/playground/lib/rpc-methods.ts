@@ -1162,7 +1162,8 @@ console.log('Recovery setup:', result);`,
     name: 'wallet_getRecovery',
     method: 'wallet_getRecovery',
     category: 'recovery',
-    description: 'Recovery config on every supported chain, and the requests that can still complete',
+    description:
+      'Recovery config on every supported chain, the requests open somewhere, and those closed while their approvals are valid',
     requiresConnection: false,
     parameters: [
       {

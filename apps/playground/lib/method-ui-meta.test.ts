@@ -157,9 +157,10 @@ describe('recovery entries', () => {
     }
   });
 
-  it('describes wallet_getRecovery as the requests that can still complete', () => {
+  it('describes wallet_getRecovery as its two groups: the requests open somewhere and those closed while their approvals are valid', () => {
     for (const entry of [...RPC_METHODS, ...WAGMI_METHODS].filter((x) => x.method === 'wallet_getRecovery')) {
-      expect(entry.description).toContain('requests that can still complete');
+      expect(entry.description).toContain('the requests open somewhere');
+      expect(entry.description).toContain('closed while their approvals are valid');
       expect(entry.description).not.toContain('not executed anywhere');
     }
   });
