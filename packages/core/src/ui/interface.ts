@@ -454,7 +454,9 @@ export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
 
     /**
-     * Optional cleanup when handler is no longer needed
+     * Optional cleanup when a signer is done with the handler: on disconnect, and as soon as the
+     * dApp has the answer to a request served without a session. A screen that already answered
+     * and is still showing, such as a recovery status, is the user's to close: leave it up.
      */
     cleanup?(): Promise<void>;
 }

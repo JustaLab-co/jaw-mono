@@ -342,8 +342,8 @@ export interface AccountMetadata {
  *
  * @example
  * ```typescript
- * // Load existing account
- * const account = await Account.load({ chainId: 1, apiKey: 'your-api-key' });
+ * // Load the signed-in account
+ * const account = await Account.get({ chainId: 1, apiKey: 'your-api-key' });
  *
  * // Create new account
  * const account = await Account.create(
