@@ -3,8 +3,7 @@ import { parseEther, type Address, type Hex } from 'viem';
 import type { Account, TokenEstimate, TransactionCall } from '@jaw.id/core';
 import { Erc20EstimationError, estimateErc20PaymasterCosts, jawPaymasterUrl } from '@jaw.id/core';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
-import { outflowOf, paysAfterOutflow, preselectFeeToken, provenErc20 } from '../utils/feePreselect';
-import type { AssetDelta } from '../utils/assetPreview';
+import { preselectFeeToken, provenErc20 } from '../utils/feePreselect';
 import { classifyRevert, INSUFFICIENT_FUNDS_ERROR, isRevert, messageOf } from '../utils/transactionFailure';
 
 // ============================================================================
@@ -36,10 +35,6 @@ export interface UseGasEstimationConfig {
   address?: Address;
   /** Callback when fee tokens are updated with estimates */
   onFeeTokensUpdate?: (tokens: FeeTokenOption[]) => void;
-  /** What the asset preview says the batch moves out of the paying account, once it has run. */
-  assetsOut?: AssetDelta[];
-  /** The asset preview failed or couldn't read its amounts, so it can't say what the batch moves out. */
-  previewFailed?: boolean;
 }
 
 /**
@@ -269,8 +264,6 @@ export function useGasEstimation({
   permissionId,
   address,
   onFeeTokensUpdate,
-  assetsOut,
-  previewFailed = false,
 }: UseGasEstimationConfig): UseGasEstimationResult {
   // -------------------------------------------------------------------------
   // State
@@ -331,34 +324,6 @@ export function useGasEstimation({
   const refusedRef = useRef<{ key: string; tokens: Map<string, Refusal> }>({ key: ethInputsKey, tokens: new Map() });
   if (refusedRef.current.key !== ethInputsKey) refusedRef.current = { key: ethInputsKey, tokens: new Map() };
 
-  // The preview lands after the first estimate, so what it moves out of an ERC-20 fee token
-  // re-runs the estimate; the coin estimate is reused, as it is when the token list arrives.
-  const assetsOutRef = useRef(assetsOut);
-  assetsOutRef.current = assetsOut;
-  // With no preview to read, a token the batch calls may be the one it spends, so it can't pay.
-  const unseenSpends = useMemo(
-    () => new Set(previewFailed ? transactionCalls.map((c) => c.to.toLowerCase()) : []),
-    [previewFailed, transactionCalls]
-  );
-  const unseenSpendsRef = useRef(unseenSpends);
-  unseenSpendsRef.current = unseenSpends;
-  const outflowKey = useMemo(
-    () =>
-      JSON.stringify(
-        feeTokens
-          .filter((t) => !t.isNative)
-          .map((t) => {
-            const address = t.address.toLowerCase();
-            return [address, unseenSpends.has(address) ? 'unknown' : outflowOf(assetsOut, address).toString()];
-          })
-          .filter(([, out]) => out !== '0')
-      ),
-    [assetsOut, feeTokens, unseenSpends]
-  );
-  // The outflow the last run was started for. A new outflow is pending from the render it lands
-  // in, not from the effect after it, or that render would still offer a token the batch drains.
-  const [estimatedOutflowKey, setEstimatedOutflowKey] = useState(outflowKey);
-
   // Re-run estimation when a token joins the list, the coin included, since the preselection
   // reads its balance. Stable when only estimates change (preventing infinite loops).
   const feeTokenAddresses = useMemo(
@@ -408,7 +373,6 @@ export function useGasEstimation({
   // -------------------------------------------------------------------------
 
   const estimateGas = useCallback(async () => {
-    setEstimatedOutflowKey(outflowKey);
     // Validation - keep loading state true while waiting for account
     if (!account) {
       // Don't set loading to false here - we're still waiting for prerequisites
@@ -545,11 +509,6 @@ export function useGasEstimation({
           // Core folds a short verdict into hasSufficientBalance, so the balance before the calls
           // tells a batch that drains the token from a balance that never covered the fee.
           const short = estimate.feeAfterCalls?.status === 'short';
-          const coversBefore = short ? token.balance >= estimate.tokenCostApproved : estimate.hasSufficientBalance;
-          const leftCovers =
-            !short &&
-            !unseenSpendsRef.current.has(token.address.toLowerCase()) &&
-            paysAfterOutflow(token.balance, outflowOf(assetsOutRef.current, token.address), estimate.tokenCostApproved);
           return {
             ...token,
             estimationFailure: undefined,
@@ -560,8 +519,8 @@ export function useGasEstimation({
             gasCostMax: estimate.tokenCostApproved,
             exchangeRate: estimate.exchangeRate,
             exchangeRateNativeToUsd: estimate.exchangeRateNativeToUsd,
-            isSelectable: estimate.hasSufficientBalance && leftCovers,
-            usedByTransaction: coversBefore && !leftCovers,
+            isSelectable: estimate.hasSufficientBalance,
+            usedByTransaction: short && token.balance >= estimate.tokenCostApproved,
           };
         });
 
@@ -635,18 +594,7 @@ export function useGasEstimation({
     }
     // Note: feeTokens and onFeeTokensUpdate accessed via refs to prevent infinite loops
     // feeTokenAddresses triggers re-estimation when tokens are added (but not when estimates update)
-  }, [
-    account,
-    transactionCalls,
-    chainId,
-    apiKey,
-    isSponsored,
-    permissionId,
-    address,
-    feeTokenAddresses,
-    ethInputsKey,
-    outflowKey,
-  ]);
+  }, [account, transactionCalls, chainId, apiKey, isSponsored, permissionId, address, feeTokenAddresses, ethInputsKey]);
 
   /** Explicit refetch discards the reuse key so the ETH leg is genuinely re-measured. */
   const forceRefetch = useCallback(() => {
@@ -798,7 +746,7 @@ export function useGasEstimation({
     gasFeeLoading,
     gasEstimationError,
     tokenEstimates,
-    estimatingTokenCosts: estimatingTokenCosts || estimatedOutflowKey !== outflowKey,
+    estimatingTokenCosts,
     selectedFeeToken,
     setSelectedFeeToken: pickFeeToken,
     isPayingWithErc20,

@@ -1,9 +1,8 @@
 // ============================================================================
 // Why a transaction can't go through, and which of the two causes to report.
 // ----------------------------------------------------------------------------
-// Two detectors feed one conclusion: the asset simulation's revert reason, and the gas
-// estimator's error. classifyRevert reads the message string, and isRevert reads viem's typed
-// error names along the cause chain.
+// The fee estimate's error decides; the asset preview is display only. classifyRevert reads
+// the message string, and isRevert reads viem's typed error names along the cause chain.
 // ============================================================================
 
 /**
@@ -90,7 +89,8 @@ export interface BlockReasonInput {
   gasEstimationError: string;
   sponsored: boolean;
   isPayingWithErc20: boolean;
-  revertCause?: RevertCause;
+  /** The fee estimation failed because the calls revert, so a retry can't change the outcome. */
+  callsRevert?: boolean;
   /** Why a fee token with a balance could not be estimated, when it was not a shortfall. */
   feeEstimationFailure?: string;
 }
@@ -105,18 +105,15 @@ export function resolveBlockReason({
   gasEstimationError,
   sponsored,
   isPayingWithErc20,
-  revertCause,
+  callsRevert = false,
   feeEstimationFailure,
 }: BlockReasonInput): BlockReason {
   const gasError = !!gasEstimationError && !sponsored && !isPayingWithErc20;
   if (hasSelectablePaymentOption && !gasError) return null;
 
-  if (revertCause === 'balance') return 'funds';
-
   // No option can pay, or the ETH leg fell short of the prefund (dust ETH stays selectable).
   const feeShort = !hasSelectablePaymentOption || gasEstimationError === INSUFFICIENT_FUNDS_ERROR;
-  // A call the simulation already saw revert fails the fee estimation the same way, so a retry can't help.
-  if (feeShort && feeEstimationFailure) return revertCause === 'other' ? 'will-fail' : 'estimation-failed';
+  if (feeShort && feeEstimationFailure) return callsRevert ? 'will-fail' : 'estimation-failed';
   return feeShort ? 'funds' : 'will-fail';
 }
 
@@ -136,26 +133,18 @@ interface FeeTokenFacts {
 export function resolveFeeBlock({
   feeTokens,
   pending,
-  callsSimulated = false,
   ...input
-}: Omit<BlockReasonInput, 'hasSelectablePaymentOption' | 'feeEstimationFailure'> & {
+}: Omit<BlockReasonInput, 'hasSelectablePaymentOption' | 'feeEstimationFailure' | 'callsRevert'> & {
   feeTokens?: FeeTokenFacts[];
   /** The fee is still being estimated, so a token that looks unpayable may become selectable. */
   pending: boolean;
-  /**
-   * The asset simulation answered on the same path the fee estimation runs, so its `revertCause`
-   * is the verdict on the calls.
-   */
-  callsSimulated?: boolean;
 }) {
   const hasSelectablePaymentOption = !feeTokens?.length || feeTokens.some((t) => t.isSelectable);
   const failed = feeTokens?.find((t) => t.estimationFailure);
   const feeEstimationFailure = failed?.estimationFailure;
-  // Where no asset simulation answered, a reverting fee estimation is the only sign the calls revert.
-  const estimationRevert = !callsSimulated && failed?.estimationReverted ? 'other' : undefined;
-  const revertCause = input.revertCause ?? estimationRevert;
-  const reason = resolveBlockReason({ ...input, revertCause, hasSelectablePaymentOption, feeEstimationFailure });
-  // A fee shortfall is not final until the estimate lands. A shortfall the simulation saw is.
-  const blockReason = pending && reason === 'funds' && revertCause !== 'balance' ? null : reason;
+  const callsRevert = !!failed?.estimationReverted;
+  const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
+  // A fee shortfall is not final until the estimate lands.
+  const blockReason = pending && reason === 'funds' ? null : reason;
   return { blockReason, hasSelectablePaymentOption, feeEstimationFailure };
 }

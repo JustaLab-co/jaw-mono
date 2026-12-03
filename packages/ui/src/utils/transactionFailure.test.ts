@@ -109,19 +109,10 @@ describe('resolveBlockReason', () => {
     expect(resolveBlockReason(input({ hasSelectablePaymentOption: false }))).toBe('funds');
   });
 
-  it('reports a revert caused by a balance shortfall as funds, not will-fail', () => {
-    // Sending more of a token than the account holds: the estimator only ever says
-    // "Failed to estimate gas", but the revert reason tells us it's a shortfall.
-    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', revertCause: 'balance' }))).toBe(
-      'funds'
-    );
-  });
-
-  it('keeps a revert with any other cause as will-fail', () => {
-    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', revertCause: 'other' }))).toBe(
+  it('keeps a revert as will-fail, whether or not the calls are known to revert', () => {
+    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', callsRevert: true }))).toBe(
       'will-fail'
     );
-    // Unknown cause (simulation unavailable) must not be guessed at.
     expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas' }))).toBe('will-fail');
   });
 
@@ -150,36 +141,23 @@ describe('resolveBlockReason', () => {
     ).toBe('estimation-failed');
   });
 
-  it('reports will-fail when the calls revert for another reason and the fee estimation failed with them', () => {
+  it('reports will-fail when the calls revert and the fee estimation failed with them', () => {
     expect(
       resolveBlockReason(
         input({
           hasSelectablePaymentOption: false,
           gasEstimationError: 'Failed to estimate gas',
           feeEstimationFailure: 'execution reverted',
-          revertCause: 'other',
+          callsRevert: true,
         })
       )
     ).toBe('will-fail');
-  });
-
-  it('keeps funds when the asset itself is short, whatever the estimation said', () => {
-    expect(
-      resolveBlockReason(
-        input({ hasSelectablePaymentOption: false, feeEstimationFailure: 'execution reverted', revertCause: 'balance' })
-      )
-    ).toBe('funds');
   });
 
   it('keeps funds when no fee token reports an estimation failure', () => {
     expect(
       resolveBlockReason(input({ hasSelectablePaymentOption: false, gasEstimationError: INSUFFICIENT_FUNDS_ERROR }))
     ).toBe('funds');
-  });
-
-  it('does not invent a block from a revert cause alone', () => {
-    // A balance revert with a healthy estimate stays submittable — it is a warning, not a block.
-    expect(resolveBlockReason(input({ revertCause: 'balance' }))).toBeNull();
   });
 
   it('prefers the funding cause when both are present', () => {
@@ -268,10 +246,9 @@ describe('resolveFeeBlock', () => {
     expect(fee).toMatchObject({ blockReason: 'estimation-failed', feeEstimationFailure: 'reverted' });
   });
 
-  it('reads a fee estimation that reverted as will-fail when no simulation ran', () => {
+  it('reads a fee estimation that reverted as will-fail', () => {
     const feeTokens = [{ isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true }];
     expect(resolveFeeBlock({ ...base, feeTokens }).blockReason).toBe('will-fail');
-    expect(resolveFeeBlock({ ...base, feeTokens, revertCause: 'balance' }).blockReason).toBe('funds');
   });
 
   describe('while the fee is still estimating', () => {
@@ -299,19 +276,6 @@ describe('resolveFeeBlock', () => {
       const fee = resolveFeeBlock({ ...base, feeTokens, gasEstimationError: 'boom', pending: true });
       expect(fee.blockReason).toBe('will-fail');
     });
-
-    it('keeps reporting a balance shortfall the simulation saw', () => {
-      const fee = resolveFeeBlock({ ...base, feeTokens: unpayable, pending: true, revertCause: 'balance' });
-      expect(fee.blockReason).toBe('funds');
-    });
-  });
-
-  it('keeps a reverted fee estimation retryable when the simulation saw the calls succeed', () => {
-    const feeTokens = [{ isSelectable: false, estimationFailure: 'reverted', estimationReverted: true }];
-    expect(resolveFeeBlock({ ...base, feeTokens, callsSimulated: true }).blockReason).toBe('estimation-failed');
-    expect(resolveFeeBlock({ ...base, feeTokens, callsSimulated: true, revertCause: 'other' }).blockReason).toBe(
-      'will-fail'
-    );
   });
 });
 

@@ -8,7 +8,7 @@ When the dApp has no paymaster, the signing dialog lets the owner pay the networ
 
 An ERC-20 is offered only when the paymaster prices it, its balance covers the "Up to" ceiling, and the fee estimate does not find it short after the calls. The estimate replays the calls and reads each token's balance after them (`feeAfterCalls` in `@jaw.id/core`); a token it finds `short` reads "Used by this transaction" when its balance covered the fee before the calls, "Insufficient" when it never did. When the replay can't run (`unchecked`: no `eth_simulateV1`, a timeout, a 7702 sender), the balance before the calls decides and the paymaster refuses the token at signing, before the passkey prompt, if the calls leave it short.
 
-In the dialogs of `packages/ui` (`ReactUIHandler`), a second check also applies: the balance less what the batch moves out of it, read from the dialog's asset preview once it has simulated, must cover the "Up to" ceiling, and both checks must pass. The keys `TransactionModal` does not run that second check: it hands the estimate no outflow, so there the preview is display only and starts no estimate. In both, `TransactionDialog` still keeps Confirm on "Estimating..." for an ERC-20 fee while the preview loads.
+The asset preview is display only, in the dialogs of `packages/ui` (`ReactUIHandler`) and in the keys `TransactionModal`: it starts no estimate, offers or removes no token, and never holds Confirm or changes the fee row, whether it is loading, failed or simulated.
 
 When the paymaster refuses a token because the calls would leave it short (`Erc20EstimationError` with reason `fee-not-payable-after-calls`), that token leaves the offer until the calls change or its balance grows. While estimating, the other tokens are estimated again without it, and the fee row reads "Insufficient funds" when nothing else can pay, never "Fee estimation failed". At send time, the transaction dialogs in `packages/ui` keep the dialog open, mark the token "Used by this transaction" and estimate again (`markFeeRefused` in `useGasEstimation`). The keys `TransactionModal` does not do the send-time part yet: there the refusal still settles the request as rejected. A token the owner picks stays picked while it is still the one selected and can pay. Once an estimate finds it can't (short after the calls, refused, or no longer quoted), the dialog moves to the preselection on screen, so the owner sees the new token and fee before Confirm, or "Insufficient funds" when nothing can pay. An estimate that fails for a reason a retry can fix (a timeout, a network error, no response, a 5xx, a 408 or 429, a -32005 or -32603, the paymaster's -32000, from the quote endpoint as well) is not a verdict: the pick stays, reads "Estimation failed" with Retry, and Confirm stays disabled until an estimate prices it. Any other failure, such as another 4xx, a -32602 that is not the refusal or a -32501, would fail the same way on every retry, so it hands the pick back like a verdict. Code: `preselectFeeToken` in `packages/ui/src/utils/feePreselect.ts`, called from `handleEthSuccess` in `packages/ui/src/hooks/useGasEstimation.ts`. Model: `lean/Model/FeePreselect.lean`.
 
@@ -20,7 +20,7 @@ When the paymaster refuses a token because the calls would leave it short (`Erc2
 - The owner's pick survives the estimates landing while it can pay.
 - A coin-only list that loads after the first estimate is still checked.
 - A native send whose value leaves too little coin for the fee falls to the ERC-20.
-- A batch that spends all of an ERC-20 does not offer it for the fee; one that leaves at least its ceiling does. Code: `outflowOf` and `paysAfterOutflow` in `packages/ui/src/utils/feePreselect.ts`.
+- The asset preview, in any state, changes neither the estimate's inputs, the fee row nor Confirm.
 - A token the fee estimate finds short after the calls is not offered, and reads "Used by this transaction" when its balance covered the fee before them.
 - The paymaster refusing a token while estimating: the other tokens are estimated without it, and "Insufficient funds" shows when nothing else can pay.
 - The paymaster refusing a token at send time: the dialog stays open, the token leaves the offer, the fee is estimated again. A later estimate after the balance grew offers it again.
@@ -36,7 +36,7 @@ Playground `/core`, connected, `eth_sendTransaction` with `value` 0 to any addre
 tools/verify/fee-token-checks.sh
 ```
 
-Proof: `vitest.txt` shows the `useGasEstimation preselects a fee token the account can pay with`, `useGasEstimation offers a fee token only if what the batch leaves of it covers the fee` and `useGasEstimation reads what the fee estimate found after the calls` blocks passing, `ReactUIHandler hands the batch outflow to the fee estimate` and `ReactUIHandler on a fee token refused at send time` passing, `keys.txt` shows the keys `TransactionModal/outflowHold.test.tsx` passing, plus `preselectFeeToken` agreeing with the Lean vectors. `lean.txt` shows `Model.FeePreselect` built. Every sub-feature is covered here, including the two a person cannot easily reach by hand (the late coin-only list and the native send).
+Proof: `vitest.txt` shows the `useGasEstimation preselects a fee token the account can pay with`, and `useGasEstimation reads what the fee estimate found after the calls` blocks passing, `the asset preview never reaches the fee estimate or the dialog gates`, `TransactionDialog with the asset preview in any state` and `ReactUIHandler on a fee token refused at send time` passing, `keys.txt` shows the keys `TransactionModal/outflowHold.test.tsx` passing, plus `preselectFeeToken` agreeing with the Lean vectors. `lean.txt` shows `Model.FeePreselect` built. Every sub-feature is covered here, including the two a person cannot easily reach by hand (the late coin-only list and the native send).
 
 ## Driving it with a person on Base Sepolia (layer 3)
 
@@ -60,8 +60,8 @@ For every case: open `/core`, connect, run `eth_sendTransaction` with `to` your 
 
 5. **Nothing can pay.** Send it 1000 wei of ETH and nothing else. Run the request.
    Expect: the fee row reads "Insufficient funds" and Confirm is disabled. Picking ETH by hand in "Pay with" keeps it blocked.
-6. **A batch that spends all the USDC.** This one runs in the in-app dialog: open `/core?mode=app-specific`, create an account there (app-specific passkeys are per app, so Account 1 is not available), and fund it with 0.001 ETH and 2 USDC. Run `wallet_sendCalls` with one call, `transfer(<your second wallet>, <the whole USDC balance>)` on the USDC contract, and wait for the asset preview to list the USDC going out.
-   Expect: in "Pay with", USDC is greyed out and the dialog is on ETH. Then the same with all but 1 USDC: USDC is offered again.
+6. **A batch that spends all the USDC.** This one runs in the in-app dialog: open `/core?mode=app-specific`, create an account there (app-specific passkeys are per app, so Account 1 is not available), and fund it with 0.001 ETH and 2 USDC. Run `wallet_sendCalls` with one call, `transfer(<your second wallet>, <the whole USDC balance>)` on the USDC contract, and wait until the fee row stops reading "Estimating...".
+   Expect: in "Pay with", USDC is greyed out ("Used by this transaction") and the dialog is on ETH, before or without the asset rows. Then the same with all but 1 USDC: USDC is offered again.
 
 Proof: five screenshots plus the basescan page for case 2, saved under `tools/verify/evidence/<timestamp>-fee-token/` with the two addresses and the commit (`git rev-parse HEAD`).
 

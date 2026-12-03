@@ -10,7 +10,8 @@ import type { Chain, TokenEstimate } from '@jaw.id/core';
 import type { FeeTokenOption } from '@jaw.id/ui';
 
 type DialogProps = {
-  assetPreviewLoading: boolean;
+  assetPreviewError: boolean;
+  assetPreviewSimulated: boolean;
   gasEstimationError: string;
   gasFeeLoading: boolean;
   estimatingTokenCosts: boolean;
@@ -211,7 +212,8 @@ describe('TransactionModal leaves fee payability to the estimate, not the asset 
       await flush();
 
       const last = commits.at(-1);
-      expect(last?.assetPreviewLoading).toBe(state === 'still loading');
+      expect(last?.assetPreviewSimulated).toBe(false);
+      expect(last?.assetPreviewError).toBe(state === 'failed');
       expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostMaxFormatted: '0.05' });
       expect(last?.isPayingWithErc20).toBe(true);
       expect(last?.estimatingTokenCosts).toBe(false);
@@ -229,7 +231,8 @@ describe('TransactionModal leaves fee payability to the estimate, not the asset 
       await flush();
 
       const last = commits.at(-1);
-      expect(last?.assetPreviewLoading).toBe(state === 'still loading');
+      expect(last?.assetPreviewSimulated).toBe(false);
+      expect(last?.assetPreviewError).toBe(state === 'failed');
       expect(last?.selectedFeeToken ?? null).toBeNull();
       expect(last?.isPayingWithErc20).toBe(false);
       expect(last?.gasEstimationError).toBe('Insufficient funds');
@@ -245,7 +248,7 @@ describe('TransactionModal leaves fee payability to the estimate, not the asset 
     await flush();
 
     const last = commits.at(-1);
-    expect(last?.assetPreviewLoading).toBe(false);
+    expect(last?.assetPreviewSimulated).toBe(true);
     expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true });
     expect(last?.estimatingTokenCosts).toBe(false);
   });
