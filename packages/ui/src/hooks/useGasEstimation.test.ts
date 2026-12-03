@@ -2081,6 +2081,25 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(blockNow()).toBeNull();
     });
 
+    it('keeps a token refused at send used by the transaction through a prefund failure', async () => {
+      erc20Mock.mockResolvedValue([covered, usdtEstimate]);
+      await mount(passingEth(), [nativeEth(10n ** 18n), token({}), token({ symbol: 'USDT', address: USDT })]);
+      await act(async () => {
+        hook.markFeeRefused(feeRefusal(USDC));
+      });
+      await flush();
+      expect(usdc().usedByTransaction).toBe(true);
+
+      erc20Mock.mockRejectedValueOnce(new Error("AA21 didn't pay prefund: 0.3 USDT required but sender has 0.1"));
+      await act(async () => {
+        hook.refetch();
+      });
+      await flush();
+
+      expect(usdc()).toMatchObject({ isSelectable: false, usedByTransaction: true, gasCostFormatted: undefined });
+      expect(usdt().gasCostFormatted).toBe('0.3');
+    });
+
     it('never renders the old priced quote once the list reads the failure', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);

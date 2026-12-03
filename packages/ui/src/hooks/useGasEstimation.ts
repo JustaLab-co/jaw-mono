@@ -582,7 +582,7 @@ export function useGasEstimation({
 
             return { ...unpriced(token), gasCostFormatted };
           });
-          updatedFeeTokens = marked;
+          updatedFeeTokens = withRefusals(marked, refused);
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
