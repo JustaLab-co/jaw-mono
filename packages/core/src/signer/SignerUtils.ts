@@ -7,6 +7,7 @@ import { hashTypedData, isAddress, isHex, hexToString, type Address } from 'viem
 import { WalletConnectResponse } from '../rpc/index.js';
 
 import { get } from '../utils/index.js';
+import { unsignableReason } from '../account/toJustanAccount.js';
 
 /**
  * Decodes a hex-encoded message to a readable string.
@@ -152,6 +153,15 @@ export function assertSignableTypedData(raw: unknown): void {
         throw standardErrors.rpc.invalidParams({
             message: 'typed data could not be hashed for signing',
             data: { reason: error instanceof Error ? error.message.split('\n')[0] : 'unknown error' },
+        });
+    }
+
+    // Hashing has checked the shape of every type the primary type reaches, the only ones read here.
+    const unsignable = unsignableReason(primaryType, types as Record<string, { name: string; type: string }[]>);
+    if (unsignable) {
+        throw standardErrors.rpc.invalidParams({
+            message: `typed data cannot be signed by this account: ${unsignable}`,
+            data: { primaryType },
         });
     }
 }

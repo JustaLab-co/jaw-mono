@@ -15,7 +15,7 @@ Assumptions:
 - `ownerNow` is the owner's token as the new list has it, which production finds by address
   in `updatedFeeTokens`; `none` when the list no longer offers it. Its `failed` is
   `failedToEstimate` on a round whose error `isTransient` reads as one a retry can fix: a
-  timeout, a network error, a 5xx or no response, or a -32000.
+  timeout, a network error, a 5xx, 408 or 429 or no response, or a -32000, -32005 or -32603.
 - A token is identified by its whole record; production compares lowercased addresses, which
   name one option each within a list.
 - The AA21 and error handlers are modelled only as `fallback`, a step that may select any
