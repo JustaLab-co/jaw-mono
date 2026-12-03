@@ -242,13 +242,7 @@ export const TransactionModal = ({
     permissionId,
     address: transactionRequest?.from,
     onFeeTokensUpdate: setFeeTokens,
-    // Under a permission the preview reads the granter, and another account pays the fee.
-    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
   });
-
-  // The estimate counts no outflow until the preview has run, so an ERC-20 the batch drains can
-  // read as payable. Its fee stays pending, which keeps Confirm disabled, until the preview lands.
-  const outflowPending = isPayingWithErc20 && !permissionId && assetPreviewLoading;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -504,7 +498,7 @@ export const TransactionModal = ({
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={showFeeTokenSelector}
       onRetryEstimation={retryEstimation}
-      estimatingTokenCosts={estimatingTokenCosts || outflowPending}
+      estimatingTokenCosts={estimatingTokenCosts}
       isPayingWithErc20={isPayingWithErc20}
       nativeCurrencySymbol={chain?.nativeCurrency?.symbol}
     />
