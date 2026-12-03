@@ -1,6 +1,12 @@
-import { Address, Client, Hex, encodeFunctionData } from 'viem';
+import { Address, Client, Hex, encodeFunctionData, erc20Abi, hexToBigInt, size } from 'viem';
 import { readContract, simulateBlocks } from 'viem/actions';
-import { entryPoint08Abi, getInitCode, toPackedUserOperation, type UserOperation } from 'viem/account-abstraction';
+import {
+    entryPoint08Abi,
+    getInitCode,
+    toPackedUserOperation,
+    type SmartAccount,
+    type UserOperation,
+} from 'viem/account-abstraction';
 import { abi as accountAbi } from './toJustanAccount.js';
 
 /** Gas actually consumed by the userOp phases, measured via eth_simulateV1. */
@@ -125,5 +131,53 @@ export async function simulateUserOpGasUsage(
         return { verificationGasUsed, executionGasUsed };
     } catch {
         return null;
+    }
+}
+
+// How viem marks the first userOp of an EIP-7702 account, in place of a factory.
+const EIP7702_FACTORIES = ['0x7702', '0x7702000000000000000000000000000000000000'];
+
+/**
+ * Each token's `balanceOf(sender)` once the account's calls have run, in one
+ * eth_simulateV1 block after the EntryPoint replay.
+ *
+ * Best-effort: the map is empty when the replay reverts, the RPC fails, the
+ * EntryPoint is not v0.8, or the sender is a 7702 account not yet delegated,
+ * whose deploy the replay cannot make. A token whose read fails or answers
+ * anything but one word, as a codeless address does, is left out.
+ */
+export async function balancesAfterCalls(
+    client: Client,
+    account: SmartAccount,
+    calls: Array<{ to: Address; value: bigint; data: Hex }>,
+    tokens: Address[]
+): Promise<Map<Address, bigint>> {
+    const balances = new Map<Address, bigint>();
+    try {
+        if (account.entryPoint.version !== '0.8') return balances;
+        // No factory once the account has code, which a delegated 7702 account has.
+        const factoryArgs = await account.getFactoryArgs();
+        if (factoryArgs.factory && EIP7702_FACTORIES.includes(factoryArgs.factory)) return balances;
+
+        const { deploy, execute } = await entryPointReplay(client, account.entryPoint.address, {
+            sender: account.address,
+            ...factoryArgs,
+            callData: await account.encodeCalls(calls),
+        });
+        const replay = deploy ? [deploy, execute] : [execute];
+        // Raw data, decoded here: viem decodes every call of the block at once, so
+        // one token answering garbage would lose the reads of all the others.
+        const balanceOf = encodeFunctionData({ abi: erc20Abi, functionName: 'balanceOf', args: [account.address] });
+        const reads = tokens.map((token) => ({ to: token, data: balanceOf }));
+
+        const [block] = await simulateBlocks(client, { blocks: [{ calls: [...replay, ...reads] }] });
+        if (block.calls.slice(0, replay.length).some((call) => call.status !== 'success')) return balances;
+
+        block.calls.slice(replay.length).forEach((call, i) => {
+            if (call.status === 'success' && size(call.data) === 32) balances.set(tokens[i], hexToBigInt(call.data));
+        });
+        return balances;
+    } catch {
+        return new Map();
     }
 }

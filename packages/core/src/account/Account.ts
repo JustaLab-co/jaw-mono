@@ -922,24 +922,28 @@ export class Account {
         // If using JAW ERC-20 paymaster, prepend approval call if needed
         const paymaster = this.resolveEffectivePaymaster(paymasterUrlOverride, paymasterContextOverride);
         const localAccount = isOverride ? undefined : (this._localAccount ?? undefined);
-        const approvalCall = await this.createErc20ApprovalCall(
-            paymaster.url,
-            paymaster.context,
-            formattedCalls,
-            smartAccount,
-            localAccount
-        );
-        const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
+        try {
+            const approvalCall = await this.createErc20ApprovalCall(
+                paymaster.url,
+                paymaster.context,
+                formattedCalls,
+                smartAccount,
+                localAccount
+            );
+            const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
 
-        return await sendSmartAccountTransaction(
-            smartAccount,
-            finalCalls,
-            this._chain,
-            paymaster.url,
-            paymaster.context,
-            this._apiKey,
-            localAccount
-        );
+            return await sendSmartAccountTransaction(
+                smartAccount,
+                finalCalls,
+                this._chain,
+                paymaster.url,
+                paymaster.context,
+                this._apiKey,
+                localAccount
+            );
+        } catch (error) {
+            throw await Account.typedFeeRefusal(error, paymaster.context);
+        }
     }
 
     /**
@@ -991,65 +995,69 @@ export class Account {
 
         let result: BundledTransactionResult;
 
-        if (options?.permissionId) {
-            // Execute through permission manager.
-            //
-            // The permission-manager call is built here rather than downstream so
-            // the ERC-20 approval can be sized over it. What goes out is the
-            // wrapper, not the raw calls, and its signature verification and spend
-            // accounting cost gas the raw calls do not — sizing over the raw calls
-            // approves a ceiling under what the paymaster then charges. It is
-            // handed down so the permission is still fetched once and the sized
-            // userOp is the sent one.
-            const permission = relayPermissionToPermission(
-                await getPermissionFromRelay(options.permissionId, this._apiKey)
-            );
-            const permissionCall = buildPermissionManagerCall(permission, formattedCalls);
+        try {
+            if (options?.permissionId) {
+                // Execute through permission manager.
+                //
+                // The permission-manager call is built here rather than downstream so
+                // the ERC-20 approval can be sized over it. What goes out is the
+                // wrapper, not the raw calls, and its signature verification and spend
+                // accounting cost gas the raw calls do not — sizing over the raw calls
+                // approves a ceiling under what the paymaster then charges. It is
+                // handed down so the permission is still fetched once and the sized
+                // userOp is the sent one.
+                const permission = relayPermissionToPermission(
+                    await getPermissionFromRelay(options.permissionId, this._apiKey)
+                );
+                const permissionCall = buildPermissionManagerCall(permission, formattedCalls);
 
-            // The approval call must be placed at the spender level (alongside the
-            // permission manager call), not inside the permission batch — the
-            // permission manager validates each call's selector and would reject
-            // the approve selector.
-            const approvalCall = await this.createErc20ApprovalCall(
-                paymaster.url,
-                paymaster.context,
-                [permissionCall],
-                smartAccount,
-                localAccount
-            );
+                // The approval call must be placed at the spender level (alongside the
+                // permission manager call), not inside the permission batch — the
+                // permission manager validates each call's selector and would reject
+                // the approve selector.
+                const approvalCall = await this.createErc20ApprovalCall(
+                    paymaster.url,
+                    paymaster.context,
+                    [permissionCall],
+                    smartAccount,
+                    localAccount
+                );
 
-            result = await sendSmartAccountCallsWithPermission(
-                smartAccount,
-                formattedCalls,
-                this._chain,
-                options.permissionId,
-                this._apiKey,
-                paymaster.url,
-                paymaster.context,
-                localAccount,
-                approvalCall ?? undefined,
-                permissionCall,
-                options.onSigned
-            );
-        } else {
-            // Standard execution (EIP-7702 handled inside sendSmartAccountCalls)
-            const approvalCall = await this.createErc20ApprovalCall(
-                paymaster.url,
-                paymaster.context,
-                formattedCalls,
-                smartAccount,
-                localAccount
-            );
-            const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
-            result = await sendSmartAccountCalls(
-                smartAccount,
-                finalCalls,
-                this._chain,
-                paymaster.url,
-                paymaster.context,
-                localAccount,
-                options?.onSigned
-            );
+                result = await sendSmartAccountCallsWithPermission(
+                    smartAccount,
+                    formattedCalls,
+                    this._chain,
+                    options.permissionId,
+                    this._apiKey,
+                    paymaster.url,
+                    paymaster.context,
+                    localAccount,
+                    approvalCall ?? undefined,
+                    permissionCall,
+                    options.onSigned
+                );
+            } else {
+                // Standard execution (EIP-7702 handled inside sendSmartAccountCalls)
+                const approvalCall = await this.createErc20ApprovalCall(
+                    paymaster.url,
+                    paymaster.context,
+                    formattedCalls,
+                    smartAccount,
+                    localAccount
+                );
+                const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
+                result = await sendSmartAccountCalls(
+                    smartAccount,
+                    finalCalls,
+                    this._chain,
+                    paymaster.url,
+                    paymaster.context,
+                    localAccount,
+                    options?.onSigned
+                );
+            }
+        } catch (error) {
+            throw await Account.typedFeeRefusal(error, paymaster.context);
         }
 
         // Store call status as pending and start background receipt waiting
@@ -1617,6 +1625,17 @@ export class Account {
             // downstream `context && …` spreads from emitting an empty object.
             context: context && Object.keys(context).length > 0 ? context : undefined,
         };
+    }
+
+    /**
+     * The paymaster refusing to sign because the fee would not be payable once
+     * the calls ran, as an Erc20EstimationError naming the context's token.
+     * Any other error comes back as it was.
+     */
+    private static async typedFeeRefusal(error: unknown, paymasterContext?: Record<string, unknown>) {
+        const { Erc20EstimationError, isFeeRefusal } = await import('./erc20Paymaster.js');
+        if (!isFeeRefusal(error)) return error;
+        return new Erc20EstimationError('userOp', error, paymasterContext?.token as Address | undefined);
     }
 
     /**
