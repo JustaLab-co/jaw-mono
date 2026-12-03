@@ -4,7 +4,12 @@ import type { Hex } from 'viem';
 import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 import { RecoveryNotice, chainNames } from '../RecoveryDialog/Sections';
-import { recoveryWarningText, sortRecoveryWarnings, type PendingRecovery } from '../../utils/recoveryRequest';
+import {
+  recoveryWarningSaysCancel,
+  recoveryWarningText,
+  sortRecoveryWarnings,
+  type PendingRecovery,
+} from '../../utils/recoveryRequest';
 
 export interface RecoveryWarningProps {
   /** The account's requests that can still complete (`usePendingRecoveries`), in any order. */
@@ -45,9 +50,23 @@ export function RecoveryWarning({ requests, onReview, stale = false }: RecoveryW
         }
       >
         {requests.length > 1 && 'The most urgent one: '}
-        {recoveryWarningText(first, chainNames)} If this wasn’t you, cancel it now.
+        {recoveryWarningText(first, chainNames)}
+        {!recoveryWarningSaysCancel(first) && ' If this wasn’t you, cancel it now.'}
         {stale && ' We couldn’t check again just now, so this is what the last check found.'}
       </RecoveryNotice>
+    </div>
+  );
+}
+
+/**
+ * Where the owner's warning will be while the account's requests are being checked: the account's
+ * address is still being looked up, or its requests read. Nothing is said about them yet.
+ */
+export function RecoveryChecking() {
+  return (
+    <div role="status" className="text-muted-foreground text-body-sm flex items-center gap-2 px-1">
+      <Spinner className="size-3.5" />
+      Checking this account for recovery requests…
     </div>
   );
 }

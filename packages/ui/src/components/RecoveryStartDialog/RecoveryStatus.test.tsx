@@ -100,7 +100,6 @@ async function show(
     approveUrl?: string | null;
     oldPasskey?: ReactNode;
     onContinue?: () => void;
-    showApproveHost?: boolean;
     error?: string;
     readFailure?: RecoveryFailureView | null;
   } = {}
@@ -120,7 +119,6 @@ async function show(
         oldPasskey={props.oldPasskey}
         onContinue={props.onContinue}
         chainId={props.chainId}
-        showApproveHost={props.showApproveHost}
         error={props.error}
         readFailure={props.readFailure}
       />
@@ -203,20 +201,42 @@ describe('while the guardians are approving', () => {
 });
 
 describe('where the guardians are sent', () => {
-  it('shows the link’s host on its own line above the link when asked to', async () => {
-    const text = await show(ceremony(), {
-      approveUrl: 'https://app.example:8443/guardians',
-      showApproveHost: true,
-    });
+  it('shows the link’s host on its own line above the link', async () => {
+    const text = await show(ceremony(), { approveUrl: 'https://app.example:8443/guardians' });
 
     expect(text).toContain('This link opens a page on app.example:8443.');
-    expect(text.indexOf('This link opens a page on')).toBeLessThan(text.indexOf('app.example:8443/guardians/'));
+    expect(text.indexOf('This link opens a page on')).toBeLessThan(text.indexOf('https://app.example:8443/guardians/'));
   });
 
-  it('shows no host line by default', async () => {
+  it('shows the host line wherever the link is shown, the default page included', async () => {
     const text = await show(ceremony());
 
-    expect(text).not.toContain('This link opens a page on');
+    expect(text).toContain(`This link opens a page on ${new URL(APPROVE_URL).host}.`);
+  });
+
+  it('shows and copies the link in the form the browser normalizes it to, never as the app wrote it', async () => {
+    const text = await show(ceremony(), { approveUrl: 'https://App.Example:443/a/../guardians/' });
+    const expected = `https://app.example/guardians/${ceremony().requestId}`;
+
+    expect(text).toContain('This link opens a page on app.example.');
+    expect(text).toContain(expected);
+    expect(text).not.toContain('App.Example');
+    expect(text).not.toContain(':443');
+    expect(text).not.toContain('/a/../');
+
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]')?.click());
+    expect(writeText).toHaveBeenCalledWith(expected);
+  });
+
+  it('shows no link for a page core’s rule refuses, and asks for the link from the app', async () => {
+    for (const approveUrl of ['https://user:pass@app.example/guardians', 'http://app.example/guardians']) {
+      const text = await show(ceremony(), { approveUrl });
+
+      expect(text).not.toContain('app.example');
+      expect(text).toContain('Ask the app for the link to send your guardians.');
+    }
   });
 });
 

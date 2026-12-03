@@ -1,20 +1,20 @@
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
-  isFirstRecoverySetup,
-  planRecoveryChanges,
   planRecoverySync,
+  standardErrorCodes,
   type AdminBatchChain,
   type AdminBatchStatus,
   type ReachableRecoveryChainConfig,
-  type RecoveryConfig,
+  type RecoveryChange,
   type RecoveryMethod,
   type RecoveryMethodInput,
   type RecoveryNetwork,
   type RecoveryNetworksPlan,
+  type RecoveryOpenableRequest,
   type RecoverySyncPlan,
   type TransactionCall,
 } from '@jaw.id/core';
-import { size, type Address, type Hex } from 'viem';
+import { size, zeroAddress, type Address, type Hex } from 'viem';
 import { formatAddress } from './formatAddress';
 
 // ============================================================================
@@ -384,19 +384,6 @@ export function recoverySyncActionText(
   return behind ? `Set up on ${names(chainIds)}` : `Bring ${names(chainIds)} in line`;
 }
 
-/**
- * Whether the repair a screen showed still holds against a fresh networks read: the same base
- * network, the same groups of networks and the same changes for each. `Account.syncRecovery` plans
- * again from its own read, so guardians changed elsewhere in between would otherwise be copied
- * without anyone seeing them.
- */
-export function recoverySyncStillHolds(shown: RecoverySyncPlan, fresh: RecoverySyncPlan | null): boolean {
-  if (!fresh || shown.base?.chainId !== fresh.base?.chainId) return false;
-  const groups = (sync: RecoverySyncPlan) =>
-    JSON.stringify(sync.groups.map(({ chainIds, ops }) => ({ chainIds, ops })));
-  return groups(shown) === groups(fresh);
-}
-
 /** How many confirmations a repair takes: "1 confirmation", "2 confirmations, one per group of networks". */
 export function recoverySyncConfirmationsText(groups: number): string {
   return groups === 1 ? '1 confirmation' : `${groups} confirmations, one per group of networks`;
@@ -411,31 +398,81 @@ export function recoveryActivationCalls(account: Address): TransactionCall[] {
   return [{ to: account, value: 0n, data: '0x' }];
 }
 
-/** The networks a change reaches, as one comparable value. */
-function readyNetworks(plan: RecoveryNetworksPlan): string {
-  return plan.networks
-    .filter((network) => network.status === 'ready')
-    .map((network) => network.chainId)
-    .sort((a, b) => a - b)
-    .join(',');
+/**
+ * What a change does to one network's guardians, as rows: each guardian it adds, each it removes,
+ * a new wait for one it keeps (core plans that as a removal and an addition of the same guardian),
+ * and the number of approvals it sets, the last one when it sets more than one. A removal names the
+ * guardian `current` holds under that id, and is shown as an entry it can't name otherwise.
+ *
+ * @param changes - The changes core planned (`RecoverySyncGroup.changes`, `RecoverySetupPlan.changes`)
+ * @param current - The network's guardians now, which a removal is read against
+ */
+export function recoveryChangeRows(
+  changes: readonly RecoveryChange[],
+  current?: Pick<ReachableRecoveryChainConfig, 'recoveries'> | null
+): { rows: RecoveryGuardianRow[]; threshold: number | null } {
+  const removed = changes.flatMap((change) => {
+    if (change.kind !== 'remove') return [];
+    const known = current?.recoveries.find(
+      (method) => method.recoveryId.toLowerCase() === change.recoveryId.toLowerCase()
+    );
+    return [{ recoveryId: change.recoveryId, known }];
+  });
+  const kept = new Set<string>();
+  const rows: RecoveryGuardianRow[] = changes.flatMap((change): RecoveryGuardianRow[] => {
+    if (change.kind !== 'add') return [];
+    const swapped = removed.find((entry) => entry.known && sameMethod(entry.known, change.method));
+    if (swapped?.known) {
+      kept.add(swapped.recoveryId.toLowerCase());
+      return [{ method: change.method, change: 'delay', fromDelay: swapped.known.delay, recognized: true }];
+    }
+    return [{ method: change.method, change: 'added', recognized: true }];
+  });
+  for (const { recoveryId, known } of removed) {
+    if (kept.has(recoveryId.toLowerCase())) continue;
+    rows.push(
+      known
+        ? {
+            method: { commitment: known.commitment, provider: known.provider, delay: known.delay },
+            change: 'removed',
+            recognized: isRecognized(known),
+          }
+        : { method: { commitment: recoveryId, provider: zeroAddress, delay: 0 }, change: 'removed', recognized: false }
+    );
+  }
+  const thresholds = changes.flatMap((change) => (change.kind === 'threshold' ? [change.threshold] : []));
+  return { rows, threshold: thresholds.length > 0 ? thresholds[thresholds.length - 1] : null };
 }
 
 /**
- * Whether the plan a confirm screen showed still holds against a fresh networks read: the same
- * change list from the base network, and the same networks reached. `Account` plans again from its
- * own read when it signs, so a config changed elsewhere in between (another device, another app)
- * would otherwise sign a change list nobody saw.
+ * Whether core refused a setup or a repair because the plan it would sign now is not the one the
+ * screen showed (`expected`), or because a request whose approvals are still valid could now be
+ * opened where the screen showed none: nothing was signed, and the screen reads the plan again,
+ * shows it and asks again.
  */
-export function recoveryPlanStillHolds(
-  shown: RecoveryNetworksPlan,
-  fresh: RecoveryNetworksPlan,
-  reviewed: RecoveryConfig
-): boolean {
-  if (!shown.base || !fresh.base) return false;
-  return (
-    isFirstRecoverySetup(shown.base) === isFirstRecoverySetup(fresh.base) &&
-    readyNetworks(shown) === readyNetworks(fresh) &&
-    JSON.stringify(planRecoveryChanges(shown.base, reviewed)) ===
-      JSON.stringify(planRecoveryChanges(fresh.base, reviewed))
-  );
+export function isRecoveryPlanChanged(error: unknown): boolean {
+  const refusal = error as { code?: unknown; message?: unknown; data?: { openableRequests?: unknown } } | null;
+  if (refusal?.code !== standardErrorCodes.rpc.invalidParams) return false;
+  if (Array.isArray(refusal.data?.openableRequests)) return true;
+  return typeof refusal.message === 'string' && /changed since it was shown/.test(refusal.message);
+}
+
+/**
+ * The lines that ask the user to wait before adding guardians: one per request whose approvals,
+ * still valid, the change would let be opened, soonest expiry first. `names` turns network ids
+ * into a sentence's names, and `when` an ISO 8601 moment into the words a row uses.
+ */
+export function recoveryOpenableRequestLines(
+  requests: readonly RecoveryOpenableRequest[],
+  names: (chainIds: number[]) => string,
+  when: (iso: string) => string
+): string[] {
+  return [...requests]
+    .sort((a, b) => Date.parse(a.expiry) - Date.parse(b.expiry))
+    .map(
+      (request) =>
+        `A cancelled recovery request for this account still has valid approvals until ${when(request.expiry)}. Adding the same guardians on ${names(
+          [...request.chainIds].sort((a, b) => a - b)
+        )} before then would let that request be opened there.`
+    );
 }

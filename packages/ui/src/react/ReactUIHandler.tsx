@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useMemo, useState, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   UIHandler,
@@ -33,19 +33,22 @@ import {
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   isFirstRecoverySetup,
-  planRecoveryChanges,
   listAllCeremonies,
   getCeremony,
   assertCeremonyForRequest,
+  readRecoveryRequestNetworks,
   RecoveryNotFinishedError,
+  RecoverySyncIncompleteError,
   RecoveryPasskeyNotLinkedError,
   type Chain,
   type SignInWithEthereumCapabilityRequest,
   type PaymasterConfig,
   type Ceremony,
+  type RecoveryCancelNetwork,
   type RecoveryCancelResult,
   type RecoveryConfig,
   type RecoverySetupResult,
+  type RecoverySyncPlan,
   type CreatedCeremony,
   type StartedRecovery,
   type CeremonyApproval,
@@ -53,6 +56,7 @@ import {
   standardErrorCodes,
   standardErrors,
 } from '@jaw.id/core';
+import type { StoredAccountEntry } from '@jaw.id/core/internal';
 import { erc20Abi } from 'viem';
 import { formatSpendAmount } from '../utils/displayFormat';
 import type { Address, Hex } from 'viem';
@@ -69,13 +73,14 @@ import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
 import { RecoveryDialog, type RecoverySyncOutcome } from '../components/RecoveryDialog';
+import { useRecoverySetupPlan } from '../components/RecoveryDialog/useRecoverySetupPlan';
 import { RemoveOldPasskey } from '../components/RemoveOldPasskey';
 import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
 import { useRecoveryName } from '../components/GuardianApproveDialog/GuardianApproval';
 import { useRecoveryReadFailure } from '../components/RecoveryErrorNotice';
 import { RecoveryCancelDialog } from '../components/RecoveryCancelDialog';
-import { RecoveryCheckFailed, RecoveryWarning } from '../components/RecoveryWarning';
+import { RecoveryCheckFailed, RecoveryChecking, RecoveryWarning } from '../components/RecoveryWarning';
 import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
 import { useGrantNote } from '../hooks/useGrantNote';
 import { useRefuseOnce } from '../hooks/useRefuseOnce';
@@ -88,7 +93,6 @@ import { type LocalStorageAccount, type CreatedAccountData } from '../components
 import {
   getStoredLocalAccounts,
   getLastAuthenticatedCredentialId,
-  storedAccountAddress,
 } from '../components/OnboardingDialog/accountHelpers';
 import { selectDefaultAccount } from '../components/OnboardingDialog/selectDefaultAccount';
 import { signsFor } from '../utils/signsFor';
@@ -98,6 +102,7 @@ import {
   recoveryAppError,
   recoveryApprovalFrom,
   recoveryFailure,
+  recoveryApprovalUnknownCopy,
   recoveryNotThereCopy,
   RECOVERY_CANCEL_FOUND_COPY,
   type RecoveryFailure,
@@ -111,14 +116,10 @@ import { usePermissionRevocation } from '../hooks/usePermissionRevocation';
 import { useRecoveryNetworks } from '../hooks/useRecoveryNetworks';
 import { useRecoveryRequest } from '../hooks/useRecoveryRequest';
 import { usePendingRecoveries } from '../hooks/usePendingRecoveries';
+import { useStoredAccountAddress } from '../hooks/useStoredAccountAddress';
 import { guardianApprovalBlock, guardianApprovalRefusal, type GuardianApprovalBlock } from '../utils/recoveryRequest';
-import {
-  recoveryActivationCalls,
-  recoveryPlanStillHolds,
-  recoverySyncOffer,
-  recoverySyncStillHolds,
-  recoveryUnavailable,
-} from '../utils/recoverySetup';
+import { recoveryCancelFound, recoveryCancelFoundResult, recoveryNetworkCancelResult } from '../utils/recoveryRequest';
+import { recoveryActivationCalls, isRecoveryPlanChanged, recoveryUnavailable } from '../utils/recoverySetup';
 import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
 import { isNativeToken } from '../utils/tokenBalance';
 import { loadFeeTokenOptions } from '../utils/feeTokens';
@@ -139,9 +140,10 @@ const SIGNED_TICK_MS = 850;
 // closes it first: long enough to watch a relayed change land (polling stops at five minutes).
 const RECOVERY_OUTCOME_HOLD_MS = 5 * 60_000;
 
-// What the setup screen says, and answers with on close, when the networks changed between
-// showing a plan and signing it: nothing was signed.
-const RECOVERY_PLAN_CHANGED_MESSAGE = 'Recovery settings changed since this screen opened. Close this and try again.';
+// What the setup screen says, and answers with when it closes without confirming again, when the
+// plan changed between showing it and signing it: nothing was signed, and the new plan is shown.
+const RECOVERY_PLAN_CHANGED_MESSAGE =
+  'Recovery settings changed since this screen opened. Check the change above and confirm again.';
 
 // How long the recovery status stays up after the dApp has its request, unless the user closes it
 // first: long enough to send the link and watch the first approvals land, while a forgotten tab
@@ -302,6 +304,8 @@ export class ReactUIHandler implements UIHandler {
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
   private dismissers = new Set<() => void>();
+  // Every dialog on the page, answered or not, by its teardown: what a disconnect removes.
+  private teardowns = new Set<() => void>();
   /** The developer was told once that the connect screen offers no recovery without a guardian page. */
   private warnedNoRecoveryPage = false;
 
@@ -437,6 +441,7 @@ export class ReactUIHandler implements UIHandler {
           }
           if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
           this.dismissers.delete(dismiss);
+          this.teardowns.delete(cleanup);
 
           try {
             document.body.style.removeProperty('pointer-events');
@@ -493,6 +498,7 @@ export class ReactUIHandler implements UIHandler {
           if (!submissionInFlight && !settled) handleReject();
         };
         this.dismissers.add(dismiss);
+        this.teardowns.add(cleanup);
 
         // Render appropriate dialog based on request type
         const dialog = this.renderDialog(
@@ -576,10 +582,10 @@ export class ReactUIHandler implements UIHandler {
    * "Signed" tick, a recovery status or outcome). That one stays until the user closes it, its hold
    * ends or the next request replaces it, and is torn down then.
    *
-   * The SDK calls this when a signer is done with the handler: on disconnect, and as soon as the app
-   * has the answer to a request served without a session. Removing an answered dialog then would
-   * take away a screen the user still reads or acts on, such as the link a recovering user sends to
-   * their guardians.
+   * The SDK calls this when a signer made for one request is done with the handler: as soon as the
+   * app has the answer to a request served without a session. Removing an answered dialog then
+   * would take away a screen the user still reads or acts on, such as the link a recovering user
+   * sends to their guardians.
    */
   async cleanup(): Promise<void> {
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
@@ -588,6 +594,22 @@ export class ReactUIHandler implements UIHandler {
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }
+    });
+  }
+
+  /**
+   * Removes every dialog, one that already answered and is still showing included, and rejects the
+   * requests still waiting on one, except a submission in flight, which reports its own outcome.
+   * Each dialog is unmounted, so no button of the account signed out of is left to act.
+   *
+   * The SDK calls this when the session ends: the app disconnects or the user signs out.
+   */
+  async disconnect(): Promise<void> {
+    this.dismiss();
+    [...this.teardowns].forEach((teardown) => teardown());
+    this.pendingTeardown = null;
+    document.querySelectorAll('[data-jaw-modal-container]').forEach((container: Element) => {
+      container.parentNode?.removeChild(container);
     });
   }
 
@@ -1030,14 +1052,18 @@ function storedPublicKeyOf(account: LocalStorageAccount, apiKey?: string): Hex |
 }
 
 /**
- * The address of a passkey stored on this device: the one its row carries, else the one its stored
- * entry resolves to (`storedAccountAddress`), offline and with no prompt. Undefined when the device
- * doesn't hold it.
+ * The device entry of a passkey stored here, with the address its row carries when the entry
+ * stored none: what `useStoredAccountAddress` resolves. Undefined when the device doesn't hold it.
  */
-function storedAddressOf(account: LocalStorageAccount, apiKey?: string): Address | undefined {
-  if (account.address) return account.address as Address;
+function storedEntryOf(account: LocalStorageAccount, apiKey?: string): StoredAccountEntry | undefined {
   const stored = Account.getStoredAccounts(apiKey).find((entry) => entry.credentialId === account.credentialId);
-  return stored ? storedAccountAddress(stored) : undefined;
+  if (!stored) return undefined;
+  return {
+    credentialId: stored.credentialId,
+    publicKey: stored.publicKey,
+    address: stored.address ?? (account.address as Address | undefined),
+    account: stored.account,
+  };
 }
 
 /**
@@ -1394,13 +1420,15 @@ function OnboardingDialogWrapper({
   );
   // A silent connect with a session answers without any screen: nothing to warn on, nothing read.
   const answersSilently = !!request.data.silent && !!Account.getAuthenticatedAddress(apiKey);
-  // An account an older version stored without its address: the dialog fills it in from the stored
-  // key after this list was read, so it is resolved here the same way, with no prompt.
-  const welcomeAddress = useMemo(
-    () => (welcomeAccount ? storedAddressOf(welcomeAccount, apiKey) : undefined),
-    [welcomeAccount, apiKey]
+  // The account the offered passkey signs for, resolved as sign-in resolves it: an entry stored
+  // without its address is looked up, never derived by assuming how its account was made. While
+  // that lookup runs the warning area says it is checking; a lookup that fails says it could not.
+  const welcomeEntry = useMemo(
+    () => (welcomeAccount && !answersSilently ? storedEntryOf(welcomeAccount, apiKey) : undefined),
+    [welcomeAccount, answersSilently, apiKey]
   );
-  const warnedAddress = answersSilently ? undefined : welcomeAddress;
+  const welcomeAddress = useStoredAccountAddress(welcomeEntry, { apiKey, serverUrl });
+  const warnedAddress = welcomeAddress.status === 'resolved' ? welcomeAddress.address : undefined;
   const pendingRecoveries = usePendingRecoveries(warnedAddress, apiKey);
   const openRequests =
     pendingRecoveries.status === 'pending'
@@ -1925,6 +1953,9 @@ function OnboardingDialogWrapper({
       <RecoveryCancelFlow
         requestId={requestId}
         openAccount={() => restoreStoredAccount(account, { chainId: targetChainId, apiKey, paymasters, serverUrl })}
+        // The same stored passkey on another network, for a cancel sent there as a transaction.
+        openAccountOn={(chainId) => restoreStoredAccount(account, { chainId, apiKey, paymasters, serverUrl })}
+        connectedChainId={targetChainId}
         ownerKey={storedPublicKeyOf(account, apiKey)}
         apiKey={apiKey}
         appName={request.data.appName}
@@ -1990,16 +2021,21 @@ function OnboardingDialogWrapper({
     );
   }
 
-  const notice =
-    welcomeAccount && openRequests.length > 0 ? (
-      <RecoveryWarning
-        requests={openRequests}
-        onReview={(requestId) => setCancelling({ requestId, account: welcomeAccount })}
-        stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
-      />
-    ) : welcomeAccount && pendingRecoveries.status === 'failed' ? (
-      <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
-    ) : undefined;
+  const notice = !welcomeEntry ? undefined : welcomeAddress.status === 'failed' ? (
+    <RecoveryCheckFailed onRetry={welcomeAddress.retry} />
+  ) : welcomeAddress.status === 'resolving' ? (
+    <RecoveryChecking />
+  ) : openRequests.length > 0 ? (
+    <RecoveryWarning
+      requests={openRequests}
+      onReview={(requestId) => welcomeAccount && setCancelling({ requestId, account: welcomeAccount })}
+      stale={pendingRecoveries.status === 'pending' && !!pendingRecoveries.stale}
+    />
+  ) : pendingRecoveries.status === 'failed' ? (
+    <RecoveryCheckFailed onRetry={pendingRecoveries.retry} />
+  ) : pendingRecoveries.status === 'checking' ? (
+    <RecoveryChecking />
+  ) : undefined;
 
   return (
     <DefaultDialogComponent
@@ -4160,10 +4196,14 @@ function RevokePermissionDialogWrapper({
 //
 // The PermissionDialogWrapper shape: the app sends the end state, the screen shows it and the user
 // approves, then an outcome per network. A first setup and an edit are both one signature, relayed
-// by JAW to every network that can take it; `Account.getRecoveryNetworks` says which, the read
-// `Account.setupRecovery` makes too. When none can yet, the screen offers one transaction on the
-// connected network (the fee row below), then reads the networks again. A network that is behind
-// or holds different guardians is brought into line only when the user confirms the repair.
+// by JAW to every network that can take it. The screen shows the plan `Account.getRecoverySetupPlan`
+// reads, and hands that same plan back to `setupRecovery` as `expected`, so core refuses to sign
+// anything else; a repair is shown and signed the same way from `getRecoverySyncPlan`. When the
+// plan would let a request whose approvals are still valid be opened, the screen asks first, and
+// only "Add anyway" acknowledges it. When no network can take a change yet, the screen offers one
+// transaction on the connected network (the fee row below), then reads the networks again. A
+// network that is behind or holds different guardians is brought into line only when the user
+// confirms the repair.
 //
 // The screen acts for the account the request is for: with the signed-in passkey when it is that
 // account's own, else the account screen asks for one that is.
@@ -4211,9 +4251,19 @@ function RecoveryDialogWrapper({
     chainIds?: number[];
   } | null>(null);
   const [checking, setChecking] = useState(false);
-  // The networks changed between showing a plan and signing it: nothing was signed, the screen
-  // says so, and the app is answered with it when the screen closes.
+  // The plan changed between showing it and signing it: nothing was signed, the screen shows the
+  // new one and asks again, and the app is answered with it when the screen closes before then.
   const [planChanged, setPlanChanged] = useState<UIError | null>(null);
+  // A change whose answer never arrived, found in place by the look that followed: closing answers
+  // the app with it, as for a config already in place.
+  const [foundInPlace, setFoundInPlace] = useState<RecoverySetupResult | null>(null);
+  // The repair under review, as core plans it (`getRecoverySyncPlan`), and the networks it is for.
+  const [repair, setRepair] = useState<{ chainIds?: number[]; plan: RecoverySyncPlan | null } | null>(null);
+  // Why the repair could not be read, with a read again.
+  const [repairReadFailure, setRepairReadFailure] = useState<{
+    failed: RecoveryFailure;
+    chainIds?: number[];
+  } | null>(null);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
   // re-render, which is too soft a gate for a change to who can take over the account.
   const submittingRef = useRef(false);
@@ -4242,21 +4292,36 @@ function RecoveryDialogWrapper({
     exact: true,
   });
 
-  const { plan, loading: isLoadingConfig, problem, error: readError, reload } = useRecoveryNetworks({ account });
-  // The networks could not be read: why, in `recoveryErrorCopy`'s words, with a read again.
-  const readFailure = useMemo(
-    () => (readError ? recoveryFailure(readError, { viewer: 'owner', step: 'setup' }) : null),
-    [readError]
-  );
-  const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
-  const unavailable = plan ? recoveryUnavailable(plan, chainId) : null;
-  const needsActivation = unavailable === 'deploy' || unavailable === 'enable';
+  const {
+    plan,
+    loading: isLoadingNetworks,
+    problem,
+    error: readError,
+    reload: reloadNetworks,
+  } = useRecoveryNetworks({ account });
 
   // What the app asked for, shown and signed as it is.
   const desired = useMemo<RecoveryConfig>(
     () => ({ recoveries: request.data.recoveries, threshold: request.data.threshold }),
     [request.data.recoveries, request.data.threshold]
   );
+  // What setupRecovery signs for it, and where: the plan the screen shows and hands back.
+  const setup = useRecoverySetupPlan({ account, config: desired });
+  const isLoadingConfig = isLoadingNetworks || setup.loading;
+  // The networks or the plan could not be read: why, in `recoveryErrorCopy`'s words, with a read again.
+  const readFailure = useMemo(() => {
+    const failedWith = readError ?? setup.error;
+    return failedWith ? recoveryFailure(failedWith, { viewer: 'owner', step: 'setup' }) : null;
+  }, [readError, setup.error]);
+  // The networks and the plan, read again together; resolves to the networks.
+  const reloadSetupPlan = setup.reload;
+  const reload = useCallback(async () => {
+    const [fresh] = await Promise.all([reloadNetworks(), reloadSetupPlan()]);
+    return fresh;
+  }, [reloadNetworks, reloadSetupPlan]);
+  const isFirstSetup = !plan?.base || isFirstRecoverySetup(plan.base);
+  const unavailable = plan ? recoveryUnavailable(plan, chainId) : null;
+  const needsActivation = unavailable === 'deploy' || unavailable === 'enable';
 
   // The activation transaction, priced and sent as one object. A recovery change is relayed and
   // costs the user nothing, so there is nothing else to price.
@@ -4363,20 +4428,37 @@ function RecoveryDialogWrapper({
     };
   }, [chainId, apiKey, request.data.address, effectivePaymasterUrl, viemChain]);
 
-  // A change whose answer never arrived: the networks are read again before anything is signed
-  // again. Holding the change already, the screen shows it as in place; otherwise it says the
-  // change isn't there yet, and offers to send it again.
+  // A change whose answer never arrived: the plan is read again before anything is signed again.
+  // Planning no change any more, the change is in place: the screen shows it so, and closing
+  // answers the app as for a config already in place. Otherwise it says the change isn't there
+  // yet, and offers to send it again.
   const check = async (failed: RecoveryFailure, step: 'setup' | 'repair', chainIds?: number[]) => {
+    if (!account) return;
     setChecking(true);
     try {
-      const fresh = await reload();
-      if (!fresh) return;
-      const inPlace =
-        step === 'setup'
-          ? !!fresh.base && planRecoveryChanges(fresh.base, desired).length === 0
-          : !recoverySyncOffer(fresh);
-      if (inPlace) setFailure(null);
-      else setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, step, chainIds });
+      if (step === 'setup') {
+        const [, fresh] = await Promise.all([reloadNetworks(), reloadSetupPlan()]);
+        if (!fresh) return;
+        if (fresh.base && fresh.changes.length === 0) {
+          setFailure(null);
+          setFoundInPlace({ door: 'relay', chains: [], skipped: fresh.skipped });
+        } else {
+          setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, step, chainIds });
+        }
+        return;
+      }
+      const fresh = await account.getRecoverySyncPlan({ chainIds });
+      await reloadNetworks();
+      if (fresh.groups.length === 0) {
+        setFailure(null);
+        setRepair(null);
+      } else {
+        setRepair({ chainIds, plan: fresh });
+        setFailure({ failed: { ...failed, copy: recoveryNotThereCopy(step) }, step, chainIds });
+      }
+    } catch (lookError) {
+      // The look itself failed: the failure stays, with its offer to look again.
+      console.error('Checking the recovery change failed:', lookError);
     } finally {
       setChecking(false);
     }
@@ -4390,15 +4472,18 @@ function RecoveryDialogWrapper({
     if (failed.copy.check) await check(failed, step, chainIds);
   };
 
-  // Sign and relay the config the screen shows. `retry` is the outcome's "Try again": the dApp
-  // already has its answer, so it is not answered again. A failure stays on screen; the app is
-  // answered with it only when the screen closes.
-  const submit = async (retry: boolean) => {
+  // Sign and relay the config the screen shows, as the plan on screen plans it. `retry` is the
+  // outcome's "Try again": the dApp already has its answer, so it is not answered again. A failure
+  // stays on screen; the app is answered with it only when the screen closes.
+  const submit = async (retry: boolean, options?: { acknowledgeOpenableRequests?: boolean }) => {
     if (submittingRef.current) return;
     if (!account) {
       console.error('[RecoveryDialogWrapper] Account not initialized');
       return;
     }
+    // The plan on screen, handed back as it is: core signs only that one.
+    const shown = setup.plan;
+    if (!shown) return;
 
     submittingRef.current = true;
     setIsProcessing(true);
@@ -4407,31 +4492,29 @@ function RecoveryDialogWrapper({
     onSubmissionInFlight?.(true);
     setStatus(isFirstSetup ? 'Setting up recovery...' : 'Updating recovery...');
     let failedWith: unknown = undefined;
+    let changed = false;
     try {
-      // Account plans again from its own read when it signs. Refuse when that plan is no longer
-      // the one this screen showed, so nothing is signed that the user did not see.
-      const fresh = await account.getRecoveryNetworks();
-      if (!plan || !recoveryPlanStillHolds(plan, fresh, desired)) {
-        setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
-        setPlanChanged(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, RECOVERY_PLAN_CHANGED_MESSAGE));
-        return;
-      }
-
-      // The config the screen rendered, relayed.
-      const setup = await account.setupRecovery(desired);
+      // The config the screen rendered, relayed as the plan it showed; core refuses a plan that
+      // changed since, and one that would let a request be opened unless the user said so.
+      const relayed = await account.setupRecovery(desired, {
+        expected: shown,
+        ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+      });
       // Answered now, while the submission is still marked in flight: once the change has landed,
       // nothing after it (closing the window, a crash on the outcome screen) may report a
       // rejection. The outcome screen stays up as information until Done; a relayed batch is the
       // dApp's to poll with `getAdminBatch`.
-      if (!answeredRef.current) onApprove(setup, RECOVERY_OUTCOME_HOLD_MS);
+      if (!answeredRef.current) onApprove(relayed, RECOVERY_OUTCOME_HOLD_MS);
       answeredRef.current = true;
       setStatus('');
-      setResult(setup);
+      setResult(relayed);
     } catch (error) {
       console.error('Recovery setup failed:', error);
       setStatus('');
+      // Nothing was signed: the plan is read again and shown, and the user asked again.
+      if (isRecoveryPlanChanged(error)) changed = true;
       // A dismissed passkey prompt goes back to the screen it came from: nothing failed.
-      if (!isPasskeyCancel(error)) failedWith = error;
+      else if (!isPasskeyCancel(error)) failedWith = error;
     } finally {
       // Order matters: onApprove settled above, so clearing the in-flight flag here never opens a
       // window where a boundary crash could mis-settle.
@@ -4439,16 +4522,37 @@ function RecoveryDialogWrapper({
       submittingRef.current = false;
       setIsProcessing(false);
     }
+    if (changed) {
+      await reload();
+      setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
+      setPlanChanged(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, RECOVERY_PLAN_CHANGED_MESSAGE));
+    }
     if (failedWith !== undefined) await fail(failedWith, 'setup');
   };
 
-  // The repair the screen showed, signed only when the user confirms it: one confirmation per
-  // group of networks, in turn, so a refusal or a failure part-way leaves the groups before it
-  // sent and says which networks were not.
-  const handleSync = async (chainIds?: number[]) => {
-    if (submittingRef.current || !account || !plan) return;
-    const shown = recoverySyncOffer(plan, chainIds);
-    if (!shown) return;
+  // Read the repair for `chainIds` as core plans it, for the review the screen is about to show.
+  const planRepair = async (chainIds?: number[]) => {
+    if (!account) return;
+    setRepairReadFailure(null);
+    try {
+      setRepair({ chainIds, plan: await account.getRecoverySyncPlan({ chainIds }) });
+    } catch (readRepairError) {
+      setRepair({ chainIds, plan: null });
+      setRepairReadFailure({
+        failed: recoveryFailure(readRepairError, { viewer: 'owner', step: 'repair' }),
+        chainIds,
+      });
+    }
+  };
+
+  // The repair the screen showed, signed only when the user confirms it: one call, which takes one
+  // confirmation per group of networks in turn, handed the plan on screen. A refusal or a failure
+  // part-way leaves the groups before it sent (`RecoverySyncIncompleteError.sent`), and the
+  // outcome says exactly which networks were sent and which were not.
+  const handleSync = async (chainIds?: number[], options?: { acknowledgeOpenableRequests?: boolean }) => {
+    if (submittingRef.current || !account) return;
+    const shown = repair?.plan;
+    if (!shown || shown.groups.length === 0) return;
 
     submittingRef.current = true;
     setIsSyncing(true);
@@ -4456,35 +4560,40 @@ function RecoveryDialogWrapper({
     onSubmissionInFlight?.(true);
     setStatus('');
     let failedWith: unknown = undefined;
+    let changed = false;
     try {
-      const fresh = await account.getRecoveryNetworks();
-      if (!recoverySyncStillHolds(shown, recoverySyncOffer(fresh, chainIds))) {
-        setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
-        return;
+      try {
+        const synced = await account.syncRecovery({
+          chainIds,
+          expected: shown,
+          ...(options?.acknowledgeOpenableRequests === true ? { acknowledgeOpenableRequests: true } : {}),
+        });
+        setSyncOutcome({ batches: synced.batches, notSent: [], skipped: synced.skipped });
+      } catch (error) {
+        if (!(error instanceof RecoverySyncIncompleteError)) throw error;
+        console.error('Recovery repair stopped:', error);
+        const sent = error.sent.flatMap((batch) => batch.chainIds);
+        setSyncOutcome({
+          batches: error.sent,
+          notSent: shown.groups.flatMap((group) => group.chainIds).filter((chainId) => !sent.includes(chainId)),
+          stopped: isPasskeyCancel(error.cause) ? 'refused' : 'failed',
+          skipped: shown.skipped,
+        });
       }
-      const outcome: RecoverySyncOutcome = { batches: [], notSent: [], skipped: shown.skipped };
-      for (const [index, group] of shown.groups.entries()) {
-        try {
-          const synced = await account.syncRecovery({ chainIds: group.chainIds });
-          outcome.batches.push(...synced.batches);
-        } catch (error) {
-          // Nothing was sent yet: the review says why, and nothing changed.
-          if (index === 0) throw error;
-          console.error('Recovery repair stopped:', error);
-          outcome.notSent = shown.groups.slice(index).flatMap((rest) => rest.chainIds);
-          outcome.stopped = isPasskeyCancel(error) ? 'refused' : 'failed';
-          break;
-        }
-      }
-      setSyncOutcome(outcome);
     } catch (error) {
       console.error('Recovery repair failed:', error);
-      if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
+      if (isRecoveryPlanChanged(error)) changed = true;
+      else if (isPasskeyCancel(error)) setStatus('Error: The confirmation was refused. Nothing was changed.');
       else failedWith = error;
     } finally {
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
       setIsSyncing(false);
+    }
+    if (changed) {
+      // Nothing was signed: the repair is read again and shown, and the user asked again.
+      await Promise.all([reloadNetworks(), planRepair(chainIds)]);
+      setStatus(`Error: ${RECOVERY_PLAN_CHANGED_MESSAGE}`);
     }
     if (failedWith !== undefined) await fail(failedWith, 'repair', chainIds);
   };
@@ -4493,6 +4602,7 @@ function RecoveryDialogWrapper({
   // from the review, it goes back there with the networks read again.
   const handleSyncDone = () => {
     setSyncOutcome(null);
+    setRepair(null);
     setStatus('');
     if (result) return handleDone(result);
     void reload();
@@ -4552,8 +4662,10 @@ function RecoveryDialogWrapper({
     // The disabled/dismissable gates commit a render late; a same-tick cancel must
     // not settle "rejected" while the signed change proceeds and lands on chain.
     if (submittingRef.current) return;
-    // Closing the outcome screen is Done: the change already happened.
+    // Closing the outcome screen is Done: the change already happened. So is closing after a look
+    // found a change whose answer never arrived in place.
     if (result) return handleDone(result);
+    if (foundInPlace) return handleDone(foundInPlace);
     setOpen(false);
     // The last setup failed, or the networks could not be read, and nothing went through since:
     // the app gets that failure.
@@ -4589,15 +4701,18 @@ function RecoveryDialogWrapper({
       appLogoUrl={appLogoUrl}
       config={desired}
       plan={plan}
+      setupPlan={setup.plan}
       isLoadingConfig={isLoadingConfig && !restoreFailed}
       problem={restoreFailed ? 'lookup-failed' : problem}
       networkName={networkName}
       chainId={chainId}
       apiKey={apiKey}
-      onConfirm={() => void submit(false)}
+      onConfirm={(options) => void submit(false, options)}
       onRetry={() => void submit(true)}
       onActivate={handleActivate}
-      onSync={handleSync}
+      onSync={(chainIds, options) => void handleSync(chainIds, options)}
+      onPlanRepair={planRepair}
+      syncPlan={repair?.plan ?? null}
       onRefreshNetworks={reload}
       isSyncing={isSyncing}
       syncOutcome={syncOutcome}
@@ -4610,6 +4725,7 @@ function RecoveryDialogWrapper({
             networkName={networkName}
             sponsored={isSponsored}
             onBusyChange={onAwaitingUser}
+            variant="setup"
           />
         ) : null
       }
@@ -4624,12 +4740,18 @@ function RecoveryDialogWrapper({
           ? {
               copy: failure.failed.copy,
               details: failure.failed.details,
-              // Sent again from this render, so it is checked against the networks now on screen.
+              // Sent again from this render, so it is the plan now on screen that is handed back.
               onRetry: () => (failure.step === 'setup' ? void submit(!!result) : void handleSync(failure.chainIds)),
               onCheck: () => void check(failure.failed, failure.step, failure.chainIds),
               checking,
             }
-          : readFailure && { copy: readFailure.copy, details: readFailure.details, onRetry: () => void reload() }
+          : repairReadFailure
+            ? {
+                copy: repairReadFailure.failed.copy,
+                details: repairReadFailure.failed.details,
+                onRetry: () => void planRepair(repairReadFailure.chainIds),
+              }
+            : readFailure && { copy: readFailure.copy, details: readFailure.details, onRetry: () => void reload() }
       }
       result={result}
       gasFee={gasFee}
@@ -4811,6 +4933,7 @@ function RecoveryStartDialogWrapper({
             chainId={request.data.chainId}
             networkName={getChainNameFromId(request.data.chainId)}
             onBusyChange={onAwaitingUser}
+            recoveredKey={created?.subject}
           />
         ) : undefined
       }
@@ -4824,12 +4947,15 @@ function RecoveryStartDialogWrapper({
 // warning
 //
 // Reads the request, signs the cancel of exactly that request id with the account `openAccount`
-// gives, and shows the outcome per network until Done, with "Cancel again" where it did not go
-// through. Where the account comes from, and what a cancel, a failure and Done answer, is the
-// caller's.
+// gives, and shows the outcome per network until Done, with "Cancel again" where a relayed cancel
+// can still reach it. Where the relay cannot (recovery paused there, or the request not listed for
+// that network), it offers a cancel sent as a transaction from the account on that network. Where
+// the account comes from, and what a cancel, a failure and Done answer, is the caller's.
 function RecoveryCancelFlow({
   requestId,
   openAccount,
+  openAccountOn,
+  connectedChainId,
   ownerKey,
   apiKey,
   appName,
@@ -4843,22 +4969,29 @@ function RecoveryCancelFlow({
   requestId: Hex;
   /** The owner's account, ready to sign; nothing prompts before the cancel is signed. */
   openAccount: () => Promise<Account>;
+  /**
+   * The owner's account on another network, for a cancel sent as a transaction there. Absent, a
+   * transaction can be sent only on `connectedChainId`, with `openAccount`.
+   */
+  openAccountOn?: (chainId: number) => Promise<Account>;
+  /** The network `openAccount` acts on. */
+  connectedChainId?: number;
   /** The key `openAccount` signs with, whose ownership per network the review reads. */
   ownerKey: Hex | undefined;
   apiKey?: string;
   appName?: string;
   appLogoUrl?: string | null;
-  /** The first cancel was relayed: answer now, while the outcome stays on screen. */
+  /** The first cancel went through (relayed, or sent as a transaction): answer now, while the screen stays. */
   onCancelled?: (result: RecoveryCancelResult) => void;
   /**
-   * Not now, or the close button, before any cancel was relayed: with the error the last cancel
+   * Not now, or the close button, before any cancel went through: with the error the last cancel
    * failed with, when one did, so the caller answers with it.
    */
   onClose: (failed?: unknown) => void;
   /** Done on the outcome screen, with the latest status per network and whether it cancelled everywhere. */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
-  /** The outcome asks the user to act ("Cancel again"): a hold must not close it under them. */
+  /** The screen offers something the user can do now: a hold must not close it under them. */
   onAwaitingUser?: (waiting: boolean) => void;
 }) {
   const [isCancelling, setIsCancelling] = useState(false);
@@ -4866,25 +4999,38 @@ function RecoveryCancelFlow({
   // Why the last cancel failed, in `recoveryErrorCopy`'s words, until another one is sent.
   const [failure, setFailure] = useState<RecoveryFailure | null>(null);
   const [checking, setChecking] = useState(false);
+  // A cancel whose answer never arrived, found to have gone through: closing answers with it.
+  const [found, setFound] = useState<RecoveryCancelResult | null>(null);
+  // The last cancel sent as a transaction on one network, and what it answered when it was the first.
+  const [networkCancel, setNetworkCancel] = useState<{
+    chainId: number;
+    state: 'sending' | 'done' | 'failed';
+    /** The networks as the screen showed them when it was sent. */
+    shown: RecoveryCancelNetwork[];
+    failure?: RecoveryFailure;
+  } | null>(null);
+  const [networkAnswer, setNetworkAnswer] = useState<RecoveryCancelResult | null>(null);
   // Synchronous re-entry guard: one tap, one signature.
   const submittingRef = useRef(false);
-  // Set once a cancel was relayed: the caller has its answer, so a later "Cancel again" that
-  // fails stays on screen instead of answering again.
+  // Set once a cancel went through: the caller has its answer, so a later cancel that fails stays
+  // on screen instead of answering again.
   const answeredRef = useRef(false);
   const read = useRecoveryRequest(requestId, apiKey);
   const { ceremony, failed, problem } = read;
   const readFailure = useRecoveryReadFailure(read, { viewer: 'owner', step: 'cancel' });
 
-  // A cancel whose answer never arrived: the request is read again before another is signed.
-  // Cancelled on every network that had it, the cancel went through; otherwise the screen says it
-  // isn't there yet and offers to cancel again.
+  // A cancel whose answer never arrived: the request is read again, at the backend and on every
+  // network's chain, before another is signed. Cancelled at the backend everywhere it was, with no
+  // manager still holding it, the cancel went through; otherwise the screen says it isn't there
+  // yet and offers to cancel again.
   const check = async (current: RecoveryFailure) => {
     setChecking(true);
     try {
       const fresh = await getCeremony(requestId, apiKey);
       assertCeremonyForRequest(fresh, requestId);
-      const reached = fresh.chains.filter((chain) => chain.status !== 'NOT_INCLUDED');
-      const cancelled = reached.length > 0 && reached.every((chain) => chain.status === 'CANCELLED');
+      const onChain = await readRecoveryRequestNetworks(fresh, apiKey);
+      const cancelled = recoveryCancelFound(fresh, onChain);
+      setFound(cancelled ? recoveryCancelFoundResult(fresh) : null);
       setFailure({ ...current, copy: cancelled ? RECOVERY_CANCEL_FOUND_COPY : recoveryNotThereCopy('cancel') });
     } catch (readError) {
       // The look itself failed: the failure stays, with its offer to look again.
@@ -4899,6 +5045,7 @@ function RecoveryCancelFlow({
     submittingRef.current = true;
     setIsCancelling(true);
     setFailure(null);
+    setFound(null);
     onSubmissionInFlight?.(true);
     let failedWith: RecoveryFailure | null = null;
     try {
@@ -4925,6 +5072,48 @@ function RecoveryCancelFlow({
     if (failedWith?.copy.check) await check(failedWith);
   };
 
+  // A transaction from the account on one network, where the relay cannot reach the request: the
+  // account on that network cancels it there (`Account.cancelRecoveryOnNetwork`).
+  const handleCancelOnNetwork = async (chainId: number, shown: RecoveryCancelNetwork[]) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setNetworkCancel({ chainId, state: 'sending', shown });
+    onSubmissionInFlight?.(true);
+    try {
+      const account = openAccountOn
+        ? await openAccountOn(chainId)
+        : chainId === connectedChainId
+          ? await openAccount()
+          : null;
+      if (!account) throw new Error(`No account on chain ${chainId} to cancel with`);
+      await account.cancelRecoveryOnNetwork(requestId);
+      // The first cancel to go through answers the app, as a relayed one does.
+      if (!answeredRef.current) {
+        const answer = recoveryNetworkCancelResult(shown, chainId);
+        onCancelled?.(answer);
+        setNetworkAnswer(answer);
+      }
+      answeredRef.current = true;
+      setNetworkCancel({ chainId, state: 'done', shown });
+    } catch (cancelError) {
+      console.error('Recovery cancel on a network failed:', cancelError);
+      // A dismissed passkey prompt goes back to where it was: nothing failed.
+      setNetworkCancel(
+        isPasskeyCancel(cancelError)
+          ? null
+          : {
+              chainId,
+              state: 'failed',
+              shown,
+              failure: recoveryFailure(cancelError, { viewer: 'owner', step: 'cancel' }),
+            }
+      );
+    } finally {
+      onSubmissionInFlight?.(false);
+      submittingRef.current = false;
+    }
+  };
+
   const handleClose = () => {
     // The dismissable gate commits a render late: a same-tick close must not report "rejected"
     // while the signed cancel is being relayed.
@@ -4932,9 +5121,18 @@ function RecoveryCancelFlow({
     // Closing the outcome screen is Done: the cancel already happened. The dialog reports how it
     // stands itself; reached here, nothing says it went through everywhere.
     if (result) return onDone(result, { cancelledEverywhere: false });
+    // A cancel found to have gone through after its answer was lost: the app gets that success.
+    if (found) {
+      if (!answeredRef.current) onCancelled?.(found);
+      answeredRef.current = true;
+      return onDone(found, { cancelledEverywhere: true });
+    }
+    // A cancel sent as a transaction already answered the app.
+    if (networkAnswer) return onDone(networkAnswer, { cancelledEverywhere: false });
     onClose(failure?.error);
   };
 
+  const canSendOn = (chainId: number) => !!openAccountOn || chainId === connectedChainId;
   return (
     <RecoveryCancelDialog
       open
@@ -4966,6 +5164,20 @@ function RecoveryCancelFlow({
       onCancel={handleClose}
       onDone={onDone}
       onAwaitingUserChange={onAwaitingUser}
+      onCancelOnNetwork={(chainId, shown) => void handleCancelOnNetwork(chainId, shown)}
+      canCancelOnNetwork={canSendOn}
+      connectedChainId={connectedChainId}
+      networkCancel={
+        networkCancel && {
+          chainId: networkCancel.chainId,
+          state: networkCancel.state,
+          failure: networkCancel.failure && {
+            copy: networkCancel.failure.copy,
+            details: networkCancel.failure.details,
+            onRetry: () => void handleCancelOnNetwork(networkCancel.chainId, networkCancel.shown),
+          },
+        }
+      }
     />
   );
 }
@@ -4976,7 +5188,9 @@ function RecoveryCancelFlow({
 // where the request waits. The app gets the outcome the moment it is relayed; the statuses stay
 // on screen until Done. A cancel that fails stays on screen with why, and closing answers with
 // that failure. The screen acts for the account the request is for: with the signed-in passkey
-// when it is that account's own, else the account screen asks for one that is.
+// when it is that account's own, else the account screen asks for one that is. Where the relay
+// cannot reach the request, the same passkey's account on that network cancels it with a
+// transaction.
 function RecoveryCancelDialogWrapper({
   request,
   onApprove,
@@ -5018,6 +5232,14 @@ function RecoveryCancelDialogWrapper({
     // Read again once the account screen signs another passkey in.
     [request.data.address, apiKey, account]
   );
+  // The signed-in passkey's account on another network, for a cancel sent as a transaction there:
+  // the same account, or nothing is sent.
+  const openAccountOn = async (target: number): Promise<Account> => {
+    if (target === chainId) return await signingAccount();
+    const other = await getAccountForSigning(apiKey, target, paymasters?.[target]?.url);
+    if (other.address.toLowerCase() !== request.data.address.toLowerCase()) throw notOwnerError(request.data.address);
+    return other;
+  };
 
   if (needsPasskey) {
     return (
@@ -5038,6 +5260,8 @@ function RecoveryCancelDialogWrapper({
     <RecoveryCancelFlow
       requestId={request.data.requestId}
       openAccount={signingAccount}
+      openAccountOn={openAccountOn}
+      connectedChainId={chainId}
       ownerKey={ownerKey}
       apiKey={apiKey}
       appName={appName}
@@ -5139,12 +5363,14 @@ function GuardianApproveDialogWrapper({
     try {
       const { recorded, ceremony: fresh } = await checkRecoveryApproval({
         requestId: request.data.requestId,
-        shown,
         guardian: guardianKey,
         apiKey,
       });
       if (recorded) return approved(recoveryApprovalFrom(fresh));
-      if (recorded === false) setFailure({ ...current, copy: recoveryNotThereCopy('approve', true) });
+      setFailure({
+        ...current,
+        copy: recorded === false ? recoveryNotThereCopy('approve', true) : recoveryApprovalUnknownCopy(true),
+      });
     } catch (readError) {
       // The look itself failed: the failure stays, with its offer to look again.
       console.error('Checking the recovery approval failed:', readError);

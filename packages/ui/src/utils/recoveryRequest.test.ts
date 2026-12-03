@@ -23,8 +23,13 @@ import {
   guardianApprovalBlock,
   guardianApprovalRefusal,
   isRecoveryRequestSettled,
+  recoveryCancelAgainChainIds,
+  recoveryCancelFound,
+  recoveryCancelFoundResult,
   recoveryCancelHeadline,
   recoveryCancelOutcomes,
+  recoveryCancelPausedChainIds,
+  recoveryNetworkCancelResult,
   recoveryCodeOf,
   recoveryNetworkText,
   recoveryNothingToCancel,
@@ -127,6 +132,34 @@ describe('the soonest a request could finish', () => {
     expect(formatRecoveryCouldFinish({ ...waiting, chains: [chain(10, 'PENDING')] }, DAY2, NOW)).toBe(
       '2 days from now'
     );
+  });
+
+  // The backend calls the request failed on Base, still collecting elsewhere, while Base's manager
+  // holds it: the time Base knows is when it can complete, not a wait after the next approval.
+  it('is the time a network’s manager holds the request to, whatever the backend says there', () => {
+    const collecting = { chains: [chain(8453, 'FAILED'), chain(1, 'COLLECTING')], collected: 1, threshold: 3 };
+
+    expect(formatRecoveryCouldFinish(collecting, DAY2, NOW, [held(8453, at(5, 9, 30)), gone(1)])).toBe('Thu 9:30 AM');
+    expect(formatRecoveryCouldFinish(collecting, DAY2, NOW, [gone(8453), gone(1)])).toBe(
+      '2 days after 2 more approvals'
+    );
+  });
+
+  it('is the time the backend knows for a request whose cancel did not land, or that is paused once queued', () => {
+    const base = { collected: 1, threshold: 3 };
+
+    expect(
+      formatRecoveryCouldFinish({ ...base, chains: [chain(8453, 'CANCEL_NOT_DELIVERED', at(6, 8, 0))] }, DAY2, NOW)
+    ).toBe('Fri 8:00 AM');
+    expect(formatRecoveryCouldFinish({ ...base, chains: [chain(8453, 'DISABLED', at(5, 7, 0))] }, DAY2, NOW)).toBe(
+      'Thu 7:00 AM'
+    );
+  });
+
+  it('counts the wait from now for a request a network holds with no time read', () => {
+    const collecting = { chains: [chain(8453, 'COLLECTING')], collected: 1, threshold: 3 };
+
+    expect(formatRecoveryCouldFinish(collecting, DAY2, NOW, [held(8453, null)])).toBe('2 days from now');
   });
 });
 
@@ -470,6 +503,68 @@ describe('how a relayed cancel ended', () => {
   });
 });
 
+describe('where a cancel can still go after one was relayed', () => {
+  const outcomes = [
+    { chainId: 1, outcome: 'not-cancelled' as const },
+    { chainId: 10, outcome: 'not-sent' as const, reason: 'unreachable' as const },
+    { chainId: 8453, outcome: 'paused' as const },
+    { chainId: 42161, outcome: 'not-sent' as const, reason: 'switched-off' as const },
+    { chainId: 137, outcome: 'not-sent' as const, reason: 'not-owner' as const },
+  ];
+
+  it('sends a relayed cancel again only where one can land: where the last ended without landing or was not read', () => {
+    expect(recoveryCancelAgainChainIds(outcomes)).toEqual([1, 10]);
+  });
+
+  it('never offers a relayed cancel again where recovery is paused: only a transaction reaches it there', () => {
+    expect(recoveryCancelAgainChainIds(outcomes.slice(2))).toEqual([]);
+    expect(recoveryCancelPausedChainIds(outcomes)).toEqual([8453, 42161]);
+  });
+});
+
+describe('whether a cancel whose answer was lost went through', () => {
+  const cancelledHere = { chains: [chain(1, 'CANCELLED'), chain(10, 'NOT_INCLUDED')] };
+
+  it('went through once the backend reads it cancelled and no network’s manager holds it', () => {
+    expect(recoveryCancelFound(cancelledHere, [gone(1), gone(10)])).toBe(true);
+  });
+
+  it('did not while a network still holds the request, whatever the backend says, nor while one was not read', () => {
+    expect(recoveryCancelFound(cancelledHere, [held(1, null), gone(10)])).toBe(false);
+    expect(recoveryCancelFound(cancelledHere, [gone(1), held(10, null)])).toBe(false);
+    expect(recoveryCancelFound(cancelledHere, [unread(1), gone(10)])).toBe(false);
+    expect(recoveryCancelFound({ chains: [chain(1, 'CANCEL_NOT_DELIVERED')] }, [gone(1)])).toBe(false);
+  });
+
+  it('answers the app as a relayed cancel would: every network, cancel-requested where it reads cancelled', () => {
+    expect(recoveryCancelFoundResult(cancelledHere)).toEqual({
+      door: 'relay',
+      chains: [],
+      networks: [
+        { chainId: 1, status: 'cancel-requested' },
+        { chainId: 10, status: 'skipped', reason: 'nothing-to-cancel' },
+      ],
+    });
+  });
+
+  it('answers a cancel sent as a transaction with that network cancel-requested and the rest as shown', () => {
+    const shown = [
+      { chainId: 1, status: 'cancel-requested' as const },
+      { chainId: 8453, status: 'skipped' as const, reason: 'switched-off' as const },
+    ];
+
+    expect(recoveryNetworkCancelResult(shown, 8453).networks).toEqual([
+      { chainId: 1, status: 'cancel-requested' },
+      { chainId: 8453, status: 'cancel-requested' },
+    ]);
+    // A network the request doesn't list is added.
+    expect(recoveryNetworkCancelResult(shown, 10).networks).toEqual([
+      ...shown,
+      { chainId: 10, status: 'cancel-requested' },
+    ]);
+  });
+});
+
 describe('the owner’s warning', () => {
   const request = (overrides: Partial<PendingRecovery>): PendingRecovery => ({
     requestId: `0x${'7f'.repeat(32)}`,
@@ -513,6 +608,25 @@ describe('the owner’s warning', () => {
   it('takes a request the manager holds as approved, whatever the backend says there', () => {
     expect(recoveryWarningStage(request({ chains: [chain(1, 'DISABLED')], onChain: [held(1, at(6, 13))] }))).toBe(
       'waiting'
+    );
+  });
+
+  // The backend calls it failed on #1, or never listed it for #10, while that network's manager
+  // holds it: anyone can complete it there once its wait ends.
+  it('says a request a network holds although it was reported closed is open there, when it can complete, and to cancel it', () => {
+    const failed = request({ chains: [chain(1, 'FAILED')], onChain: [held(1, at(6, 13, 10))] });
+    const unlisted = request({ chains: [chain(1, 'COLLECTING')], onChain: [gone(1), held(10, at(5, 9))] });
+
+    expect(recoveryWarningStage(failed)).toBe('reported-closed');
+    expect(recoveryWarningText(failed, names, NOW)).toMatch(
+      /^A recovery request is still open on #1 although it was reported as closed\. It can complete on .+ \(46h 10m left\)\. Cancel it now\.$/
+    );
+    expect(recoveryWarningStage(unlisted)).toBe('reported-closed');
+    expect(recoveryWarningText(unlisted, names, NOW)).toMatch(
+      /^A recovery request is still open on #10 although it was reported as closed\. It can complete on .+\. Cancel it now\.$/
+    );
+    expect(recoveryWarningText({ ...failed, onChain: [held(1, null)] }, names, NOW)).toBe(
+      'A recovery request is still open on #1 although it was reported as closed. It can complete once its waiting period ends. Cancel it now.'
     );
   });
 

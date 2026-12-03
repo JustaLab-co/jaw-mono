@@ -561,20 +561,29 @@ export function NetworkGroup({
 export function RecoveryNetworks({
   networks,
   connectedChainId,
+  includedChainIds,
   apiKey,
 }: {
   networks: RecoveryNetwork[];
   /** Listed first among the reached networks. */
   connectedChainId?: number;
+  /**
+   * The networks the change goes to, as the plan it signs names them (`RecoverySetupPlan.chainIds`);
+   * every network that is `ready` when omitted. Any other network is listed as left out, with why.
+   */
+  includedChainIds?: readonly number[];
   apiKey?: string;
 }) {
   const icons = useChainIcons(apiKey);
 
+  const goes = (network: RecoveryNetwork) =>
+    includedChainIds ? includedChainIds.includes(network.chainId) : network.status === 'ready';
   const included = networks
-    .filter((network) => network.status === 'ready')
+    .filter(goes)
     .sort((a, b) => Number(b.chainId === connectedChainId) - Number(a.chainId === connectedChainId))
     .map((network) => ({ network }));
   const excluded = networks.flatMap((network) => {
+    if (goes(network)) return [];
     const note = recoveryNetworkNote(network, chainName(network.chainId));
     return note ? [{ network, note }] : [];
   });

@@ -6,6 +6,7 @@ import {
   minimumRecoveryDelay,
   planRecoveryChanges,
   type RecoveryNetworksPlan,
+  type RecoveryOpenableRequest,
   type RecoverySetupResult,
   type RecoverySkippedNetwork,
   type RecoverySyncPlan,
@@ -28,9 +29,11 @@ import {
   RECOVERY_SETUP_PROBLEM_TEXT,
   RECOVERY_UNAVAILABLE_TEXT,
   formatRecoveryApprovals,
+  recoveryChangeRows,
   recoveryDriftedNetworks,
   recoveryGuardianRows,
   recoveryNetworkNote,
+  recoveryOpenableRequestLines,
   recoveryRelayState,
   recoverySetupOutcome,
   recoverySetupOutcomeTitle,
@@ -40,6 +43,7 @@ import {
   recoveryUnavailable,
   recoveryUnreachableNetworkIds,
 } from '../../utils/recoverySetup';
+import { formatRecoveryDateTime } from '../../utils/recoveryRequest';
 import type { RecoveryDialogProps, RecoverySyncOutcome } from './types';
 import {
   Badge,
@@ -83,6 +87,7 @@ export const RecoveryDialog = ({
   appLogoUrl,
   config,
   plan,
+  setupPlan,
   isLoadingConfig = false,
   problem,
   networkName,
@@ -95,6 +100,8 @@ export const RecoveryDialog = ({
   onDone,
   onRetry,
   onSync,
+  onPlanRepair,
+  syncPlan,
   onRefreshNetworks,
   isSyncing = false,
   syncOutcome,
@@ -124,6 +131,13 @@ export const RecoveryDialog = ({
   // last change left behind.
   const [repair, setRepair] = useState<{ chainIds?: number[] } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  // The requests a change would let be opened, shown in place of the confirm step: for the setup,
+  // or for the repair of `chainIds`. Only "Add anyway" goes ahead from it.
+  const [prompt, setPrompt] = useState<
+    | { kind: 'setup'; requests: RecoveryOpenableRequest[] }
+    | { kind: 'repair'; requests: RecoveryOpenableRequest[]; chainIds?: number[] }
+    | null
+  >(null);
 
   const defaultChainIcon = useChainIconURI(chainId || 1, apiKey, 24);
   const displayChainIcon = chainIcon || defaultChainIcon;
@@ -144,10 +158,12 @@ export const RecoveryDialog = ({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [isProcessing, isActivating, result, isLoadingConfig, repair, syncOutcome]);
+  }, [isProcessing, isActivating, result, isLoadingConfig, repair, syncOutcome, prompt]);
 
-  // The change is planned from the base network; with none, nothing holds a config yet.
-  const base = plan?.base ?? null;
+  // The change is planned from the base network; with none, nothing holds a config yet. Given the
+  // plan core signs, the base is that plan's, so the list marks what is signed.
+  const planned = setupPlan !== undefined;
+  const base = planned ? (setupPlan?.base ?? null) : (plan?.base ?? null);
   const isFirstSetup = !base || isFirstRecoverySetup(base);
   const minimumDelay = minimumRecoveryDelay(config.recoveries, config.threshold);
 
@@ -175,9 +191,21 @@ export const RecoveryDialog = ({
   // which is what gets signed, has no change). The answer is Account's own for an edit that
   // changes nothing.
   const alreadyInPlace = useMemo(
-    () => !isLoadingConfig && !problem && !isFirstSetup && !!base && planRecoveryChanges(base, config).length === 0,
-    [isLoadingConfig, problem, isFirstSetup, base, config]
+    () =>
+      !isLoadingConfig &&
+      !problem &&
+      !isFirstSetup &&
+      !!base &&
+      (setupPlan ? setupPlan.changes.length === 0 : !planned && planRecoveryChanges(base, config).length === 0),
+    [isLoadingConfig, problem, isFirstSetup, base, config, setupPlan, planned]
   );
+  // The base is another network's when most of the networks hold another list than the connected
+  // one: the screen says so above the guardians, and offers the repair for it like any other.
+  const connected = plan?.networks.find((network) => network.chainId === chainId);
+  const connectedDiffers =
+    !!plan?.base &&
+    plan.connectedIsBase === false &&
+    (connected?.status === 'behind' || connected?.status === 'out-of-sync');
 
   // Same fee rules as the transaction and permission screens, for the activation transaction
   // only: a change is relayed.
@@ -199,6 +227,12 @@ export const RecoveryDialog = ({
   // A failure on screen offers its own next step: the buttons that sign wait until it is cleared.
   const canConfirm =
     !isLoadingConfig && !problem && !!base && !busy && !failure && (minimumDelay !== 0 || zeroDelayConfirmed);
+  // A change that would let a request be opened asks first; anything else is signed at once.
+  const confirm = () => {
+    const requests = setupPlan?.openableRequests ?? [];
+    if (requests.length > 0) setPrompt({ kind: 'setup', requests });
+    else onConfirm();
+  };
 
   const hasError = !!status && status.includes('Error');
   const errorLine = (failure || hasError) && (
@@ -227,12 +261,14 @@ export const RecoveryDialog = ({
 
   const appAvatar = <AppAvatar appName={appName} appLogoUrl={appLogoUrl} />;
 
-  // From the outcome: read the networks again so the repair is planned from the change just made.
-  const openRepair = async (chainIds?: number[]) => {
-    if (onRefreshNetworks) {
+  // The repair's review. From the outcome, the networks are read again first, so the repair is
+  // planned from the change just made; then the repair itself is read, as core will sign it.
+  const openRepair = async (chainIds?: number[], refresh = true) => {
+    if ((refresh && onRefreshNetworks) || onPlanRepair) {
       setRefreshing(true);
       try {
-        await onRefreshNetworks();
+        if (refresh && onRefreshNetworks) await onRefreshNetworks();
+        if (onPlanRepair) await onPlanRepair(chainIds);
       } finally {
         setRefreshing(false);
       }
@@ -247,8 +283,8 @@ export const RecoveryDialog = ({
       action={
         <Button
           variant="secondary"
-          onClick={() => setRepair({})}
-          disabled={busy}
+          onClick={() => void openRepair(undefined, false)}
+          disabled={busy || refreshing}
           className="rounded-box text-button h-11 px-4 font-semibold"
         >
           {recoverySyncActionText(ready, syncOffer, chainNames)}
@@ -300,10 +336,20 @@ export const RecoveryDialog = ({
                 {shortfall}
               </RecoveryNotice>
             )}
+            {connectedDiffers && (
+              <p className="text-muted-foreground text-body-sm">
+                {`These are the guardians most of your networks have. ${chainName(chainId ?? 0)} has a different list.`}
+              </p>
+            )}
             <GuardianList rows={rows} approvals={approvals} chainId={chainId} mainnetRpcUrl={mainnetRpcUrl} />
             {!alreadyInPlace && <RecoveryTerms minimumDelay={minimumDelay} />}
             {base && plan && (!alreadyInPlace || drifted.length > 0) && (
-              <RecoveryNetworks networks={plan.networks} connectedChainId={chainId} apiKey={apiKey} />
+              <RecoveryNetworks
+                networks={plan.networks}
+                connectedChainId={chainId}
+                includedChainIds={setupPlan?.chainIds}
+                apiKey={apiKey}
+              />
             )}
             {repairNotice}
             {ownersSection}
@@ -388,7 +434,7 @@ export const RecoveryDialog = ({
             </Button>
           ) : (
             <Button
-              onClick={onConfirm}
+              onClick={confirm}
               disabled={!canConfirm}
               className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
             >
@@ -400,7 +446,15 @@ export const RecoveryDialog = ({
     </div>
   );
 
-  const repairOffer = repair && ready ? recoverySyncOffer(ready, repair.chainIds) : null;
+  // The repair under review: as core planned it when the screen read it, else planned here.
+  const repairOffer =
+    repair && ready
+      ? onPlanRepair
+        ? syncPlan && syncPlan.groups.length > 0
+          ? syncPlan
+          : null
+        : recoverySyncOffer(ready, repair.chainIds)
+      : null;
 
   return (
     <ShellDialog
@@ -441,6 +495,24 @@ export const RecoveryDialog = ({
             onSyncDone?.();
           }}
         />
+      ) : prompt ? (
+        <OpenableRequestsPrompt
+          requests={prompt.requests}
+          header={header}
+          onWait={() => {
+            setPrompt(null);
+            onCancel();
+          }}
+          onChangeGuardians={() => {
+            setPrompt(null);
+            setRepair(null);
+          }}
+          onAddAnyway={() => {
+            setPrompt(null);
+            if (prompt.kind === 'setup') onConfirm({ acknowledgeOpenableRequests: true });
+            else onSync?.(prompt.chainIds, { acknowledgeOpenableRequests: true });
+          }}
+        />
       ) : repairOffer && ready ? (
         <RepairReview
           plan={ready}
@@ -450,7 +522,11 @@ export const RecoveryDialog = ({
           mainnetRpcUrl={mainnetRpcUrl}
           error={errorLine}
           onBack={() => setRepair(null)}
-          onConfirm={() => onSync?.(repair?.chainIds)}
+          onConfirm={() => {
+            const requests = repairOffer.openableRequests ?? [];
+            if (requests.length > 0) setPrompt({ kind: 'repair', requests, chainIds: repair?.chainIds });
+            else onSync?.(repair?.chainIds);
+          }}
           disabled={busy}
           confirmDisabled={!!failure}
         />
@@ -639,12 +715,16 @@ function RepairReview({
           </p>
         )}
         {offer.groups.map((group) => {
+          // What the group's one signature does, as core planned it; a removal is named by the
+          // guardian the network holds under that id.
           const target = plan.networks.find((network) => network.chainId === group.chainIds[0])?.config;
-          const rows =
-            base && target?.status === 'OK'
-              ? recoveryGuardianRows(target, base.recoveries).filter((row) => row.change !== null)
-              : [];
-          const threshold = base && target?.status === 'OK' && target.threshold !== base.threshold;
+          const current = target?.status === 'OK' ? target : null;
+          const planned = recoveryChangeRows(group.changes, current);
+          const rows = planned.rows;
+          const threshold =
+            planned.threshold !== null && (!current || current.threshold !== planned.threshold)
+              ? planned.threshold
+              : null;
           return (
             <div key={group.chainIds.join(',')} className="flex flex-col gap-2">
               <SectionHeading label={chainNames(group.chainIds)} />
@@ -672,10 +752,10 @@ function RepairReview({
                     {change === 'delay' && fromDelay !== undefined && <Badge tone="warning">New wait</Badge>}
                   </div>
                 ))}
-                {threshold && base && (
+                {threshold !== null && base && (
                   <div className="border-border/40 flex min-h-11 items-center justify-between gap-3 border-t px-3 py-2 first:border-t-0">
                     <span className="text-foreground text-body-sm font-medium">
-                      {formatRecoveryApprovals(base.threshold, base.recoveries.length)}
+                      {formatRecoveryApprovals(threshold, base.recoveries.length)}
                     </span>
                     <Badge tone="warning">Changed</Badge>
                   </div>
@@ -712,6 +792,67 @@ function RepairReview({
           className="rounded-box text-button h-10 flex-[56] font-semibold focus-visible:ring-1"
         >
           Confirm
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * In place of the confirm step, for a change that would let a request be opened: a request closed
+ * everywhere whose guardian approvals are still valid could be opened on a network where the change
+ * adds the same guardians. "Wait" closes the screen, "Change guardians first" goes back to the
+ * list, and only "Add anyway" goes ahead.
+ */
+function OpenableRequestsPrompt({
+  requests,
+  header,
+  onWait,
+  onChangeGuardians,
+  onAddAnyway,
+}: {
+  requests: readonly RecoveryOpenableRequest[];
+  header: (title: string) => ReactNode;
+  onWait: () => void;
+  onChangeGuardians: () => void;
+  onAddAnyway: () => void;
+}) {
+  const lines = recoveryOpenableRequestLines(requests, chainNames, formatRecoveryDateTime);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {header('Before you add these guardians')}
+
+      <div className="jaw-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pb-3 pt-6">
+        {lines.map((line) => (
+          <RecoveryNotice key={line} tone="warning">
+            {line}
+          </RecoveryNotice>
+        ))}
+      </div>
+
+      <div className="border-border/40 flex-none space-y-2 border-t px-6 pb-5 pt-3">
+        <div className="flex gap-2">
+          <Button
+            variant="secondary"
+            onClick={onWait}
+            className="rounded-box text-button h-10 flex-1 font-semibold focus-visible:ring-1"
+          >
+            Wait
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={onChangeGuardians}
+            className="rounded-box text-button h-10 flex-1 font-semibold focus-visible:ring-1"
+          >
+            Change guardians first
+          </Button>
+        </div>
+        <Button
+          variant="destructive"
+          onClick={onAddAnyway}
+          className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+        >
+          Add anyway
         </Button>
       </div>
     </div>
@@ -799,3 +940,4 @@ function RepairDone({
 // The recovery screens' notice and section label, for a host that builds a recovery page around them.
 export { RecoveryNotice, SectionHeading } from './Sections';
 export * from './types';
+export { useRecoverySetupPlan, type UseRecoverySetupPlanResult } from './useRecoverySetupPlan';

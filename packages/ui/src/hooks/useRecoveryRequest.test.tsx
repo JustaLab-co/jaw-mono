@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import {
   RecoveryBackendError,
   computeRequestId,
+  isFinalRecoveryError,
   type Ceremony,
   type CeremonyChain,
   type RecoveryRequestOnChain,
@@ -26,8 +27,9 @@ vi.mock('@jaw.id/core', async (importActual) => ({
   readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
 }));
 
-const { RECOVERY_REQUEST_POLL_MS, isFinalRecoveryReadError, isNotFound, recoveryReadBackoff, useRecoveryRequest } =
-  await import('./useRecoveryRequest');
+const { RECOVERY_REQUEST_POLL_MS, isNotFound, recoveryReadBackoff, useRecoveryRequest } = await import(
+  './useRecoveryRequest'
+);
 
 const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
 const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
@@ -237,8 +239,26 @@ describe('a read of the request that fails', () => {
     expect(latest?.error).toBe(final);
   });
 
+  // What core makes of the backend's own 500 on a read: it changes nothing, so it passes soon.
+  it('keeps the last request on screen and reads again, never stopping, after a server error', async () => {
+    getCeremony.mockResolvedValueOnce(ceremony(['COLLECTING']));
+    await follow();
+    const serverError = refused({ code: 'internal_error', status: 500, retry: { kind: 'soon', afterMs: 2_000 } });
+    getCeremony.mockRejectedValue(serverError);
+    await wait(RECOVERY_REQUEST_POLL_MS);
+
+    expect(latest?.ceremony?.requestId).toBe(REQUEST_ID);
+    expect(latest?.failed).toBe(true);
+    expect(latest?.stopped).toBe(false);
+
+    const reads = getCeremony.mock.calls.length;
+    await wait(10 * 60_000);
+    expect(getCeremony.mock.calls.length).toBeGreaterThan(reads);
+    expect(latest?.stopped).toBe(false);
+  });
+
   it('reads again after the wait core’s retry rule gives a failure that passes soon', async () => {
-    vi.spyOn(Math, 'random').mockReturnValue(1);
+    vi.spyOn(Math, 'random').mockReturnValue(0);
     getCeremony.mockRejectedValueOnce(
       refused({ code: 'gateway', status: 503, retry: { kind: 'soon', afterMs: 2_000 } })
     );
@@ -246,7 +266,7 @@ describe('a read of the request that fails', () => {
     await follow();
     expect(getCeremony).toHaveBeenCalledTimes(1);
 
-    // The first retry of an error that passes after 2 s waits 2 s, its jitter at its top.
+    // The first retry of an error that passes after 2 s waits 2 s: jitter only adds, here nothing.
     await wait(1_999);
     expect(getCeremony).toHaveBeenCalledTimes(1);
     await wait(1);
@@ -278,13 +298,13 @@ describe('how a failed read is judged', () => {
   });
 
   it('calls a read final only when the backend answered and the same read gets the same answer', () => {
-    expect(isFinalRecoveryReadError(refusal({ status: 403, retry: { kind: 'no' } }))).toBe(true);
-    expect(isFinalRecoveryReadError(refusal({ status: 400, retry: { kind: 'after-fix' } }))).toBe(true);
-    expect(isFinalRecoveryReadError(refusal({ status: 503, retry: { kind: 'soon', afterMs: 1_000 } }))).toBe(false);
-    expect(isFinalRecoveryReadError(refusal({ status: 429, retry: { kind: 'later' } }))).toBe(false);
+    expect(isFinalRecoveryError(refusal({ status: 403, retry: { kind: 'no' } }))).toBe(true);
+    expect(isFinalRecoveryError(refusal({ status: 400, retry: { kind: 'after-fix' } }))).toBe(true);
+    expect(isFinalRecoveryError(refusal({ status: 503, retry: { kind: 'soon', afterMs: 1_000 } }))).toBe(false);
+    expect(isFinalRecoveryError(refusal({ status: 429, retry: { kind: 'later' } }))).toBe(false);
     // No answer arrived: never final, whatever rule it carries.
-    expect(isFinalRecoveryReadError(refusal({ code: 'network', status: null, retry: { kind: 'no' } }))).toBe(false);
-    expect(isFinalRecoveryReadError(new Error('Network Error'))).toBe(false);
+    expect(isFinalRecoveryError(refusal({ code: 'network', status: null, retry: { kind: 'no' } }))).toBe(false);
+    expect(isFinalRecoveryError(new Error('Network Error'))).toBe(false);
   });
 
   it('waits nothing more for a read that will not pass', () => {
@@ -303,8 +323,9 @@ describe('how a failed read is judged', () => {
       60_000
     );
 
-    expect(wait).toBeGreaterThanOrEqual(2_000);
-    expect(wait).toBeLessThanOrEqual(4_000);
+    // Never sooner than the wait asked for; jitter adds up to half of it.
+    expect(wait).toBeGreaterThanOrEqual(4_000);
+    expect(wait).toBeLessThanOrEqual(6_000);
   });
 
   it('waits twice the last wait, up to the longest, for anything else', () => {

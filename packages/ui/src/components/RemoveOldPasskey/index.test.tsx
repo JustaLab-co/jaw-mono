@@ -29,7 +29,14 @@ const removeOwner = vi.fn();
 let container: HTMLDivElement;
 let root: Root;
 
-async function show(props: { sponsored?: boolean; onBusyChange?: (busy: boolean) => void } = {}) {
+async function show(
+  props: {
+    sponsored?: boolean;
+    onBusyChange?: (busy: boolean) => void;
+    recoveredKey?: Hex;
+    variant?: 'after-recovery' | 'setup';
+  } = {}
+) {
   await act(async () =>
     root.render(<RemoveOldPasskey account={{ listOwners, removeOwner }} chainId={8453} networkName="Base" {...props} />)
   );
@@ -171,6 +178,7 @@ describe('the offer to remove the old passkey', () => {
     listOwners.mockResolvedValueOnce(owners(OLD, OLDER)).mockResolvedValue(owners(OLDER));
     await show();
     await click('Remove old passkey');
+    await act(async () => (container.querySelectorAll('[role="radio"]')[0] as HTMLButtonElement).click());
     await click('Remove passkey');
     await click('Done');
 
@@ -206,5 +214,50 @@ describe('the offer to remove the old passkey', () => {
 
     await click('Back');
     expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('choosing which passkey to remove', () => {
+  it('picks nothing for the user among several passkeys, and removes nothing until one is picked', async () => {
+    listOwners.mockResolvedValue(owners(OLD, OLDER));
+    await show();
+    await click('Remove old passkey');
+
+    const radios = [...container.querySelectorAll('[role="radio"]')];
+    expect(radios.map((radio) => radio.getAttribute('aria-checked'))).toEqual(['false', 'false']);
+    expect(container.textContent).toContain('Pick the passkey you no longer have.');
+    expect(button('Remove passkey')?.disabled).toBe(true);
+    await act(async () => button('Remove passkey')?.click());
+    expect(removeOwner).not.toHaveBeenCalled();
+
+    await act(async () => (radios[1] as HTMLButtonElement).click());
+    expect(button('Remove passkey')?.disabled).toBe(false);
+  });
+
+  it('picks the only passkey there is to remove', async () => {
+    await show();
+    await click('Remove old passkey');
+
+    expect(container.querySelector('[role="radio"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).not.toContain('Pick the passkey you no longer have.');
+  });
+
+  it('marks the passkey the recovery added when the screen knows it, and no other', async () => {
+    listOwners.mockResolvedValue(owners(OLD, OLDER));
+    await show({ recoveredKey: OLDER });
+    await click('Remove old passkey');
+    const offered = [...container.querySelectorAll('[role="radio"]')].map((radio) => radio.textContent);
+
+    expect(offered).toEqual(['Passkey0x4f1a…9c2e', 'Passkey0x5b2c…3d4fThe passkey added by the recovery']);
+  });
+
+  it('offers a quiet Manage passkeys link on the setup screen, not the after-recovery sentence', async () => {
+    const text = await show({ variant: 'setup' });
+
+    expect(text).toBe('Manage passkeys');
+    expect(text).not.toContain('Your old passkey still works');
+    await click('Manage passkeys');
+    expect(container.textContent).toContain('Remove an old passkey?');
+    expect(removeOwner).not.toHaveBeenCalled();
   });
 });

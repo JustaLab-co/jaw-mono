@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
+  planRecoveryChanges,
+  standardErrors,
   toOwnerBytes,
   type AdminBatchStatus,
   type ReachableRecoveryChainConfig,
@@ -14,7 +16,10 @@ import {
   RECOVERY_UNAVAILABLE_TEXT,
   formatRecoveryApprovals,
   formatRecoveryDelay,
+  isRecoveryPlanChanged,
+  recoveryChangeRows,
   recoveryDelayWarning,
+  recoveryOpenableRequestLines,
   recoveryMethodAddress,
   recoveryMethodLabel,
   recoveryNetworkNote,
@@ -26,7 +31,6 @@ import {
   recoverySyncActionText,
   recoverySyncConfirmationsText,
   recoverySyncOffer,
-  recoverySyncStillHolds,
   recoveryUnavailable,
   recoveryUnreachableNetworkIds,
   unrecognizedRecoveryMethods,
@@ -409,14 +413,105 @@ describe('the repair the setup screen offers', () => {
     };
     expect(recoverySyncOffer(uncopyable)).toBeNull();
   });
+});
 
-  it('still holds only while a fresh read plans the same groups from the same base', () => {
-    const behind = plan([{ chainId: 8453, status: 'behind', config: empty(8453) }]);
-    const shown = offered(behind);
+describe('what a planned change does to a network’s guardians', () => {
+  const current: ReachableRecoveryChainConfig = {
+    chainId: 10,
+    status: 'OK',
+    deployed: true,
+    enrolled: true,
+    threshold: 2,
+    recoveries: [registered(ALICE), registered(BOB)],
+  };
 
-    expect(recoverySyncStillHolds(shown, recoverySyncOffer(behind))).toBe(true);
-    const changed = plan([{ chainId: 8453, status: 'out-of-sync', config: other(8453) }]);
-    expect(recoverySyncStillHolds(shown, recoverySyncOffer(changed))).toBe(false);
-    expect(recoverySyncStillHolds(shown, null)).toBe(false);
+  it('lists what core planned: added, removed by the guardian the network holds under that id, and the approvals', () => {
+    const changes = planRecoveryChanges(current, {
+      recoveries: [
+        { commitment: ALICE, delay: 48 * HOUR },
+        { commitment: CAROL, delay: 48 * HOUR },
+      ],
+      threshold: 1,
+    });
+
+    expect(recoveryChangeRows(changes, current)).toEqual({
+      rows: [
+        { method: { commitment: CAROL, provider: PROVIDER, delay: 48 * HOUR }, change: 'added', recognized: true },
+        { method: { commitment: BOB, provider: PROVIDER, delay: 48 * HOUR }, change: 'removed', recognized: true },
+      ],
+      threshold: 1,
+    });
+  });
+
+  it('shows a new wait for a guardian kept, not its removal and addition, and the approvals it ends on', () => {
+    const changes = planRecoveryChanges(current, {
+      recoveries: [
+        { commitment: ALICE, delay: 24 * HOUR },
+        { commitment: BOB, delay: 48 * HOUR },
+      ],
+      threshold: 2,
+    });
+
+    expect(recoveryChangeRows(changes, current)).toEqual({
+      rows: [
+        {
+          method: { commitment: ALICE, provider: PROVIDER, delay: 24 * HOUR },
+          change: 'delay',
+          fromDelay: 48 * HOUR,
+          recognized: true,
+        },
+      ],
+      threshold: 2,
+    });
+  });
+
+  it('shows a removal the network holds no guardian for as an entry it can’t name', () => {
+    const recoveryId = computeRecoveryId(ACCOUNT, PROVIDER, CAROL);
+
+    expect(recoveryChangeRows([{ kind: 'remove', recoveryId }], current).rows).toEqual([
+      {
+        method: { commitment: recoveryId, provider: '0x0000000000000000000000000000000000000000', delay: 0 },
+        change: 'removed',
+        recognized: false,
+      },
+    ]);
+  });
+});
+
+describe('a plan core refused because it is not the one shown', () => {
+  it('is the refusal of a change planned differently, or of one that would let a request be opened', () => {
+    const changed = standardErrors.rpc.invalidParams({
+      message: 'The recovery change changed since it was shown: read it again and show the new one before signing',
+    });
+    const openable = standardErrors.rpc.invalidParams({
+      message: 'This change would let recovery requests whose guardian approvals are still valid be opened',
+      data: { openableRequests: [] },
+    });
+
+    expect(isRecoveryPlanChanged(changed)).toBe(true);
+    expect(isRecoveryPlanChanged(openable)).toBe(true);
+    expect(isRecoveryPlanChanged(standardErrors.rpc.invalidParams({ message: 'No network can take this' }))).toBe(
+      false
+    );
+    expect(isRecoveryPlanChanged(standardErrors.rpc.internal({ message: 'changed since it was shown' }))).toBe(false);
+    expect(isRecoveryPlanChanged(new Error('changed since it was shown'))).toBe(false);
+  });
+});
+
+describe('the requests a change would let be opened', () => {
+  it('asks to wait, one line per request, soonest first, naming when and where', () => {
+    const lines = recoveryOpenableRequestLines(
+      [
+        { requestId: `0x${'02'.repeat(32)}`, expiry: '2026-12-20T10:00:00.000Z', chainIds: [8453] },
+        { requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453, 10] },
+      ],
+      (chainIds) => chainIds.map((chainId) => `#${chainId}`).join(' and '),
+      (iso) => iso.slice(0, 10)
+    );
+
+    expect(lines).toEqual([
+      'A cancelled recovery request for this account still has valid approvals until 2026-12-10. Adding the same guardians on #10 and #8453 before then would let that request be opened there.',
+      'A cancelled recovery request for this account still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.',
+    ]);
   });
 });

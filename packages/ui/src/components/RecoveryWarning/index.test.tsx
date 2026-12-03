@@ -9,7 +9,7 @@ import type { CeremonyChain, RecoveryRequestOnChain } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import type { PendingRecovery } from '../../utils/recoveryRequest';
 
-const { RecoveryCheckFailed, RecoveryWarning } = await import('./index');
+const { RecoveryCheckFailed, RecoveryChecking, RecoveryWarning } = await import('./index');
 
 const HOUR = 3_600_000;
 const chain = (chainId: number, status: CeremonyChain['status'], executeAt: string | null = null): CeremonyChain => ({
@@ -92,6 +92,27 @@ describe('what the warning says about a request', () => {
 
     expect(text).toContain('It completes on');
     expect(text).not.toContain('paused');
+  });
+
+  it('says in red that a request a network holds is still open although it was reported closed, and to cancel it now', async () => {
+    const onChain: RecoveryRequestOnChain[] = [
+      { chainId: 8453, pending: true, executeAt: new Date(Date.now() + 20 * HOUR).toISOString() },
+    ];
+    const text = await show([request(FIRST, { chains: [chain(8453, 'FAILED')], onChain })]);
+
+    expect(text).toMatch(
+      /A recovery request is still open on Base although it was reported as closed\. It can complete on .+\. Cancel it now\./
+    );
+    expect(text).not.toContain('If this wasn’t you');
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button('Review and cancel')).toBeDefined();
+  });
+
+  it('says it is checking while the account’s requests are being checked', async () => {
+    await act(async () => root.render(<RecoveryChecking />));
+
+    expect(container.textContent).toBe('Checking this account for recovery requests…');
+    expect(container.querySelector('[role="status"]')).not.toBeNull();
   });
 
   it('names the network where a cancel did not go through', async () => {

@@ -32,11 +32,22 @@ export interface RemoveOldPasskeyProps {
   sponsored?: boolean;
   /** A removal is being signed or sent, or its confirm step is open: the host keeps the screen up meanwhile. */
   onBusyChange?: (busy: boolean) => void;
+  /**
+   * The key a recovery added to the account, when the screen knows it (after a sign-in with a
+   * recovered passkey): a candidate with this key is marked as the passkey added by the recovery.
+   */
+  recoveredKey?: Hex;
+  /**
+   * How the offer reads: after a recovery, the sentence that the old passkey still works; on the
+   * setup screen, a quiet "Manage passkeys" link.
+   */
+  variant?: 'after-recovery' | 'setup';
 }
 
 type Step =
   | { kind: 'offer' }
-  | { kind: 'confirm'; ownerBytes: Hex; note?: string }
+  /** `ownerBytes` is null until the user picks one: nothing is chosen for them among several. */
+  | { kind: 'confirm'; ownerBytes: Hex | null; note?: string }
   | { kind: 'removing'; ownerBytes: Hex }
   | { kind: 'removed'; ownerBytes: Hex; txHash: Hex }
   | { kind: 'failed'; ownerBytes: Hex; message: string };
@@ -50,7 +61,15 @@ type Step =
  * Renders nothing while the owners are read, or when the account has no passkey but the one in
  * use. When the owners could not be read it says so, with a retry.
  */
-export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onBusyChange }: RemoveOldPasskeyProps) {
+export function RemoveOldPasskey({
+  account,
+  chainId,
+  networkName,
+  sponsored,
+  onBusyChange,
+  recoveredKey,
+  variant = 'after-recovery',
+}: RemoveOldPasskeyProps) {
   const [candidates, setCandidates] = useState<AccountOwner[] | null>(null);
   // The owners could not be read: whether an old passkey is left is not known, and the screen
   // says so with a retry rather than offering nothing.
@@ -123,6 +142,20 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
   if (!candidates || (candidates.length === 0 && step.kind === 'offer')) return null;
 
   if (step.kind === 'offer') {
+    // One candidate is the only one there is to remove; among several, the user picks.
+    const choose = () =>
+      setStep({ kind: 'confirm', ownerBytes: candidates.length === 1 ? candidates[0].ownerBytes : null });
+    if (variant === 'setup') {
+      return (
+        <button
+          type="button"
+          onClick={choose}
+          className="text-muted-foreground text-body-sm self-start underline underline-offset-2"
+        >
+          Manage passkeys
+        </button>
+      );
+    }
     return (
       <RecoveryNotice
         tone="info"
@@ -130,7 +163,7 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
         action={
           <Button
             variant="secondary"
-            onClick={() => setStep({ kind: 'confirm', ownerBytes: candidates[0].ownerBytes })}
+            onClick={choose}
             className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
           >
             Remove old passkey
@@ -198,12 +231,17 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
   }
 
   const removing = step.kind === 'removing';
+  const picked = step.ownerBytes;
   return (
     <div className="border-destructive/40 rounded-box flex flex-col gap-3 border p-3" role="group">
       <p className="text-foreground text-body-sm font-semibold">Remove an old passkey?</p>
+      {candidates.length > 1 && picked === null && (
+        <p className="text-muted-foreground text-body-sm">Pick the passkey you no longer have.</p>
+      )}
       <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Passkey to remove">
         {candidates.map((owner) => {
-          const chosen = owner.ownerBytes.toLowerCase() === step.ownerBytes.toLowerCase();
+          const chosen = picked !== null && owner.ownerBytes.toLowerCase() === picked.toLowerCase();
+          const addedByRecovery = !!recoveredKey && owner.ownerBytes.toLowerCase() === recoveredKey.toLowerCase();
           return (
             <button
               key={owner.ownerBytes}
@@ -218,8 +256,15 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
               )}
             >
               <KeyRound aria-hidden className="text-muted-foreground size-4 flex-none" />
-              <span className="text-foreground font-medium">Passkey</span>
-              <span className="text-muted-foreground font-mono">{passkeyFingerprint(owner.ownerBytes)}</span>
+              <span className="flex min-w-0 flex-col">
+                <span className="flex items-center gap-2">
+                  <span className="text-foreground font-medium">Passkey</span>
+                  <span className="text-muted-foreground font-mono">{passkeyFingerprint(owner.ownerBytes)}</span>
+                </span>
+                {addedByRecovery && (
+                  <span className="text-muted-foreground text-body-xs">The passkey added by the recovery</span>
+                )}
+              </span>
             </button>
           );
         })}
@@ -245,8 +290,8 @@ export function RemoveOldPasskey({ account, chainId, networkName, sponsored, onB
         </Button>
         <Button
           variant="destructive"
-          onClick={() => void remove(step.ownerBytes)}
-          disabled={removing}
+          onClick={() => picked !== null && void remove(picked)}
+          disabled={removing || picked === null}
           className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
         >
           {removing && <Spinner className="size-4" />}

@@ -5,6 +5,7 @@ import {
   assertCeremonyForRequest,
   decideRecoveryRetry,
   getCeremony,
+  isFinalRecoveryError,
   isRecoveryBackendError,
   readRecoveryRequestNetworks,
   type Ceremony,
@@ -59,22 +60,10 @@ export function isNotFound(error: unknown): boolean {
 }
 
 /**
- * Whether a failed read answers the same however often it is asked: the recovery backend answered
- * it, and its rule is that the same request gets the same answer (`no`) or must change first
- * (`after-fix`). A read that got no answer at all is never final.
- */
-export function isFinalRecoveryReadError(error: unknown): boolean {
-  return (
-    isRecoveryBackendError(error) &&
-    error.status !== null &&
-    (error.retry.kind === 'no' || error.retry.kind === 'after-fix')
-  );
-}
-
-/**
  * How long to wait before reading again after a read failed: the wait `decideRecoveryRetry` gives
  * a recovery error that passes soon, the longest wait for one that passes later, else twice the
- * last wait, up to the longest. Null for a read that will not pass (`isFinalRecoveryReadError`).
+ * last wait, up to the longest. Null for a read that will not pass (core's `isFinalRecoveryError`):
+ * a server error, which passes soon on a read, is waited out and read again.
  *
  * @param failures - How many reads in a row failed, this one included
  */
@@ -84,7 +73,7 @@ export function recoveryReadBackoff(
   lastWait: number,
   maxWait: number
 ): number | null {
-  if (isFinalRecoveryReadError(error)) return null;
+  if (isFinalRecoveryError(error)) return null;
   if (isRecoveryBackendError(error) && error.retry.kind === 'later') return maxWait;
   const decision = isRecoveryBackendError(error) ? decideRecoveryRetry(error, failures) : { retry: false as const };
   return decision.retry ? decision.afterMs : Math.min(lastWait * 2, maxWait);

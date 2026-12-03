@@ -54,12 +54,11 @@ export interface RecoveryStatusProps {
   /** The request can't be shown: the backend has none by this id, or what came back is not it. */
   problem?: RecoveryRequestProblem | null;
   /**
-   * The page guardians open; the request id is appended as a path segment. Absent, the app set no
-   * page of its own, and the screen asks the user to get the link from the app instead.
+   * The page guardians open; the request id is appended as a path segment. The link is shown in
+   * the form the browser normalizes it to, with its host on the line above. Absent, or a page core's
+   * `isRecoveryApproveUrl` refuses, the screen asks the user to get the link from the app instead.
    */
   approveUrl?: string;
-  /** Shows the link's host on its own line above the link. */
-  showApproveHost?: boolean;
   apiKey?: string;
   mainnetRpcUrl: string;
   /** Why the last action on this screen failed (signing in with the new passkey, say). */
@@ -107,7 +106,6 @@ export function RecoveryStatus({
   failed,
   problem,
   approveUrl,
-  showApproveHost = false,
   apiKey,
   mainnetRpcUrl,
   error,
@@ -236,18 +234,15 @@ export function RecoveryStatus({
         {link ? (
           <div className="flex flex-col gap-2">
             <SectionHeading label="Link for your guardians" />
-            {showApproveHost && linkHost(link) && (
-              <p className="text-muted-foreground text-body-sm">
-                This link opens a page on{' '}
-                <span className="text-foreground font-mono font-medium">{linkHost(link)}</span>.
-              </p>
-            )}
+            <p className="text-muted-foreground text-body-sm">
+              This link opens a page on <span className="text-foreground font-mono font-medium">{link.host}</span>.
+            </p>
             <div className="border-border rounded-box flex min-w-0 items-center gap-2 border p-1 pl-3">
               <span className="text-secondary-foreground text-body-xs min-w-0 flex-1 truncate font-mono">
-                {link.replace(/^https?:\/\//, '')}
+                {link.href}
               </span>
               <CopyButton
-                value={link}
+                value={link.href}
                 size={13}
                 label="Copy link"
                 className="bg-secondary text-foreground hover:bg-secondary/80 rounded-chip text-button h-11 gap-1.5 px-3"
@@ -429,15 +424,6 @@ export function RecoveryStatus({
       {errorLine}
     </RecoveryScreen>
   );
-}
-
-/** The host a guardian link opens, as it reads in an address bar; null for a link that doesn't parse. */
-function linkHost(link: string): string | null {
-  try {
-    return new URL(link).host;
-  } catch {
-    return null;
-  }
 }
 
 /** The account and the request's stage, above the title. */

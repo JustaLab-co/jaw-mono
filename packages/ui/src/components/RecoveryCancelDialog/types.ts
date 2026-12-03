@@ -1,7 +1,17 @@
-import type { Ceremony, RecoveryCancelResult } from '@jaw.id/core';
+import type { Ceremony, RecoveryCancelNetwork, RecoveryCancelResult } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
 import type { RecoveryFailureView } from '../RecoveryErrorNotice';
+
+/**
+ * A cancel sent as a transaction from the account on one network: on its way, landed, or failed
+ * with why, in `recoveryErrorCopy`'s words with the one action it allows.
+ */
+export interface RecoveryNetworkCancel {
+  chainId: number;
+  state: 'sending' | 'done' | 'failed';
+  failure?: RecoveryFailureView | null;
+}
 
 export interface RecoveryCancelDialogProps {
   open: boolean;
@@ -56,8 +66,28 @@ export interface RecoveryCancelDialogProps {
    */
   onDone: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   /**
-   * Called with true while the outcome asks the user to act (it offers "Cancel again"), and false
-   * once it doesn't, so a host that closes a held screen on a timer waits for them.
+   * Called with true while the screen, after the app has its answer, offers something the user
+   * can do now ("Cancel again", or a cancel by transaction), and false once it doesn't, so a host
+   * that closes a held screen on a timer waits for them and no longer.
    */
   onAwaitingUserChange?: (waiting: boolean) => void;
+
+  // Cancelling where the relay cannot: a transaction from the account on that network
+  /**
+   * Cancel the request with a transaction from the account on one network
+   * (`Account.cancelRecoveryOnNetwork`), for a network where it can still complete while a relayed
+   * cancel can't reach it: recovery is paused there, or the request isn't listed for it. Called
+   * with that network and every network as the screen last showed it. Absent, the screen offers no
+   * such cancel.
+   */
+  onCancelOnNetwork?: (chainId: number, shown: RecoveryCancelNetwork[]) => void;
+  /**
+   * Whether the screen can send a transaction on a network now. Elsewhere it says to connect on
+   * that network instead. When absent, only `connectedChainId` can.
+   */
+  canCancelOnNetwork?: (chainId: number) => boolean;
+  /** The network the screen is connected on. */
+  connectedChainId?: number;
+  /** The last cancel sent as a transaction, while it is on screen. */
+  networkCancel?: RecoveryNetworkCancel | null;
 }

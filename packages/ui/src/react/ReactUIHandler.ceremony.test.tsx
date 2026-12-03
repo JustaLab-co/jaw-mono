@@ -18,6 +18,7 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRequestId,
   deriveAccountRecordV1,
+  deriveAccountRecordV2,
   standardErrors,
   type Ceremony,
   type CeremonyApproval,
@@ -25,16 +26,22 @@ import {
   type CeremonyListEntry,
   type RecoveryCancelResult,
 } from '@jaw.id/core';
-import type { Address, Hex } from 'viem';
+import { getAddress, type Address, type Hex } from 'viem';
+import axios from 'axios';
 import type { RecoveryFailureView } from '../components/RecoveryErrorNotice';
 
 const approveRecovery = vi.fn();
 const cancelRecovery = vi.fn();
+const cancelRecoveryOnNetwork = vi.fn();
 const getAccount = vi.fn();
 const restoreAccount = vi.fn();
 const getCeremony = vi.fn();
 const listAllCeremonies = vi.fn();
 const readRecoveryRequestNetworks = vi.fn();
+const getRecoveryConfig = vi.fn();
+// The account's requests open somewhere, as core's reader sorts them: here every request the list
+// mock serves, with the managers' answers the network mock gives.
+const readRecoveryRequests = vi.fn();
 const currentAccount = vi.fn();
 const authenticatedAddress = vi.fn();
 const storedAccounts = vi.fn();
@@ -54,6 +61,8 @@ vi.mock('@jaw.id/core', async (importActual) => {
     getCeremony: (...args: unknown[]) => getCeremony(...args),
     listAllCeremonies: (...args: unknown[]) => listAllCeremonies(...args),
     readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
+    getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
+    readRecoveryRequests: (...args: unknown[]) => readRecoveryRequests(...args),
   };
 });
 vi.mock('../hooks/useChainIconURI', () => ({ useChainIconURI: () => null }));
@@ -92,6 +101,9 @@ type CancelProps = {
   onCancel?: () => void;
   onDone?: (result: RecoveryCancelResult, outcome: { cancelledEverywhere: boolean }) => void;
   onAwaitingUserChange?: (waiting: boolean) => void;
+  onCancelOnNetwork?: (chainId: number, shown: RecoveryCancelResult['networks']) => void;
+  canCancelOnNetwork?: (chainId: number) => boolean;
+  networkCancel?: { chainId: number; state: string } | null;
 };
 let cancelDialog: CancelProps | null = null;
 vi.mock('../components/RecoveryCancelDialog', () => ({
@@ -201,6 +213,11 @@ async function send(type: string, data: Record<string, unknown>, config?: Record
   return { answer, isSettled: () => settled };
 }
 
+/** Lets the reads a screen started on render land: the account's lookup, then its requests. */
+async function flush() {
+  for (let tick = 0; tick < 10; tick++) await act(async () => undefined);
+}
+
 const openApprove = () => send('wallet_approveRecovery', { address: GUARDIAN, chainId: 84_532, requestId: REQUEST_ID });
 
 /** The account's owner signed in on this device, with the passkey whose key is `key`. */
@@ -227,14 +244,25 @@ beforeEach(() => {
   for (const mock of [
     approveRecovery,
     cancelRecovery,
+    cancelRecoveryOnNetwork,
     getAccount,
     restoreAccount,
     getCeremony,
     listAllCeremonies,
     readRecoveryRequestNetworks,
+    getRecoveryConfig,
+    readRecoveryRequests,
   ]) {
     mock.mockReset();
   }
+  getRecoveryConfig.mockResolvedValue({ chains: [] });
+  readRecoveryRequests.mockImplementation(async (account: Address, _chains: unknown, apiKey?: string) => {
+    const listed = (await listAllCeremonies(account, undefined, apiKey)) as CeremonyListEntry[];
+    const pending = await Promise.all(
+      listed.map(async (request) => ({ ...request, onChain: await readRecoveryRequestNetworks(request, apiKey) }))
+    );
+    return { pending, closedWithValidApprovals: [] };
+  });
   readRecoveryRequestNetworks.mockImplementation(async (request: { chains: CeremonyChain[] }) =>
     request.chains.map((entryChain) => ({ chainId: entryChain.chainId, pending: false, executeAt: null }))
   );
@@ -243,6 +271,7 @@ beforeEach(() => {
     address: authenticatedAddress() ?? GUARDIAN,
     approveRecovery,
     cancelRecovery,
+    cancelRecoveryOnNetwork,
   }));
   restoreAccount.mockResolvedValue({ address: ACCOUNT, cancelRecovery });
   getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
@@ -268,7 +297,7 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
 
     expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'test-key');
     expect(approveDialog?.ceremony?.requestId).toBe(REQUEST_ID);
-    expect(listAllCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
+    expect(readRecoveryRequests).toHaveBeenCalledWith(ACCOUNT, [], 'test-key');
     expect(approveDialog?.guardian).toBe(GUARDIAN);
     expect(approveDialog?.block).toBeNull();
   });
@@ -452,8 +481,12 @@ describe('ReactUIHandler approves a recovery for wallet_approveRecovery', () => 
 
     expect(isSettled()).toBe(false);
     expect(approveDialog?.block).toBeNull();
-    // Whether it went out is not known: the request was read again, and the approval is not on it.
-    expect(approveDialog?.failure?.copy.title).toBe('Your approval didn’t go through');
+    // Whether it went out is not known, and without the guardian's key here the request read again
+    // cannot tell: the screen offers to send it again.
+    expect(approveDialog?.failure?.copy).toMatchObject({
+      title: 'We couldn’t tell if your approval was saved',
+      action: { kind: 'retry-now' },
+    });
 
     await act(async () => approveDialog?.failure?.onRetry?.());
     await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
@@ -571,6 +604,31 @@ describe('ReactUIHandler after an approval the recovery service refused or never
     expect(isSettled()).toBe(false);
     expect(approveDialog?.failure?.copy).toMatchObject({
       title: 'Your approval didn’t go through',
+      action: { kind: 'retry-now' },
+    });
+    await act(async () => approveDialog?.failure?.onRetry?.());
+    expect(approveRecovery).toHaveBeenCalledTimes(2);
+    await expect(answer).resolves.toMatchObject({ approved: true, data: APPROVAL });
+  });
+
+  // Without the guardian's key on this device, a count that went up may be another guardian's
+  // approval: it is never taken as this one.
+  it('offers to send the approval again when the guardian’s key is not known here, whatever the count', async () => {
+    authenticatedAddress.mockReturnValue(GUARDIAN);
+    currentAccount.mockReturnValue(null);
+    approveRecovery.mockRejectedValueOnce(backendError({})).mockResolvedValue(APPROVAL);
+    const { answer, isSettled } = await openApprove();
+    getCeremony.mockClear();
+    const counted = ceremony();
+    counted.collected = 2;
+    getCeremony.mockResolvedValueOnce(counted);
+    await act(async () => approveDialog?.onApprove?.(approveDialog.ceremony as Ceremony));
+
+    expect(getCeremony).toHaveBeenCalledTimes(1);
+    expect(isSettled()).toBe(false);
+    expect(approveDialog?.failure?.copy).toMatchObject({
+      title: 'We couldn’t tell if your approval was saved',
+      body: 'Send it again and confirm it once more. An approval sent twice still counts once.',
       action: { kind: 'retry-now' },
     });
     await act(async () => approveDialog?.failure?.onRetry?.());
@@ -708,6 +766,87 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
       check: false,
       failed: false,
     });
+    expect(isSettled()).toBe(false);
+  });
+
+  it('answers the app with the cancel it found went through when the screen closes, not the error it lost the answer to', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(10, 'NOT_INCLUDED')]));
+    cancelRecovery.mockRejectedValue(new Error('Network Error'));
+    const { answer } = await openCancel();
+    getCeremony.mockResolvedValueOnce(ceremony(REQUEST_ID, [chain(84_532, 'CANCELLED'), chain(10, 'NOT_INCLUDED')]));
+    await act(async () => cancelDialog?.onConfirm?.());
+    expect(cancelDialog?.failure?.copy.title).toBe('Your cancel went through');
+
+    await act(async () => cancelDialog?.onCancel?.());
+
+    await expect(answer).resolves.toEqual({
+      id: 'req-wallet_cancelRecovery',
+      approved: true,
+      data: {
+        door: 'relay',
+        chains: [],
+        networks: [
+          { chainId: 84_532, status: 'cancel-requested' },
+          { chainId: 10, status: 'skipped', reason: 'nothing-to-cancel' },
+        ],
+      },
+    });
+  });
+
+  // The backend's word alone is not the chain's: a manager that still holds the request lets it
+  // complete there.
+  it('does not take a cancel as gone through while a network still holds the request, whatever the backend says', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
+    cancelRecovery.mockRejectedValue(new Error('Network Error'));
+    const { answer } = await openCancel();
+    getCeremony.mockResolvedValueOnce(ceremony(REQUEST_ID, [chain(84_532, 'CANCELLED')]));
+    readRecoveryRequestNetworks.mockResolvedValueOnce([{ chainId: 84_532, pending: true, executeAt: null }]);
+    await act(async () => cancelDialog?.onConfirm?.());
+
+    expect(cancelDialog?.failure?.copy.title).toBe('The cancel isn’t there yet');
+    await act(async () => cancelDialog?.onCancel?.());
+    await expect(answer).resolves.toMatchObject({ approved: false });
+  });
+
+  it('cancels with a transaction from the same account on the network the screen names, and answers the app with it', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(8453, 'DISABLED')]));
+    cancelRecoveryOnNetwork.mockResolvedValue(`0x${'ee'.repeat(32)}`);
+    const { answer } = await openCancel();
+    expect(cancelDialog?.canCancelOnNetwork?.(8453)).toBe(true);
+    const shown: RecoveryCancelResult['networks'] = [
+      { chainId: 84_532, status: 'cancel-requested' },
+      { chainId: 8453, status: 'skipped', reason: 'switched-off' },
+    ];
+
+    await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, shown));
+
+    expect(getAccount).toHaveBeenLastCalledWith(expect.objectContaining({ chainId: 8453, apiKey: 'test-key' }));
+    expect(cancelRecoveryOnNetwork).toHaveBeenCalledWith(REQUEST_ID);
+    expect(cancelRecovery).not.toHaveBeenCalled();
+    expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state: 'done' });
+    await expect(answer).resolves.toEqual({
+      id: 'req-wallet_cancelRecovery',
+      approved: true,
+      data: {
+        door: 'relay',
+        chains: [],
+        networks: [
+          { chainId: 84_532, status: 'cancel-requested' },
+          { chainId: 8453, status: 'cancel-requested' },
+        ],
+      },
+    });
+  });
+
+  it('sends nothing on another network when the passkey there signs for another account, and says why', async () => {
+    getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED'), chain(8453, 'DISABLED')]));
+    const { isSettled } = await openCancel();
+    getAccount.mockImplementationOnce(async () => ({ address: GUARDIAN, cancelRecoveryOnNetwork }));
+
+    await act(async () => cancelDialog?.onCancelOnNetwork?.(8453, []));
+
+    expect(cancelRecoveryOnNetwork).not.toHaveBeenCalled();
+    expect(cancelDialog?.networkCancel).toMatchObject({ chainId: 8453, state: 'failed' });
     expect(isSettled()).toBe(false);
   });
 
@@ -997,7 +1136,7 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
   it('shows no warning while nobody is recovering the account', async () => {
     await openConnect();
 
-    expect(listAllCeremonies).toHaveBeenCalledWith(ACCOUNT, { pending: true }, 'test-key');
+    expect(readRecoveryRequests).toHaveBeenCalledWith(ACCOUNT, [], 'test-key');
     expect(onboarding?.notice).toBeUndefined();
     expect(document.body.textContent).not.toContain('Someone is recovering this account');
   });
@@ -1084,7 +1223,7 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
 
     expect(document.body.textContent).toContain('Someone is recovering this account');
     // Read again, so the warning says how the request stands now.
-    expect(listAllCeremonies).toHaveBeenCalledTimes(2);
+    expect(readRecoveryRequests).toHaveBeenCalledTimes(2);
   });
 
   it('warns about, and cancels for, the account the connect screen shows for the request, not the last one signed in', async () => {
@@ -1098,7 +1237,9 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     };
     storedAccounts.mockReturnValue([OWNER, expectedOwner]);
     listAllCeremonies.mockImplementation(async (account: Address) =>
-      account === EXPECTED ? [{ ...entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'), account: EXPECTED }] : []
+      account.toLowerCase() === EXPECTED
+        ? [{ ...entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'), account: EXPECTED }]
+        : []
     );
     getCeremony.mockResolvedValue(ceremony(REQUEST_ID, [chain(84_532, 'REQUESTED')]));
     const instance = new ReactUIHandler({ expectedAccount: EXPECTED });
@@ -1108,9 +1249,11 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
         ReactUIHandler['request']
       >[0]);
     });
+    await flush();
 
-    expect(listAllCeremonies).toHaveBeenCalledWith(EXPECTED, { pending: true }, 'test-key');
-    expect(listAllCeremonies).not.toHaveBeenCalledWith(ACCOUNT, expect.anything(), expect.anything());
+    // The stored address, checksummed as core gives it.
+    expect(readRecoveryRequests).toHaveBeenCalledWith(getAddress(EXPECTED), [], 'test-key');
+    expect(readRecoveryRequests).not.toHaveBeenCalledWith(ACCOUNT, expect.anything(), expect.anything());
     await act(async () => reviewButton()?.click());
     expect(cancelDialog?.ownerKey).toBe(expectedOwner.publicKey);
     await act(async () => cancelDialog?.onConfirm?.());
@@ -1121,21 +1264,91 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
     );
   });
 
-  // An entry an older version stored has no address: the address its key resolves to is read, with
-  // no prompt, the first time the connect screen opens.
-  it('warns about an account stored without its address, the first time the connect screen opens', async () => {
-    storedAccounts.mockReturnValue([{ ...OWNER, address: undefined }]);
-    const resolved = deriveAccountRecordV1(OWNER.publicKey).address;
-    listAllCeremonies.mockImplementation(async (account: Address) =>
-      account === resolved ? [{ ...entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'), account: resolved }] : []
-    );
-    await openConnect();
+  // An entry stored without its address or record: the account it signs for is the passkey
+  // service's record for its credential, looked up with no prompt. Accounts made now use the second
+  // recipe, so deriving the first recipe's address from the key would watch the wrong account.
+  describe('for an account stored without its address', () => {
+    const SECOND_RECIPE = deriveAccountRecordV2(OWNER.publicKey).address;
+    /** What the passkey service answers for the owner's credential; null while it is down. */
+    let service: { record: unknown } | null;
+    let lookups: string[];
+    const original = axios.defaults.adapter;
 
-    expect(listAllCeremonies).toHaveBeenCalledWith(resolved, { pending: true }, 'test-key');
-    expect(document.body.textContent).toContain('Someone is recovering this account');
-    expect(reviewButton()).toBeDefined();
-    expect(getAccount).not.toHaveBeenCalled();
-    expect(restoreAccount).not.toHaveBeenCalled();
+    beforeEach(() => {
+      storedAccounts.mockReturnValue([{ ...OWNER, address: undefined }]);
+      service = { record: deriveAccountRecordV2(OWNER.publicKey) };
+      lookups = [];
+      axios.defaults.adapter = async (config) => {
+        if (config.method !== 'get' || config.url !== '/wallet/v2/accounts') {
+          throw new Error(`unexpected ${config.method} ${config.url}`);
+        }
+        lookups.push((config.params as { credentialId: string }).credentialId);
+        if (!service) throw new Error('Network Error');
+        return {
+          data: { result: { data: service.record, error: null } },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        };
+      };
+    });
+    afterEach(() => {
+      axios.defaults.adapter = original;
+    });
+
+    it('warns about the account the passkey service says it signs for, the second recipe’s', async () => {
+      listAllCeremonies.mockImplementation(async (account: Address) =>
+        account === SECOND_RECIPE ? [{ ...entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'), account: SECOND_RECIPE }] : []
+      );
+      await openConnect();
+      await flush();
+
+      expect(lookups).toEqual(['owner-credential']);
+      expect(readRecoveryRequests).toHaveBeenCalledWith(SECOND_RECIPE, [], 'test-key');
+      expect(readRecoveryRequests).not.toHaveBeenCalledWith(
+        deriveAccountRecordV1(OWNER.publicKey).address,
+        expect.anything(),
+        expect.anything()
+      );
+      expect(document.body.textContent).toContain('Someone is recovering this account');
+      expect(reviewButton()).toBeDefined();
+      expect(getAccount).not.toHaveBeenCalled();
+      expect(restoreAccount).not.toHaveBeenCalled();
+    });
+
+    it('says it is checking while the account is looked up, never nothing', async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      axios.defaults.adapter = (config) =>
+        new Promise((resolve) => {
+          answer = (data) =>
+            resolve({ data: { result: { data, error: null } }, status: 200, statusText: 'OK', headers: {}, config });
+        });
+      await openConnect();
+
+      expect(document.body.textContent).toContain('Checking this account for recovery requests…');
+      expect(readRecoveryRequests).not.toHaveBeenCalled();
+      await act(async () => answer(deriveAccountRecordV2(OWNER.publicKey)));
+    });
+
+    it('says it could not check when the account cannot be looked up, and looks again on Try again', async () => {
+      service = null;
+      await openConnect();
+      await flush();
+
+      expect(document.body.textContent).toContain(
+        'We couldn’t check for recovery requests on this account. Try again.'
+      );
+      expect(readRecoveryRequests).not.toHaveBeenCalled();
+
+      service = { record: deriveAccountRecordV2(OWNER.publicKey) };
+      const tryAgain = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Try again');
+      await act(async () => tryAgain?.click());
+      await flush();
+
+      expect(readRecoveryRequests).toHaveBeenCalledWith(SECOND_RECIPE, [], 'test-key');
+      expect(document.body.textContent).not.toContain('We couldn’t check');
+    });
   });
 
   it('keeps a failed veto on screen with the connect still open', async () => {

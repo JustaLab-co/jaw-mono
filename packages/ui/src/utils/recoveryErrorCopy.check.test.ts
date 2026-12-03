@@ -23,6 +23,7 @@ vi.mock('@jaw.id/core', async (importActual) => ({
 
 const {
   checkRecoveryApproval,
+  recoveryApprovalUnknownCopy,
   recoveryApprovalFrom,
   recoveryErrorCopy,
   recoveryErrorCopyOf,
@@ -79,7 +80,7 @@ beforeEach(() => {
 describe('checkRecoveryApproval', () => {
   it('reads the request again by its id, with the app’s key', async () => {
     getCeremony.mockResolvedValue(ceremony());
-    await checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 }, apiKey: 'app-key' });
+    await checkRecoveryApproval({ requestId: REQUEST_ID, apiKey: 'app-key' });
 
     expect(getCeremony).toHaveBeenCalledWith(REQUEST_ID, 'app-key');
   });
@@ -88,9 +89,10 @@ describe('checkRecoveryApproval', () => {
     const fresh = ceremony();
     getCeremony.mockResolvedValue(fresh);
 
-    await expect(
-      checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 }, guardian: WALLET_GUARDIAN })
-    ).resolves.toEqual({ recorded: true, ceremony: fresh });
+    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, guardian: WALLET_GUARDIAN })).resolves.toEqual({
+      recorded: true,
+      ceremony: fresh,
+    });
   });
 
   it('says a passkey guardian’s approval is not there when its own entry has none, whatever the count', async () => {
@@ -98,7 +100,6 @@ describe('checkRecoveryApproval', () => {
 
     const { recorded } = await checkRecoveryApproval({
       requestId: REQUEST_ID,
-      shown: { collected: 1 },
       guardian: PASSKEY_GUARDIAN,
     });
     expect(recorded).toBe(false);
@@ -109,47 +110,42 @@ describe('checkRecoveryApproval', () => {
 
     const { recorded } = await checkRecoveryApproval({
       requestId: REQUEST_ID,
-      shown: { collected: 1 },
       guardian: STRANGER,
     });
     expect(recorded).toBeNull();
   });
 
-  it('counts the approvals now against those on screen when the guardian is not known here', async () => {
+  // Another guardian may have approved meanwhile: a count that went up is not this approval.
+  it('cannot tell when the guardian is not known here, whatever the count says', async () => {
     getCeremony.mockResolvedValueOnce(ceremony({ collected: 2 })).mockResolvedValueOnce(ceremony({ collected: 1 }));
 
-    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 } })).resolves.toMatchObject({
-      recorded: true,
-    });
-    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 } })).resolves.toMatchObject({
-      recorded: false,
-    });
+    await expect(checkRecoveryApproval({ requestId: REQUEST_ID })).resolves.toMatchObject({ recorded: null });
+    await expect(checkRecoveryApproval({ requestId: REQUEST_ID })).resolves.toMatchObject({ recorded: null });
   });
 
-  it('cannot tell by count when either count could not be read', async () => {
-    getCeremony.mockResolvedValueOnce(ceremony({ collected: null })).mockResolvedValueOnce(ceremony());
-
-    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 } })).resolves.toMatchObject({
-      recorded: null,
-    });
-    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: null } })).resolves.toMatchObject({
-      recorded: null,
+  it('offers to send an approval it could not find again, saying it counts once', () => {
+    expect(recoveryApprovalUnknownCopy(true)).toEqual({
+      title: 'We couldn’t tell if your approval was saved',
+      body: 'Send it again and confirm it once more. An approval sent twice still counts once.',
+      action: { kind: 'retry-now' },
+      check: false,
+      failed: true,
     });
   });
 
   it('refuses what came back when it is not the request the id names', async () => {
     getCeremony.mockResolvedValue(ceremony({ salt: `0x${'09'.repeat(32)}` }));
 
-    await expect(
-      checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 }, guardian: WALLET_GUARDIAN })
-    ).rejects.toMatchObject({ code: -32602 });
+    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, guardian: WALLET_GUARDIAN })).rejects.toMatchObject({
+      code: -32602,
+    });
   });
 
   it('passes on a read that failed', async () => {
     const failure = new Error('Network Error');
     getCeremony.mockRejectedValue(failure);
 
-    await expect(checkRecoveryApproval({ requestId: REQUEST_ID, shown: { collected: 1 } })).rejects.toBe(failure);
+    await expect(checkRecoveryApproval({ requestId: REQUEST_ID })).rejects.toBe(failure);
   });
 });
 

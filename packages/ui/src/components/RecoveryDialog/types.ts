@@ -3,8 +3,10 @@ import type {
   AdminBatchChain,
   RecoveryConfig,
   RecoveryNetworksPlan,
+  RecoverySetupPlan,
   RecoverySetupResult,
   RecoverySkippedNetwork,
+  RecoverySyncPlan,
 } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import { FeeTokenOption } from '../FeeTokenSelector';
@@ -46,6 +48,13 @@ export interface RecoveryDialogProps {
    * what the change is planned from: a first setup when it holds no method, else an edit.
    */
   plan: RecoveryNetworksPlan | null;
+  /**
+   * What the change signs, from `Account.getRecoverySetupPlan`: the guardian list is marked against
+   * its base, the Networks section includes exactly the networks it goes to, and a request it would
+   * let be opened (`openableRequests`) is shown before anything is signed. Null while it is read;
+   * Confirm waits for it. Left out, the screen plans from `plan` alone.
+   */
+  setupPlan?: RecoverySetupPlan | null;
   /** The networks read is still in flight. */
   isLoadingConfig?: boolean;
   /** A named reason this setup can't go ahead, resolved from the networks read. Blocks approval. */
@@ -58,8 +67,12 @@ export interface RecoveryDialogProps {
   apiKey?: string;
 
   // The flow: review → (activate) → sign → done
-  /** Sign and send `config`. */
-  onConfirm: () => void;
+  /**
+   * Sign and send `config`, as `setupPlan` plans it. `acknowledgeOpenableRequests` is set only when
+   * the user pressed "Add anyway" after the screen showed the requests the change would let be
+   * opened.
+   */
+  onConfirm: (options?: { acknowledgeOpenableRequests?: boolean }) => void;
   /**
    * Send the one transaction that lets the connected network take a change, when no network can
    * yet. The screen reads the networks again once it lands.
@@ -75,8 +88,17 @@ export interface RecoveryDialogProps {
   /**
    * Sign the repair the screen shows, one confirmation per group of networks: for `chainIds`, or
    * for every network that differs when omitted. Only the user starts it.
+   * `acknowledgeOpenableRequests` is set only after "Add anyway", as for `onConfirm`.
    */
-  onSync?: (chainIds?: number[]) => void;
+  onSync?: (chainIds?: number[], options?: { acknowledgeOpenableRequests?: boolean }) => void;
+  /**
+   * Read the repair for `chainIds` (`Account.getRecoverySyncPlan`) before its review is shown; the
+   * review then shows `syncPlan`, which `onSync` signs. Left out, the screen plans the repair from
+   * `plan` alone.
+   */
+  onPlanRepair?: (chainIds?: number[]) => Promise<unknown>;
+  /** The repair as `Account.getRecoverySyncPlan` planned it, for the review `onPlanRepair` opens. */
+  syncPlan?: RecoverySyncPlan | null;
   /** Read the networks again before the repair is shown from the outcome, so it is planned from the change just made. */
   onRefreshNetworks?: () => Promise<unknown>;
   /** The repair is being signed or relayed. */

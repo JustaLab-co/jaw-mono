@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   RecoveryBackendError,
+  RecoveryConfigMismatchError,
   UIErrorCode,
   describeRecoveryError,
   standardErrors,
@@ -92,6 +93,15 @@ const KINDS: Record<RecoveryErrorKind, RecoveryErrorDescription> = {
     retry: { kind: 'no' },
     stored: true,
   },
+  'device-clock-wrong': { kind: 'device-clock-wrong', retry: { kind: 'after-fix' }, stored: false },
+  'config-mismatch': {
+    kind: 'config-mismatch',
+    account: ACCOUNT,
+    chainId: 8453,
+    mismatch: 'chain',
+    retry: { kind: 'no' },
+    stored: false,
+  },
   unknown: { kind: 'unknown', retry: { kind: 'no' }, stored: false },
 };
 
@@ -109,7 +119,11 @@ const VIEWERS: Array<[RecoveryViewer, RecoveryErrorContext]> = [
  * time offers nothing to press, a request that must change first is rebuilt or closed, and one
  * that will not pass is closed. `none` is for a screen that goes on by itself.
  */
-function allowed(retry: RecoveryRetry, action: RecoveryErrorAction): boolean {
+function allowed(description: RecoveryErrorDescription, action: RecoveryErrorAction): boolean {
+  // Guardians the service answered that a network does not hold: nothing was signed, and a read
+  // again a moment later can answer what the network holds, so the screen offers exactly that.
+  if (description.kind === 'config-mismatch') return action.kind === 'retry-now';
+  const { retry } = description;
   if (action.kind === 'none') return true;
   switch (retry.kind) {
     case 'soon':
@@ -141,12 +155,46 @@ describe('the words for every recovery failure', () => {
       expect(text).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
       expect(text).not.toMatch(/0x/i);
       expect(text).not.toContain('—');
-      expect(allowed(description.retry, copy.action)).toBe(true);
+      expect(allowed(description, copy.action)).toBe(true);
     }
   );
 
   it('covers every kind core describes', () => {
-    expect(Object.keys(KINDS)).toHaveLength(31);
+    expect(Object.keys(KINDS)).toHaveLength(33);
+  });
+});
+
+describe('the words for a wrong clock and for settings that could not be confirmed', () => {
+  it.each(VIEWERS)('tells the %s to set the clock to automatic, and to fix it before trying again', (_v, context) => {
+    expect(recoveryErrorCopy(KINDS['device-clock-wrong'], context)).toEqual({
+      title: 'Your device’s clock looks wrong',
+      body: 'Your device’s clock looks wrong, so this couldn’t be sent. Set the date and time to automatic and try again.',
+      action: { kind: 'fix-and-retry' },
+      check: false,
+      failed: true,
+    });
+  });
+
+  it('names the network whose recovery settings could not be confirmed, says nothing changed, and offers Try again', () => {
+    expect(recoveryErrorCopy(KINDS['config-mismatch'], { viewer: 'owner', step: 'setup' })).toEqual({
+      title: 'We couldn’t confirm the recovery settings on Base',
+      body: 'We couldn’t confirm this account’s recovery settings on Base. Nothing was changed. Try again in a moment.',
+      action: { kind: 'retry-now' },
+      check: false,
+      failed: true,
+    });
+  });
+
+  it('reads a RecoveryConfigMismatchError thrown by core as that notice', () => {
+    const failure = recoveryFailure(new RecoveryConfigMismatchError(ACCOUNT, 8453, 'recovery-id'), {
+      viewer: 'owner',
+      step: 'repair',
+    });
+
+    expect(failure.copy.body).toBe(
+      'We couldn’t confirm this account’s recovery settings on Base. Nothing was changed. Try again in a moment.'
+    );
+    expect(failure.copy.action).toEqual({ kind: 'retry-now' });
   });
 });
 

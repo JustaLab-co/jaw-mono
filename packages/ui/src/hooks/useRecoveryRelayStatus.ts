@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { getAdminBatch, type AdminBatchChain } from '@jaw.id/core';
+import { getAdminBatch, isFinalRecoveryError, type AdminBatchChain } from '@jaw.id/core';
 import type { Hex } from 'viem';
 import { recoveryRelayState } from '../utils/recoverySetup';
-import { isFinalRecoveryReadError, isNotFound, recoveryReadBackoff } from './useRecoveryRequest';
+import { isNotFound, recoveryReadBackoff } from './useRecoveryRequest';
 
 /**
  * How often a relayed change is polled while a network is on its way, the longest wait between
@@ -32,7 +32,8 @@ export interface UseRecoveryRelayStatusResult {
   missing: boolean;
   /**
    * The last poll failed: the statuses are the last ones read. Polling goes on, further apart,
-   * unless the failure will not pass (`isFinalRecoveryReadError`), and then `error` says why.
+   * unless the failure will not pass (core's `isFinalRecoveryError`), and then `error` says why. A
+   * server error passes soon on a read, so it is waited out and polled again.
    */
   failed: boolean;
   /** What the poll failed with for good: nothing is polled any more. Null otherwise. */
@@ -108,7 +109,7 @@ export function useRecoveryRelayBatches(batches: RelayedBatch[], apiKey?: string
       );
       if (cancelled) return;
       const failed = failedWith !== undefined;
-      const final = failed && isFinalRecoveryReadError(failedWith);
+      const final = failed && isFinalRecoveryError(failedWith);
       const onItsWay = chainsOf.some((chains, i) => !missing[i] && updating(chains));
       const late = onItsWay && Date.now() - startedAt >= RECOVERY_RELAY_POLL_TIMEOUT_MS;
       setState({

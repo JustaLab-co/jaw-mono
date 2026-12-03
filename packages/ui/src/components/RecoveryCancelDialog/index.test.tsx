@@ -12,20 +12,25 @@ import {
   recoveryCancelNetworks,
   type Ceremony,
   type CeremonyChain,
+  type RecoveryCancelNetwork,
   type RecoveryCancelResult,
   type RecoveryChainConfig,
   type RecoveryRequestOnChain,
 } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
 import type { RecoveryFailureView } from '../RecoveryErrorNotice';
+import type { RecoveryNetworkCancel } from './types';
+import { formatRecoveryMoment } from '../../utils/recoveryRequest';
 
 const getAdminBatch = vi.fn();
 const readRecoveryRequestNetworks = vi.fn();
+const readRecoveryRequest = vi.fn();
 const getRecoveryConfig = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getAdminBatch: (...args: unknown[]) => getAdminBatch(...args),
   readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
+  readRecoveryRequest: (...args: unknown[]) => readRecoveryRequest(...args),
   getRecoveryConfig: (...args: unknown[]) => getRecoveryConfig(...args),
 }));
 /** Whether the signing key owns the account, by chain id: an Error is a read that failed. */
@@ -125,6 +130,10 @@ async function show(
     failed?: boolean;
     readFailure?: RecoveryFailureView | null;
     isCancelling?: boolean;
+    onCancelOnNetwork?: (chainId: number, shown: RecoveryCancelNetwork[]) => void;
+    canCancelOnNetwork?: (chainId: number) => boolean;
+    connectedChainId?: number;
+    networkCancel?: RecoveryNetworkCancel | null;
   } = {}
 ) {
   await act(async () =>
@@ -147,6 +156,10 @@ async function show(
         onCancel={callbacks.onCancel}
         onDone={callbacks.onDone}
         onAwaitingUserChange={callbacks.onAwaitingUserChange}
+        onCancelOnNetwork={props.onCancelOnNetwork}
+        canCancelOnNetwork={props.canCancelOnNetwork}
+        connectedChainId={props.connectedChainId}
+        networkCancel={props.networkCancel}
       />
     )
   );
@@ -172,6 +185,8 @@ beforeEach(() => {
   readRecoveryRequestNetworks.mockImplementation(async (request: Ceremony) =>
     request.chains.map((entry) => read(entry.chainId))
   );
+  // The account's networks the request doesn't list hold nothing, unless a test says otherwise.
+  readRecoveryRequest.mockImplementation(async (_requestId: Hex, chainId: number) => read(chainId));
   getRecoveryConfig.mockResolvedValue({ chains: [on(8453), on(1), on(10)] });
 });
 afterEach(() => {
@@ -389,6 +404,8 @@ describe('reviewing the request', () => {
   });
 
   it('says the approvals and the wait could not be loaded, never a count it does not have', async () => {
+    // No network holds it yet, so no network knows when it could finish either.
+    manager = { 8453: 'gone', 1: 'gone' };
     const text = await show({
       ceremony: ceremony({
         threshold: null,
@@ -657,7 +674,9 @@ describe('after cancelling', () => {
     expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('says a paused network has not taken the cancel yet, names it, and offers to cancel again', async () => {
+  // The relay refuses a cancel naming a paused network, so "Cancel again" there would fail the same
+  // way: with nothing to press now, the held screen does not wait on the user.
+  it('says a paused network has not taken the cancel yet, names it, and says to try again later, with no cancel again', async () => {
     const text = await show({
       result: {
         ...result,
@@ -671,7 +690,8 @@ describe('after cancelling', () => {
     expect(text).toContain('Not cancelled everywhere');
     expect(text).toContain('EthereumPaused, not cancelled');
     expect(text).toContain('Recovery is paused on Ethereum. Try again later.');
-    expect(button('Cancel again')).toBeDefined();
+    expect(button('Cancel again')).toBeUndefined();
+    expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(false);
   });
 
   it('says how to cancel where this passkey is not an owner, with no cancel again that could not help', async () => {
@@ -690,5 +710,181 @@ describe('after cancelling', () => {
     expect(text).toContain('EthereumThis passkey isn’t an owner hereNot sent');
     expect(text).toContain('To cancel it on Ethereum, sign in with a passkey that controls the account there.');
     expect(button('Cancel again')).toBeUndefined();
+  });
+});
+
+describe('cancelling with a transaction where a relayed cancel can’t reach the request', () => {
+  const sendOnNetwork = vi.fn();
+  // Base holds it and takes the relay; on Ethereum recovery is paused while the manager holds it.
+  const pausedOnEthereum = () => {
+    manager = { 8453: 'held', 1: 'held' };
+    return ceremony({ chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'DISABLED', DUE)] });
+  };
+  const offer = (name: string) => button(`Cancel on ${name} with a transaction`);
+
+  beforeEach(() => sendOnNetwork.mockReset());
+
+  it('offers a transaction on a network where recovery is paused, and sends it there with the networks shown', async () => {
+    const text = await show({ ceremony: pausedOnEthereum(), onCancelOnNetwork: sendOnNetwork, connectedChainId: 1 });
+
+    expect(text).toContain(
+      'Recovery is paused there, so a cancel can’t be sent there the usual way.This is a transaction on Ethereum with a network fee.'
+    );
+    await act(async () => offer('Ethereum')?.click());
+
+    expect(sendOnNetwork).toHaveBeenCalledTimes(1);
+    expect(sendOnNetwork).toHaveBeenCalledWith(1, [
+      { chainId: 8453, status: 'cancel-requested' },
+      { chainId: 1, status: 'skipped', reason: 'switched-off' },
+    ]);
+  });
+
+  it('offers a transaction on a network whose manager holds the request although the request does not list it', async () => {
+    readRecoveryRequest.mockImplementation(async (_requestId: Hex, chainId: number) =>
+      chainId === 10 ? { chainId, pending: true, executeAt: DUE } : read(chainId)
+    );
+    const text = await show({ onCancelOnNetwork: sendOnNetwork, canCancelOnNetwork: () => true });
+
+    expect(readRecoveryRequest).toHaveBeenCalledWith(`0x${'7f'.repeat(32)}`, 10, undefined);
+    expect(text).toContain(
+      'It isn’t listed for OP Mainnet, so a cancel can’t be sent there the usual way.This is a transaction on OP Mainnet with a network fee.'
+    );
+    await act(async () => offer('OP Mainnet')?.click());
+
+    expect(sendOnNetwork).toHaveBeenCalledWith(10, expect.any(Array));
+  });
+
+  it('offers no transaction where this passkey is not an owner: another passkey has to cancel it there', async () => {
+    owners.set(1, false);
+    const text = await show({ onCancelOnNetwork: sendOnNetwork, canCancelOnNetwork: () => true });
+
+    expect(text).toContain('Sign in with a passkey that controls the account on Ethereum, then cancel it there.');
+    expect(offer('Ethereum')).toBeUndefined();
+  });
+
+  it('says to connect on the network when the screen can’t send a transaction there', async () => {
+    const text = await show({ ceremony: pausedOnEthereum(), onCancelOnNetwork: sendOnNetwork, connectedChainId: 8453 });
+
+    expect(text).toContain('Connect on Ethereum to cancel it there.');
+    expect(offer('Ethereum')).toBeUndefined();
+  });
+
+  it('says to try again later when the host sends no transactions', async () => {
+    const text = await show({ ceremony: pausedOnEthereum() });
+
+    expect(text).toContain('A cancel can’t be sent there right now. Try again later.');
+    expect(offer('Ethereum')).toBeUndefined();
+  });
+
+  it('says the transaction is on its way, then that it cancelled the request there, and reads the networks again', async () => {
+    const request = pausedOnEthereum();
+    await show({
+      ceremony: request,
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state: 'sending' },
+    });
+    expect(offer('Ethereum')?.disabled).toBe(true);
+    const reads = readRecoveryRequestNetworks.mock.calls.length;
+
+    const text = await show({
+      ceremony: request,
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state: 'done' },
+    });
+
+    expect(text).toContain('Cancelled on Ethereum. The request can no longer complete there.');
+    expect(readRecoveryRequestNetworks.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('says why the transaction failed, with its own way to try again', async () => {
+    const onRetry = vi.fn();
+    const text = await show({
+      ceremony: pausedOnEthereum(),
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: {
+        chainId: 1,
+        state: 'failed',
+        failure: {
+          copy: {
+            title: 'Ethereum didn’t answer',
+            body: 'Ethereum didn’t answer. Nothing was sent.',
+            action: { kind: 'retry-now' },
+            check: false,
+            failed: true,
+          },
+          details: null,
+          onRetry,
+        },
+      },
+    });
+
+    expect(text).toContain('Ethereum didn’t answer. Nothing was sent.');
+    expect(offer('Ethereum')?.disabled).toBe(true);
+  });
+
+  it('uses the time the network holds the request to for when it could finish, not a wait after the next approval', async () => {
+    manager = { 8453: 'held' };
+    const text = await show({
+      ceremony: ceremony({ collected: 1, threshold: 2, chains: [chain(8453, 'FAILED')] }),
+    });
+
+    expect(text).toContain(`Could finish${formatRecoveryMoment(DUE)}`);
+    expect(text).not.toContain('after the next approval');
+  });
+
+  describe('after a relayed cancel', () => {
+    const relayed = (networks: RecoveryCancelNetwork[]): RecoveryCancelResult => ({
+      door: 'relay',
+      batchId: `0x${'cd'.repeat(32)}`,
+      chains: [{ chainId: 8453, status: 'COMPLETED', txHash: null }],
+      networks,
+    });
+
+    it('offers the transaction for a paused network, not "Cancel again", and waits on the user while it can be sent', async () => {
+      const text = await show({
+        result: relayed([
+          { chainId: 8453, status: 'cancel-requested' },
+          { chainId: 1, status: 'skipped', reason: 'switched-off' },
+        ]),
+        onCancelOnNetwork: sendOnNetwork,
+        connectedChainId: 1,
+      });
+
+      expect(text).toContain('Recovery is paused on Ethereum, so the cancel didn’t reach it there.');
+      expect(button('Cancel again')).toBeUndefined();
+      expect(offer('Ethereum')).toBeDefined();
+      expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it('waits on nobody once the only network left can’t be cancelled from here', async () => {
+      const text = await show({
+        result: relayed([
+          { chainId: 8453, status: 'cancel-requested' },
+          { chainId: 1, status: 'skipped', reason: 'switched-off' },
+        ]),
+        onCancelOnNetwork: sendOnNetwork,
+        connectedChainId: 8453,
+      });
+
+      expect(text).toContain('Connect on Ethereum to cancel it there.');
+      expect(button('Cancel again')).toBeUndefined();
+      expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it('still offers "Cancel again" while a network the relay can reach did not take it', async () => {
+      await show({
+        result: relayed([
+          { chainId: 8453, status: 'cancel-requested' },
+          { chainId: 1, status: 'skipped', reason: 'switched-off' },
+          { chainId: 10, status: 'skipped', reason: 'unreachable' },
+        ]),
+      });
+
+      expect(button('Cancel again')).toBeDefined();
+      expect(callbacks.onAwaitingUserChange).toHaveBeenLastCalledWith(true);
+    });
   });
 });

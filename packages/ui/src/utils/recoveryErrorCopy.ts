@@ -426,6 +426,24 @@ export function recoveryErrorCopy(
         { action: { kind: 'none' }, check: false }
       );
 
+    case 'device-clock-wrong':
+      // The change's expiry is set from this device's clock, and the service refused it.
+      return copy(
+        'Your device’s clock looks wrong',
+        'Your device’s clock looks wrong, so this couldn’t be sent. Set the date and time to automatic and try again.',
+        { action: { kind: 'fix-and-retry' }, check: false }
+      );
+
+    case 'config-mismatch': {
+      // Nothing was planned or signed from the answer that did not check out.
+      const where = networkName(description.chainId) ?? 'one of the networks';
+      return copy(
+        `We couldn’t confirm the recovery settings on ${where}`,
+        `We couldn’t confirm this account’s recovery settings on ${where}. Nothing was changed. Try again in a moment.`,
+        { action: { kind: 'retry-now' }, check: false }
+      );
+    }
+
     default: {
       const unworded: never = description;
       return unworded;
@@ -547,29 +565,40 @@ export function recoveryFailure(error: unknown, context: RecoveryErrorContext): 
 
 /**
  * Whether an approval whose answer never arrived was recorded, from the request read again: the
- * guardian's own approval when its key is known (`isRecoveryApprovalRecorded`), else the count read
- * now against the count on screen. Null when the read cannot tell.
+ * guardian's own approval, when its key is known (`isRecoveryApprovalRecorded`). Without the key it
+ * cannot be told: a count that went up may be another guardian's approval, so it is null, and the
+ * screen offers to send it again (`recoveryApprovalUnknownCopy`).
  *
  * @throws what reading the request throws; nothing is sent
  */
 export async function checkRecoveryApproval({
   requestId,
-  shown,
   guardian,
   apiKey,
 }: {
   requestId: Hex;
-  /** The request as it was on screen when the approval was signed. */
-  shown: Pick<Ceremony, 'collected'>;
   /** The guardian's key or address, when this device knows it. */
   guardian?: Address | Hex;
   apiKey?: string;
 }): Promise<{ recorded: boolean | null; ceremony: Ceremony }> {
   const ceremony = await getCeremony(requestId, apiKey);
   assertCeremonyForRequest(ceremony, requestId);
-  if (guardian) return { recorded: isRecoveryApprovalRecorded(ceremony, guardian), ceremony };
-  if (ceremony.collected === null || shown.collected === null) return { recorded: null, ceremony };
-  return { recorded: ceremony.collected > shown.collected, ceremony };
+  return { recorded: guardian ? isRecoveryApprovalRecorded(ceremony, guardian) : null, ceremony };
+}
+
+/**
+ * The words once a look could not tell whether an approval was recorded: it offers to send it
+ * again, which records it once whatever became of the first. `promptsAgain` says the passkey is
+ * asked once more.
+ */
+export function recoveryApprovalUnknownCopy(promptsAgain = false): RecoveryErrorCopy {
+  return {
+    title: 'We couldn’t tell if your approval was saved',
+    body: `Send it again${promptsAgain ? ' and confirm it once more' : ''}. An approval sent twice still counts once.`,
+    action: { kind: 'retry-now' },
+    check: false,
+    failed: true,
+  };
 }
 
 /** What an approval found recorded on a read of its request answers, as `approveRecovery` would. */

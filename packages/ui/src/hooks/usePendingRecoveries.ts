@@ -5,14 +5,14 @@ import {
   assertCeremonyForRequest,
   decideRecoveryRetry,
   getCeremony,
+  getRecoveryConfig,
+  isFinalRecoveryError,
   isRecoveryBackendError,
-  listAllCeremonies,
-  readRecoveryRequestNetworks,
+  readRecoveryRequests,
   type CeremonyListEntry,
 } from '@jaw.id/core';
 import type { Address } from 'viem';
 import { recoveryWarningStage, type PendingRecovery } from '../utils/recoveryRequest';
-import { isFinalRecoveryReadError } from './useRecoveryRequest';
 
 /**
  * After a failed check, how long the hook waits before each try of its own, for a failure that
@@ -59,12 +59,16 @@ async function approvalsOf(
   }
 }
 
-/** Every pending request, with the manager's answer per network and, while collecting, its approvals. */
+/**
+ * Every request open somewhere, as core's `readRecoveryRequests` sorts them, with the manager's
+ * answer per network and, while collecting, its approvals.
+ */
 async function readPending(account: Address, apiKey?: string): Promise<PendingRecovery[]> {
-  const entries = await listAllCeremonies(account, { pending: true }, apiKey);
+  const { chains } = await getRecoveryConfig(account, apiKey);
+  const { pending } = await readRecoveryRequests(account, chains, apiKey);
   return await Promise.all(
-    entries.map(async (entry) => {
-      const onChain = await readRecoveryRequestNetworks(entry, apiKey);
+    pending.map(async (entry) => {
+      const onChain = entry.onChain ?? [];
       const stage = recoveryWarningStage({ chains: entry.chains, onChain });
       const approvals =
         stage === 'collecting' ? await approvalsOf(entry, apiKey) : { threshold: null, collected: null };
@@ -75,9 +79,10 @@ async function readPending(account: Address, apiKey?: string): Promise<PendingRe
 
 /**
  * The account's recovery requests that can still complete, newest first: what `Account.getRecovery`
- * returns as `pending`, read with no session behind it (`listAllCeremonies` with `pending`, every
- * page, and `readRecoveryRequestNetworks` for each), so the owner's warning and the guardian's
- * "more than one open request" can read it before anyone signs in.
+ * returns as `pending`, read with no session behind it (`getRecoveryConfig`, then
+ * `readRecoveryRequests`), so the owner's warning and the guardian's "more than one open request"
+ * can read it before anyone signs in. A request the backend calls failed, cancelled, skipped or not
+ * included is in it while a network's manager still holds it.
  *
  * A read that fails, or a list that could not be read in full (`RecoveryListIncompleteError`),
  * is `failed`, never `none`; a read again for the same account that fails keeps the last answer
@@ -120,7 +125,7 @@ export function usePendingRecoveries(account: Address | undefined, apiKey?: stri
             ? { ...previous, stale: true }
             : { status: 'failed', error }
         );
-        if (isFinalRecoveryReadError(error)) return;
+        if (isFinalRecoveryError(error)) return;
         const fallback = PENDING_RECOVERIES_RETRY_MS[attempt];
         if (fallback === undefined) return;
         const decision =

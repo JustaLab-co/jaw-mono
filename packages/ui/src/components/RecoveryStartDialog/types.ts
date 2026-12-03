@@ -9,15 +9,11 @@ export interface RecoveryStartDialogProps {
   /** The account the app named. Absent, the first screen asks for a name or an address. */
   account?: Address;
   /**
-   * The page guardians open; the request id is appended as a path segment. Absent, the app set no
-   * page of its own, and the status asks the user to get the link from the app.
+   * The page guardians open; the request id is appended as a path segment. The status shows the
+   * link in the form the browser normalizes it to, with its host on the line above. Absent, or a
+   * page core's `isRecoveryApproveUrl` refuses, the status asks the user to get the link from the app.
    */
   approveUrl?: string;
-  /**
-   * Shows the link's host on its own line above the link, for a page the screen's host did not
-   * choose itself: the user sees where their guardians will be sent.
-   */
-  showApproveHost?: boolean;
   /** The requesting app's origin. Given, every screen opens with the app's name and host. */
   origin?: string;
   appName?: string;

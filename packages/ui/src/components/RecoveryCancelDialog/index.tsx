@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   minimumRecoveryDelay,
   type Ceremony,
@@ -43,8 +43,10 @@ import {
   formatRecoveryDueAt,
   formatRecoveryOpened,
   recoveryCanComplete,
+  recoveryCancelAgainChainIds,
   recoveryCancelHeadline,
   recoveryCancelOutcomes,
+  recoveryCancelPausedChainIds,
   recoveryLiveOnChain,
   recoveryNothingToCancel,
   recoveryRequestStage,
@@ -52,7 +54,7 @@ import {
   type RecoveryCancelOutcome,
 } from '../../utils/recoveryRequest';
 import { useCancelReview } from './useCancelReview';
-import type { RecoveryCancelDialogProps } from './types';
+import type { RecoveryCancelDialogProps, RecoveryNetworkCancel } from './types';
 
 /** Why a network is left out of the cancel, as its row says it. */
 const LEFT_OUT_TEXT: Record<RecoveryCancelSkipReason, string> = {
@@ -73,21 +75,6 @@ const OUTCOME_TEXT: Record<RecoveryCancelOutcome, string> = {
   'not-sent': 'Not sent',
 };
 
-/**
- * The networks a new cancel could still reach: where the last one didn't go through or wasn't sent
- * for want of a read, and where recovery is paused. "Cancel again" is offered while there is one.
- */
-function recoveryCancelAgainChainIds(outcomes: readonly RecoveryCancelNetworkOutcome[]): number[] {
-  return outcomes
-    .filter(
-      (network) =>
-        network.outcome === 'not-cancelled' ||
-        network.outcome === 'paused' ||
-        (network.outcome === 'not-sent' && (network.reason === 'unreachable' || network.reason === 'switched-off'))
-    )
-    .map((network) => network.chainId);
-}
-
 const HEADLINE_TEXT = {
   cancelled: 'Recovery cancelled',
   'on-its-way': 'Cancel on its way',
@@ -104,6 +91,11 @@ const HEADLINE_TEXT = {
  * network of the request as the cancel will treat it: in the cancel, or left out and why. A
  * network where the request can still complete but the cancel can't be sent says so in red. The
  * outcome reads cancelled only once every network that had the request does.
+ *
+ * Where the request can still complete but a relayed cancel can't reach it (recovery is paused
+ * there, or the request isn't listed for that network), the screen offers a cancel sent as a
+ * transaction from the account on that network, when the host can send one there, and otherwise
+ * says to connect on that network.
  *
  * What is signed is the cancel of the request this screen shows, by its id.
  */
@@ -128,6 +120,10 @@ export const RecoveryCancelDialog = ({
   onCancel,
   onDone,
   onAwaitingUserChange,
+  onCancelOnNetwork,
+  canCancelOnNetwork,
+  connectedChainId,
+  networkCancel,
 }: RecoveryCancelDialogProps) => {
   const { name: owner, avatar } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
   const icons = useChainIcons(apiKey);
@@ -141,7 +137,7 @@ export const RecoveryCancelDialog = ({
     !!ceremony &&
     !problem &&
     (recoveryRequestStage(ceremony) !== 'unknown' ||
-      (review.state === 'ready' && recoveryLiveOnChain(review.onChain).length > 0));
+      (review.state === 'ready' && (recoveryLiveOnChain(review.onChain).length > 0 || review.unlisted.length > 0)));
   // The networks the cancel is sent to are exactly the ones the review lists as included.
   const included =
     listsNetworks && review.state === 'ready' ? review.networks.filter((n) => n.status === 'cancel-requested') : [];
@@ -153,11 +149,63 @@ export const RecoveryCancelDialog = ({
     ? ceremony.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED').map((chain) => chain.chainId)
     : [];
 
+  // What the last review found, kept once the outcome is on screen: the networks as shown, and
+  // those holding the request that it doesn't list.
+  const [lastReview, setLastReview] = useState<{
+    networks: RecoveryCancelNetwork[];
+    onChain: RecoveryRequestOnChain[];
+    unlisted: RecoveryRequestOnChain[];
+  }>({ networks: [], onChain: [], unlisted: [] });
+  const readyNetworks = review.state === 'ready' ? review.networks : null;
+  const readyOnChain = review.state === 'ready' ? review.onChain : null;
+  const readyUnlisted = review.state === 'ready' ? review.unlisted : null;
+  useEffect(() => {
+    if (readyNetworks && readyOnChain && readyUnlisted) {
+      setLastReview({ networks: readyNetworks, onChain: readyOnChain, unlisted: readyUnlisted });
+    }
+  }, [readyNetworks, readyOnChain, readyUnlisted]);
+  // A cancel sent as a transaction that landed: the networks are read again to show where it stands.
+  const landedOn = networkCancel?.state === 'done' ? networkCancel.chainId : null;
+  const readAgain = useRef(review.retry);
+  readAgain.current = review.retry;
+  useEffect(() => {
+    if (landedOn !== null) readAgain.current();
+  }, [landedOn]);
+
   const outcomes = result ? recoveryCancelOutcomes(result.networks, relay.chains, ceremony) : [];
   const headline = recoveryCancelHeadline(outcomes);
-  // The outcome offers "Cancel again", or says the last one failed: it waits on the user.
+
+  // A network the host can send a transaction on now.
+  const actsOn = (chainId: number) => (canCancelOnNetwork ? canCancelOnNetwork(chainId) : chainId === connectedChainId);
+  const cancelledOnNetwork = (chainId: number) => networkCancel?.chainId === chainId && networkCancel.state === 'done';
+  // The networks a relayed cancel can't reach where the request can still complete, after the
+  // outcome: paused there, or held there without being listed.
+  const unreachableByRelay: Array<{ chainId: number; why: 'paused' | 'unlisted' }> = [
+    ...recoveryCancelPausedChainIds(outcomes).map((chainId) => ({ chainId, why: 'paused' as const })),
+    ...lastReview.unlisted
+      .filter((entry) => !outcomes.some((network) => network.chainId === entry.chainId))
+      .map((entry) => ({ chainId: entry.chainId, why: 'unlisted' as const })),
+  ];
+  // Before any relayed cancel: the networks the review showed paused, and those held unlisted.
+  const reviewUnreachable = [
+    ...lastReview.networks
+      .filter((network) => network.status === 'skipped' && network.reason === 'switched-off')
+      .map((network) => network.chainId),
+    ...lastReview.unlisted.map((entry) => entry.chainId),
+  ];
+  // The outcome offers "Cancel again" only while a relayed cancel can reach a network now.
   const offersCancelAgain = !!result && recoveryCancelAgainChainIds(outcomes).length > 0;
-  const awaitingUser = offersCancelAgain || (!!result && (!!error || !!failure));
+  // Once the app has its answer the screen waits on the user only while it offers something they
+  // can do now: a hold must not keep it open for what can only be tried later.
+  const offersTransaction =
+    !!onCancelOnNetwork &&
+    (result ? unreachableByRelay.map((network) => network.chainId) : reviewUnreachable).some(
+      (chainId) => actsOn(chainId) && !cancelledOnNetwork(chainId)
+    );
+  const answered = !!result || networkCancel?.state === 'done';
+  const awaitingUser =
+    networkCancel?.state === 'sending' ||
+    (answered && (offersCancelAgain || offersTransaction || !!error || !!failure || networkCancel?.state === 'failed'));
   useEffect(() => {
     onAwaitingUserChange?.(awaitingUser);
   }, [awaitingUser, onAwaitingUserChange]);
@@ -181,6 +229,47 @@ export const RecoveryCancelDialog = ({
       </div>
     )
   );
+
+  /**
+   * What the screen offers for a network where the request can still complete while a relayed
+   * cancel can't reach it: a cancel sent as a transaction from the account there, when the host
+   * can send one now; otherwise where to go to send it. Null when the host sends none.
+   */
+  const transactionOffer = (chainId: number, shown: RecoveryCancelNetwork[]): ReactNode => {
+    if (!onCancelOnNetwork) return null;
+    const name = chainName(chainId);
+    const state: RecoveryNetworkCancel | null = networkCancel?.chainId === chainId ? networkCancel : null;
+    if (state?.state === 'done') {
+      return (
+        <p key={`tx-${chainId}`} className="text-success text-body-sm font-medium">
+          {`Cancelled on ${name}. The request can no longer complete there.`}
+        </p>
+      );
+    }
+    if (!actsOn(chainId)) {
+      return (
+        <p key={`tx-${chainId}`} className="text-foreground text-body-sm">
+          {`Connect on ${name} to cancel it there.`}
+        </p>
+      );
+    }
+    const sending = state?.state === 'sending';
+    return (
+      <div key={`tx-${chainId}`} className="flex flex-col gap-2">
+        <p className="text-muted-foreground text-body-sm">{`This is a transaction on ${name} with a network fee.`}</p>
+        <Button
+          variant="destructive"
+          onClick={() => onCancelOnNetwork(chainId, shown)}
+          disabled={sending || networkCancel?.state === 'sending' || isCancelling || !!state?.failure}
+          className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+        >
+          {sending && <Spinner className="size-4" />}
+          {`Cancel on ${name} with a transaction`}
+        </Button>
+        {state?.failure && <RecoveryErrorNotice failure={state.failure} />}
+      </div>
+    );
+  };
 
   const renderLoad = () => {
     if (problem === 'not-found') {
@@ -253,7 +342,8 @@ export const RecoveryCancelDialog = ({
   const stillOpenLine = (
     request: Ceremony,
     network: Extract<RecoveryCancelNetwork, { status: 'skipped' }>,
-    onChain: RecoveryRequestOnChain[]
+    onChain: RecoveryRequestOnChain[],
+    shown: RecoveryCancelNetwork[]
   ) => {
     const chain = request.chains.find((entry) => entry.chainId === network.chainId);
     if (!chain || network.reason === 'nothing-to-cancel') return null;
@@ -263,6 +353,18 @@ export const RecoveryCancelDialog = ({
     );
     if (!canComplete) return null;
     const name = chainName(network.chainId);
+    const after = `This request can still complete on ${name} after ${
+      executeAt ? formatRecoveryDueAt(executeAt) : 'its waiting period'
+    }.`;
+    // Paused there: the relay refuses a cancel naming it, so a transaction from the account is the way.
+    const offer = network.reason === 'switched-off' ? transactionOffer(network.chainId, shown) : null;
+    if (offer) {
+      return (
+        <RecoveryNotice key={network.chainId} tone="destructive" action={offer}>
+          {`${after} Recovery is paused there, so a cancel can’t be sent there the usual way.`}
+        </RecoveryNotice>
+      );
+    }
     const next =
       network.reason === 'not-owner'
         ? `Sign in with a passkey that controls the account on ${name}, then cancel it there.`
@@ -271,9 +373,25 @@ export const RecoveryCancelDialog = ({
           : 'Try again in a moment.';
     return (
       <RecoveryNotice key={network.chainId} tone="destructive">
+        {`${after} A cancel can’t be sent there right now. ${next}`}
+      </RecoveryNotice>
+    );
+  };
+
+  /**
+   * A network the request doesn't list whose manager holds it anyway: it can complete there, and
+   * a relayed cancel can't name it.
+   */
+  const unlistedLine = (held: RecoveryRequestOnChain, shown: RecoveryCancelNetwork[]) => {
+    const name = chainName(held.chainId);
+    const offer = transactionOffer(held.chainId, shown);
+    return (
+      <RecoveryNotice key={`unlisted-${held.chainId}`} tone="destructive" action={offer ?? undefined}>
         {`This request can still complete on ${name} after ${
-          executeAt ? formatRecoveryDueAt(executeAt) : 'its waiting period'
-        }. A cancel can’t be sent there right now. ${next}`}
+          held.executeAt ? formatRecoveryDueAt(held.executeAt) : 'its waiting period'
+        }. It isn’t listed for ${name}, so a cancel can’t be sent there the usual way.${
+          offer ? '' : ' A cancel can’t be sent there from this screen.'
+        }`}
       </RecoveryNotice>
     );
   };
@@ -307,14 +425,16 @@ export const RecoveryCancelDialog = ({
       );
     }
 
-    if (included.length === 0 && recoveryNothingToCancel(request, review.onChain)) {
+    if (included.length === 0 && review.unlisted.length === 0 && recoveryNothingToCancel(request, review.onChain)) {
       return renderNothingToCancel(request);
     }
 
     const leftOut = review.networks.filter(
       (network): network is Extract<RecoveryCancelNetwork, { status: 'skipped' }> => network.status === 'skipped'
     );
-    const stillOpen = leftOut.map((network) => stillOpenLine(request, network, review.onChain)).filter(Boolean);
+    const stillOpen = leftOut
+      .map((network) => stillOpenLine(request, network, review.onChain, review.networks))
+      .filter(Boolean);
     const unchecked = leftOut.filter((network) => network.reason === 'unreachable').map((network) => network.chainId);
 
     return (
@@ -345,6 +465,7 @@ export const RecoveryCancelDialog = ({
         </div>
 
         {stillOpen}
+        {review.unlisted.map((held) => unlistedLine(held, review.networks))}
 
         {unchecked.length > 0 && (
           <RecoveryNotice
@@ -364,7 +485,7 @@ export const RecoveryCancelDialog = ({
           </RecoveryNotice>
         )}
 
-        {included.length === 0 && stillOpen.length === 0 && unchecked.length === 0 && (
+        {included.length === 0 && stillOpen.length === 0 && review.unlisted.length === 0 && unchecked.length === 0 && (
           <RecoveryNotice
             tone="warning"
             title="A cancel can’t be sent right now"
@@ -453,7 +574,11 @@ export const RecoveryCancelDialog = ({
                 <RecoveryFact label="Could finish">
                   {formatRecoveryCouldFinish(
                     ceremony,
-                    ceremonyDetailsKnown(ceremony) ? minimumRecoveryDelay(ceremony.guardians, ceremony.threshold) : null
+                    ceremonyDetailsKnown(ceremony)
+                      ? minimumRecoveryDelay(ceremony.guardians, ceremony.threshold)
+                      : null,
+                    undefined,
+                    review.state === 'ready' ? [...review.onChain, ...review.unlisted] : null
                   )}
                 </RecoveryFact>
               </div>
@@ -508,6 +633,12 @@ export const RecoveryCancelDialog = ({
           error={errorLine}
           onCancelAgain={onConfirm}
           onDone={finish}
+          canCancelAgain={offersCancelAgain}
+          unreachable={unreachableByRelay.map(({ chainId, why }) => ({
+            chainId,
+            why,
+            offer: transactionOffer(chainId, result.networks),
+          }))}
         />
       ) : (
         renderReview()
@@ -532,6 +663,8 @@ function RecoveryCancelled({
   error,
   onCancelAgain,
   onDone,
+  canCancelAgain,
+  unreachable,
 }: {
   outcomes: RecoveryCancelNetworkOutcome[];
   headline: keyof typeof HEADLINE_TEXT;
@@ -545,6 +678,14 @@ function RecoveryCancelled({
   error?: ReactNode;
   onCancelAgain: () => void;
   onDone: () => void;
+  /** A relayed cancel sent now could reach a network where this one did not go through. */
+  canCancelAgain: boolean;
+  /**
+   * The networks a relayed cancel can't reach where the request can still complete (paused there,
+   * or held there without being listed), each with what the screen offers there; null offers
+   * nothing, and the network is to be tried again later.
+   */
+  unreachable: Array<{ chainId: number; why: 'paused' | 'unlisted'; offer: ReactNode }>;
 }) {
   const icons = useChainIcons(apiKey);
   const where = (...kinds: RecoveryCancelOutcome[]) =>
@@ -554,10 +695,16 @@ function RecoveryCancelled({
 
   const stillOpen = where('not-cancelled', 'paused', 'not-sent');
   const wentThrough = where('went-through');
-  const paused = [...where('paused'), ...notSent('switched-off')];
+  // Paused, or held without being listed, with nothing to press now.
+  const pausedLater = unreachable
+    .filter((network) => network.offer === null && network.why === 'paused')
+    .map((network) => network.chainId);
+  const unlistedLater = unreachable
+    .filter((network) => network.offer === null && network.why === 'unlisted')
+    .map((network) => network.chainId);
+  const offers = unreachable.filter((network) => network.offer !== null);
   const notOwner = notSent('not-owner');
   const retryable = [...where('not-cancelled'), ...notSent('unreachable')];
-  const canCancelAgain = recoveryCancelAgainChainIds(outcomes).length > 0;
 
   const lines: string[] = [];
   if (headline === 'cancelled') {
@@ -578,7 +725,12 @@ function RecoveryCancelled({
     }
     if (wentThrough.length > 0) lines.push(`The recovery already went through on ${chainNames(wentThrough)}.`);
     if (retryable.length > 0) lines.push(`Cancel again now to stop it on ${chainNames(retryable)}.`);
-    if (paused.length > 0) lines.push(`Recovery is paused on ${chainNames(paused)}. Try again later.`);
+    if (pausedLater.length > 0) lines.push(`Recovery is paused on ${chainNames(pausedLater)}. Try again later.`);
+    if (unlistedLater.length > 0) {
+      lines.push(
+        `The request isn’t listed for ${chainNames(unlistedLater)}, so a cancel can’t be sent there from this screen.`
+      );
+    }
     if (notOwner.length > 0) {
       lines.push(`To cancel it on ${chainNames(notOwner)}, sign in with a passkey that controls the account there.`);
     }
@@ -658,6 +810,16 @@ function RecoveryCancelled({
           >
             {line}
           </p>
+        ))}
+        {offers.map(({ chainId, why, offer }) => (
+          <div key={chainId} className="flex flex-col gap-2">
+            <p className="text-destructive dark:text-negative text-body-sm">
+              {why === 'paused'
+                ? `Recovery is paused on ${chainName(chainId)}, so the cancel didn’t reach it there.`
+                : `The request isn’t listed for ${chainName(chainId)}, so the cancel didn’t reach it there.`}
+            </p>
+            {offer}
+          </div>
         ))}
         {missing && (
           <p className="text-muted-foreground text-body-sm">

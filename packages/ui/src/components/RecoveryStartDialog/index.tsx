@@ -3,7 +3,12 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { ScanFace } from 'lucide-react';
 import { getAddress, isAddress, type Address } from 'viem';
-import { getRecoveryConfig, minimumRecoveryDelay, type ReachableRecoveryChainConfig } from '@jaw.id/core';
+import {
+  getRecoveryConfig,
+  isFinalRecoveryError,
+  minimumRecoveryDelay,
+  type ReachableRecoveryChainConfig,
+} from '@jaw.id/core';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Spinner } from '../ui/spinner';
@@ -24,7 +29,7 @@ import {
 import { cn } from '../../lib/utils';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
-import { isFinalRecoveryReadError, useRecoveryRequest } from '../../hooks/useRecoveryRequest';
+import { useRecoveryRequest } from '../../hooks/useRecoveryRequest';
 import { formatAddress } from '../../utils/formatAddress';
 import { resolveEnsToAddress } from '../../utils/ensResolve';
 import { formatRecoveryDelay } from '../../utils/recoverySetup';
@@ -157,7 +162,6 @@ export const RecoveryStartDialog = ({
   onOpenChange,
   account,
   approveUrl,
-  showApproveHost = false,
   origin,
   appName,
   appLogoUrl,
@@ -214,7 +218,7 @@ export const RecoveryStartDialog = ({
     const failed = recoveryFailure(lookup.error, { viewer: 'recovering', step: 'status' });
     // A read that got no answer may pass on the next one: it is offered again, whatever its code.
     const action =
-      failed.copy.action.kind === 'close' && !isFinalRecoveryReadError(lookup.error)
+      failed.copy.action.kind === 'close' && !isFinalRecoveryError(lookup.error)
         ? ({ kind: 'retry-now' } as const)
         : failed.copy.action;
     return { ...failed, copy: { ...failed.copy, title: 'This account couldn’t be checked', action } };
@@ -419,7 +423,6 @@ export const RecoveryStartDialog = ({
       failed={request.failed}
       problem={request.problem}
       approveUrl={approveUrl}
-      showApproveHost={showApproveHost}
       apiKey={apiKey}
       mainnetRpcUrl={mainnetRpcUrl}
       onDone={onDone}

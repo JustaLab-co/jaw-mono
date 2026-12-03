@@ -291,7 +291,8 @@ describe('the warning folds', () => {
           reads.some((read) => read.pending === true);
         if (!approved) return;
         const request = pending(list, reads);
-        expect(['waiting', 'cancel-failed']).toContain(recoveryWarningStage(request));
+        // A network holding it while the backend reports it closed there is said first, as open.
+        expect(['waiting', 'cancel-failed', 'reported-closed']).toContain(recoveryWarningStage(request));
         expect(recoveryWarningText(request, (ids) => ids.join(','))).not.toMatch(/needs .*approval|still needs/);
       })
     );

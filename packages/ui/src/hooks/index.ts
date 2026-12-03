@@ -17,6 +17,7 @@ export * from './useRecoveryNetworks';
 export * from './useRecoveryRelayStatus';
 export * from './useRecoveryRequest';
 export * from './usePendingRecoveries';
+export * from './useStoredAccountAddress';
 export * from './useFunctionSignatures';
 export * from './useDecodedCalldata';
 export * from './useClearSigningTypedData';

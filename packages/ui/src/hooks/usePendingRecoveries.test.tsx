@@ -1,25 +1,19 @@
 // @vitest-environment jsdom
-// The owner's warning and the guardian's "more than one open request" read the account's pending
-// requests: nothing pending, these requests (each with the manager's answer per network, and its
-// approvals while collecting), or could not check. The backend answers a page at a time, and a
-// filtered page may hold none while more follow, so the read follows every page. A failed read is
+// The owner's warning and the guardian's "more than one open request" read the account's requests
+// that are open somewhere, as core's `readRecoveryRequests` sorts them: nothing pending, these
+// requests (each with the manager's answer per network, and its approvals while collecting), or
+// could not check. Every request of the account is read, page by page, whatever the backend calls
+// it, so a request it lists as failed that a network still holds is warned about. A failed read is
 // never taken as nothing pending; the hook tries again on its own a few times, then waits for a
-// retry. The backend is faked at the network edge, so core's own client runs; the chain reads
-// are stubbed.
+// retry. The backend and the managers are faked at the network edge, so core's own client runs.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import axios, { type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import { computeRequestId, type Ceremony, type CeremonyChain, type CeremonyListEntry } from '@jaw.id/core';
 import type { Address, Hex } from 'viem';
-
-const readRecoveryRequestNetworks = vi.fn();
-vi.mock('@jaw.id/core', async (importActual) => ({
-  ...(await importActual<typeof import('@jaw.id/core')>()),
-  readRecoveryRequestNetworks: (...args: unknown[]) => readRecoveryRequestNetworks(...args),
-}));
-
-const { PENDING_RECOVERIES_RETRY_MS, usePendingRecoveries } = await import('./usePendingRecoveries');
+import { recoveryManagerFetch, type ManagerHold, type ManagerReads } from '../utils/recoveryManager.fixtures';
+import { PENDING_RECOVERIES_RETRY_MS, usePendingRecoveries } from './usePendingRecoveries';
 
 const ACCOUNT: Address = '0x2FA8A6b6C0E3c1d6C2D3cB4C1f0d0B6b0e61C41d';
 const SUBJECT = `0x${'ab'.repeat(64)}` as Hex;
@@ -80,6 +74,9 @@ const backend: AxiosAdapter = async (request) => {
     headers: {},
     config: request,
   });
+  if (request.method === 'get' && request.url === `/recovery/v2/configs/${ACCOUNT}`) {
+    return answer({ chains: [] });
+  }
   if (request.method === 'get' && request.url === '/recovery/v2/ceremonies') {
     const { before } = request.params as { before?: string };
     return answer(pages[before ?? 'first']);
@@ -90,6 +87,8 @@ const backend: AxiosAdapter = async (request) => {
   throw new Error(`unexpected ${request.method} ${request.url}`);
 };
 const listReads = () => sent.filter((request) => request.url === '/recovery/v2/ceremonies');
+/** One per read of the account: the config is read first, so a read that fails stops there. */
+const accountReads = () => sent.filter((request) => request.url === `/recovery/v2/configs/${ACCOUNT}`);
 
 let latest: ReturnType<typeof usePendingRecoveries> | undefined;
 function Probe({ account }: { account?: Address }) {
@@ -108,6 +107,17 @@ async function wait(ms: number) {
     await vi.advanceTimersByTimeAsync(ms);
   });
 }
+/**
+ * Lets a read already on its way land: its backend reads, then its chain reads, a millisecond at a
+ * time for 50 ms, far short of the hook's next try of its own.
+ */
+async function settleReads() {
+  for (let ms = 0; ms < 50; ms++) await wait(1);
+}
+
+/** What each network's manager holds for the request; none, unless a test says so. */
+let held: (chainId: number) => ManagerHold;
+let chainReads: ManagerReads;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -118,10 +128,10 @@ beforeEach(() => {
   refusal = null;
   sent = [];
   axios.defaults.adapter = backend;
-  readRecoveryRequestNetworks.mockReset();
-  readRecoveryRequestNetworks.mockImplementation(async (request: CeremonyListEntry) =>
-    request.chains.map((entryChain) => ({ chainId: entryChain.chainId, pending: false, executeAt: null }))
-  );
+  held = () => null;
+  const managers = recoveryManagerFetch((chainId) => held(chainId));
+  chainReads = managers.reads;
+  vi.stubGlobal('fetch', managers.fetch);
   latest = undefined;
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -131,6 +141,7 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   axios.defaults.adapter = original;
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -145,7 +156,7 @@ describe('the account’s pending requests', () => {
   it('says nothing is pending only when the read answered with none', async () => {
     await render();
 
-    expect(listReads().map((request) => request.params)).toEqual([{ account: ACCOUNT, pending: 'true' }]);
+    expect(listReads().map((request) => request.params)).toEqual([{ account: ACCOUNT }]);
     expect(latest?.status).toBe('none');
   });
 
@@ -158,8 +169,8 @@ describe('the account’s pending requests', () => {
 
     expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
     expect(listReads().map((request) => request.params)).toEqual([
-      { account: ACCOUNT, pending: 'true' },
-      { account: ACCOUNT, pending: 'true', before: 'page-2' },
+      { account: ACCOUNT },
+      { account: ACCOUNT, before: 'page-2' },
     ]);
   });
 
@@ -188,6 +199,7 @@ describe('the account’s pending requests', () => {
     pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
     await render();
 
+    expect(chainReads).toEqual([{ chainId: 1, requestId: REQUEST_ID }]);
     expect(sent.some((request) => request.url?.includes(REQUEST_ID))).toBe(false);
     expect(latest?.status === 'pending' && latest.requests[0]).toMatchObject({ threshold: null, collected: null });
   });
@@ -211,15 +223,15 @@ describe('when the read fails', () => {
   it('tries again on its own after each wait, then waits for a retry', async () => {
     down = true;
     await render();
-    expect(listReads()).toHaveLength(1);
+    expect(accountReads()).toHaveLength(1);
 
     for (const [i, delay] of PENDING_RECOVERIES_RETRY_MS.entries()) {
       await wait(delay);
-      expect(listReads()).toHaveLength(i + 2);
+      expect(accountReads()).toHaveLength(i + 2);
       expect(latest?.status).toBe('failed');
     }
     await wait(60_000);
-    expect(listReads()).toHaveLength(PENDING_RECOVERIES_RETRY_MS.length + 1);
+    expect(accountReads()).toHaveLength(PENDING_RECOVERIES_RETRY_MS.length + 1);
 
     down = false;
     await act(async () => latest?.retry());
@@ -246,7 +258,7 @@ describe('when the read fails', () => {
     expect(latest?.status).toBe('failed');
 
     await wait(60_000);
-    expect(listReads()).toHaveLength(1);
+    expect(accountReads()).toHaveLength(1);
   });
 
   it('shows the requests once a try of its own gets through', async () => {
@@ -257,6 +269,8 @@ describe('when the read fails', () => {
     down = false;
     pages = { first: { ceremonies: [entry(['REQUESTED'])], nextCursor: null } };
     await wait(PENDING_RECOVERIES_RETRY_MS[0]);
+    // The list and the chain reads that follow it land after the try starts.
+    await settleReads();
     expect(latest?.status).toBe('pending');
   });
 });
@@ -288,14 +302,9 @@ describe('a request the backend lists as failed', () => {
     return backend(request);
   };
   /** Whether each network's manager still holds the request. */
-  const managerHolds = (holds: boolean) =>
-    readRecoveryRequestNetworks.mockImplementation(async (request: CeremonyListEntry) =>
-      request.chains.map((entryChain) => ({
-        chainId: entryChain.chainId,
-        pending: holds,
-        executeAt: holds ? '2030-01-03T00:00:00.000Z' : null,
-      }))
-    );
+  const managerHolds = (holds: boolean) => {
+    held = () => (holds ? { account: ACCOUNT, executeAt: '2030-01-03T00:00:00.000Z' } : null);
+  };
 
   beforeEach(() => {
     ceremonies = [entry(['FAILED'])];
@@ -311,11 +320,22 @@ describe('a request the backend lists as failed', () => {
 
   // The backend lists a request as failed when a job died, but the manager may still hold the
   // request, and then anyone can execute it once its delay passes.
-  it.fails('warns about a request the backend lists as failed while a network still holds it', async () => {
+  it('warns about a request the backend lists as failed while a network still holds it', async () => {
     managerHolds(true);
     await render();
 
     expect(latest?.status).toBe('pending');
     expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+    expect(latest?.status === 'pending' && latest.requests[0].onChain).toEqual([
+      { chainId: 1, pending: true, executeAt: '2030-01-03T00:00:00.000Z' },
+    ]);
+  });
+
+  it('says it could not check, never that nothing is pending, when the network that may hold it did not answer', async () => {
+    ceremonies = [{ ...entry(['FAILED']), expiry: '2020-01-31T00:00:00.000Z' }];
+    held = () => 'fails';
+    await render();
+
+    expect(latest?.status).toBe('pending');
   });
 });
