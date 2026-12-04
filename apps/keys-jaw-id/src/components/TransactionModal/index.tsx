@@ -231,6 +231,7 @@ export const TransactionModal = ({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -242,13 +243,7 @@ export const TransactionModal = ({
     permissionId,
     address: transactionRequest?.from,
     onFeeTokensUpdate: setFeeTokens,
-    // Under a permission the preview reads the granter, and another account pays the fee.
-    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
   });
-
-  // The estimate counts no outflow until the preview has run, so an ERC-20 the batch drains can
-  // read as payable. Its fee stays pending, which keeps Confirm disabled, until the preview lands.
-  const outflowPending = isPayingWithErc20 && !permissionId && assetPreviewLoading;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -410,6 +405,12 @@ export const TransactionModal = ({
       onSuccess?.(result);
     } catch (error) {
       console.error('Error in transaction:', error);
+      // The paymaster refused the fee token: the request stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        submittingRef.current = false;
+        setIsProcessing(false);
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       const errorObj = error instanceof Error ? error : new Error(errorMessage);
       // Determine error code based on error type
@@ -443,6 +444,7 @@ export const TransactionModal = ({
     computedPaymasterContext,
     onSuccess,
     onError,
+    markFeeRefused,
   ]);
 
   const handleCancel = useCallback(() => {
@@ -504,7 +506,7 @@ export const TransactionModal = ({
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={showFeeTokenSelector}
       onRetryEstimation={retryEstimation}
-      estimatingTokenCosts={estimatingTokenCosts || outflowPending}
+      estimatingTokenCosts={estimatingTokenCosts}
       isPayingWithErc20={isPayingWithErc20}
       nativeCurrencySymbol={chain?.nativeCurrency?.symbol}
     />

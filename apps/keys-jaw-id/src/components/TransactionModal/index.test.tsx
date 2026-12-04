@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// The fee picker offers a token only when what the batch leaves of it covers the fee. What the
-// batch moves out comes from the asset preview, so the popup has to hand it to the gas estimate
-// once the preview has run, and only when the account the preview read is the one that pays.
+// The fee estimate decides which fee token can pay. The asset preview is display only, so the
+// popup hands it to the dialog and never to the gas estimate.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
@@ -26,6 +25,7 @@ type DialogProps = {
   mainnetRpcUrl: string;
   isProcessing: boolean;
   estimatingTokenCosts: boolean;
+  assetsOut: unknown;
 };
 /** Props the modal handed the dialog on the last render. */
 let dialog: DialogProps;
@@ -42,6 +42,7 @@ let account: object | null = { sendCalls, sendTransaction };
 const OUT = [{ address: '0x3333333333333333333333333333333333333333', diff: -5n, direction: 'out' }];
 let previewSimulated = true;
 let payingWithErc20 = false;
+let estimatingTokenCosts = false;
 
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -62,18 +63,19 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       willRevert: false,
       revertCause: undefined,
     }),
-    useGasEstimation: ({ assetsOut }: { assetsOut?: unknown }) => {
-      estimatedAssetsOut = assetsOut;
+    useGasEstimation: (params: object) => {
+      estimatedAssetsOut = 'assetsOut' in params ? params.assetsOut : 'not passed';
       return {
         gasFee: '',
         gasFeeLoading: false,
         gasEstimationError: '',
         tokenEstimates,
-        estimatingTokenCosts: false,
+        estimatingTokenCosts,
         selectedFeeToken,
         setSelectedFeeToken,
         isPayingWithErc20: payingWithErc20,
         refetch: () => undefined,
+        markFeeRefused: () => false,
       };
     },
   };
@@ -143,6 +145,7 @@ beforeEach(() => {
   estimatedAssetsOut = 'never called';
   previewSimulated = true;
   payingWithErc20 = false;
+  estimatingTokenCosts = false;
   selectedFeeToken = null;
   tokenEstimates = [];
   feeTokenCapability = undefined;
@@ -160,51 +163,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('TransactionModal hands the batch outflow to the fee estimate', () => {
-  it('once the preview has run', async () => {
+describe('TransactionModal keeps the asset preview out of the fee', () => {
+  it('hands the gas estimate no outflow, even once the preview has run', async () => {
     await open(request());
-    expect(estimatedAssetsOut).toBe(OUT);
+    expect(estimatedAssetsOut).toBe('not passed');
   });
 
-  it('not while the preview has not run', async () => {
-    previewSimulated = false;
+  it('still shows the outflow in the dialog', async () => {
     await open(request());
-    expect(estimatedAssetsOut).toBeUndefined();
+    expect(dialog.assetsOut).toBe(OUT);
   });
 
-  it('not under a permission, where the preview reads the granter and another account pays the fee', async () => {
-    await open(request(`0x${'1'.repeat(64)}`));
-    expect(estimatedAssetsOut).toBeUndefined();
-  });
-});
-
-// Until the preview has run the estimate counts no outflow, so an ERC-20 the batch drains can
-// read as payable. The fee stays pending, which keeps Confirm disabled, until the preview lands.
-describe('TransactionModal holds an ERC-20 fee pending until the batch outflow is known', () => {
-  it('while an ERC-20 pays and the preview is loading', async () => {
+  it('adds no fee hold of its own while the preview loads', async () => {
     payingWithErc20 = true;
     previewSimulated = false;
+    await open(request());
+    expect(dialog.estimatingTokenCosts).toBe(false);
+  });
+
+  it('holds the fee while the estimate prices the tokens, preview or not', async () => {
+    payingWithErc20 = true;
+    estimatingTokenCosts = true;
     await open(request());
     expect(dialog.estimatingTokenCosts).toBe(true);
-  });
-
-  it('not once the preview has run', async () => {
-    payingWithErc20 = true;
-    await open(request());
-    expect(dialog.estimatingTokenCosts).toBe(false);
-  });
-
-  it('not when the fee is paid in the native token', async () => {
-    previewSimulated = false;
-    await open(request());
-    expect(dialog.estimatingTokenCosts).toBe(false);
-  });
-
-  it('not under a permission, where the outflow is not counted', async () => {
-    payingWithErc20 = true;
-    previewSimulated = false;
-    await open(request(`0x${'1'.repeat(64)}`));
-    expect(dialog.estimatingTokenCosts).toBe(false);
   });
 });
 
