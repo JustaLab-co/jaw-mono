@@ -1,3 +1,5 @@
+import { decodeErrorResult, type Hex } from 'viem';
+
 // ============================================================================
 // Why a transaction can't go through, and which of the two causes to report.
 // ----------------------------------------------------------------------------
@@ -34,13 +36,46 @@ export function messageOf(error: unknown): string {
   return typeof message === 'string' ? message : '';
 }
 
+/** Revert data for a Solidity `Error(string)`, which viem decodes with no ABI. */
+const ERROR_STRING_DATA = /0x08c379a0[0-9a-f]*/gi;
+
+/** The reason in `Error(string)` revert data, or '' when it does not decode. */
+function errorString(data: string): string {
+  try {
+    const { args } = decodeErrorResult({ abi: [], data: data as Hex });
+    return typeof args?.[0] === 'string' ? args[0] : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The text a revert can be classified from: the message, the revert data a bundler error keeps
+ * along its cause chain (`data` or `data.revertData`), and any `Error(string)` reason in either.
+ */
+function revertText(error: unknown): string {
+  const parts = [messageOf(error)];
+  const seen = new Set<object>();
+  for (let e = error; typeof e === 'object' && e !== null && !seen.has(e); e = (e as { cause?: unknown }).cause) {
+    seen.add(e);
+    const { data } = e as { data?: unknown };
+    const revertData = (data as { revertData?: unknown } | undefined)?.revertData;
+    if (typeof data === 'string') parts.push(data);
+    if (typeof revertData === 'string') parts.push(revertData);
+  }
+  const text = parts.join('\n');
+  const reasons = (text.match(ERROR_STRING_DATA) ?? []).map(errorString);
+  return [text, ...reasons].join('\n');
+}
+
 /**
  * Classify a revert from its reason. viem puts the decoded reason, or the raw error data when
- * it can't decode, in `error.message` — so one substring sweep covers both. Used on both
- * simulation failures and bundler estimation failures.
+ * it can't decode, in `error.message`, and a bundler's revert data on the error's `data`, so one
+ * substring sweep over both covers either. Used on both simulation failures and bundler
+ * estimation failures.
  */
 export function classifyRevert(error: unknown): RevertCause {
-  const haystack = messageOf(error).toLowerCase();
+  const haystack = revertText(error).toLowerCase();
   return BALANCE_REVERT_PATTERNS.some((p) => haystack.includes(p)) ? 'balance' : 'other';
 }
 
