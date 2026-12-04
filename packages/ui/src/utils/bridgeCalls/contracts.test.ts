@@ -27,7 +27,7 @@ describe('given the pinned bridge table of the signing screen', () => {
         eventEmitter: '0xBF75133b48b0a42AB9374027902E83C5E2949034',
         wrappedNative: '0x4200000000000000000000000000000000000006',
         swapRouter: '0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40',
-        prefundedStore: '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94',
+        prefundedStore: '0xC3C54DEB984E847949CB0400e0baDA8103e1F069',
       },
       relay: {
         depository: '0x4cD00E387622C35bDDB9b4c962C136462338BC31',
@@ -236,6 +236,6 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('a36056af0ee03f9c1610432d796570b28267394d776e6365b21f56581b486d01');
+    expect(digest).toBe('ce5e43fe3b8835cb2d8c9b3c27da6a689c8bbd3b2e750dfcf45bf0437e5cfb0d');
   });
 });

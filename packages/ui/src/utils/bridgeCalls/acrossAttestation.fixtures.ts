@@ -30,11 +30,11 @@ export type AcrossQuoteFixture = {
   };
 };
 
-// Live Across POST /v1/quotes responses (2026-11-20) requested with attestation: { verifier: zero }.
-// Each attestation is as Across sent it; the calls are the quote's nextActions as the wallet receives them.
+// Live Across API v1 quotes (2026-12-04) as the proxy's move-asset quote returns them, attestation included.
+// Each attestation is as Across sent it; the calls are the quote's transactions as the wallet receives them.
 export const ACROSS_QUOTE_DEPOSITOR = '0x1111111111111111111111111111111111111111' as const;
 // Between the last issuedAt and the first expiresAt of the quotes below.
-export const ACROSS_QUOTES_LIVE_AT = Date.UTC(2026, 10, 20, 13, 30);
+export const ACROSS_QUOTES_LIVE_AT = Date.UTC(2026, 11, 4, 15, 0);
 
 export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', AcrossQuoteFixture> = {
   erc20: {
@@ -43,13 +43,13 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
         chainId: 8453,
         to: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
         value: '0',
-        data: '0x095ea7b3000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a940000000000000000000000000000000000000000000000000000000000989680',
+        data: '0x095ea7b3000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f0690000000000000000000000000000000000000000000000000000000000989680',
       },
       {
         chainId: 8453,
-        to: '0x794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+        to: '0xc3c54deb984e847949cb0400e0bada8103e1f069',
         value: '0',
-        data: '0x1e04ce08c9e948ec69724498f977735755b35b79f27c735002cc60ba92a3f6a5b80931f1000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000000989680',
+        data: '0x1e04ce08aba4c5e6d6062eadcd7cfb3e8e49e18c33c9d6dad500c5c73b980c50086baec5000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000000989680',
       },
     ],
     attestation: {
@@ -135,10 +135,10 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           verifyingContract: '0x0000000000000000000000000000000000000000',
         },
         message: {
-          orderId: '0xc9e948ec69724498f977735755b35b79f27c735002cc60ba92a3f6a5b80931f1',
-          issuedAt: '1795179704',
-          expiresAt: '1795182104',
-          originValidUntil: '1795182703',
+          orderId: '0xaba4c5e6d6062eadcd7cfb3e8e49e18c33c9d6dad500c5c73b980c50086baec5',
+          issuedAt: '1796396244',
+          expiresAt: '1796398644',
+          originValidUntil: '1796399244',
           origin: {
             token: { chainId: '8453', token: '0x000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
             amount: '10000000',
@@ -147,7 +147,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           destination: {
             token: { chainId: '42161', token: '0x000000000000000000000000af88d065e77c8cc2239327c5edb3a432268e5831' },
             recipient: '0x0000000000000000000000001111111111111111111111111111111111111111',
-            minAmount: '9910089',
+            minAmount: '9890034',
             actions: [],
           },
           refundPolicy: { recipient: '0x0000000000000000000000000000000000000000000000000000000000000000', tokens: [] },
@@ -157,7 +157,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
               {
                 chainId: '8453',
                 token: '0x000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913',
-                spender: '0x000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+                spender: '0x000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f069',
                 amount: '10000000',
                 index: '0',
               },
@@ -165,9 +165,9 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
             transactions: [
               {
                 chainId: '8453',
-                to: '0x000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+                to: '0x000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f069',
                 value: '0',
-                data: '0x1e04ce08c9e948ec69724498f977735755b35b79f27c735002cc60ba92a3f6a5b80931f1000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000000989680',
+                data: '0x1e04ce08aba4c5e6d6062eadcd7cfb3e8e49e18c33c9d6dad500c5c73b980c50086baec5000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000000989680',
                 index: '1',
               },
             ],
@@ -176,16 +176,16 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
         },
       },
       signature:
-        '0xe161db2f4905a8737fe485c9c6753a3105814d9f2eb28ed196524ab35375e5e3421b36fe5d1ece08aeb948b74b562267c7feb38d16c4dc84b6971cd3a76701721c',
+        '0x31318bd0c881487ccbc6642698164fd73d2609c954859f59ee8f22fe44dc61164c7edb54b2442adf4a056eb503d103b616344739aa700a7536d0d09a88f8fa211b',
     },
   },
   native: {
     calls: [
       {
         chainId: 8453,
-        to: '0x794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+        to: '0xc3c54deb984e847949cb0400e0bada8103e1f069',
         value: '5000000000000000',
-        data: '0x1e04ce082b32c6471a1e46b24a0fbe567df91db0efc99864cf9cedab6fce8870cee239be00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
+        data: '0x1e04ce0886d27127c5b31402ed3ac41685c712b75dda7e459c3cc28c2825a379a9a80ae300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
       },
     ],
     attestation: {
@@ -271,10 +271,10 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           verifyingContract: '0x0000000000000000000000000000000000000000',
         },
         message: {
-          orderId: '0x2b32c6471a1e46b24a0fbe567df91db0efc99864cf9cedab6fce8870cee239be',
-          issuedAt: '1795179705',
-          expiresAt: '1795182105',
-          originValidUntil: '1795182701',
+          orderId: '0x86d27127c5b31402ed3ac41685c712b75dda7e459c3cc28c2825a379a9a80ae3',
+          issuedAt: '1796396244',
+          expiresAt: '1796398644',
+          originValidUntil: '1796399240',
           origin: {
             token: { chainId: '8453', token: '0x0000000000000000000000000000000000000000000000000000000000000000' },
             amount: '5000000000000000',
@@ -283,7 +283,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           destination: {
             token: { chainId: '42161', token: '0x0000000000000000000000000000000000000000000000000000000000000000' },
             recipient: '0x0000000000000000000000001111111111111111111111111111111111111111',
-            minAmount: '4972917598016540',
+            minAmount: '4960230475872650',
             actions: [],
           },
           refundPolicy: {
@@ -299,9 +299,9 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
             transactions: [
               {
                 chainId: '8453',
-                to: '0x000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+                to: '0x000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f069',
                 value: '5000000000000000',
-                data: '0x1e04ce082b32c6471a1e46b24a0fbe567df91db0efc99864cf9cedab6fce8870cee239be00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
+                data: '0x1e04ce0886d27127c5b31402ed3ac41685c712b75dda7e459c3cc28c2825a379a9a80ae300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
                 index: '0',
               },
             ],
@@ -310,7 +310,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
         },
       },
       signature:
-        '0xdc341ab24e4470088c0677ee122adcb863c3ba9d80797a5132da397335462b7054f8c0ae7229c6e90eba2600472656d000669be5656bc66baf9aa0c0c8dfa31d1b',
+        '0x479479002b599d3c472e425dbfdb2b9b403c5cb225f40fa0537604d25d37315c1e483603a702bf0bac785bb10c6f0c952be70cecc6b1575693be18e171860a121b',
     },
   },
   robinhood: {
@@ -319,13 +319,13 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
         chainId: 8453,
         to: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
         value: '0',
-        data: '0x095ea7b3000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a940000000000000000000000000000000000000000000000000000000002faf080',
+        data: '0x095ea7b3000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f0690000000000000000000000000000000000000000000000000000000002faf080',
       },
       {
         chainId: 8453,
-        to: '0x794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+        to: '0xc3c54deb984e847949cb0400e0bada8103e1f069',
         value: '0',
-        data: '0x1e04ce0811b6c567ecf89c9e72d5c9895687acd961d0c4ca7c5c0be1c8e28000eedd17a4000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000002faf080',
+        data: '0x1e04ce0869166ecfcce3d271d44c470bff1d8330ea7ff3af2e468690984b03edbe41f35e000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000002faf080',
       },
     ],
     attestation: {
@@ -411,10 +411,10 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           verifyingContract: '0x0000000000000000000000000000000000000000',
         },
         message: {
-          orderId: '0x11b6c567ecf89c9e72d5c9895687acd961d0c4ca7c5c0be1c8e28000eedd17a4',
-          issuedAt: '1795179706',
-          expiresAt: '1795182106',
-          originValidUntil: '1795182702',
+          orderId: '0x69166ecfcce3d271d44c470bff1d8330ea7ff3af2e468690984b03edbe41f35e',
+          issuedAt: '1796396246',
+          expiresAt: '1796398646',
+          originValidUntil: '1796399242',
           origin: {
             token: { chainId: '8453', token: '0x000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
             amount: '50000000',
@@ -423,7 +423,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
           destination: {
             token: { chainId: '4663', token: '0x000000000000000000000000d0601ce157db5bdc3162bbac2a2c8af5320d9eec' },
             recipient: '0x0000000000000000000000001111111111111111111111111111111111111111',
-            minAmount: '334882914395428028',
+            minAmount: '334811360978098553',
             actions: [],
           },
           refundPolicy: {
@@ -436,7 +436,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
               {
                 chainId: '8453',
                 token: '0x000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913',
-                spender: '0x000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+                spender: '0x000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f069',
                 amount: '50000000',
                 index: '0',
               },
@@ -444,9 +444,9 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
             transactions: [
               {
                 chainId: '8453',
-                to: '0x000000000000000000000000794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94',
+                to: '0x000000000000000000000000c3c54deb984e847949cb0400e0bada8103e1f069',
                 value: '0',
-                data: '0x1e04ce0811b6c567ecf89c9e72d5c9895687acd961d0c4ca7c5c0be1c8e28000eedd17a4000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000002faf080',
+                data: '0x1e04ce0869166ecfcce3d271d44c470bff1d8330ea7ff3af2e468690984b03edbe41f35e000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda029130000000000000000000000000000000000000000000000000000000002faf080',
                 index: '1',
               },
             ],
@@ -455,7 +455,7 @@ export const ACROSS_ATTESTED_QUOTES: Record<'erc20' | 'native' | 'robinhood', Ac
         },
       },
       signature:
-        '0x0afddcb2374de7c70b6573cf385e03253ec57239ff27651c7eed5c37943054d416ceeb0a9092b5b9b104114c10c65195b19d84baeaab63cfe13bac2de6afc35c1c',
+        '0x7a4c26b0db008fae9a19ab93bfcecdf36641e894dfef4cbf9b9f3480c4b0dd133a15cf81f657d17e4d72dc5fcb95ce20069a762d17765b95cbce7bb6d5ce147b1b',
     },
   },
 };
