@@ -692,7 +692,7 @@ export function useGasEstimation({
    * exists when the paymaster userOp — same calls, same bundler — estimated successfully, so
    * the failure was specific to paying in ETH and the switch provably fixes it. A call revert
    * fails both estimations alike (tokens end up unselectable), so it can't be masked here, and
-   * the fee row reports it. `isSelectable` alone isn't proof — before
+   * the fee row reports it. `isSelectable` alone isn't proof: before
    * estimates land it's a balance heuristic from the fee-token producer, and a token without a
    * ceiling can't be confirmed anyway. `updatedFeeTokens` is empty on the outer-catch path,
    * where nothing has been proven.
