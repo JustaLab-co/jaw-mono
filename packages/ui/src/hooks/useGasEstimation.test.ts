@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import { HttpRequestError, RpcRequestError, TimeoutError, type Address } from 'viem';
+import { HttpRequestError, RpcRequestError, TimeoutError, encodeErrorResult, type Address, type Hex } from 'viem';
 import { getUserOperationError } from 'viem/account-abstraction';
 import fc from 'fast-check';
 
@@ -42,11 +42,14 @@ const TRANSFER_CALLDATA = ('0xa9059cbb' +
 const CALLS: TransactionCall[] = [{ to: USDC, value: 0n, data: TRANSFER_CALLDATA }];
 
 /** A bundler JSON-RPC error as viem's `prepareUserOperation` throws it. */
-const bundlerError = (code: number, message: string) =>
-  getUserOperationError(new RpcRequestError({ body: {}, error: { code, message }, url: 'https://bundler.test' }), {
-    callData: '0x',
-    sender: RECIPIENT,
-  } as Parameters<typeof getUserOperationError>[1]);
+const bundlerError = (code: number, message: string, data?: Hex) =>
+  getUserOperationError(
+    new RpcRequestError({ body: {}, error: { code, message, data }, url: 'https://bundler.test' }),
+    {
+      callData: '0x',
+      sender: RECIPIENT,
+    } as Parameters<typeof getUserOperationError>[1]
+  );
 
 /** What core throws when the quote endpoint answers `response`, from the real quote request. */
 const quoteFailure = async (response: Response) => {
@@ -948,6 +951,27 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
 
       expect(usdcNow().estimationReverted).toBeFalsy();
       expect(blockNow()).toBe('estimation-failed');
+    });
+
+    // A bundler that leaves the revert as raw Error(string) data, with the coin able to pay the fee.
+    it('reads a balance revert left as raw Error(string) data as insufficient funds', async () => {
+      const data = encodeErrorResult({
+        abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }],
+        errorName: 'Error',
+        args: ['ERC20: transfer amount exceeds balance'],
+      });
+      const revert = () => bundlerError(-32521, 'execution reverted', data);
+      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', revert()));
+      await mount(
+        makeAccount(async () => {
+          throw revert();
+        }),
+        [nativeEth(10n ** 18n), token({})]
+      );
+
+      expect(hook.gasEstimationError).toBe(INSUFFICIENT_FUNDS_ERROR);
+      expect(usdcNow().estimationFailure).toBeUndefined();
+      expect(blockNow()).toBe('funds');
     });
 
     it('reads a call revert on a balance shortfall as insufficient funds', async () => {
