@@ -353,6 +353,7 @@ export const PermissionModal = ({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -767,6 +768,13 @@ export const PermissionModal = ({
       }
     } catch (error) {
       console.error('Error in permission operation:', error);
+      // The paymaster refused the fee token: the request stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        setStatus('');
+        submittingRef.current = false;
+        setIsProcessing(false);
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       setStatus(`Error: ${errorMessage}`);
       const errorObj = error instanceof Error ? error : new Error(errorMessage);
@@ -788,6 +796,7 @@ export const PermissionModal = ({
     computedPaymasterContext,
     prefund,
     grantNote,
+    markFeeRefused,
   ]);
 
   const handleCancel = useCallback(() => {

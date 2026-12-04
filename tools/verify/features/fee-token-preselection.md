@@ -12,6 +12,8 @@ In the dialogs of `packages/ui` (`ReactUIHandler`), a second check also applies:
 
 When the paymaster refuses a token because the calls would leave it short (`Erc20EstimationError` with reason `fee-not-payable-after-calls`), that token leaves the offer until the calls change or its balance grows. While estimating, the other tokens are estimated again without it, and the fee row reads "Insufficient funds" when nothing else can pay, never "Fee estimation failed". At send time, the transaction dialogs in `packages/ui` and the keys `TransactionModal` keep the request open, mark the token "Used by this transaction" and estimate again (`markFeeRefused` in `useGasEstimation`). A refusal naming a token that is not offered, and any other send error, still settles the request. The permission dialogs (`PermissionModal` in keys, `PermissionDialogWrapper` in `packages/ui`) do not do the send-time part yet: there the refusal still settles the request. A token the owner picks stays picked while it is still the one selected and can pay. Once an estimate finds it can't (short after the calls, refused, or no longer quoted), the dialog moves to the preselection on screen, so the owner sees the new token and fee before Confirm, or "Insufficient funds" when nothing can pay. An estimate that fails for a reason a retry can fix (a timeout, a network error, no response, a 5xx, a 408 or 429, a -32005 or -32603, the paymaster's -32000, from the quote endpoint as well) is not a verdict: the pick stays, reads "Estimation failed" with Retry, and Confirm stays disabled until an estimate prices it. Any other failure, such as another 4xx, a -32602 that is not the refusal or a -32501, would fail the same way on every retry, so it hands the pick back like a verdict. Code: `preselectFeeToken` in `packages/ui/src/utils/feePreselect.ts`, called from `handleEthSuccess` in `packages/ui/src/hooks/useGasEstimation.ts`. Model: `lean/Model/FeePreselect.lean`.
 
+The grant and revoke screens do the send-time part too: keys `PermissionModal`, and `PermissionDialogWrapper` and `RevokePermissionDialogWrapper` in `packages/ui`. Core types the paymaster's refusal on `grantPermissions` and `revokePermission` the same way it does on `sendCalls`, so the screen can tell it apart from other failures.
+
 ## Sub-features
 
 - The coin covers its fee: the dialog opens on the coin.
@@ -25,6 +27,7 @@ When the paymaster refuses a token because the calls would leave it short (`Erc2
 - The paymaster refusing a token while estimating: the other tokens are estimated without it, and "Insufficient funds" shows when nothing else can pay.
 - The paymaster refusing a token at send time, in the transaction dialogs of `packages/ui` and the keys `TransactionModal`: the dialog stays open, the token leaves the offer, the fee is estimated again, and the next Confirm sends with the token now selected. A later estimate after the balance grew offers it again.
 - A token the owner picked that the estimate then finds short, or the paymaster refuses at send, hands the choice back to the preselection: the new token and fee show before Confirm, and "Insufficient funds" shows when nothing can pay.
+- The same send-time refusal on a permission grant or revoke, in keys and in `packages/ui`: the screen stays open with its status cleared, and the next Confirm grants or revokes with the token now selected.
 
 ## How to get to it (user POV)
 
@@ -37,6 +40,8 @@ tools/verify/fee-token-checks.sh
 ```
 
 Proof: `vitest.txt` shows the `useGasEstimation preselects a fee token the account can pay with`, `useGasEstimation offers a fee token only if what the batch leaves of it covers the fee` and `useGasEstimation reads what the fee estimate found after the calls` blocks passing, `ReactUIHandler hands the batch outflow to the fee estimate` and `ReactUIHandler on a fee token refused at send time` passing, `keys.txt` shows the keys `TransactionModal/outflowHold.test.tsx` and `TransactionModal on a fee token the paymaster refuses at send time` passing, plus `preselectFeeToken` agreeing with the Lean vectors. `lean.txt` shows `Model.FeePreselect` built. Every sub-feature is covered here, including the two a person cannot easily reach by hand (the late coin-only list and the native send).
+
+`vitest.txt` also shows `ReactUIHandler permission dialogs on a fee token the paymaster refuses at send time` passing, and `keys-permission.txt` shows `PermissionModal on a fee token the paymaster refuses at send time` passing.
 
 ## Driving it with a person on Base Sepolia (layer 3)
 
