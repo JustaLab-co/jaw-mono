@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ExecutionRevertedError, RpcRequestError } from 'viem';
+import { ExecutionRevertedError, RpcRequestError, encodeErrorResult, type Hex } from 'viem';
 import { getUserOperationError } from 'viem/account-abstraction';
 import {
   INSUFFICIENT_FUNDS_ERROR,
@@ -11,11 +11,14 @@ import {
 } from './transactionFailure';
 
 /** A bundler JSON-RPC error as viem's `prepareUserOperation` throws it. */
-const bundlerError = (code: number, message: string) =>
-  getUserOperationError(new RpcRequestError({ body: {}, error: { code, message }, url: 'https://bundler.test' }), {
-    callData: '0x',
-    sender: '0x71f2F1c2dc94cDaBFE29Cb355119f8683AE0969b',
-  } as Parameters<typeof getUserOperationError>[1]);
+const bundlerError = (code: number, message: string, data?: Hex) =>
+  getUserOperationError(
+    new RpcRequestError({ body: {}, error: { code, message, data }, url: 'https://bundler.test' }),
+    {
+      callData: '0x',
+      sender: '0x71f2F1c2dc94cDaBFE29Cb355119f8683AE0969b',
+    } as Parameters<typeof getUserOperationError>[1]
+  );
 
 describe('classifyRevert', () => {
   it('recognises the real message viem produces for a token shortfall', () => {
@@ -65,6 +68,31 @@ describe('classifyRevert', () => {
     }
   });
 
+  const errorString = (reason: string) =>
+    encodeErrorResult({
+      abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }],
+      errorName: 'Error',
+      args: [reason],
+    });
+
+  it('decodes a revert the bundler left as raw Error(string) data', () => {
+    const shortfall = errorString('ERC20: transfer amount exceeds balance');
+    expect(classifyRevert(bundlerError(-32521, 'execution reverted', shortfall))).toBe('balance');
+    expect(classifyRevert(bundlerError(-32521, `execution reverted: ${shortfall}`))).toBe('balance');
+    expect(classifyRevert(new Error(`UserOperation reverted during simulation with reason: ${shortfall}`))).toBe(
+      'balance'
+    );
+    const nested = Object.assign(new Error('execution reverted'), { data: { revertData: shortfall } });
+    expect(classifyRevert(new Error('estimate failed', { cause: nested }))).toBe('balance');
+  });
+
+  it('leaves a raw Error(string) revert of another kind as other', () => {
+    const expired = errorString('UniswapV2Router: EXPIRED');
+    expect(classifyRevert(bundlerError(-32521, 'execution reverted', expired))).toBe('other');
+    expect(classifyRevert(bundlerError(-32521, `execution reverted: ${expired}`))).toBe('other');
+    expect(classifyRevert(bundlerError(-32521, 'execution reverted', '0x08c379a0'))).toBe('other');
+  });
+
   it('recognises a shortfall in a bundler estimation error', () => {
     // useGasEstimation runs the same classifier over the bundler's error, so the shortfall is
     // caught even where the asset simulation (eth_simulateV1) is unavailable.
@@ -109,19 +137,10 @@ describe('resolveBlockReason', () => {
     expect(resolveBlockReason(input({ hasSelectablePaymentOption: false }))).toBe('funds');
   });
 
-  it('reports a revert caused by a balance shortfall as funds, not will-fail', () => {
-    // Sending more of a token than the account holds: the estimator only ever says
-    // "Failed to estimate gas", but the revert reason tells us it's a shortfall.
-    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', revertCause: 'balance' }))).toBe(
-      'funds'
-    );
-  });
-
-  it('keeps a revert with any other cause as will-fail', () => {
-    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', revertCause: 'other' }))).toBe(
+  it('keeps a revert as will-fail, whether or not the calls are known to revert', () => {
+    expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas', callsRevert: true }))).toBe(
       'will-fail'
     );
-    // Unknown cause (simulation unavailable) must not be guessed at.
     expect(resolveBlockReason(input({ gasEstimationError: 'Failed to estimate gas' }))).toBe('will-fail');
   });
 
@@ -150,36 +169,23 @@ describe('resolveBlockReason', () => {
     ).toBe('estimation-failed');
   });
 
-  it('reports will-fail when the calls revert for another reason and the fee estimation failed with them', () => {
+  it('reports will-fail when the calls revert and the fee estimation failed with them', () => {
     expect(
       resolveBlockReason(
         input({
           hasSelectablePaymentOption: false,
           gasEstimationError: 'Failed to estimate gas',
           feeEstimationFailure: 'execution reverted',
-          revertCause: 'other',
+          callsRevert: true,
         })
       )
     ).toBe('will-fail');
-  });
-
-  it('keeps funds when the asset itself is short, whatever the estimation said', () => {
-    expect(
-      resolveBlockReason(
-        input({ hasSelectablePaymentOption: false, feeEstimationFailure: 'execution reverted', revertCause: 'balance' })
-      )
-    ).toBe('funds');
   });
 
   it('keeps funds when no fee token reports an estimation failure', () => {
     expect(
       resolveBlockReason(input({ hasSelectablePaymentOption: false, gasEstimationError: INSUFFICIENT_FUNDS_ERROR }))
     ).toBe('funds');
-  });
-
-  it('does not invent a block from a revert cause alone', () => {
-    // A balance revert with a healthy estimate stays submittable — it is a warning, not a block.
-    expect(resolveBlockReason(input({ revertCause: 'balance' }))).toBeNull();
   });
 
   it('prefers the funding cause when both are present', () => {
@@ -268,10 +274,9 @@ describe('resolveFeeBlock', () => {
     expect(fee).toMatchObject({ blockReason: 'estimation-failed', feeEstimationFailure: 'reverted' });
   });
 
-  it('reads a fee estimation that reverted as will-fail when no simulation ran', () => {
+  it('reads a fee estimation that reverted as will-fail', () => {
     const feeTokens = [{ isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true }];
     expect(resolveFeeBlock({ ...base, feeTokens }).blockReason).toBe('will-fail');
-    expect(resolveFeeBlock({ ...base, feeTokens, revertCause: 'balance' }).blockReason).toBe('funds');
   });
 
   describe('while the fee is still estimating', () => {
@@ -299,19 +304,6 @@ describe('resolveFeeBlock', () => {
       const fee = resolveFeeBlock({ ...base, feeTokens, gasEstimationError: 'boom', pending: true });
       expect(fee.blockReason).toBe('will-fail');
     });
-
-    it('keeps reporting a balance shortfall the simulation saw', () => {
-      const fee = resolveFeeBlock({ ...base, feeTokens: unpayable, pending: true, revertCause: 'balance' });
-      expect(fee.blockReason).toBe('funds');
-    });
-  });
-
-  it('keeps a reverted fee estimation retryable when the simulation saw the calls succeed', () => {
-    const feeTokens = [{ isSelectable: false, estimationFailure: 'reverted', estimationReverted: true }];
-    expect(resolveFeeBlock({ ...base, feeTokens, callsSimulated: true }).blockReason).toBe('estimation-failed');
-    expect(resolveFeeBlock({ ...base, feeTokens, callsSimulated: true, revertCause: 'other' }).blockReason).toBe(
-      'will-fail'
-    );
   });
 });
 

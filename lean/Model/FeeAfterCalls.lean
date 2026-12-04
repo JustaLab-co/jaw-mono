@@ -2,7 +2,7 @@
 Whether an ERC-20 fee token can still pay once the calls have run, and what the signing dialog
 does with that answer.
 
-This models the planned design, not the code on main:
+This models the code once the asset preview is display only:
 - packages/core src/account/erc20Paymaster.ts `withApprovalMargin` (:190) and
   `calculateTokenEstimatesFromGas` (:560), whose `hasSufficientBalance` also reads a new
   per-token `feeAfterCalls` verdict;

@@ -107,7 +107,9 @@ describe('TransactionDialog fee estimation failure', () => {
     expect(html).not.toContain('example.xyz');
   });
 
-  it('offers a retry when only the fee path reverted and the simulation saw the calls succeed', () => {
+  // The preview is display only, so the estimate's own revert is the verdict even when the
+  // simulation saw the calls succeed.
+  it('says the transaction will fail when the fee estimation reverted, whatever the simulation saw', () => {
     const reverted = usdc({
       gasCostFormatted: 'Estimation failed',
       estimationFailure: 'reverted',
@@ -117,9 +119,9 @@ describe('TransactionDialog fee estimation failure', () => {
       assetPreviewSimulated: true,
       assetPreviewWillRevert: false,
     });
-    expect(html).toContain('Fee estimation failed');
-    expect(html).toContain('Retry');
-    expect(html).not.toContain('Transaction will fail');
+    expect(html).toContain('Transaction will fail');
+    expect(html).not.toContain('Fee estimation failed');
+    expect(html).not.toContain('Retry');
   });
 
   it('says the transaction will fail when a permissioned fee estimation reverted though the simulation passed', () => {
@@ -147,22 +149,9 @@ describe('TransactionDialog fee estimation failure', () => {
     const html = render([eth(0n), reverted], () => undefined, false, {
       assetPreviewSimulated: true,
       assetPreviewWillRevert: true,
-      assetPreviewRevertCause: 'other',
     });
     expect(html).toContain('Transaction will fail');
     expect(html).not.toContain('Retry');
-  });
-
-  it('waits for the simulation before naming a reverted fee estimation', () => {
-    const reverted = usdc({
-      gasCostFormatted: 'Estimation failed',
-      estimationFailure: 'reverted',
-      estimationReverted: true,
-    });
-    const html = render([eth(0n), reverted], () => undefined, false, { assetPreviewLoading: true });
-    expect(html).toContain('Estimating...');
-    expect(html).not.toContain('Transaction will fail');
-    expect(html).not.toContain('Fee estimation failed');
   });
 
   it('still says insufficient funds when ETH and USDC are both empty', () => {

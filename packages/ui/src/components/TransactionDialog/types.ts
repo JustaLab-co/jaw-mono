@@ -1,6 +1,5 @@
 import { FeeTokenOption } from '../FeeTokenSelector';
 import { AssetDelta } from '../../utils/assetPreview';
-import { RevertCause } from '../../utils/transactionFailure';
 import { PermissionProblem } from '../../utils/permissionExecution';
 
 export interface TransactionData {
@@ -36,17 +35,13 @@ export interface TransactionDialogProps {
   estimatingTokenCosts?: boolean;
   sponsored: boolean;
 
-  // Asset preview (simulated balance changes)
+  // Asset preview (simulated balance changes). Display only: no gate reads it.
   assetsOut?: AssetDelta[];
   assetsIn?: AssetDelta[];
   assetPreviewError?: boolean;
-  /** The asset simulation is running, so it has no verdict on the calls yet. */
-  assetPreviewLoading?: boolean;
-  /** The asset simulation answered, so `assetPreviewWillRevert` and its cause are its verdict. */
+  /** The asset simulation answered, so `assetPreviewWillRevert` is its verdict. */
   assetPreviewSimulated?: boolean;
   assetPreviewWillRevert?: boolean;
-  /** Why the simulation reverted, when known — lets a balance shortfall read as insufficient funds. */
-  assetPreviewRevertCause?: RevertCause;
 
   /**
    * Permissioned execution (`capabilities.permissions.id`): the granter whose assets move, while

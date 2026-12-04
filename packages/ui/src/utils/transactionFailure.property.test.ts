@@ -5,7 +5,6 @@ import {
   resolveBlockReason,
   type BlockReason,
   type BlockReasonInput,
-  type RevertCause,
 } from './transactionFailure';
 
 const healthy: BlockReasonInput = {
@@ -50,23 +49,18 @@ const scenarios: Array<[string, Partial<BlockReasonInput>, BlockReason]> = [
   ],
   ['ETH is dust and holds no fee token', { gasEstimationError: INSUFFICIENT_FUNDS_ERROR }, 'funds'],
   [
-    'the transfer itself exceeds the balance while USDC failed to estimate',
-    { hasSelectablePaymentOption: false, feeEstimationFailure: 'reverted', revertCause: 'balance' },
-    'funds',
-  ],
-  [
     'ETH is empty and USDC failed to estimate because the call reverts',
     {
       hasSelectablePaymentOption: false,
       gasEstimationError: 'Failed to estimate gas',
       feeEstimationFailure: 'reverted',
-      revertCause: 'other',
+      callsRevert: true,
     },
     'will-fail',
   ],
   [
     'the call reverts for another reason',
-    { gasEstimationError: 'Failed to estimate gas', revertCause: 'other' },
+    { gasEstimationError: 'Failed to estimate gas', callsRevert: true },
     'will-fail',
   ],
   [
@@ -87,32 +81,22 @@ const arbInput: fc.Arbitrary<BlockReasonInput> = fc.record({
   gasEstimationError: fc.oneof(fc.constant(''), fc.constant(INSUFFICIENT_FUNDS_ERROR), fc.string()),
   sponsored: fc.boolean(),
   isPayingWithErc20: fc.boolean(),
-  revertCause: fc.constantFrom<RevertCause | undefined>(undefined, 'balance', 'other'),
+  callsRevert: fc.option(fc.boolean(), { nil: undefined }),
   feeEstimationFailure: fc.option(fc.string(), { nil: undefined }),
 });
 
 describe('resolveBlockReason properties', () => {
-  it('says funds only with a shortfall signal: no payable option, a prefund shortfall or a balance revert', () => {
+  it('says funds only with a shortfall signal: no payable option or a prefund shortfall', () => {
     fc.assert(
       fc.property(arbInput, (i) => {
         if (resolveBlockReason(i) !== 'funds') return true;
-        return (
-          !i.hasSelectablePaymentOption ||
-          i.gasEstimationError === INSUFFICIENT_FUNDS_ERROR ||
-          i.revertCause === 'balance'
-        );
+        return !i.hasSelectablePaymentOption || i.gasEstimationError === INSUFFICIENT_FUNDS_ERROR;
       })
     );
   });
 
-  it('never says estimation-failed when the simulation saw the calls revert', () => {
-    fc.assert(
-      fc.property(
-        arbInput,
-        fc.constantFrom<RevertCause>('balance', 'other'),
-        (i, revertCause) => resolveBlockReason({ ...i, revertCause }) !== 'estimation-failed'
-      )
-    );
+  it('never says estimation-failed when the fee estimation saw the calls revert', () => {
+    fc.assert(fc.property(arbInput, (i) => resolveBlockReason({ ...i, callsRevert: true }) !== 'estimation-failed'));
   });
 
   it('never says estimation-failed when no token recorded a failure', () => {
@@ -124,12 +108,13 @@ describe('resolveBlockReason properties', () => {
     );
   });
 
-  it('never says funds for a recorded failure unless the asset itself is short', () => {
+  it('never says funds for a recorded failure', () => {
     fc.assert(
-      fc.property(arbInput, fc.string({ minLength: 1 }), (i, failure) => {
-        const revertCause = i.revertCause === 'balance' ? 'other' : i.revertCause;
-        return resolveBlockReason({ ...i, revertCause, feeEstimationFailure: failure }) !== 'funds';
-      })
+      fc.property(
+        arbInput,
+        fc.string({ minLength: 1 }),
+        (i, failure) => resolveBlockReason({ ...i, feeEstimationFailure: failure }) !== 'funds'
+      )
     );
   });
 
