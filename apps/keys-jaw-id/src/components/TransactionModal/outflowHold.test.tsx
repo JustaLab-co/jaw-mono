@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // The real asset preview and gas estimate, with only the simulation and the paymaster mocked.
-// When the preview lands with a batch that spends the whole USDC balance, the estimate has to
-// run again before USDC can pay. No commit in between may leave Confirm open for USDC.
+// Whether a fee token can pay is the fee estimate's call (`feeAfterCalls`). The modal treats the
+// asset preview as display only: it never starts an estimate, adds a fee hold of its own or
+// changes the selected token. The dialog's own hold while the preview loads is not tested here.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act, useLayoutEffect } from 'react';
@@ -9,6 +10,8 @@ import type { Chain, TokenEstimate } from '@jaw.id/core';
 import type { FeeTokenOption } from '@jaw.id/ui';
 
 type DialogProps = {
+  assetPreviewLoading: boolean;
+  gasEstimationError: string;
   gasFeeLoading: boolean;
   estimatingTokenCosts: boolean;
   isPayingWithErc20: boolean;
@@ -19,8 +22,12 @@ let commits: DialogProps[] = [];
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 };
 
 let simulation = deferred<unknown>();
@@ -29,10 +36,13 @@ let tokenList = deferred<FeeTokenOption[]>();
 const simulate = vi.fn(() => simulation.promise);
 const estimateErc20 = vi.fn<() => Promise<TokenEstimate[]>>();
 
-vi.mock('../../../../../packages/ui/src/utils/assetPreview', async (importActual) => ({
-  ...(await importActual<object>()),
-  simulateAssetChanges: () => simulate(),
-}));
+// The preview's own error class, so `instanceof` in the hook holds.
+const refused = vi.hoisted(() => ({ error: undefined as unknown as Error }));
+vi.mock('../../../../../packages/ui/src/utils/assetPreview', async (importActual) => {
+  const actual = await importActual<typeof import('../../../../../packages/ui/src/utils/assetPreview')>();
+  refused.error = new actual.SimulationRefusedError();
+  return { ...actual, simulateAssetChanges: () => simulate() };
+});
 
 const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 const BALANCE = 10_000_000n;
@@ -112,19 +122,53 @@ const usdcEstimate: TokenEstimate = {
   hasSufficientBalance: true,
 };
 
-/** The fee part of the dialog's Confirm rule, for a fee paid in an ERC-20. */
-const usdcConfirmable = (p: DialogProps) =>
-  !p.gasFeeLoading &&
-  !p.estimatingTokenCosts &&
-  p.isPayingWithErc20 &&
-  !!p.selectedFeeToken?.gasCostMaxFormatted &&
-  !!p.selectedFeeToken?.isSelectable;
+const covered: TokenEstimate = { ...usdcEstimate, feeAfterCalls: { status: 'covered', balanceAfter: BALANCE } };
+// What the estimate returns when the calls leave less USDC than the approved fee.
+const short: TokenEstimate = {
+  ...usdcEstimate,
+  hasSufficientBalance: false,
+  feeAfterCalls: { status: 'short', balanceAfter: 0n },
+};
+
+// The estimate could not replay the calls (no eth_simulateV1, a timeout, a 7702 sender).
+const unchecked: TokenEstimate = { ...usdcEstimate, feeAfterCalls: { status: 'unchecked' } };
+
+// A transfer of the whole USDC balance.
+const DRAIN = {
+  deltas: [{ address: USDC, decimals: 6, diff: -BALANCE, direction: 'out', amountFormatted: '10', isNative: false }],
+  willRevert: false,
+};
+
+const PREVIEW = {
+  'still loading': () => undefined,
+  // A node refusal is final: the preview does not retry it.
+  failed: async () => simulation.reject(refused.error),
+};
 
 async function flush() {
   for (let i = 0; i < 10; i++) await act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
 let root: Root;
+
+async function open() {
+  await act(async () => {
+    root.render(
+      <TransactionModal
+        transactionRequest={{
+          method: 'wallet_sendCalls',
+          transactions: [{ to: USDC, data: '0xa9059cbb', value: '0x0', chainId: 8453 }],
+          chainId: 8453,
+        }}
+        chain={{ id: 8453, rpcUrl: 'https://rpc.example' } as Chain}
+        apiKey="test-key"
+      />
+    );
+  });
+  await flush();
+  tokenList.resolve(TOKENS);
+  await flush();
+}
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -141,50 +185,68 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('TransactionModal with the real preview and estimate', () => {
-  it('never offers Confirm for a USDC fee the batch drains, before the estimate counts it', async () => {
-    estimateErc20.mockResolvedValue([usdcEstimate]);
-    await act(async () => {
-      root.render(
-        <TransactionModal
-          transactionRequest={{
-            method: 'wallet_sendCalls',
-            transactions: [{ to: USDC, data: '0xa9059cbb', value: '0x0', chainId: 8453 }],
-            chainId: 8453,
-          }}
-          chain={{ id: 8453, rpcUrl: 'https://rpc.example' } as Chain}
-          apiKey="test-key"
-        />
-      );
-    });
-    await flush();
-    tokenList.resolve(TOKENS);
+describe('TransactionModal leaves fee payability to the estimate, not the asset preview', () => {
+  it('a preview that lands with a USDC drain starts no new estimate and keeps USDC as the estimate priced it', async () => {
+    estimateErc20.mockResolvedValue([covered]);
+    await open();
+    const asked = estimateErc20.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+
+    simulation.resolve(DRAIN);
     await flush();
 
     expect(simulate).toHaveBeenCalled();
-    const priced = commits.at(-1);
-    expect(priced?.selectedFeeToken?.symbol).toBe('USDC');
-    expect(priced?.selectedFeeToken?.isSelectable).toBe(true);
+    expect(estimateErc20).toHaveBeenCalledTimes(asked);
+    const last = commits.at(-1);
+    expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostMaxFormatted: '0.05' });
+    expect(last?.estimatingTokenCosts).toBe(false);
+  });
 
-    const asked = estimateErc20.mock.calls.length;
-    const reestimate = deferred<TokenEstimate[]>();
-    estimateErc20.mockReturnValue(reestimate.promise);
-    commits = [];
-    simulation.resolve({
-      deltas: [
-        { address: USDC, decimals: 6, diff: -BALANCE, direction: 'out', amountFormatted: '10', isNative: false },
-      ],
-      willRevert: false,
-    });
+  it.each(Object.entries(PREVIEW))(
+    'with the preview %s, a USDC the estimate covers is selected and the modal adds no fee hold',
+    async (state, preview) => {
+      estimateErc20.mockResolvedValue([covered]);
+      await open();
+      await preview();
+      await flush();
+
+      const last = commits.at(-1);
+      expect(last?.assetPreviewLoading).toBe(state === 'still loading');
+      expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true, gasCostMaxFormatted: '0.05' });
+      expect(last?.isPayingWithErc20).toBe(true);
+      expect(last?.estimatingTokenCosts).toBe(false);
+      expect(last?.gasFeeLoading).toBe(false);
+    }
+  );
+
+  // Dust ETH and a USDC the calls leave short: nothing can pay, whatever the preview does.
+  it.each(Object.entries(PREVIEW))(
+    'with the preview %s, a USDC the estimate finds short is not offered and the fee reads Insufficient funds',
+    async (state, preview) => {
+      estimateErc20.mockResolvedValue([short]);
+      await open();
+      await preview();
+      await flush();
+
+      const last = commits.at(-1);
+      expect(last?.assetPreviewLoading).toBe(state === 'still loading');
+      expect(last?.selectedFeeToken ?? null).toBeNull();
+      expect(last?.isPayingWithErc20).toBe(false);
+      expect(last?.gasEstimationError).toBe('Insufficient funds');
+    }
+  );
+
+  // Fail open: with no verdict the balance before the calls decides, and the paymaster refuses
+  // the token at signing, before the passkey prompt, if the calls leave it short.
+  it('a USDC the estimate could not check stays offered, even when the preview shows a drain', async () => {
+    estimateErc20.mockResolvedValue([unchecked]);
+    await open();
+    simulation.resolve(DRAIN);
     await flush();
 
-    expect(estimateErc20).toHaveBeenCalledTimes(asked + 1);
-    expect(commits.filter(usdcConfirmable)).toEqual([]);
-
-    reestimate.resolve([usdcEstimate]);
-    await flush();
-
-    expect(commits.filter(usdcConfirmable)).toEqual([]);
-    expect(commits.at(-1)?.isPayingWithErc20).toBe(false);
+    const last = commits.at(-1);
+    expect(last?.assetPreviewLoading).toBe(false);
+    expect(last?.selectedFeeToken).toMatchObject({ symbol: 'USDC', isSelectable: true });
+    expect(last?.estimatingTokenCosts).toBe(false);
   });
 });
