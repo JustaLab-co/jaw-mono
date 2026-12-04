@@ -27,7 +27,7 @@ import { Erc20EstimationError, estimateErc20PaymasterCosts, fetchTokenQuotes } f
 import type { Account } from '@jaw.id/core';
 import { useGasEstimation, type UseGasEstimationResult, type TransactionCall } from './useGasEstimation';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
-import { INSUFFICIENT_FUNDS_ERROR, resolveFeeBlock } from '../utils/transactionFailure';
+import { INSUFFICIENT_FUNDS_ERROR, resolveFeeBlock, SPEND_SHORT_ERROR } from '../utils/transactionFailure';
 
 const erc20Mock = vi.mocked(estimateErc20PaymasterCosts);
 
@@ -969,7 +969,7 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
         [nativeEth(10n ** 18n), token({})]
       );
 
-      expect(hook.gasEstimationError).toBe(INSUFFICIENT_FUNDS_ERROR);
+      expect(hook.gasEstimationError).toBe(SPEND_SHORT_ERROR);
       expect(usdcNow().estimationFailure).toBeUndefined();
       expect(blockNow()).toBe('funds');
     });
