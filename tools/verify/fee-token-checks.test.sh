@@ -17,8 +17,8 @@ done
 
 rm -f "$root/packages/core/src/sdk-info.ts"
 if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  4 passed (4)" <<<"$out" \
-  && grep -q "Test Files  1 passed (1)" <<<"$out"; then
-  echo "ok        passes without sdk-info.ts, all 4 ui test files and the keys one run"
+  && grep -q "Test Files  2 passed (2)" <<<"$out"; then
+  echo "ok        passes without sdk-info.ts, all 4 ui test files and the 2 keys ones run"
 else
   echo "FAIL      fails without sdk-info.ts:"; echo "$out"; fail=1
 fi
@@ -37,7 +37,7 @@ git -C "$root" checkout -- "$probe"
 
 # A failing keys test must fail the script and point at the keys log.
 printf '\nit("probe", () => { expect(1).toBe(2); });\n' >> "$keys_probe"
-if out="$("$script" 2>&1)"; then
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)"; then
   echo "FAIL      passes with a failing keys test"; fail=1
 elif grep -q "keys      FAILED" <<<"$out" && grep -q "Tests  1 failed" <<<"$out"; then
   echo "ok        reports a failing keys test"

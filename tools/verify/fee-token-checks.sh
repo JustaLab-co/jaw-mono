@@ -15,9 +15,10 @@ git -C "$root" rev-parse HEAD > "$out/commit.txt"
   src/react/ReactUIHandler.feeOutflow.test.tsx src/react/ReactUIHandler.feeRefusal.test.tsx) > "$out/vitest.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/vitest.txt" || true; echo "vitest    FAILED, see $out/vitest.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/vitest.txt"
-# The keys popup's send path, against the built @jaw.id/ui it imports.
+# The keys popup: the fee estimate alone decides which token can pay, and its send path,
+# against the built @jaw.id/ui it imports.
 (cd "$root" && NX_DAEMON=false NO_COLOR=1 FORCE_COLOR=0 bunx nx test @jaw-mono/keys-jaw-id --outputStyle=static \
-  -- src/components/TransactionModal/feeRefusal.test.tsx) > "$out/keys.txt" 2>&1 \
+  -- src/components/TransactionModal/outflowHold.test.tsx src/components/TransactionModal/feeRefusal.test.tsx) > "$out/keys.txt" 2>&1 \
   || { grep -E "Test Files|Tests " "$out/keys.txt" || true; echo "keys      FAILED, see $out/keys.txt"; exit 1; }
 grep -E "Test Files|Tests " "$out/keys.txt"
 
