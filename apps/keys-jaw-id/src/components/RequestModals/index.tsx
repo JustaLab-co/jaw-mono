@@ -10,6 +10,7 @@ import { isSiweMessage, getSiweOriginWarningFromMessage } from '@jaw.id/ui';
 import { Eip712Modal } from '../Eip712Modal';
 import { PermissionModal, type PermissionRequestData } from '../PermissionModal';
 import { AddFundsModal } from '../AddFundsModal';
+import { PrivacyAccountModal } from '../PrivacyAccountModal';
 import type { WalletSendCallsReturn, EthSendTransactionReturn } from '../../lib/tx-handler';
 import { SDKRequestType } from '../../lib/sdk-types';
 import { debugLog } from '../../lib/debug-log';
@@ -455,6 +456,42 @@ function RequestModal({
             console.error('❌ Failed to resolve add funds:', err);
             communicator.requestClose();
           }
+        }}
+      />
+    );
+  }
+
+  if (pendingRequest.type === SDKRequestType.GET_PRIVACY_ACCOUNT) {
+    return (
+      // Keyed by request — see TransactionModal above.
+      <PrivacyAccountModal
+        key={pendingRequest.requestId}
+        sessionOrigin={currentOrigin || undefined}
+        requestOrigin={pendingRequest.origin}
+        params={pendingRequest.params}
+        apiKey={apiKey}
+        appName={pendingRequest.metadata?.appName}
+        appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
+        onSuccess={async (account) => {
+          setPhase('working');
+          try {
+            // Read access only: the viewing and nullifying keys and public values.
+            await pendingRequest.onApprove(account);
+            finishDeliveredFlow();
+          } catch (err) {
+            console.error('❌ Failed to send the private account:', err);
+            setError(err instanceof Error ? err.message : 'Failed to send the private account');
+            setPhase('failed');
+          }
+        }}
+        onError={async (error, errorCode) => {
+          try {
+            await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
+          } catch (err) {
+            console.error('❌ Failed to reject:', err);
+          }
+          communicator.requestClose();
         }}
       />
     );

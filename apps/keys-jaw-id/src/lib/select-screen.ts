@@ -69,6 +69,7 @@ const MODAL_REQUESTS: ReadonlySet<SDKRequestType> = new Set([
   SDKRequestType.GRANT_PERMISSIONS,
   SDKRequestType.REVOKE_PERMISSIONS,
   SDKRequestType.ADD_FUNDS,
+  SDKRequestType.GET_PRIVACY_ACCOUNT,
 ]);
 
 /** Phases where the flow has finished; its modal must not come back. */

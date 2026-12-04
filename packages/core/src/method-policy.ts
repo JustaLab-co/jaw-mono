@@ -56,6 +56,7 @@ export const INTERACTIVE_METHODS: readonly string[] = [
     'wallet_grantPermissions',
     'wallet_revokePermissions',
     'wallet_addFunds',
+    'wallet_getPrivacyAccount',
 ];
 
 /** Whether a method may be resolved silently (no user gesture, no UI). */

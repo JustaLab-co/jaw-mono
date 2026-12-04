@@ -18,6 +18,8 @@ const MODAL_REQUESTS = [
   // Signs nothing, but it puts a screen up and holds it until the user is done,
   // which is the shape this set is about.
   SDKRequestType.ADD_FUNDS,
+  // The private account's consent screen.
+  SDKRequestType.GET_PRIVACY_ACCOUNT,
 ];
 
 const ALL_PHASES: Phase[] = [

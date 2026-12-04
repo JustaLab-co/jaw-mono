@@ -11,6 +11,7 @@ import {
 } from './SignerUtils.js';
 import { storeCallStatus, waitForReceiptInBackground } from '../rpc/wallet_sendCalls.js';
 import { normalizeAddFundsParams, type NormalizedAddFundsParams } from '../rpc/addFundsParams.js';
+import { normalizeGetPrivacyAccountParams } from '../rpc/getPrivacyAccountParams.js';
 import { normalizeSendCallsParams, type NormalizedSendCallsParams } from '../rpc/sendCallsParams.js';
 import { normalizeSendTransactionParams, type NormalizedSendTransactionParams } from '../rpc/sendTransactionParams.js';
 import {
@@ -57,7 +58,8 @@ export type NormalizedSigningParams =
     | { method: 'wallet_sendCalls'; params: NormalizedSendCallsParams }
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
-    | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams };
+    | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams }
+    | { method: 'wallet_getPrivacyAccount'; params: Record<string, never> };
 
 /**
  * Abstract base class for all JAW signers.
@@ -242,6 +244,10 @@ export abstract class JAWSigner implements Signer {
                 return { method: 'wallet_addFunds', params: addFunds };
             }
 
+            // Refused with -32602 before the consent screen opens.
+            case 'wallet_getPrivacyAccount':
+                return { method: 'wallet_getPrivacyAccount', params: normalizeGetPrivacyAccountParams(request.params) };
+
             default:
                 return undefined;
         }
@@ -365,7 +371,8 @@ export abstract class JAWSigner implements Signer {
             case 'wallet_sendCalls':
             case 'wallet_sign':
             case 'wallet_grantPermissions':
-            case 'wallet_revokePermissions': {
+            case 'wallet_revokePermissions':
+            case 'wallet_getPrivacyAccount': {
                 return this.dispatchSigningRequest(request);
             }
 
@@ -455,6 +462,7 @@ export abstract class JAWSigner implements Signer {
             case 'eth_signTypedData_v4':
             case 'wallet_grantPermissions':
             case 'wallet_revokePermissions':
+            case 'wallet_getPrivacyAccount':
                 return this.dispatchSigningRequest(request);
 
             case 'wallet_addFunds':

@@ -1,0 +1,88 @@
+# wallet_getPrivacyAccount
+
+Get read access to the user's private account on your site: a [Privacy Pools](https://docs.privacypools.com/) account whose keys keys.jaw.id derives from the connected account's passkey. You get the **viewing key**, which finds the account's notes, the **nullifying key**, which tells which of them are spent, and the public values needed to register and deposit. Together they give the balance and history. The **revocable key**, which every spend needs, never leaves keys.jaw.id, so your app can read the account but never move its funds.
+
+**Authentication Required:** No (uses an ephemeral signer if not authenticated)
+
+**Modes:** CrossPlatform only. AppSpecific mode refuses it with `4200`.
+
+## Request
+
+```typescript
+const account = await jaw.provider.request({
+  method: 'wallet_getPrivacyAccount',
+  params: [],
+});
+```
+
+### Parameters
+
+None. Send no params, `[]` or `[{}]`; anything else is refused with `-32602`.
+
+:::warning
+There is no `origin` parameter. keys.jaw.id reads your origin from the message itself, and each site has its own private account, so a site can never read another site's.
+:::
+
+## Response
+
+| Name                | Type      | Description                                                                                                              |
+| ------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `protocol`          | `string`  | `privacy-pools/v1`                                                                                                       |
+| `address`           | `Address` | The JAW account that owns the notes                                                                                      |
+| `viewingKey`        | `Hex`     | Private viewing key (x25519). Decrypts the account's notes. **Read-only, but keep it secret**                            |
+| `nullifyingKey`     | `Hex`     | Private nullifying key. Computes each note's nullifier, to tell which notes are spent. **Read-only, but keep it secret** |
+| `viewingPublicKey`  | `Hex`     | What senders encrypt notes to. Registered on the Privacy Pools keystore                                                  |
+| `nullifyingKeyHash` | `Hex`     | Hash of the nullifying key, for `setAuthPolicy` on the keystore. Public once registered                                  |
+| `authDigest`        | `Hex`     | Hash of the revocable key, for `setAuthPolicy` on the keystore. Public once registered                                   |
+| `revocableKeyIndex` | `Hex`     | Rotation index the `authDigest` is for                                                                                   |
+
+### Example
+
+```json
+{
+  "protocol": "privacy-pools/v1",
+  "address": "0xD413CC41024B17c1DA4123292dA650CF5cD6056b",
+  "viewingKey": "0x2876…9145",
+  "nullifyingKey": "0x2e6d…7e7d",
+  "viewingPublicKey": "0xa6e3…cd41",
+  "nullifyingKeyHash": "0x1292…1cb9",
+  "authDigest": "0x2cdf…e0a0",
+  "revocableKeyIndex": "0x0"
+}
+```
+
+## What your app can do with it
+
+- **Show the balance and history:** scan the pool's note events with `viewingKey` to find the account's notes, and use `nullifyingKey` to mark the spent ones, for example with the 0xbow SDK
+- **Register the account:** send `setAuthPolicy(authDigest, nullifyingKeyHash)` and `setViewingKey(viewingPublicKey)` to the keystore from the JAW account
+- **Deposit:** a deposit to the account needs only `address` and `viewingPublicKey`
+- **Share a way to pay the user:** `address` and `viewingPublicKey` are all a sender needs
+
+Spending also needs the **revocable key**, which stays in keys.jaw.id. There is no method that returns it.
+
+## Behavior
+
+- Always shows a consent screen naming your site and **View only**, then asks for the account's passkey. It is never answered silently
+- The keys come from the passkey's [PRF extension](https://w3c.github.io/webauthn/#prf-extension), bound to your origin, and are derived inside keys.jaw.id with the 0xbow SDK. The PRF output and the revocable key never leave it; the response is sent to your origin only, encrypted
+- The same account and origin always give the same private account, on every device the passkey syncs to
+- Only `https` origins are served, plus `http` on `localhost`, `127.0.0.1` and `[::1]` for development. Browser extensions, `file:` pages and sandboxed frames are refused with `4100`: they share the opaque origin `null`, so they could not have an account of their own
+- Params are validated before the screen opens, by the SDK and again by keys.jaw.id
+
+:::warning
+Treat `viewingKey` and `nullifyingKey` like passwords. Together they show the account's balance, every payment it received, and exactly when it spends, past and future, and neither can be rotated. They cannot move funds. Keep them in memory and never send or log them.
+
+The account is derived from one passkey. An account with several passkeys gets a different private account from each, so use the same synced passkey on every device.
+:::
+
+## Errors
+
+| Code     | When                                                                             |
+| -------- | -------------------------------------------------------------------------------- |
+| `-32602` | Params were sent                                                                 |
+| `4001`   | The user declined on the consent screen or closed the passkey prompt             |
+| `4100`   | Your origin cannot have an account of its own (not `https`, or an opaque origin) |
+| `4200`   | AppSpecific mode, or the passkey does not support PRF (the message says which)   |
+
+## Related
+
+- [wallet_connect](/api-reference/wallet_connect) to connect the account first

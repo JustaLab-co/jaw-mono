@@ -68,6 +68,19 @@ vi.mock('../PermissionModal', () => ({ PermissionModal: () => <div data-screen="
 vi.mock('../SignatureModal', () => ({ SignatureModal: () => <div data-screen="signature" /> }));
 vi.mock('../SiweModal', () => ({ SiweModal: () => <div data-screen="siwe" /> }));
 vi.mock('../Eip712Modal', () => ({ Eip712Modal: () => <div data-screen="typed-data" /> }));
+type PrivacyModalProps = {
+  requestOrigin: string;
+  params: unknown;
+  onSuccess: (account: Record<string, string>) => Promise<void> | void;
+  onError: (error: Error, code?: number) => Promise<void> | void;
+};
+let privacyProps: PrivacyModalProps | null = null;
+vi.mock('../PrivacyAccountModal', () => ({
+  PrivacyAccountModal: (props: PrivacyModalProps) => {
+    privacyProps = props;
+    return <div data-screen="privacy-account" />;
+  },
+}));
 
 const { RequestModals } = await import('./index');
 
@@ -437,5 +450,81 @@ describe('RequestModals when the next request arrives in the same popup', () => 
     await open(next);
     expect(waiting()).toBe(true);
     expect(screenShown('transaction')).toBe(false);
+  });
+});
+
+describe('RequestModals wallet_getPrivacyAccount', () => {
+  // Shape only: what the modal returns is tested where it is built.
+  const ACCOUNT_VIEW = { protocol: 'privacy-pools/v1', viewingKey: `0x${'07'.repeat(32)}` };
+
+  async function openDerive(onApprove = vi.fn(async () => undefined)) {
+    privacyProps = null;
+    const { pendingRequest } = requestFor(SDKRequestType.GET_PRIVACY_ACCOUNT, 'wallet_getPrivacyAccount', []);
+    pendingRequest.onApprove = onApprove;
+    const communicator = { requestClose: vi.fn() };
+    const finishDeliveredFlow = vi.fn();
+    const setPhase = vi.fn();
+    const setError = vi.fn();
+    await act(async () => {
+      root.render(
+        <RequestModals
+          pendingRequest={pendingRequest}
+          communicator={communicator as never}
+          apiKey="test-key"
+          currentOrigin={ORIGIN}
+          txData={null}
+          setPhase={setPhase}
+          setError={setError}
+          scheduleClose={vi.fn()}
+          finishDeliveredFlow={finishDeliveredFlow}
+          closeDelayMs={0}
+          signDelivered={false}
+          connectedAccount={{ address: CONNECTED, name: world.connectedName }}
+        />
+      );
+    });
+    return { pendingRequest, communicator, finishDeliveredFlow, setPhase, setError };
+  }
+
+  it('hands the modal the verified origin and the raw params, which it checks itself', async () => {
+    await openDerive();
+    expect(screenShown('privacy-account')).toBe(true);
+    expect(privacyProps?.requestOrigin).toBe(ORIGIN);
+    expect(privacyProps?.params).toEqual([]);
+  });
+
+  it('sends the account view back and finishes the flow on approval', async () => {
+    const opened = await openDerive();
+    await act(async () => privacyProps?.onSuccess(ACCOUNT_VIEW));
+    expect(opened.pendingRequest.onApprove).toHaveBeenCalledWith(ACCOUNT_VIEW);
+    expect(opened.finishDeliveredFlow).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onReject).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed delivery instead of finishing', async () => {
+    const opened = await openDerive(
+      vi.fn(async () => {
+        throw new Error('channel closed');
+      })
+    );
+    await act(async () => privacyProps?.onSuccess(ACCOUNT_VIEW));
+    expect(opened.setError).toHaveBeenCalledWith('channel closed');
+    expect(opened.setPhase).toHaveBeenLastCalledWith('failed');
+    expect(opened.finishDeliveredFlow).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the code the modal gives and closes', async () => {
+    const opened = await openDerive();
+    await act(async () => privacyProps?.onError(new Error('not available to this page'), 4100));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('not available to this page', 4100);
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onApprove).not.toHaveBeenCalled();
+  });
+
+  it('rejects as the user declining when the modal gives no code', async () => {
+    const opened = await openDerive();
+    await act(async () => privacyProps?.onError(new Error('User rejected the request')));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('User rejected the request', 4001);
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -25,5 +25,6 @@ export enum SDKRequestType {
   GRANT_PERMISSIONS = 'grant_permissions',
   REVOKE_PERMISSIONS = 'revoke_permissions',
   ADD_FUNDS = 'add_funds',
+  GET_PRIVACY_ACCOUNT = 'get_privacy_account',
   UNSUPPORTED_METHOD = 'unsupported_method',
 }

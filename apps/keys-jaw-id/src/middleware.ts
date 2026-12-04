@@ -56,7 +56,14 @@ export function middleware(request: NextRequest) {
 
   const csp = [
     "default-src 'self'",
-    isDev ? "script-src 'self' 'unsafe-eval' 'unsafe-inline'" : `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
+    // 'wasm-unsafe-eval' lets WebAssembly compile, and nothing else: no JavaScript
+    // eval. wallet_getPrivacyAccount needs it: the 0xbow SDK's Poseidon hash
+    // (circomlibjs) compiles a WebAssembly module. Development already allows it
+    // through 'unsafe-eval', so without this the method works in dev and fails in
+    // production.
+    isDev
+      ? "script-src 'self' 'unsafe-eval' 'unsafe-inline'"
+      : `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
     `style-src ${styleSrc}`,
     `img-src ${imgSrc}`,
     "font-src 'self' data:",
