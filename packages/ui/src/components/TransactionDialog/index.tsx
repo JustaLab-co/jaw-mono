@@ -157,9 +157,6 @@ export const TransactionDialog = ({
 
   const erc20Estimating = !!isPayingWithErc20 && !!estimatingTokenCosts;
 
-  // Reverts, but gas estimated fine, so it stays submittable: warn rather than block.
-  const softRevertWarning = !blockReason && !permissionBlocks && !!assetPreviewWillRevert;
-
   const singleValue = isSingleTransaction ? formatNativeValue(currentTransaction?.value) : null;
   // Dust renders in subscript notation like the fee rows; math keeps using the raw string.
   const singleValueNum = singleValue ? Number(singleValue) : 0;
@@ -349,16 +346,6 @@ export const TransactionDialog = ({
                 <InlineWarning
                   text={PERMISSION_PROBLEM_TEXT[permissionProblem].text}
                   detail={PERMISSION_PROBLEM_TEXT[permissionProblem].detail}
-                />
-              </div>
-            )}
-
-            {/* Reverts but gas estimated fine, so it stays submittable. */}
-            {softRevertWarning && (
-              <div>
-                <InlineWarning
-                  text="Transaction is likely to fail"
-                  detail="Simulation shows this transaction reverting on-chain. You can still submit it, but it will probably fail and consume gas."
                 />
               </div>
             )}

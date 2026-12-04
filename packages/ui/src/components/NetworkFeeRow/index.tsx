@@ -177,7 +177,20 @@ export function NetworkFeeRow({
             />
           );
         }
+        // The calls revert, so a retry fails the same way; a balance revert is a shortfall.
+        if (selectedFeeToken.estimationReverted) {
+          return <InlineWarning text="Transaction will fail" detail={willFailDetail} />;
+        }
         if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
+          // No reason recorded means a balance revert: the calls spend more than the account holds.
+          if (!selectedFeeToken.estimationFailure) {
+            return (
+              <InlineWarning
+                text="Insufficient funds"
+                detail="This account doesn't hold enough of the asset this transaction spends, so the network fee can't be estimated."
+              />
+            );
+          }
           return (
             <div className="flex flex-col items-start gap-1">
               <InlineWarning

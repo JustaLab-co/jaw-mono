@@ -194,10 +194,8 @@ vi.mock('../hooks/useAssetPreview', () => ({
     assetsOut: [],
     assetsIn: [],
     error: false,
-    loading: false,
     simulated: false,
     willRevert: false,
-    revertCause: undefined,
   }),
 }));
 vi.mock('../hooks/usePermissionExecution', () => ({

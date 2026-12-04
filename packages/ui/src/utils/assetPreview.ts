@@ -11,7 +11,6 @@ import { getBlockNumber, simulateBlocks, simulateCalls } from 'viem/actions';
 import { type TransactionCall } from '@jaw.id/core';
 import { getJawPublicClient } from './publicClient';
 import { subscriptDecimal } from './displayFormat';
-import { classifyRevert, type RevertCause } from './transactionFailure';
 import { SYMBOL_CALLDATA, cleanSymbol, decodeSymbol } from './tokenSymbol';
 import { resolveNativeSymbol } from './nativeSymbol';
 
@@ -118,8 +117,6 @@ export interface AssetSimulationResult {
   deltas: AssetDelta[];
   /** True when any call in the batch reverted during simulation — the batch would fail on-chain. */
   willRevert: boolean;
-  /** Set only when `willRevert` — why it reverted, as far as the revert reason reveals. */
-  revertCause?: RevertCause;
   /** The calls ran clean but their token amounts couldn't be read, so `deltas` is empty. */
   unreadable?: boolean;
   /** The gas each call used in the simulation, in order, as the node reports it (intrinsic gas included). */
@@ -365,7 +362,7 @@ export async function simulateAssetChanges({
     throw new SimulationRefusedError();
   }
   const gasUsed = results.map((r) => r.gasUsed);
-  if (failed) return { deltas: [], willRevert: true, revertCause: classifyRevert(failed.error), gasUsed };
+  if (failed) return { deltas: [], willRevert: true, gasUsed };
 
   // The clean run is a verdict on the calls even when the amounts it moved can't be read.
   const units = await resolveTokenUnits(client, assetChanges, blockNumber, {

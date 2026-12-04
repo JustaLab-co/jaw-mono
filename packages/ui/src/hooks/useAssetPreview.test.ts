@@ -130,7 +130,7 @@ describe('useAssetPreview retry', () => {
   });
 
   it('does not retry a simulation that reverts', async () => {
-    simulate.mockResolvedValue({ deltas: [], willRevert: true, revertCause: 'other' });
+    simulate.mockResolvedValue({ deltas: [], willRevert: true });
     await render(props());
     await advance(60_000);
 
@@ -209,7 +209,7 @@ describe('useAssetPreview simulated', () => {
     const rerender = await render(props());
     expect(latest).toMatchObject({ simulated: true, willRevert: false });
 
-    simulate.mockResolvedValueOnce({ deltas: [], willRevert: true, revertCause: 'other' });
+    simulate.mockResolvedValueOnce({ deltas: [], willRevert: true });
     await rerender(props(OTHER_CALLS));
     expect(latest).toMatchObject({ simulated: true, willRevert: true });
   });
@@ -234,46 +234,6 @@ describe('useAssetPreview simulated', () => {
     simulate.mockResolvedValueOnce({ deltas: [], willRevert: false, unreadable: true });
     await render(props());
     expect(latest).toMatchObject({ simulated: true, willRevert: false, error: true });
-  });
-});
-
-describe('useAssetPreview loading', () => {
-  it('is set while the simulation runs and cleared once it answers', async () => {
-    simulate.mockReturnValueOnce(new Promise(() => undefined));
-    const rerender = await render(props());
-    expect(latest?.loading).toBe(true);
-
-    simulate.mockResolvedValueOnce({ deltas: [], willRevert: false });
-    await rerender(props(OTHER_CALLS));
-    expect(latest?.loading).toBe(false);
-
-    await rerender({ ...props(), account: undefined });
-    expect(latest?.loading).toBe(false);
-  });
-
-  it('stays set through the retry waits, since the preview has not answered yet', async () => {
-    simulate.mockRejectedValueOnce(new Error('timeout')).mockResolvedValue(OK);
-    await render(props());
-    expect(latest).toMatchObject({ loading: true, simulated: false, error: false });
-
-    await advance(3_000);
-    expect(latest).toMatchObject({ loading: false, simulated: true, error: false });
-  });
-
-  it('is cleared after the last failed attempt', async () => {
-    simulate.mockRejectedValue(new Error('timeout'));
-    await render(props());
-    await advance(3_000);
-    expect(latest?.loading).toBe(true);
-
-    await advance(10_000);
-    expect(latest).toMatchObject({ loading: false, error: true });
-  });
-
-  it('is cleared at once when the node refuses the batch', async () => {
-    simulate.mockRejectedValue(new SimulationRefusedError());
-    await render(props());
-    expect(latest).toMatchObject({ loading: false, error: true });
   });
 });
 
