@@ -10,15 +10,15 @@ fail=0
 # The second case appends a failing test to the probe and git restores it, so a run killed
 # halfway is caught here by the next one instead of committed.
 probe="$root/packages/ui/src/utils/feePreselect.test.ts"
-keys_probe="$root/apps/keys-jaw-id/src/components/TransactionModal/outflowHold.test.tsx"
+keys_probe="$root/apps/keys-jaw-id/src/components/TransactionModal/feeRefusal.test.tsx"
 for f in "$probe" "$keys_probe"; do
   git -C "$root" diff --quiet -- "$f" || { echo "FAIL      $f has local changes"; exit 1; }
 done
 
 rm -f "$root/packages/core/src/sdk-info.ts"
 if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  5 passed (5)" <<<"$out" \
-  && grep -q "Test Files  1 passed (1)" <<<"$out"; then
-  echo "ok        passes without sdk-info.ts, all 5 ui test files and the keys one run"
+  && grep -q "Test Files  2 passed (2)" <<<"$out"; then
+  echo "ok        passes without sdk-info.ts, all 5 ui test files and the 2 keys ones run"
 else
   echo "FAIL      fails without sdk-info.ts:"; echo "$out"; fail=1
 fi

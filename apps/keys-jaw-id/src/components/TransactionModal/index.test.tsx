@@ -75,6 +75,7 @@ vi.mock('@jaw.id/ui', async (importActual) => {
         setSelectedFeeToken,
         isPayingWithErc20: payingWithErc20,
         refetch: () => undefined,
+        markFeeRefused: () => false,
       };
     },
   };
