@@ -78,6 +78,7 @@ Returns the request as it was opened. It does not include the new passkey's cred
 
 - Needs no connected account and leaves any connected session as it is. In CrossPlatform mode the keys.jaw.id dialog opens straight on the recovery screen, keyed for this one request
 - The screen takes the account your app named, or asks for one. It refuses an account that has no recovery set up on any network before any passkey prompt
+- A refusal made before the passkey prompt creates no passkey: no recovery set up for the account, AppSpecific mode without `recoveryApproveUrl`, or malformed params. A refusal by the recovery service after the prompt, such as its daily limit, comes once the new passkey exists: that passkey is not attached to any account
 - The user names the new passkey (1 to 100 characters) and creates it: on keys.jaw.id in CrossPlatform mode, for your app's domain in AppSpecific mode
 - The request answers as soon as the request is open. The screen stays up with the link for the guardians, the request code to compare with them, and the request's progress
 - The new passkey becomes an owner only after enough guardians approve and the wait has passed, and only on the networks where the request completes. Until then, signing in with it fails with `RecoveryNotFinishedError`
@@ -90,7 +91,7 @@ Returns the request as it was opened. It does not include the new passkey's cred
 | 4001   | User rejected the request                                                                                                                  |
 | -32602 | Invalid params; `recoveryApproveUrl` missing (AppSpecific) or not a valid URL; or recovery is not set up for the account                   |
 | -32603 | The request is open but the new passkey could not be linked to the account. The error's `data` carries the `requestId` and the new passkey |
-| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                           |
+| Other  | The recovery service refused or did not answer, after the new passkey was created. See [Recovery errors](/advanced/recovery-errors)        |
 
 ## Example
 

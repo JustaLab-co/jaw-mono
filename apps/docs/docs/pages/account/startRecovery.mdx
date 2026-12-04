@@ -74,6 +74,8 @@ type StartedRecovery = {
 5. Links the new passkey to the account on the passkey server, so signing in with it later finds the account. When the link fails, it throws `RecoveryPasskeyNotLinkedError` (`-32603`): the request stays open and the guardians can approve it, but signing in finds the account only once the link exists. Retry it with `addPasskeyToAccount(account, credentialId, publicKey, name)` on a `PasskeyManager` from `@jaw.id/core`, using the values the error carries
 6. Does not add the new passkey to this device's stored accounts
 
+The refusals in steps 1 and 2 come before the passkey prompt, so no passkey is created. A refusal by the recovery service in step 4, such as its daily limit, comes after it: the passkey from step 3 already exists, and it is not attached to any account.
+
 After it returns:
 
 - Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment: `buildRecoveryApproveLink(approveUrl, requestId)` from `@jaw.id/core` builds it, and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses or whose path already ends with a request id, and a link longer than 2,048 characters. Follow the request with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`

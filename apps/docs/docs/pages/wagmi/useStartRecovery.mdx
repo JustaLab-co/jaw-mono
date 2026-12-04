@@ -88,7 +88,7 @@ The JAW connector to use. Defaults to the connected connector when it is JAW, el
 
 1. **No connection needed**: the request goes to the JAW connector even when nothing is connected. It throws when the config has no JAW connector
 2. **The wallet's screens**: find the account, review it, create the new passkey, then the status with the link for the guardians and the request code. The screens stay up after the hook resolves, so the user can copy the link
-3. **Refused before any passkey is created** when recovery is not set up for the account on any network
+3. **Refused before any passkey is created** when recovery is not set up for the account on any network. A refusal by the recovery service after the passkey prompt, such as its daily limit, comes once the new passkey exists: that passkey is not attached to any account
 4. **App-Specific mode needs `recoveryApproveUrl`**: without it, the start fails with `-32602` before the screen opens
 5. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
 

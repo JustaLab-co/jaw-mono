@@ -23,6 +23,8 @@ Every call the SDK makes to JAW's recovery service, and the passkey link a recov
 
 `isRecoveryBackendError(value)` is true for a `RecoveryBackendError`, including one thrown by another copy of `@jaw.id/core`.
 
+A request the passkey server refuses as malformed, with HTTP 400 and a list of messages instead of a code, is `invalid_request`, with the messages joined by `; ` as its `detail`.
+
 ### route
 
 | Route                 | The call                                                  | Kind  |
@@ -75,7 +77,7 @@ function describeRecoveryError(error: unknown): RecoveryErrorDescription;
 - any of these after it crossed the provider as a JSON-RPC error, read from its `data`;
 - any of these wrapped as the `cause` of another error.
 
-Anything else, [`RecoveryNetworkCancelError`](#recoverynetworkcancelerror) included, is `{ kind: 'unknown', retry: { kind: 'no' }, stored: null }`. It is pure and never throws, so the keys.jaw.id screens and your app describe the same failure the same way.
+Anything else, [`RecoveryNetworkCancelError`](#recoverynetworkcancelerror), [`OwnerNotRemovedError`](#ownernotremovederror) and [`SignerNotOwnerError`](#signernotownererror) included, is `{ kind: 'unknown', retry: { kind: 'no' }, stored: null }`. It is pure and never throws, so the keys.jaw.id screens and your app describe the same failure the same way.
 
 Every description has `kind`, `retry` and `stored`. These kinds carry more fields:
 
@@ -317,6 +319,34 @@ Thrown by [`account.cancelRecoveryOnNetwork()`](/account/cancelRecoveryOnNetwork
 | `data`            | `object` | `{ name: 'RecoveryNetworkCancelError', requestId, chainId, transactionHash }` |
 
 `describeRecoveryError` gives `unknown` for it. Check it with `instanceof RecoveryNetworkCancelError`, and read the request again with [`account.getRecovery()`](/account/getRecovery) before sending another cancel.
+
+### OwnerNotRemovedError
+
+Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation landed and did not remove the owner: the operation failed inside its transaction, or the network still lists the owner at the block the transaction landed in. The owner can still sign for the account on that network.
+
+| Field             | Type     | Description                                                              |
+| ----------------- | -------- | ------------------------------------------------------------------------ |
+| `code`            | `-32003` | The JSON-RPC transaction rejected error                                  |
+| `ownerBytes`      | `Hex`    | The owner the removal was for                                            |
+| `chainId`         | `number` | The network the removal was sent on                                      |
+| `transactionHash` | `Hex`    | The transaction the operation landed in                                  |
+| `data`            | `object` | `{ name: 'OwnerNotRemovedError', ownerBytes, chainId, transactionHash }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof OwnerNotRemovedError`, and read the owners again with [`account.listOwners()`](/account/listOwners) before trying again.
+
+### SignerNotOwnerError
+
+Thrown by a send ([`account.sendTransaction()`](/account/sendTransaction), [`account.sendCalls()`](/account/sendCalls), and the methods that send through them) when the bundler refuses the operation for its signature and the network says the key the `Account` signs with is not an owner of the account there. That is a passkey another owner removed, for example the old passkey after a recovery: it can still open the account's screens on a device that has it stored, but can no longer sign for the account. Its message is "This passkey no longer controls this account on" the network's name. When the owners cannot be read, or the key is still an owner, the send throws the bundler's own error instead.
+
+| Field     | Type      | Description                                         |
+| --------- | --------- | --------------------------------------------------- |
+| `code`    | `-32003`  | The JSON-RPC transaction rejected error             |
+| `account` | `Address` | The account the operation was sent from             |
+| `chainId` | `number`  | The network the operation was sent on               |
+| `cause`   | `unknown` | The bundler's refusal                               |
+| `data`    | `object`  | `{ name: 'SignerNotOwnerError', account, chainId }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof SignerNotOwnerError`, and sign in with a passkey that still owns the account.
 
 ## Limits
 

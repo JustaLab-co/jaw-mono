@@ -197,7 +197,7 @@ function LostPasskey({ account }: { account?: Address }) {
 
 `data` holds the request: `requestId`, `account`, `subject` (the new passkey's public key), `salt` and `expiry`. Keep the `requestId` to follow the request.
 
-The start is refused before any passkey is created when recovery is not set up for the account on any network.
+The start is refused before any passkey is created when recovery is not set up for the account on any network. A refusal by the recovery service after the passkey prompt, such as its daily limit, comes once the new passkey exists: that passkey is not attached to any account.
 
 ### 5. Follow a Request
 
@@ -500,7 +500,7 @@ if (oldPasskey) {
 }
 ```
 
-A removal is an ordinary transaction on one network, paid like any other. Other networks keep the old passkey until it is removed there too.
+A removal is an ordinary transaction on one network, paid like any other. Other networks keep the old passkey until it is removed there too. `removeOwner` resolves only once the network no longer lists the passkey, and throws `OwnerNotRemovedError` when the removal did not take effect, so the old passkey still works there. A removed passkey can still open the account's screens on a device that has it stored, but it can no longer sign for the account on that network: its sends fail with `SignerNotOwnerError`.
 
 ## Handling Failures
 
