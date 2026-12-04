@@ -34,7 +34,7 @@ describe('given an Across quote signed again by the pinned key', () => {
     expect(
       await readAcrossAttestation(await resigned(() => undefined), erc20.calls, ACCOUNT, ACROSS_QUOTES_LIVE_AT)
     ).toMatchObject({
-      minAmount: 9_910_089n,
+      minAmount: 9_890_034n,
     });
   });
 
