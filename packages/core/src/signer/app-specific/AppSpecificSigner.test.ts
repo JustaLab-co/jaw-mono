@@ -424,6 +424,23 @@ describe('AppSpecificSigner', () => {
             );
         });
 
+        it('should refuse wallet_derivePrivacyKeys with 4200 and no dialog', async () => {
+            // In this mode the passkey belongs to the dApp's domain and PRF would run in its
+            // page. keys.jaw.id's CLI bridge also runs the SDK in this mode, so this refusal
+            // is what keeps a bridge client from asking for a site's key.
+            await expect(
+                signer.request({ method: 'wallet_derivePrivacyKeys', params: [{ purpose: 'privacy-pools/v1' }] })
+            ).rejects.toMatchObject({ code: 4200 });
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        it('should refuse malformed wallet_derivePrivacyKeys params with -32602 before anything else', async () => {
+            await expect(
+                signer.request({ method: 'wallet_derivePrivacyKeys', params: [{ purpose: 'Not A Purpose' }] })
+            ).rejects.toMatchObject({ code: -32602 });
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
         it('should reject an eth_sendTransaction without `to` with -32602 and no dialog', async () => {
             // Arrange
             const request: RequestArguments = {

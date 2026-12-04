@@ -20,6 +20,13 @@ export { jawHttp } from './utils/jawHttp.js';
 // app-specific mode (where it would run in the dApp's page) does not offer it.
 export { derivePrfKeys, PrfUnavailableError, type EvaluatePrfOptions } from './prf/index.js';
 
+// wallet_derivePrivacyKeys param check, so keys refuses a malformed request with the same
+// rule as the SDK: a page can post to keys directly, without the SDK's check in between.
+export {
+    normalizeDerivePrivacyKeysParams,
+    type NormalizedDerivePrivacyKeysParams,
+} from './rpc/derivePrivacyKeysParams.js';
+
 // Safe (multisig) transactions read from the Safe's point of view, for the screens in
 // keys and @jaw.id/ui that show what a Safe transaction does before an owner approves it.
 // Pure helpers over the typed data or calldata being signed.

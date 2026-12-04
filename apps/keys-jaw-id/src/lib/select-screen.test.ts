@@ -18,6 +18,8 @@ const MODAL_REQUESTS = [
   // Signs nothing, but it puts a screen up and holds it until the user is done,
   // which is the shape this set is about.
   SDKRequestType.ADD_FUNDS,
+  // Signs nothing either: a consent screen held open until the key is sent or refused.
+  SDKRequestType.DERIVE_PRIVACY_KEYS,
 ];
 
 const ALL_PHASES: Phase[] = [

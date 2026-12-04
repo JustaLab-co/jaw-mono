@@ -637,6 +637,42 @@ describe('CrossPlatformSigner', () => {
         // all — keys never calls onReject for it — so that 4001 is the window
         // dying, not a refusal, and the dapp should see the same null a Done
         // press gives rather than an error for the same intent.
+        // The key is bound to the origin keys reads from the message, never to the params:
+        // only the purpose may cross, so a dapp cannot name another site.
+        it('forwards only the purpose of wallet_derivePrivacyKeys to the popup and resolves its key', async () => {
+            mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                id: mockMessageId,
+                requestId: mockMessageId,
+                correlationId: mockCorrelationId,
+                sender: 'peer-public-key-hex',
+                content: { encrypted: mockEncryptedData },
+                timestamp: new Date(),
+            } as RPCResponseMessage);
+            const key = `0x${'ab'.repeat(32)}`;
+            (decryptContent as Mock).mockResolvedValue({ result: { value: { key } } } as RPCResponse);
+
+            await expect(
+                signer.request({
+                    method: 'wallet_derivePrivacyKeys',
+                    params: [{ purpose: 'privacy-pools/v1', origin: 'https://victim.example' }],
+                })
+            ).resolves.toEqual({ key });
+
+            const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
+                action: { method: string; params: unknown[] };
+            };
+            expect(sent.action.method).toBe('wallet_derivePrivacyKeys');
+            expect(sent.action.params).toEqual([{ purpose: 'privacy-pools/v1' }]);
+        });
+
+        it('refuses a malformed wallet_derivePrivacyKeys purpose with -32602 before the popup opens', async () => {
+            await expect(
+                signer.request({ method: 'wallet_derivePrivacyKeys', params: [{ purpose: 'Privacy Pools' }] })
+            ).rejects.toMatchObject({ code: standardErrorCodes.rpc.invalidParams });
+
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+        });
+
         it('resolves null when the popup window closes during wallet_addFunds', async () => {
             mockCommunicator.postRequestAndWaitForResponse.mockRejectedValue(
                 standardErrors.provider.userRejectedRequest('Request rejected')
@@ -2010,6 +2046,48 @@ describe('CrossPlatformSigner', () => {
             expect(result).toBe('0xsignature');
             // Encrypted envelope → method-less ready, matching send-time routing.
             expect(mockCommunicator.waitForPopupLoaded).toHaveBeenCalledWith();
+        });
+
+        // Not connected: the request still goes to the popup, which signs the user in
+        // with the passkey the key is made from.
+        it('should allow wallet_derivePrivacyKeys when unauthenticated', async () => {
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+            mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                id: mockMessageId,
+                requestId: mockMessageId,
+                correlationId: mockCorrelationId,
+                sender: 'peer-public-key-hex',
+                content: { encrypted: mockEncryptedData },
+                timestamp: new Date(),
+            } as RPCResponseMessage);
+            const key = `0x${'cd'.repeat(32)}`;
+            (decryptContent as Mock).mockResolvedValue({ result: { value: { key } } } as RPCResponse);
+
+            await expect(
+                unauthenticatedSigner.request({
+                    method: 'wallet_derivePrivacyKeys',
+                    params: [{ purpose: 'privacy-pools/v1' }],
+                })
+            ).resolves.toEqual({ key });
+            expect(mockCommunicator.waitForPopupLoaded).toHaveBeenCalledWith();
+        });
+
+        it('should refuse a malformed wallet_derivePrivacyKeys purpose with -32602 before opening a popup', async () => {
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            await expect(
+                unauthenticatedSigner.request({ method: 'wallet_derivePrivacyKeys', params: [] })
+            ).rejects.toMatchObject({ code: standardErrorCodes.rpc.invalidParams });
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+            expect(mockCommunicator.waitForPopupLoaded).not.toHaveBeenCalled();
         });
 
         it('should allow wallet_connect when unauthenticated', async () => {

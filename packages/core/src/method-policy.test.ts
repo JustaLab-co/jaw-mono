@@ -23,6 +23,8 @@ describe('method-policy', () => {
             // Shows the account's own address on a wallet surface. Serving it
             // headlessly would let a page read the address with no user gesture.
             'wallet_addFunds',
+            // Hands the app a key made from the passkey: always behind a consent screen.
+            'wallet_derivePrivacyKeys',
         ]) {
             expect(isSilentMethod(method)).toBe(false);
             expect(requiresInteraction(method)).toBe(true);

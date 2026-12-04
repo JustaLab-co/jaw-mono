@@ -1,0 +1,128 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { bytesToHex } from 'viem';
+import { DeriveKeyDialog, isPasskeyCancel } from '@jaw.id/ui';
+import { standardErrorCodes, JAW_RPC_URL } from '@jaw.id/core';
+import { normalizeDerivePrivacyKeysParams, PrfUnavailableError } from '@jaw.id/core/internal';
+import { useAuth } from '../../hooks';
+import { PasskeyService } from '../../lib/passkey-service';
+import { privacyKeysLabel } from '../../lib/privacy-keys';
+
+export interface DerivePrivacyKeysModalProps {
+  /** Origin for the session lookup, as the other modals pass it. */
+  sessionOrigin?: string;
+  /** The verified origin of this request: the key is bound to it. */
+  requestOrigin: string;
+  /** The request's params as received. Checked here: a page can post to keys without the SDK. */
+  params: unknown;
+  apiKey?: string;
+  appName?: string;
+  appLogoUrl?: string;
+  isSuccess?: boolean;
+  onSuccess: (key: `0x${string}`) => void;
+  onError: (error: Error, errorCode?: number) => void;
+}
+
+/**
+ * The keys side of wallet_derivePrivacyKeys: asks for consent, evaluates PRF on the
+ * connected account's passkey, and returns one 32-byte key bound to the
+ * requesting origin. The PRF output never leaves `derivePrfKeys`; only the
+ * derived key is sent, encrypted, to that origin.
+ */
+export const DerivePrivacyKeysModal = ({
+  sessionOrigin,
+  requestOrigin,
+  params,
+  apiKey,
+  appName,
+  appLogoUrl,
+  isSuccess,
+  onSuccess,
+  onError,
+}: DerivePrivacyKeysModalProps) => {
+  const { credentialId, walletAddress, isLoading } = useAuth({ origin: sessionOrigin });
+
+  // Checked before the consent screen shows anything: the params with the SDK's own
+  // rule (a page can post to keys without the SDK), and the origin, which must be a
+  // real web origin to get a key of its own.
+  const request = useMemo(():
+    | { ok: true; purpose: string; label: string }
+    | { ok: false; error: Error; code: number } => {
+    let purpose: string;
+    try {
+      purpose = normalizeDerivePrivacyKeysParams(params).purpose;
+    } catch (error) {
+      return { ok: false, error: error as Error, code: standardErrorCodes.rpc.invalidParams };
+    }
+    try {
+      return { ok: true, purpose, label: privacyKeysLabel(requestOrigin, purpose) };
+    } catch (error) {
+      return { ok: false, error: error as Error, code: standardErrorCodes.provider.unauthorized };
+    }
+  }, [params, requestOrigin]);
+  useEffect(() => {
+    if (!request.ok) onError(request.error, request.code);
+    // Once per request: the modal is keyed by request id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  const mainnetRpcUrl = useMemo(
+    () => (apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`),
+    [apiKey]
+  );
+
+  const approve = useCallback(async () => {
+    if (!credentialId || !request.ok) return;
+    const { label } = request;
+    setIsProcessing(true);
+    setErrorMessage('');
+    try {
+      const keys = await new PasskeyService({ apiKey }).derivePrfKeys(credentialId, [label]);
+      const key = keys[label];
+      const hex = bytesToHex(key);
+      key.fill(0);
+      onSuccess(hex);
+    } catch (error) {
+      setIsProcessing(false);
+      if (isPasskeyCancel(error)) {
+        onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+        return;
+      }
+      if (error instanceof PrfUnavailableError) {
+        // Shown here and sent to the app, which can tell its user what to do.
+        setErrorMessage(error.message);
+        onError(error, standardErrorCodes.provider.unsupportedMethod);
+        return;
+      }
+      setErrorMessage(error instanceof Error ? error.message : 'Could not create the key');
+    }
+  }, [apiKey, credentialId, onError, onSuccess, request]);
+
+  const cancel = () => {
+    if (!isProcessing) onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+  };
+
+  if (!request.ok) return null;
+
+  return (
+    <DeriveKeyDialog
+      open={true}
+      onOpenChange={() => undefined}
+      origin={requestOrigin}
+      purpose={request.purpose}
+      appName={appName}
+      appLogoUrl={appLogoUrl}
+      accountAddress={walletAddress ?? undefined}
+      mainnetRpcUrl={mainnetRpcUrl}
+      onApprove={approve}
+      onCancel={cancel}
+      isProcessing={isProcessing}
+      isSuccess={isSuccess}
+      errorMessage={errorMessage}
+      canApprove={!isProcessing && !isLoading && !!credentialId}
+    />
+  );
+};

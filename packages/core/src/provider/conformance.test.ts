@@ -119,6 +119,9 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // Signs nothing, but the receive screen has no address to show without an
     // account, so it resolves one through the same throwaway signer.
     wallet_addFunds: { kind: 'ephemeral' },
+    // The key comes from the account's passkey, so it resolves the account the
+    // same way the signing methods do.
+    wallet_derivePrivacyKeys: { kind: 'ephemeral' },
 
     // Refused outright, before the session is even consulted: eth_sign is blind
     // signing, and 4200 says "this wallet does not offer it" rather than
