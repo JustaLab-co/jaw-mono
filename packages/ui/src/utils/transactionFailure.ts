@@ -15,6 +15,9 @@ export type RevertCause = 'balance' | 'other';
 /** The `gasEstimationError` value that means a shortfall rather than a generic failure. */
 export const INSUFFICIENT_FUNDS_ERROR = 'Insufficient funds';
 
+/** The `gasEstimationError` value for calls that spend more of an asset than the account holds. */
+export const SPEND_SHORT_ERROR = 'Insufficient funds for the calls';
+
 /** Revert messages meaning "not enough of the asset", across common token implementations. */
 const BALANCE_REVERT_PATTERNS = [
   'exceeds balance', // OZ v4: "ERC20: transfer amount exceeds balance"
@@ -112,7 +115,10 @@ export function resolveBlockReason({
   if (hasSelectablePaymentOption && !gasError) return null;
 
   // No option can pay, or the ETH leg fell short of the prefund (dust ETH stays selectable).
-  const feeShort = !hasSelectablePaymentOption || gasEstimationError === INSUFFICIENT_FUNDS_ERROR;
+  const feeShort =
+    !hasSelectablePaymentOption ||
+    gasEstimationError === INSUFFICIENT_FUNDS_ERROR ||
+    gasEstimationError === SPEND_SHORT_ERROR;
   if (feeShort && feeEstimationFailure) return callsRevert ? 'will-fail' : 'estimation-failed';
   return feeShort ? 'funds' : 'will-fail';
 }
