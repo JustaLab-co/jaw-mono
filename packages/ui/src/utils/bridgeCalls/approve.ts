@@ -45,7 +45,8 @@ export function readBridgeApprove(
 function spenderProvider(chain: BridgeChain, spender: string): BridgeProvider | undefined {
   const { across, relay } = chain;
   if (!isAddress(spender, { strict: false })) return undefined;
-  if (chain.lifi && isAddressEqual(chain.lifi.diamond, spender)) return 'lifi';
+  const lifiSpenders = chain.lifi ? [chain.lifi.diamond, chain.lifi.permit2Proxy] : [];
+  if (lifiSpenders.some((address) => address && isAddressEqual(address, spender))) return 'lifi';
   const acrossSpenders = across
     ? [across.spokePool, across.periphery, across.previousPeriphery, across.prefundedStore]
     : [];
