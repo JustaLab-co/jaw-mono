@@ -28,6 +28,11 @@ vi.mock('../../hooks/useAddressIdentities', () => ({
 }));
 vi.mock('../../hooks/useReverseIdentity', () => ({ useReverseIdentity: () => ({}) }));
 vi.mock('../../hooks/useDecodedCalldata', () => ({ useDecodedCalldata: () => ({}) }));
+// Tooltips render inline, so the detail behind a fee warning is read too.
+vi.mock('../ui/tooltip', () => {
+  const Pass = ({ children }: { children?: ReactNode }) => <>{children}</>;
+  return { Tooltip: Pass, TooltipContent: Pass, TooltipProvider: Pass, TooltipTrigger: Pass };
+});
 
 import { Erc20EstimationError, estimateErc20PaymasterCosts, type Account } from '@jaw.id/core';
 import { TransactionDialog } from './index';
@@ -233,5 +238,24 @@ describe('a fee estimate that fails because the calls revert, after the owner pi
     expect(text).toContain(rowText);
     expect(text).not.toContain('Estimation failed');
     expect(confirm.disabled).toBe(true);
+  });
+
+  it('blames the calls, not the fee token, on a balance revert', async () => {
+    erc20Mock.mockResolvedValue([usdcEstimate]);
+    const ethLeg = vi.fn(async () => '0.0002');
+    const { read } = await open(account(ethLeg), [eth(10n ** 18n), usdc], PREVIEWS.clean);
+    await act(async () => feeNow.setSelectedFeeToken({ ...usdc, ...usdcEstimate, isSelectable: true }));
+
+    const balanceRevert = bundlerRevert(REVERTS[1][1]);
+    erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', balanceRevert, USDC));
+    ethLeg.mockRejectedValue(balanceRevert);
+    await act(async () => feeNow.refetch());
+    for (let i = 0; i < 30; i++) await act(() => Promise.resolve());
+
+    const { text } = read();
+    expect(text).toContain("doesn't hold enough of the asset this transaction spends");
+    expect(text).not.toContain('to cover the network fee');
+    expect(text).not.toContain('Pick another token');
+    expect(text).not.toContain('Retry');
   });
 });
