@@ -181,6 +181,10 @@ async function settleReads() {
 /** What each network's manager holds for the request; none, unless a test says so. */
 let held: (chainId: number, requestId: Hex) => ManagerHold;
 let chainReads: ManagerReads;
+/** Every network's manager holds every request: each one the backend reports as waiting landed. */
+const managersHoldEvery = () => {
+  held = () => ({ account: ACCOUNT, executeAt: '2030-01-03T00:00:00.000Z' });
+};
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -238,6 +242,7 @@ describe('the account’s pending requests', () => {
       requestId: idOf(n),
       createdAt: new Date(Date.UTC(2030, 0, 1) - n * 60_000).toISOString(),
     }));
+    managersHoldEvery();
     await render();
     await settleReads();
 
@@ -272,8 +277,20 @@ describe('the account’s pending requests', () => {
     expect(latest?.status === 'pending' && latest.requests[0]).toMatchObject({ threshold: null, collected: null });
   });
 
+  // A cancel sent straight to the manager leaves the backend reporting the network as waiting out
+  // the delay until that wait would have ended.
+  it('says nothing is pending when the backend reports a request waiting out its delay that no manager holds', async () => {
+    history = [entry(['REQUESTED'])];
+    await render();
+    await settleReads();
+
+    expect(chainReads).toContainEqual({ chainId: 1, requestId: REQUEST_ID });
+    expect(latest?.status).toBe('none');
+  });
+
   it('reads no approvals for a request past collecting them', async () => {
     history = [entry(['REQUESTED'])];
+    managersHoldEvery();
     await render();
 
     expect(chainReads).toEqual([{ chainId: 1, requestId: REQUEST_ID }]);
@@ -311,6 +328,7 @@ describe('when the read fails', () => {
 
   it('keeps the requests it found on screen, marked stale, when a read again fails', async () => {
     history = [entry(['REQUESTED'])];
+    managersHoldEvery();
     await render();
     expect(latest?.status).toBe('pending');
 
@@ -377,6 +395,7 @@ describe('when the read fails', () => {
 
     down = false;
     history = [entry(['REQUESTED'])];
+    managersHoldEvery();
     await wait(PENDING_RECOVERIES_RETRY_MS[0]);
     // The list and the chain reads that follow it land after the try starts.
     await settleReads();

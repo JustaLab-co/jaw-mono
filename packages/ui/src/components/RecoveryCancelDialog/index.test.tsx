@@ -439,6 +439,35 @@ describe('reviewing the request', () => {
     expect(text).not.toContain('An owner of this account cancelled the request.');
   });
 
+  // A cancel sent straight to the manager leaves the backend reporting the network as waiting out
+  // the delay until that wait would have ended.
+  it('has nothing to cancel where the backend still reports the request waiting while the manager holds none, and says it is closed there', async () => {
+    manager = { 8453: 'gone' };
+    const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'REQUESTED', DUE)] }) });
+
+    expect(text).toContain('Nothing to cancel');
+    expect(text).toContain(
+      'This request is no longer open. It was cancelled, or it was completed outside this wallet. Check who controls your account.'
+    );
+    expect(text).toContain('Closed on Base.');
+    expect(text).not.toContain('A cancel can’t be sent right now');
+    expect(text).not.toContain('Paid by JAW');
+    expect(button('Cancel recovery')?.disabled).toBe(true);
+  });
+
+  it('cancels where the manager still holds the request, and says it is closed where the manager holds none', async () => {
+    manager = { 8453: 'gone', 1: 'held' };
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'REQUESTED', DUE)] }),
+    });
+
+    expect(text).toContain('EthereumIncluded');
+    expect(text).toContain('BaseNothing to cancel hereNot included');
+    expect(text).toContain('Closed on Base.');
+    expect(text).not.toContain('Closed on Ethereum');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
+  });
+
   it('has nothing to cancel once the request ended', async () => {
     manager = {};
     const text = await show({ ceremony: ceremony({ chains: [chain(8453, 'EXECUTED')] }) });
@@ -802,6 +831,35 @@ describe('cancelling with a transaction where a relayed cancel can’t reach the
 
     expect(text).toContain('Cancelled on Ethereum. The request can no longer complete there.');
     expect(readRecoveryRequestNetworks.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('keeps saying it cancelled the request there once the networks read again find the manager holds none', async () => {
+    manager = { 1: 'gone' };
+    getRecoveryConfig.mockResolvedValue({ chains: [on(8453)] });
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(1, 'DISABLED', DUE)] }),
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state: 'done' },
+    });
+
+    expect(text.match(/Cancelled on Ethereum\. The request can no longer complete there\./g)).toHaveLength(1);
+    expect(text).not.toContain('Closed on Ethereum');
+    expect(text).not.toContain('A cancel can’t be sent right now');
+    expect(offer('Ethereum')).toBeUndefined();
+  });
+
+  it('says the cancel it sent landed once, beside a network that is closed without it', async () => {
+    manager = { 8453: 'gone', 1: 'gone' };
+    const text = await show({
+      ceremony: ceremony({ chains: [chain(8453, 'REQUESTED', DUE), chain(1, 'DISABLED', DUE)] }),
+      onCancelOnNetwork: sendOnNetwork,
+      connectedChainId: 1,
+      networkCancel: { chainId: 1, state: 'done' },
+    });
+
+    expect(text.match(/Cancelled on Ethereum\. The request can no longer complete there\./g)).toHaveLength(1);
+    expect(text).toContain('Closed on Base.');
   });
 
   it('says why the transaction failed and offers to send it again', async () => {

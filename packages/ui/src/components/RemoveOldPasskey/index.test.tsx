@@ -157,8 +157,26 @@ describe('the offer to remove the old passkey', () => {
 
     expect(container.textContent).toContain('The passkey wasn’t removed');
     // In plain words: the error's own message can carry addresses and call data.
-    expect(container.textContent).toContain('It couldn’t be removed on Base. Try again.');
+    expect(container.textContent).toContain('The old passkey couldn’t be removed. It still works on Base. Try again.');
     expect(container.textContent).not.toContain('Cannot remove the last owner of this account');
+  });
+
+  it('says the old passkey still works, and shows no success, when core says the removal did not remove it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValue(
+      Object.assign(new Error(`Owner ${OLD} was not removed on chain 8453`), {
+        name: 'OwnerNotRemovedError',
+        code: -32003,
+        transactionHash: TX,
+      })
+    );
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+
+    expect(container.textContent).toContain('The old passkey couldn’t be removed. It still works on Base. Try again.');
+    expect(container.textContent).not.toContain('Old passkey removed on Base');
+    expect(container.querySelector('a[href$="/tx/' + TX + '"]')).toBeNull();
   });
 
   it('reads the owners again on Done after a removal, and offers nothing once no old passkey is left', async () => {
@@ -188,7 +206,7 @@ describe('the offer to remove the old passkey', () => {
     expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLDER]);
   });
 
-  it('goes back to the confirm step for the same passkey from a failed removal, and removes it on a second confirm', async () => {
+  it('removes the same passkey again on Try again after a failed removal, and shows it removed once that succeeds', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     removeOwner.mockRejectedValueOnce(new Error('bundler down')).mockResolvedValue(TX);
     await show();
@@ -196,9 +214,7 @@ describe('the offer to remove the old passkey', () => {
     await click('Remove passkey');
     expect(container.textContent).toContain('The passkey wasn’t removed');
 
-    await click('Back');
-    expect(button('Remove passkey')).toBeDefined();
-    await click('Remove passkey');
+    await click('Try again');
 
     expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLD]);
     expect(container.textContent).toContain('Old passkey removed on Base');

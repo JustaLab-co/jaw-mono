@@ -36,12 +36,15 @@ import {
   recoveryNetworkCancelRetryable,
   recoveryNetworkCancelText,
   recoveryNewPasskeyIsOwner,
+  recoveryClosedOnChainIds,
+  recoveryClosedOnText,
   recoveryCodeOf,
   recoveryNetworkText,
   recoveryNothingToCancel,
   recoveryOnNetworks,
   recoveryRequestEndingText,
   recoveryRequestStage,
+  recoveryWarningDueAt,
   recoveryWarningSaysCancel,
   recoveryWarningStage,
   recoveryWarningText,
@@ -161,6 +164,18 @@ describe('the soonest a request could finish', () => {
     expect(formatRecoveryCouldFinish({ ...base, chains: [chain(8453, 'DISABLED', at(5, 7, 0))] }, DAY2, NOW)).toBe(
       'Thu 7:00 AM'
     );
+  });
+
+  // A cancel sent straight to #8453's manager: the backend still reports it waiting there.
+  it('leaves out the time of a network the backend reports waiting whose manager holds no request', () => {
+    const waiting = {
+      chains: [chain(8453, 'REQUESTED', at(5, 9, 30)), chain(1, 'REQUESTED', at(6, 13, 10))],
+      collected: 2,
+      threshold: 2,
+    };
+
+    expect(formatRecoveryCouldFinish(waiting, DAY2, NOW, [gone(8453), held(1, at(6, 13, 10))])).toBe('Fri 1:10 PM');
+    expect(formatRecoveryCouldFinish(waiting, DAY2, NOW, [gone(8453), unread(1)])).toBe('Fri 1:10 PM');
   });
 
   it('counts the wait from now for a request a network holds with no time read', () => {
@@ -290,6 +305,39 @@ describe('where a request stands', () => {
     expect(recoveryRequestStage({ chains: [...chains] })).toBe(stage);
   });
 
+  // A cancel sent straight to the manager leaves the backend reporting REQUESTED until the wait
+  // would have ended there, then SKIPPED.
+  it('reads a network the backend reports waiting as closed where the manager was read and holds no request', () => {
+    const waiting = { chains: [chain(8453, 'REQUESTED', at(6, 13, 10))] };
+
+    expect(recoveryRequestStage(waiting, [gone(8453)])).toBe('closed');
+    expect(recoveryRequestStage(waiting, [held(8453, at(6, 13, 10))])).toBe('waiting');
+    expect(recoveryRequestStage(waiting, [unread(8453)])).toBe('waiting');
+    expect(recoveryRequestStage(waiting, null)).toBe('waiting');
+    expect(recoveryRequestStage(waiting)).toBe('waiting');
+  });
+
+  it('keeps a request waiting on its other networks when one of them is closed on chain', () => {
+    const two = { chains: [chain(8453, 'REQUESTED'), chain(1, 'REQUESTED')] };
+
+    expect(recoveryRequestStage(two, [gone(8453), held(1, null)])).toBe('waiting');
+    expect(recoveryRequestStage(two, [gone(8453), gone(1)])).toBe('closed');
+    expect(recoveryRequestStage({ chains: [chain(8453, 'REQUESTED'), chain(1, 'CANCELLED')] }, [gone(8453)])).toBe(
+      'cancelled'
+    );
+  });
+
+  it('names the networks the backend reports waiting whose manager holds no request, and none it could not read', () => {
+    const request = {
+      chains: [chain(8453, 'REQUESTED'), chain(1, 'REQUESTED'), chain(10, 'REQUESTED'), chain(42_161, 'PENDING')],
+    };
+    const onChain = [gone(8453), unread(1), held(10, null), gone(42_161)];
+
+    expect(recoveryClosedOnChainIds(request, onChain)).toEqual([8453]);
+    expect(recoveryClosedOnChainIds(request, null)).toEqual([]);
+    expect(recoveryClosedOnText([8453, 1], names)).toBe('Closed on #8453 and #1.');
+  });
+
   it('labels every network status in plain words', () => {
     expect(RECOVERY_REQUEST_NETWORK_TEXT.QUEUE_BLOCKED).toBe('On hold');
     expect(RECOVERY_REQUEST_NETWORK_TEXT.NOT_INCLUDED).toBe('Set up after this request');
@@ -302,6 +350,12 @@ describe('where a request stands', () => {
     expect(recoveryNetworkText(chain(1, 'FAILED'), held(1, at(6, 12)))).toBe('Still open');
     expect(recoveryNetworkText(chain(1, 'FAILED'), gone(1))).toBe('Didn’t go through');
     expect(recoveryNetworkText(chain(1, 'FAILED'))).toBe('Didn’t go through');
+  });
+
+  it('labels a network the backend reports waiting as closed where the manager holds no request', () => {
+    expect(recoveryNetworkText(chain(1, 'REQUESTED', at(6, 12)), gone(1))).toBe('Closed');
+    expect(recoveryNetworkText(chain(1, 'REQUESTED', at(6, 12)), unread(1))).toBe('Finishing…');
+    expect(recoveryNetworkText(chain(1, 'REQUESTED', at(6, 12)), held(1, at(6, 12)))).toBe('Finishing…');
   });
 });
 
@@ -463,8 +517,25 @@ describe('whether there is nothing to cancel', () => {
   it('never while a network is live on chain, could not be read, or is cancellable by status', () => {
     expect(recoveryNothingToCancel({ chains: [chain(1, 'FAILED')] }, [held(1, null)])).toBe(false);
     expect(recoveryNothingToCancel({ chains: [chain(1, 'FAILED')] }, [unread(1)])).toBe(false);
-    expect(recoveryNothingToCancel({ chains: [chain(1, 'REQUESTED')] }, [gone(1)])).toBe(false);
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'REQUESTED')] }, [unread(1)])).toBe(false);
     expect(recoveryNothingToCancel({ chains: [chain(1, 'COLLECTING')] }, null)).toBe(false);
+  });
+
+  it.each(['PENDING', 'CANCEL_NOT_DELIVERED', 'DISABLED'] as const)(
+    'never while the backend may still send the request on a network it reports %s, whatever the manager holds now',
+    (status) => {
+      expect(recoveryNothingToCancel({ chains: [chain(1, status)] }, [gone(1)])).toBe(false);
+    }
+  );
+
+  it('once the manager holds no request on a network the backend still reports waiting out its delay', () => {
+    expect(recoveryNothingToCancel({ chains: [chain(1, 'REQUESTED', at(6, 12))] }, [gone(1)])).toBe(true);
+    expect(
+      recoveryNothingToCancel({ chains: [chain(1, 'REQUESTED', at(6, 12)), chain(10, 'REQUESTED')] }, [
+        gone(1),
+        held(10, null),
+      ])
+    ).toBe(false);
   });
 });
 
@@ -614,6 +685,34 @@ describe('the owner’s warning', () => {
       /^Your guardians approved a request to add a new passkey\. It completes on .+ unless you cancel it\.$/
     );
     expect(text).toContain('(46h 10m left)');
+  });
+
+  // A cancel sent straight to #1's manager: the backend still reports it waiting there.
+  it('never takes a network the backend reports waiting as waiting where its manager holds no request', () => {
+    const closedOnOne = request({
+      chains: [chain(1, 'REQUESTED', at(5, 9)), chain(10, 'REQUESTED', at(6, 14, 52))],
+      onChain: [gone(1), held(10, at(6, 13, 10))],
+    });
+    expect(recoveryWarningStage(closedOnOne)).toBe('waiting');
+    expect(recoveryWarningDueAt(closedOnOne)).toBe(at(6, 13, 10));
+
+    const uncheckedElsewhere = request({
+      chains: [chain(1, 'REQUESTED', at(5, 9))],
+      onChain: [gone(1), unread(10)],
+      uncheckedChainIds: [10],
+    });
+    expect(recoveryWarningStage(uncheckedElsewhere)).toBe('unchecked');
+    expect(recoveryWarningDueAt(uncheckedElsewhere)).toBeUndefined();
+    expect(recoveryWarningText(uncheckedElsewhere, names, NOW)).toBe(
+      'Someone asked to add a new passkey to this account. We couldn’t check #10, so it may still be open there.'
+    );
+  });
+
+  it('never asks for more approvals for a request that reached a network, though its manager there holds none', () => {
+    const reached = request({ chains: [chain(1, 'REQUESTED', at(5, 9)), chain(10, 'COLLECTING')], onChain: [gone(1)] });
+
+    expect(recoveryWarningStage(reached)).not.toBe('collecting');
+    expect(recoveryWarningText(reached, names, NOW)).not.toMatch(/needs .*approval|still needs/);
   });
 
   it('takes a request the manager holds as approved, whatever the backend says there', () => {

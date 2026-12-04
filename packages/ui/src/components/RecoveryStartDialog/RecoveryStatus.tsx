@@ -29,6 +29,8 @@ import {
   formatRecoveryOpenUntil,
   formatRecoveryTimeLeft,
   recoveryApproveLink,
+  recoveryClosedOnChainIds,
+  recoveryClosedOnText,
   recoveryCodeOf,
   recoveryExpiryKnown,
   recoveryNetworkText,
@@ -98,7 +100,9 @@ export interface RecoveryStatusProps {
  * stage it is at. Collecting, or on hold after enough approvals: the guardians, the link to send
  * them and when it closes. Waiting: the approvals and each network's time left. Paused: the
  * networks where recovery is switched off. Executed: the networks and the way in. Cancelled,
- * expired or failed: a plain ending. A network shows its own status whatever the others do.
+ * expired or failed: a plain ending. A network shows its own status whatever the others do. A
+ * network the backend still reports as waiting whose manager holds no request reads as closed, and
+ * an ending names it ("Closed on Base.").
  * Guardians that could not be read are never shown as an empty list.
  */
 export function RecoveryStatus({
@@ -146,7 +150,7 @@ export function RecoveryStatus({
     </Button>
   );
 
-  const stage = ceremony ? recoveryRequestStage(ceremony) : 'unknown';
+  const stage = ceremony ? recoveryRequestStage(ceremony, onChain) : 'unknown';
   if (!ceremony || problem || stage === 'unknown') {
     return (
       <RecoveryScreen footer={doneButton('Done')}>
@@ -411,6 +415,8 @@ export function RecoveryStatus({
   }
 
   const ending = recoveryRequestEndingText(stage, onChain, chainNames);
+  // A network the backend still reports as waiting whose manager holds no request: closed there.
+  const closedOn = recoveryClosedOnChainIds(ceremony, onChain);
   return (
     <RecoveryScreen
       footer={
@@ -426,7 +432,9 @@ export function RecoveryStatus({
         )
       }
     >
-      <RecoveryScreenTitle title={ending.title}>{ending.detail}</RecoveryScreenTitle>
+      <RecoveryScreenTitle title={ending.title}>
+        {closedOn.length > 0 ? `${recoveryClosedOnText(closedOn, chainNames)} ${ending.detail}` : ending.detail}
+      </RecoveryScreenTitle>
       {errorLine}
     </RecoveryScreen>
   );
@@ -527,7 +535,10 @@ function CeremonyNetworks({
 }
 
 function CeremonyNetworkState({ chain, onChain }: { chain: CeremonyChain; onChain?: RecoveryRequestOnChain }) {
-  const left = chain.status === 'REQUESTED' && chain.executeAt ? formatRecoveryTimeLeft(chain.executeAt) : null;
+  // The backend reports it waiting while the manager holds no request: closed there, with no time left.
+  const closed = chain.status === 'REQUESTED' && onChain?.pending === false;
+  const left =
+    chain.status === 'REQUESTED' && !closed && chain.executeAt ? formatRecoveryTimeLeft(chain.executeAt) : null;
   if (left && chain.executeAt) {
     return (
       <span className="flex flex-none flex-col items-end gap-0.5">
@@ -538,7 +549,7 @@ function CeremonyNetworkState({ chain, onChain }: { chain: CeremonyChain; onChai
   }
 
   const text = recoveryNetworkText(chain, onChain);
-  const moving = chain.status === 'PENDING' || chain.status === 'REQUESTED';
+  const moving = chain.status === 'PENDING' || (chain.status === 'REQUESTED' && !closed);
   const stillOpen = onChain?.pending === true;
   const ended = !stillOpen && (chain.status === 'CANCELLED' || chain.status === 'EXPIRED' || chain.status === 'FAILED');
   return (

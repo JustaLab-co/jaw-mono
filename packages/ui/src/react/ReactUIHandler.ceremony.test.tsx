@@ -1248,6 +1248,14 @@ describe('ReactUIHandler warns the owner on the connect screen', () => {
       entry(REQUEST_ID, '2026-11-04T14:36:00.000Z'),
       entry(OLDER_ID, '2026-11-03T09:00:00.000Z', [chain(84_532, 'REQUESTED', soon)]),
     ]);
+    // The older request landed: the manager holds it until it can complete.
+    readRecoveryRequestNetworks.mockImplementation(async (request: { chains: CeremonyChain[] }) =>
+      request.chains.map((entryChain) =>
+        entryChain.status === 'REQUESTED'
+          ? { chainId: entryChain.chainId, pending: true, executeAt: entryChain.executeAt }
+          : { chainId: entryChain.chainId, pending: false, executeAt: null }
+      )
+    );
     getCeremony.mockImplementation(async (requestId: Hex) => ceremony(requestId));
     await openConnect();
 

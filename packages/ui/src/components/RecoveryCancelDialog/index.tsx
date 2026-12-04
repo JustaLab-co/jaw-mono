@@ -50,6 +50,8 @@ import {
   recoveryCancelHeadline,
   recoveryCancelOutcomes,
   recoveryCancelPausedChainIds,
+  recoveryClosedOnChainIds,
+  recoveryClosedOnText,
   recoveryLiveOnChain,
   recoveryNetworkCancelRetryable,
   recoveryNetworkCancelText,
@@ -406,8 +408,42 @@ export const RecoveryCancelDialog = ({
     );
   };
 
-  const renderNothingToCancel = (request: Ceremony) => {
-    const stage = recoveryRequestStage(request);
+  /**
+   * The networks where the request is closed although the backend may still report it open there,
+   * each said once: "Cancelled on <network>" where this screen's own cancel on that network landed
+   * and no line offering that cancel shows any more, and "Closed on <network>" where the backend
+   * reports the request waiting out its delay while the manager there holds none
+   * (`recoveryClosedOnChainIds`).
+   *
+   * @param offered - Whether a line offering a cancel on the network shows: it says the outcome itself
+   */
+  const closedLines = (
+    request: Ceremony,
+    onChain: RecoveryRequestOnChain[],
+    offered: (chainId: number) => boolean
+  ): { cancelledHere: number | null; lines: ReactNode } => {
+    const cancelledHere = landedOn !== null && !offered(landedOn) ? landedOn : null;
+    const closed = recoveryClosedOnChainIds(request, onChain).filter((chainId) => chainId !== cancelledHere);
+    return {
+      cancelledHere,
+      lines: (
+        <>
+          {cancelledHere !== null && (
+            <p className="text-success text-body-sm font-medium">
+              {recoveryNetworkCancelText('done', chainName(cancelledHere))}
+            </p>
+          )}
+          {closed.length > 0 && (
+            <p className="text-muted-foreground text-body-sm">{recoveryClosedOnText(closed, chainNames)}</p>
+          )}
+        </>
+      ),
+    };
+  };
+
+  const renderNothingToCancel = (request: Ceremony, onChain: RecoveryRequestOnChain[]) => {
+    const stage = recoveryRequestStage(request, onChain);
+    const closed = closedLines(request, onChain, () => false);
     if (stage === 'collecting' || stage === 'held') {
       const delay = ceremonyDetailsKnown(request) ? minimumRecoveryDelay(request.guardians, request.threshold) : null;
       const then =
@@ -427,15 +463,18 @@ export const RecoveryCancelDialog = ({
       );
     }
     return (
-      <RecoveryNotice tone="info" title="Nothing to cancel">
-        {stage === 'recovered'
-          ? 'The recovery already went through.'
-          : stage === 'closed'
-            ? `${RECOVERY_REQUEST_ENDING_TEXT.closed.title} ${RECOVERY_REQUEST_ENDING_TEXT.closed.detail}`
-            : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
-              ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
-              : null}
-      </RecoveryNotice>
+      <>
+        <RecoveryNotice tone="info" title="Nothing to cancel">
+          {stage === 'recovered'
+            ? 'The recovery already went through.'
+            : stage === 'closed'
+              ? `${RECOVERY_REQUEST_ENDING_TEXT.closed.title} ${RECOVERY_REQUEST_ENDING_TEXT.closed.detail}`
+              : stage === 'cancelled' || stage === 'expired' || stage === 'failed'
+                ? RECOVERY_REQUEST_ENDING_TEXT[stage].detail
+                : null}
+        </RecoveryNotice>
+        {closed.lines}
+      </>
     );
   };
 
@@ -530,7 +569,7 @@ export const RecoveryCancelDialog = ({
     }
 
     if (included.length === 0 && review.unlisted.length === 0 && recoveryNothingToCancel(request, review.onChain)) {
-      return renderNothingToCancel(request);
+      return renderNothingToCancel(request, review.onChain);
     }
 
     const leftOut = review.networks.filter(
@@ -540,6 +579,22 @@ export const RecoveryCancelDialog = ({
       .map((network) => stillOpenLine(request, network, review.onChain, review.networks))
       .filter(Boolean);
     const unchecked = leftOut.filter((network) => network.reason === 'unreachable').map((network) => network.chainId);
+    // Where `stillOpenLine` or `unlistedLine` offers a cancel with a transaction, which says its own outcome.
+    const offered = (chainId: number) =>
+      review.unlisted.some((held) => held.chainId === chainId) ||
+      leftOut.some((network) => {
+        const chain = request.chains.find((entry) => entry.chainId === chainId);
+        return (
+          network.chainId === chainId &&
+          network.reason === 'switched-off' &&
+          !!chain &&
+          recoveryCanComplete(
+            chain,
+            review.onChain.find((entry) => entry.chainId === chainId)
+          ).canComplete
+        );
+      });
+    const closed = closedLines(request, review.onChain, offered);
 
     return (
       <>
@@ -570,6 +625,7 @@ export const RecoveryCancelDialog = ({
 
         {stillOpen}
         {review.unlisted.map((held) => unlistedLine(held, review.networks))}
+        {closed.lines}
 
         {unchecked.length > 0 && (
           <RecoveryNotice
@@ -589,23 +645,27 @@ export const RecoveryCancelDialog = ({
           </RecoveryNotice>
         )}
 
-        {included.length === 0 && stillOpen.length === 0 && review.unlisted.length === 0 && unchecked.length === 0 && (
-          <RecoveryNotice
-            tone="warning"
-            title="A cancel can’t be sent right now"
-            action={
-              <Button
-                variant="secondary"
-                onClick={review.retry}
-                className="rounded-box text-button h-11 px-4 font-semibold"
-              >
-                Try again
-              </Button>
-            }
-          >
-            Where this request stands is changing. Try again in a moment.
-          </RecoveryNotice>
-        )}
+        {included.length === 0 &&
+          stillOpen.length === 0 &&
+          review.unlisted.length === 0 &&
+          unchecked.length === 0 &&
+          closed.cancelledHere === null && (
+            <RecoveryNotice
+              tone="warning"
+              title="A cancel can’t be sent right now"
+              action={
+                <Button
+                  variant="secondary"
+                  onClick={review.retry}
+                  className="rounded-box text-button h-11 px-4 font-semibold"
+                >
+                  Try again
+                </Button>
+              }
+            >
+              Where this request stands is changing. Try again in a moment.
+            </RecoveryNotice>
+          )}
       </>
     );
   };

@@ -56,7 +56,9 @@ type Step =
  * After a recovery, the lost passkey is still an owner of the account. This offers to remove it,
  * and nothing more: it reads the account's owners on the network, offers the other passkeys, and
  * removes one only after a confirm step that names it by fingerprint and says what the removal
- * is. Nothing is ever removed without that confirm.
+ * is. Nothing is ever removed without that confirm. The removal reads as done only once core says
+ * the owner is gone (`removeOwner` resolves only then); any failure says the old passkey still
+ * works, with a retry for the same passkey.
  *
  * Renders nothing while the owners are read, or when the account has no passkey but the one in
  * use. When the owners could not be read it says so, with a retry.
@@ -113,7 +115,11 @@ export function RemoveOldPasskey({
           return;
         }
         console.error('Removing the old passkey failed:', error);
-        setStep({ kind: 'failed', ownerBytes, message: `It couldn’t be removed on ${networkName}. Try again.` });
+        setStep({
+          kind: 'failed',
+          ownerBytes,
+          message: `The old passkey couldn’t be removed. It still works on ${networkName}. Try again.`,
+        });
       }
     },
     [account, networkName]
@@ -218,10 +224,10 @@ export function RemoveOldPasskey({
         action={
           <Button
             variant="secondary"
-            onClick={() => setStep({ kind: 'confirm', ownerBytes: step.ownerBytes })}
+            onClick={() => void remove(step.ownerBytes)}
             className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
           >
-            Back
+            Try again
           </Button>
         }
       >

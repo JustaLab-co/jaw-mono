@@ -283,7 +283,7 @@ describe('the warning folds', () => {
     collected: 1,
   });
 
-  it('never says a request still needs approvals once a network is approved and waiting', () => {
+  it('never says a request still needs approvals once a network is approved, and calls it waiting while one still waits', () => {
     fc.assert(
       fc.property(networksRead, ([list, reads]) => {
         const approved =
@@ -291,9 +291,17 @@ describe('the warning folds', () => {
           reads.some((read) => read.pending === true);
         if (!approved) return;
         const request = pending(list, reads);
-        // A network holding it while the backend reports it closed there is said first, as open.
-        expect(['waiting', 'cancel-failed', 'reported-closed']).toContain(recoveryWarningStage(request));
         expect(recoveryWarningText(request, (ids) => ids.join(','))).not.toMatch(/needs .*approval|still needs/);
+        // A network the backend reports waiting whose manager holds no request waits no more there.
+        const readOf = (chainId: number) => reads.find((read) => read.chainId === chainId);
+        const waiting =
+          list.some(
+            (entry) =>
+              entry.status === 'PENDING' || (entry.status === 'REQUESTED' && readOf(entry.chainId)?.pending !== false)
+          ) || reads.some((read) => read.pending === true);
+        // A network holding it while the backend reports it closed there is said first, as open.
+        if (waiting) expect(['waiting', 'cancel-failed', 'reported-closed']).toContain(recoveryWarningStage(request));
+        else expect(recoveryWarningStage(request)).not.toBe('waiting');
       })
     );
   });

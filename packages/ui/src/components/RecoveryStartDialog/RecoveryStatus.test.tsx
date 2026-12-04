@@ -344,6 +344,24 @@ describe('during the waiting period', () => {
     expect(text).toContain('That’s what the wait is for.');
     expect(button('Done')).toBeDefined();
   });
+
+  it('shows a network whose manager holds no request as closed, with no time left, while another still waits', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR + 12.5 * 60_000).toISOString();
+    const text = await show(
+      ceremony({ collected: 2, chains: [chain(8453, 'REQUESTED', executeAt), chain(1, 'REQUESTED', executeAt)] }),
+      {
+        onChain: [
+          { chainId: 8453, pending: false, executeAt: null },
+          { chainId: 1, pending: true, executeAt },
+        ],
+      }
+    );
+
+    expect(text).toContain('Waiting period.');
+    expect(text).toContain('BaseClosed');
+    expect(text).toContain('Ethereum47h 12m left');
+    expect(text.match(/\d+h \d+m left/g)).toHaveLength(1);
+  });
 });
 
 describe('while the request is held back after enough approvals', () => {
@@ -584,6 +602,24 @@ describe('the endings', () => {
     expect(text).toContain('Recovery didn’t finish.');
     expect(text).toContain('The request is still open on Base, where it can complete from');
     expect(text).not.toContain('Nothing in the account changed.');
+  });
+
+  // A cancel sent straight to the manager leaves the backend reporting the network as waiting out
+  // the delay until that wait would have ended.
+  it('says a request whose manager holds none where the backend still reports it waiting is closed there, never that it is still waiting', async () => {
+    const executeAt = new Date(Date.now() + 47 * HOUR).toISOString();
+    const text = await show(ceremony({ collected: 2, chains: [chain(8453, 'REQUESTED', executeAt)] }), {
+      onChain: [{ chainId: 8453, pending: false, executeAt: null }],
+    });
+
+    expect(text).toContain('This request is no longer open.');
+    expect(text).toContain(
+      'Closed on Base. It was cancelled, or it was completed outside this wallet. Check who controls your account.'
+    );
+    expect(text).not.toContain('Waiting period.');
+    expect(text).not.toMatch(/\d+h \d+m left/);
+    await act(async () => button('Start again')?.click());
+    expect(callbacks.onStartAgain).toHaveBeenCalledTimes(1);
   });
 
   it('offers Done instead when the host cannot start again', async () => {
