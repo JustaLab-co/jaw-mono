@@ -7,7 +7,6 @@ import { pinnedToken, type Received, type Token, type TokenAmount } from '../../
 import type { BridgeContracts } from '../../utils/bridgeCalls/table';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { ChainIcon } from '../AddFundsDialog/ChainIcon';
-import { WarningNotice } from '../primitives';
 import { fetchTokenPrice } from '../../utils/tokenPrice';
 import { formatAddress } from '../../utils/formatAddress';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
@@ -266,9 +265,6 @@ const tokenDust = (decimals: number) => 10n ** BigInt(Math.max(decimals - 4, 0))
 
 const UNPRICED = 'Unverified token, so no USD value.';
 
-const SIMULATION_FAILED =
-  'Could not simulate this transaction. Balance changes are unknown; review each call before you approve.';
-
 // An unknown token has no decimals to scale by, so it gets no delta and PlainRow shows base units.
 const sentDeltas = ({ amount, token }: TokenAmount): AssetDelta[] =>
   token.known || token.unverified
@@ -505,20 +501,18 @@ export const AssetPreview = ({
   const columnProps = { nativeSymbol, chainId, prices, onBehalf };
   if (bridge && bridgeOut) {
     return (
-      <>
-        {error && <WarningNotice messages={[SIMULATION_FAILED]} />}
-        <BridgeColumns
-          bridge={bridge}
-          out={bridgeOut}
-          received={bridgeIn}
-          nothingArrives={nothingArrives}
-          apiKey={apiKey}
-          {...columnProps}
-        />
-      </>
+      <BridgeColumns
+        bridge={bridge}
+        out={bridgeOut}
+        received={bridgeIn}
+        nothingArrives={nothingArrives}
+        apiKey={apiKey}
+        {...columnProps}
+      />
     );
   }
-  if (error) return <WarningNotice messages={[SIMULATION_FAILED]} />;
+  // A failed or partly unreadable simulation shows nothing: the fee estimate is what blocks.
+  if (error) return null;
   if (assetsOut.length === 0 && assetsIn.length === 0) return null;
 
   // Both directions sit side by side (the swap/supply shape); a one-sided change takes
