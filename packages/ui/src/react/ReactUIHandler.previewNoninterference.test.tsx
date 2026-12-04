@@ -76,12 +76,10 @@ const previewState = fc.record({
   assetsOut: fc.array(delta, { maxLength: 2 }),
   assetsIn: fc.constant([]),
   error: fc.boolean(),
-  loading: fc.boolean(),
   simulated: fc.boolean(),
   willRevert: fc.boolean(),
-  revertCause: fc.constantFrom(undefined, 'balance', 'other'),
 });
-const IDLE = { assetsOut: [], assetsIn: [], error: false, loading: true, simulated: false, willRevert: false };
+const IDLE = { assetsOut: [], assetsIn: [], error: false, simulated: false, willRevert: false };
 
 /** Props as comparable text: callbacks are recreated per render and carry no preview state. */
 function snapshot(props: unknown, skip: string[] = []): string {

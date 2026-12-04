@@ -33,7 +33,7 @@ vi.mock('../hooks/useGasEstimation', () => ({
   }),
 }));
 vi.mock('../hooks/useAssetPreview', () => ({
-  useAssetPreview: () => ({ assetsOut: [], assetsIn: [], error: false, loading: false, simulated: true }),
+  useAssetPreview: () => ({ assetsOut: [], assetsIn: [], error: false, simulated: true }),
 }));
 vi.mock('../hooks/usePermissionExecution', () => ({
   usePermissionExecution: () => ({ onBehalfOf: undefined, loading: false, problem: undefined }),

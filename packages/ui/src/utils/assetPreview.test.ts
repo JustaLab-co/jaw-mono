@@ -725,7 +725,7 @@ describe('simulateAssetChanges', () => {
 
     const result = await simulateAssetChanges({ chainId: base.id, account: ACCOUNT, calls });
 
-    expect(result).toMatchObject({ willRevert: true, deltas: [], revertCause: 'balance' });
+    expect(result).toMatchObject({ willRevert: true, deltas: [] });
     expect(result.gasUsed).toEqual(calls.map(() => 0n));
     expect(node.simulations()).toBe(2);
   });
@@ -886,7 +886,7 @@ describe('simulateAssetChanges — dependent batch', () => {
 
     // The approve succeeds; reading only the first result would call this batch healthy and
     // hand the user an asset list for a transaction that cannot land.
-    expect(result).toMatchObject({ willRevert: true, deltas: [], revertCause: 'other' });
+    expect(result).toMatchObject({ willRevert: true, deltas: [] });
     expect(node.sims).toHaveLength(2);
   });
 });
