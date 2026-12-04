@@ -231,6 +231,7 @@ export const TransactionModal = ({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -410,6 +411,12 @@ export const TransactionModal = ({
       onSuccess?.(result);
     } catch (error) {
       console.error('Error in transaction:', error);
+      // The paymaster refused the fee token: the request stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        submittingRef.current = false;
+        setIsProcessing(false);
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       const errorObj = error instanceof Error ? error : new Error(errorMessage);
       // Determine error code based on error type
@@ -443,6 +450,7 @@ export const TransactionModal = ({
     computedPaymasterContext,
     onSuccess,
     onError,
+    markFeeRefused,
   ]);
 
   const handleCancel = useCallback(() => {
