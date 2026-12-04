@@ -80,14 +80,15 @@ const usdcEstimate = {
 };
 
 /** A bundler's -32521 call revert, as viem's `prepareUserOperation` throws it. */
-const bundlerRevert = (message: string) =>
+const bundlerRevert = (message: string, data?: string) =>
   getUserOperationError(
-    new RpcRequestError({ body: {}, error: { code: -32521, message }, url: 'https://bundler.test' }),
-    {
-      callData: '0x',
-      sender: WALLET,
-    } as Parameters<typeof getUserOperationError>[1]
+    new RpcRequestError({ body: {}, error: { code: -32521, message, data }, url: 'https://bundler.test' }),
+    { callData: '0x', sender: WALLET } as Parameters<typeof getUserOperationError>[1]
   );
+
+// The revert data Base Sepolia's node returns for a USDC transfer above the balance.
+const EXCEEDS_DATA =
+  '0x08c379a00000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000002645524332303a207472616e7366657220616d6f756e7420657863656564732062616c616e63650000000000000000000000000000000000000000000000000000';
 
 const PREFUND = "UserOperation reverted during simulation: AA21 didn't pay prefund";
 
@@ -171,7 +172,10 @@ afterEach(() => {
 const SPEND_SHORT = "This account doesn't hold enough of the asset this transaction spends.";
 const FEE_SHORT = "This account can't cover the network fee";
 
-const SHORTFALLS = [['decoded', 'execution reverted: ERC20: transfer amount exceeds balance']] as const;
+const SHORTFALLS = [
+  ['decoded', 'execution reverted: ERC20: transfer amount exceeds balance', undefined],
+  ['left as raw Error(string) data', 'execution reverted', EXCEEDS_DATA],
+] as const;
 
 const WALLETS = [
   ['ETH only', [eth(10n ** 18n)], false],
@@ -180,11 +184,11 @@ const WALLETS = [
 ] as const;
 
 describe('a fee estimate that fails because the calls spend more than the account holds', () => {
-  describe.each(SHORTFALLS)('with the reason %s', (_form, message) => {
+  describe.each(SHORTFALLS)('with the reason %s', (_form, message, data) => {
     it.each(WALLETS)('says the spent asset is short, paying from %s', async (_wallet, tokens, ethEmpty) => {
-      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', bundlerRevert(message), USDC));
+      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', bundlerRevert(message, data), USDC));
       const acct = account(async () => {
-        throw ethEmpty ? new Error(PREFUND) : bundlerRevert(message);
+        throw ethEmpty ? new Error(PREFUND) : bundlerRevert(message, data);
       });
 
       const { text, confirm } = await open(acct, [...tokens], PREVIEWS.clean);
