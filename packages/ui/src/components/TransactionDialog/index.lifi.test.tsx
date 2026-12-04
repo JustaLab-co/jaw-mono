@@ -11,6 +11,7 @@ import {
   baseSepoliaSepoliaAcross,
   baseUsdcWeth,
   LIFI_UNREAD_CALLS,
+  robinhoodUsdgWeth,
   type LifiQuoteFixture,
 } from '../../utils/bridgeCalls/lifi.fixtures';
 import { overlay } from '../../utils/bridgeCalls/overlay';
@@ -144,6 +145,18 @@ describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
     expect(title(root)).toBe('Swap through LI.FI');
     expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
     expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
+    expect(visible(root)).not.toContain(BLOCKED);
+    expect(notices(root)).toEqual([]);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('on Robinhood Chain, reads the swap through its own diamond and lets the account confirm', async () => {
+    const f = robinhoodUsdgWeth;
+    const root = await render([approve(f), swap(f)], { networkName: 'Robinhood Chain' });
+
+    expect(title(root)).toBe('Swap through LI.FI');
+    expect(column(root, 'You send')).toMatch(/USDG.*−1/);
+    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(notices(root)).toEqual([]);
     expect(confirm(root)?.disabled).toBe(false);
