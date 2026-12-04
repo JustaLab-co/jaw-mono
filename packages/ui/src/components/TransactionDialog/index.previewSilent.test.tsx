@@ -51,6 +51,7 @@ const usdcOut: AssetDelta = {
 let root: Root | null = null;
 
 async function render(over: { previewError: boolean; funded: boolean; assetsOut?: AssetDelta[] }) {
+  act(() => root?.unmount());
   const container = document.createElement('div');
   root = createRoot(container);
   await act(async () =>
