@@ -196,6 +196,10 @@ export default defineConfig({
             link: '/api-reference/wallet_revokePermissions',
           },
           { text: 'wallet_addFunds', link: '/api-reference/wallet_addFunds' },
+          {
+            text: 'wallet_getPrivacyAccount',
+            link: '/api-reference/wallet_getPrivacyAccount',
+          },
           { text: 'wallet_getAssets', link: '/api-reference/wallet_getAssets' },
           {
             text: 'wallet_getCallsStatus',

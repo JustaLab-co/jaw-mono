@@ -37,6 +37,7 @@
     }
   },
   "dependencies": {
+    "@0xbow/privacy-pools-v2-sdk": "1.1.0",
     "@jaw.id/core": "workspace:*",
     "@jaw.id/ui": "workspace:*",
     "@tanstack/react-query": "5.90.21",

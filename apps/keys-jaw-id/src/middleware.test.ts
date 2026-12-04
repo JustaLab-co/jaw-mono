@@ -128,3 +128,24 @@ describe('/a/[id], the short owner link', () => {
     expect(headersFor('/cli-bridge').get('Cache-Control')).toBeNull();
   });
 });
+
+describe('script-src allows WebAssembly, never JavaScript eval', () => {
+  const scriptSrc = (path: string) =>
+    cspFor(path)
+      .split(';')
+      .map((d) => d.trim())
+      .find((d) => d.startsWith('script-src')) ?? '';
+
+  it.each(['/', '/cli-bridge', '/about'])("allows 'wasm-unsafe-eval' on %s, for the Poseidon hash", (path) => {
+    expect(scriptSrc(path).split(' ')).toContain("'wasm-unsafe-eval'");
+  });
+
+  it.each(['/', '/cli-bridge', '/about'])(
+    "never allows 'unsafe-eval' or 'unsafe-inline' on %s in production",
+    (path) => {
+      const sources = scriptSrc(path).split(' ');
+      expect(sources).not.toContain("'unsafe-eval'");
+      expect(sources).not.toContain("'unsafe-inline'");
+    }
+  );
+});
