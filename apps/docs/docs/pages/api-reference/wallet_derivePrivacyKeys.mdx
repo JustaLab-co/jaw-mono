@@ -1,0 +1,71 @@
+# wallet_derivePrivacyKeys
+
+Get a 32-byte key made from the connected account's passkey, bound to your app's origin. Use it as the seed for privacy keys, such as the keys of a [Privacy Pools](https://docs.privacypools.com/) private account.
+
+**Authentication Required:** No (uses an ephemeral signer if not authenticated)
+
+**Modes:** CrossPlatform only. AppSpecific mode refuses it with `4200`.
+
+## Request
+
+```typescript
+const { key } = await jaw.provider.request({
+  method: 'wallet_derivePrivacyKeys',
+  params: [{ purpose: 'privacy-pools/v1' }],
+});
+```
+
+### Parameters
+
+| Name      | Type     | Required | Description                                                                                                                              |
+| --------- | -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `purpose` | `string` | Yes      | What the key is for and its version: one to four lowercase segments of letters, digits and `-`, then a version, e.g. `privacy-pools/v1`. |
+
+A different `purpose` gives a different key, so give each use its own and bump the version only when you mean to start over with new keys.
+
+:::warning
+There is no `origin` parameter, and an `origin` key in the params object is ignored. keys.jaw.id reads your origin from the message itself and binds the key to it, so a site can never ask for another site's key.
+:::
+
+### Example
+
+```json
+[{ "purpose": "privacy-pools/v1" }]
+```
+
+## Response
+
+| Name  | Type  | Description                  |
+| ----- | ----- | ---------------------------- |
+| `key` | `Hex` | 32 bytes, `0x`-prefixed hex. |
+
+### Example
+
+```json
+{ "key": "0x4b1f…e09a" }
+```
+
+## Behavior
+
+- Always shows a consent screen naming your site and the `purpose`, then asks for the account's passkey. It is never answered silently
+- The key comes from the passkey's [PRF extension](https://w3c.github.io/webauthn/#prf-extension), derived with HKDF under a label made from your origin and `purpose`. The PRF output itself never leaves keys.jaw.id, and the key is sent to your origin only, encrypted
+- The same account, origin and `purpose` always give the same key, on every device the passkey syncs to, so you can rebuild whatever you derive from it without storing anything
+- Only `https` origins are served, plus `http` on `localhost`, `127.0.0.1` and `[::1]` for development. Browser extensions, `file:` pages and sandboxed frames are refused with `4100`: they share the opaque origin `null`, so they could not get a key of their own
+- Params are validated before the screen opens, by the SDK and again by keys.jaw.id
+
+:::warning
+The key is derived from one passkey. An account with several passkeys gets a different key from each, so derive with the same synced passkey on every device. Treat the key like a private key: keep it in memory, and never send or log it.
+:::
+
+## Errors
+
+| Code     | When                                                                           |
+| -------- | ------------------------------------------------------------------------------ |
+| `-32602` | `purpose` is missing or outside the grammar                                    |
+| `4001`   | The user declined on the consent screen or closed the passkey prompt           |
+| `4100`   | Your origin cannot hold a key of its own (not `https`, or an opaque origin)    |
+| `4200`   | AppSpecific mode, or the passkey does not support PRF (the message says which) |
+
+## Related
+
+- [wallet_connect](/api-reference/wallet_connect) to connect the account first

@@ -491,6 +491,15 @@ export class AppSpecificSigner extends JAWSigner {
                 return null;
             }
 
+            // The key comes from the passkey's PRF output. In this mode the passkey
+            // belongs to the dapp's own domain and PRF would run in the dapp's page,
+            // so the method is offered in cross-platform mode only, where keys.jaw.id
+            // runs it and hands back a key bound to the requesting origin.
+            case 'wallet_derivePrivacyKeys':
+                throw standardErrors.provider.unsupportedMethod(
+                    'wallet_derivePrivacyKeys is only available in cross-platform mode'
+                );
+
             default:
                 // For any other signing methods, delegate to base class behavior
                 // which will throw unsupportedMethod for unknown wallet_* methods

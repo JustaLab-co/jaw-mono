@@ -1,0 +1,190 @@
+// @vitest-environment jsdom
+// wallet_derivePrivacyKeys in keys: a page can post to keys without the SDK in
+// between, so the modal checks the params and the origin itself before anything
+// is shown, and binds the key to the verified origin, never to anything in the
+// params. The dialog and the passkey are stubbed; the label is the real one.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
+import { PrfUnavailableError } from '@jaw.id/core/internal';
+import { privacyKeysLabel } from '../../lib/privacy-keys';
+
+type DialogProps = {
+  purpose?: string;
+  origin?: string;
+  errorMessage?: string;
+  isProcessing?: boolean;
+  mainnetRpcUrl?: string;
+  onApprove?: () => void;
+  onCancel?: () => void;
+};
+let dialogProps: DialogProps | null = null;
+vi.mock('@jaw.id/ui', async (importActual) => {
+  const actual = await importActual<typeof import('@jaw.id/ui')>();
+  return {
+    ...actual,
+    DeriveKeyDialog: (props: DialogProps) => {
+      dialogProps = props;
+      return null;
+    },
+  };
+});
+
+vi.mock('../../hooks', () => ({
+  useAuth: () => ({
+    credentialId: 'credential-1',
+    walletAddress: '0x1111111111111111111111111111111111111111',
+    isLoading: false,
+  }),
+}));
+
+const derivePrfKeys = vi.fn();
+vi.mock('../../lib/passkey-service', () => ({
+  PasskeyService: class {
+    derivePrfKeys = derivePrfKeys;
+  },
+}));
+
+const { DerivePrivacyKeysModal } = await import('./index');
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const ORIGIN = 'https://demo.example';
+const PURPOSE = 'privacy-pools/v1';
+
+let root: Root;
+let container: HTMLDivElement;
+
+async function render(props: { requestOrigin?: string; params?: unknown; apiKey?: string | null }) {
+  const onSuccess = vi.fn();
+  const onError = vi.fn();
+  await act(async () => {
+    root.render(
+      <DerivePrivacyKeysModal
+        requestOrigin={props.requestOrigin ?? ORIGIN}
+        params={props.params ?? [{ purpose: PURPOSE }]}
+        apiKey={props.apiKey === null ? undefined : (props.apiKey ?? 'test-key')}
+        onSuccess={onSuccess}
+        onError={onError}
+      />
+    );
+  });
+  return { onSuccess, onError };
+}
+
+beforeEach(() => {
+  dialogProps = null;
+  derivePrfKeys.mockReset();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+describe('DerivePrivacyKeysModal', () => {
+  it('derives the key for the verified origin and wipes the bytes after sending', async () => {
+    const bytes = new Uint8Array(32).fill(7);
+    const label = privacyKeysLabel(ORIGIN, PURPOSE);
+    derivePrfKeys.mockResolvedValue({ [label]: bytes });
+
+    const { onSuccess, onError } = await render({});
+    expect(dialogProps?.purpose).toBe(PURPOSE);
+    expect(dialogProps?.origin).toBe(ORIGIN);
+
+    await act(async () => dialogProps?.onApprove?.());
+
+    expect(derivePrfKeys).toHaveBeenCalledWith('credential-1', [label]);
+    expect(onSuccess).toHaveBeenCalledWith(`0x${'07'.repeat(32)}`);
+    expect(bytes.every((b) => b === 0)).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('ignores an origin named in the params: the key follows the message origin', async () => {
+    derivePrfKeys.mockResolvedValue({ [privacyKeysLabel(ORIGIN, PURPOSE)]: new Uint8Array(32) });
+    await render({ params: [{ purpose: PURPOSE, origin: 'https://victim.example' }] });
+    await act(async () => dialogProps?.onApprove?.());
+    expect(derivePrfKeys).toHaveBeenCalledWith('credential-1', [privacyKeysLabel(ORIGIN, PURPOSE)]);
+  });
+
+  it.each([
+    ['a purpose outside the grammar', [{ purpose: 'Anything You Like' }]],
+    ['a missing purpose', [{}]],
+    ['no params', []],
+    ['a purpose that is not a string', [{ purpose: 42 }]],
+  ])('refuses %s with -32602 before showing anything', async (_what, params) => {
+    const { onError, onSuccess } = await render({ params });
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+    expect(dialogProps).toBeNull();
+    expect(derivePrfKeys).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a browser extension', 'chrome-extension://abcdefghijklmnop'],
+    ['plain http on a public host', 'http://example.com'],
+  ])('refuses %s with 4100 before showing anything', async (_what, requestOrigin) => {
+    const { onError } = await render({ requestOrigin });
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4100);
+    expect(dialogProps).toBeNull();
+    expect(derivePrfKeys).not.toHaveBeenCalled();
+  });
+
+  it('answers 4001 when the user closes the passkey prompt', async () => {
+    derivePrfKeys.mockRejectedValue(Object.assign(new Error('The operation was aborted'), { name: 'NotAllowedError' }));
+    const { onError, onSuccess } = await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('answers 4200 for a passkey without PRF, so the app can explain it', async () => {
+    derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
+    const { onError } = await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    expect(onError).toHaveBeenCalledWith(expect.any(PrfUnavailableError), 4200);
+  });
+
+  it('answers 4001 when the user cancels on the consent screen', async () => {
+    const { onError } = await render({});
+    act(() => dialogProps?.onCancel?.());
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+    expect(derivePrfKeys).not.toHaveBeenCalled();
+  });
+
+  it('shows any other failure on the screen and leaves the request open for a retry', async () => {
+    derivePrfKeys.mockRejectedValue(new Error('The authenticator was busy'));
+    const { onError, onSuccess } = await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    expect(dialogProps?.errorMessage).toBe('The authenticator was busy');
+    expect(dialogProps?.isProcessing).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it('shows a generic message when the failure carries none', async () => {
+    derivePrfKeys.mockRejectedValue('nope');
+    await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    expect(dialogProps?.errorMessage).toBe('Could not create the key');
+  });
+
+  it('ignores Cancel while the passkey prompt is open', async () => {
+    derivePrfKeys.mockReturnValue(new Promise(() => undefined));
+    const { onError } = await render({});
+    await act(async () => {
+      dialogProps?.onApprove?.();
+    });
+    expect(dialogProps?.isProcessing).toBe(true);
+    act(() => dialogProps?.onCancel?.());
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('still resolves the account name without an API key', async () => {
+    await render({ apiKey: null });
+    expect(dialogProps?.mainnetRpcUrl).not.toContain('api-key');
+  });
+});

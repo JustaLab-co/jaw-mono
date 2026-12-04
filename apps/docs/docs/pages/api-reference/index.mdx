@@ -153,6 +153,16 @@ Methods for getting funds into an account.
 
 \*Can use ephemeral signer if not authenticated
 
+## Privacy Methods
+
+Methods for keys an app derives from the user's passkey.
+
+| Method                                                              | Description                                                | Auth Required |
+| ------------------------------------------------------------------- | ---------------------------------------------------------- | ------------- |
+| [wallet_derivePrivacyKeys](/api-reference/wallet_derivePrivacyKeys) | Get a key made from the passkey, bound to the app's origin | No\*          |
+
+\*Can use ephemeral signer if not authenticated. CrossPlatform mode only
+
 ## Asset Methods
 
 Methods for querying token balances.
