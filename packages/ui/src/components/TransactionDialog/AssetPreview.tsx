@@ -511,7 +511,7 @@ export const AssetPreview = ({
       />
     );
   }
-  // A failed or partly unreadable simulation shows nothing: the fee estimate is what blocks.
+  // A failed or partly unreadable simulation shows no rows and no notice.
   if (error) return null;
   if (assetsOut.length === 0 && assetsIn.length === 0) return null;
 
