@@ -58,7 +58,7 @@ There is no `origin` parameter. keys.jaw.id reads your origin from the message i
 - **Deposit:** a deposit to the account needs only `address` and `viewingPublicKey`
 - **Share a way to pay the user:** `address` and `viewingPublicKey` are all a sender needs
 
-Spending also needs the **revocable key**, which stays in keys.jaw.id. There is no method that returns it.
+Spending also needs the **revocable key**, which stays in keys.jaw.id. There is no method that returns it: ask keys.jaw.id to spend instead, with [wallet_privateTransfer](/api-reference/wallet_privateTransfer) and [wallet_privateWithdraw](/api-reference/wallet_privateWithdraw).
 
 ## Behavior
 
@@ -86,3 +86,5 @@ The account is derived from one passkey. An account with several passkeys gets a
 ## Related
 
 - [wallet_connect](/api-reference/wallet_connect) to connect the account first
+- [wallet_privateTransfer](/api-reference/wallet_privateTransfer) to send privately to another private account
+- [wallet_privateWithdraw](/api-reference/wallet_privateWithdraw) to pay out to a public address

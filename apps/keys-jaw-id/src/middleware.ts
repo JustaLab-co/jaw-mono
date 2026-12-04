@@ -57,13 +57,18 @@ export function middleware(request: NextRequest) {
   const csp = [
     "default-src 'self'",
     // 'wasm-unsafe-eval' lets WebAssembly compile, and nothing else: no JavaScript
-    // eval. wallet_getPrivacyAccount needs it: the 0xbow SDK's Poseidon hash
-    // (circomlibjs) compiles a WebAssembly module. Development already allows it
+    // eval. The private account methods need it: the 0xbow SDK's Poseidon hash
+    // (circomlibjs) and the snarkjs prover compile WebAssembly modules. Development already allows it
     // through 'unsafe-eval', so without this the method works in dev and fails in
     // production.
     isDev
       ? "script-src 'self' 'unsafe-eval' 'unsafe-inline'"
       : `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`,
+    // Private transfers and withdrawals prove in the browser, with snarkjs. Its
+    // math library (ffjavascript 0.3) spreads the work over Web Workers it starts
+    // from blob: URLs it makes itself. Only a script already allowed by script-src
+    // can make one, and the worker runs under this same policy.
+    "worker-src 'self' blob:",
     `style-src ${styleSrc}`,
     `img-src ${imgSrc}`,
     "font-src 'self' data:",

@@ -1,0 +1,6 @@
+# Git LFS. keys.jaw.id serves 0xbow's proving circuits for private transfers and
+# withdrawals (18-19 MB each). They are stored in LFS so the git history stays
+# small; `git lfs install` once per machine fetches them on checkout. keys checks
+# every file against the sha256 the 0xbow SDK pins before using it.
+apps/keys-jaw-id/public/circuits/**/*.zkey filter=lfs diff=lfs merge=lfs -text
+apps/keys-jaw-id/public/circuits/**/*.wasm filter=lfs diff=lfs merge=lfs -text

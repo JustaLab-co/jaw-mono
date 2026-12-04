@@ -157,9 +157,11 @@ Methods for getting funds into an account.
 
 Methods for the user's private account, derived from their passkey.
 
-| Method                                                              | Description                                     | Auth Required |
-| ------------------------------------------------------------------- | ----------------------------------------------- | ------------- |
-| [wallet_getPrivacyAccount](/api-reference/wallet_getPrivacyAccount) | Read access to the private account on this site | No\*          |
+| Method                                                              | Description                                        | Auth Required |
+| ------------------------------------------------------------------- | -------------------------------------------------- | ------------- |
+| [wallet_getPrivacyAccount](/api-reference/wallet_getPrivacyAccount) | Read access to the private account on this site    | No\*          |
+| [wallet_privateTransfer](/api-reference/wallet_privateTransfer)     | Send privately to another private account          | No\*          |
+| [wallet_privateWithdraw](/api-reference/wallet_privateWithdraw)     | Pay out of the private account to a public address | No\*          |
 
 \*Can use ephemeral signer if not authenticated. CrossPlatform mode only
 

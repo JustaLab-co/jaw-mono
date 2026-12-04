@@ -122,6 +122,10 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // The private account comes from the account's passkey, so it resolves the
     // account the same way the signing methods do.
     wallet_getPrivacyAccount: { kind: 'ephemeral' },
+    // Spending from the private account: keys.jaw.id proves and relays, with the
+    // account resolved the same way.
+    wallet_privateTransfer: { kind: 'ephemeral' },
+    wallet_privateWithdraw: { kind: 'ephemeral' },
 
     // Refused outright, before the session is even consulted: eth_sign is blind
     // signing, and 4200 says "this wallet does not offer it" rather than

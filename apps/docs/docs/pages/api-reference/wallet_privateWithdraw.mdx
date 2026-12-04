@@ -1,0 +1,68 @@
+# wallet_privateWithdraw
+
+Pay funds out of the user's private account on your site to any public address, on [Privacy Pools](https://docs.privacypools.com/) on BNB Chain. keys.jaw.id shows the payment and 0xbow's relayer fee, unlocks the private account with the passkey, makes the zero-knowledge proof and hands it to the relayer. The recipient and the amount are public; the private account they came from is not.
+
+Spending needs the private account's **revocable key**, which only keys.jaw.id holds. Your app sends the request and gets the transaction back; it never sees a key.
+
+**Authentication Required:** No (uses an ephemeral signer if not authenticated)
+
+**Modes:** CrossPlatform only. AppSpecific mode refuses it with `4200`.
+
+## Request
+
+```typescript
+const { transactionHash, fee } = await jaw.provider.request({
+  method: 'wallet_privateWithdraw',
+  params: [
+    {
+      token: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', // BNB
+      amount: '0x2386f26fc10000', // 0.01 BNB
+      to: '0xD413CC41024B17c1DA4123292dA650CF5cD6056b',
+    },
+  ],
+});
+```
+
+### Parameters
+
+| Name     | Type      | Required | Description                                                                                     |
+| -------- | --------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `token`  | `Address` | Yes      | The token, as the pool names it. BNB is `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`            |
+| `amount` | `Hex`     | Yes      | What `to` receives, in the token's smallest unit. A decimal string or a bigint is also accepted |
+| `to`     | `Address` | Yes      | Any public address, the user's own JAW account included                                         |
+
+Any other field is refused with `-32602`.
+
+## Response
+
+| Name              | Type  | Description                                         |
+| ----------------- | ----- | --------------------------------------------------- |
+| `transactionHash` | `Hex` | The relayed transaction on BNB Chain                |
+| `fee`             | `Hex` | What the relayer took, in the token's smallest unit |
+
+The fee comes out of the private balance, on top of `amount`.
+
+## Behavior
+
+- keys.jaw.id first shows the amount, the token, the recipient and the network. After the passkey it finds the account's notes and shows the relayer's fee as **up to** a limit. Nothing is proven or sent before the user confirms that
+- The relayer commits to its fee for this recipient and amount before the proof is made. If it is above the limit shown, nothing is sent and the request fails with `-32003`
+- One payment spends from one deposit (note) for now. The amount plus the fee must fit in the account's largest approved deposit of the token
+- The private account must be registered on the keystore. Otherwise the request fails with `4100`
+- While it proves and sends, keys asks the browser to confirm before its window closes. A user who closes it anyway gets `4001`, but the relayer may already have the payment: scan the account again before offering a retry
+- The proving circuits are downloaded from keys.jaw.id on the first payment in a browser (about 20 MB) and cached after that
+
+## Errors
+
+| Code     | When                                                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-32602` | Malformed params, or a token the pool does not take                                                                                         |
+| `-32000` | Not enough approved balance, or not enough in one deposit for the amount and the fee                                                        |
+| `-32003` | The relayer's fee went up after it was shown; nothing was sent                                                                              |
+| `4001`   | The user declined or closed the passkey prompt, or closed the window. Closed while sending, the payment may still go through (see Behavior) |
+| `4100`   | The private account is not registered yet, or your origin cannot have one                                                                   |
+| `4200`   | AppSpecific mode, or the passkey does not support PRF                                                                                       |
+
+## Related
+
+- [wallet_getPrivacyAccount](/api-reference/wallet_getPrivacyAccount) for the balance, and the values to register and deposit
+- [wallet_privateTransfer](/api-reference/wallet_privateTransfer) to send privately to another private account

@@ -33,6 +33,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # keys serves 0xbow's proving circuits from public/circuits, stored in
+          # Git LFS. Without this the deploy would serve LFS pointer files and every
+          # private transfer would fail its circuit check. Other jobs don't need
+          # them: the circuit test reads the sha256 from the pointer itself.
+          lfs: true
 
       - uses: actions/setup-node@v4
         with:

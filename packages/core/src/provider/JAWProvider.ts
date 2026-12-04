@@ -212,7 +212,9 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                     case 'wallet_grantPermissions':
                     case 'wallet_revokePermissions':
                     case 'wallet_addFunds':
-                    case 'wallet_getPrivacyAccount': {
+                    case 'wallet_getPrivacyAccount':
+                    case 'wallet_privateTransfer':
+                    case 'wallet_privateWithdraw': {
                         const ephemeralSigner = this.initSigner(signerType);
                         // AppSpecific authenticates silently so the signing UI is the
                         // only dialog. CrossPlatform exchanges Diffie-Hellman session keys.

@@ -200,6 +200,14 @@ export default defineConfig({
             text: 'wallet_getPrivacyAccount',
             link: '/api-reference/wallet_getPrivacyAccount',
           },
+          {
+            text: 'wallet_privateTransfer',
+            link: '/api-reference/wallet_privateTransfer',
+          },
+          {
+            text: 'wallet_privateWithdraw',
+            link: '/api-reference/wallet_privateWithdraw',
+          },
           { text: 'wallet_getAssets', link: '/api-reference/wallet_getAssets' },
           {
             text: 'wallet_getCallsStatus',
