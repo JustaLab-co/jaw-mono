@@ -18,11 +18,14 @@ import {
     normalizeRevokePermissionsParams,
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
+import { normalizeRecoveryParams, type NormalizedRecoveryParams } from '../rpc/recovery.js';
+import { isRecoveryApproveUrl } from '../rpc/recoveryApproveUrl.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
 
 import { logSignature } from '../analytics/index.js';
+import { DEFAULT_RECOVERY_APPROVE_URL } from '../constants.js';
 import { standardErrors, standardErrorCodes } from '../errors/index.js';
 import { RPCResponse } from '../messages/index.js';
 import { AppMetadata, ProviderEventCallback, RequestArguments } from '../provider/index.js';
@@ -33,6 +36,8 @@ import {
     SignInWithEthereumCapabilityRequest,
     SubnameTextRecordCapabilityRequest,
     handleGetPermissionsRequest,
+    handleGetRecoveryRequest,
+    handleGetRecoveryStatusRequest,
     handleGetCapabilitiesRequest,
 } from '../rpc/index.js';
 import { fetchRPCRequest, ensureIntNumber, hexStringFromNumber } from '../utils/index.js';
@@ -57,6 +62,8 @@ export type NormalizedSigningParams =
     | { method: 'wallet_sendCalls'; params: NormalizedSendCallsParams }
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
+    // Of the recovery methods, only the four that open a screen reach a signer here.
+    | NormalizedRecoveryParams
     | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams };
 
 /**
@@ -105,7 +112,9 @@ export abstract class JAWSigner implements Signer {
      * Handles signing requests (personal_sign, eth_signTypedData_v4, wallet_sendCalls, etc.)
      *
      * @param normalized - Validated params for the methods that have them
-     * (wallet_sendCalls, eth_sendTransaction). Use these rather than
+     * (wallet_sendCalls, eth_sendTransaction, wallet_revokePermissions,
+     * wallet_setupRecovery, wallet_cancelRecovery, wallet_startRecovery,
+     * wallet_approveRecovery, wallet_addFunds). Use these rather than
      * re-reading `request.params`, which is still the dapp's raw envelope.
      */
     protected abstract handleSigningRequest(
@@ -203,6 +212,14 @@ export abstract class JAWSigner implements Signer {
                     params: normalizeRevokePermissionsParams(request.params),
                 };
 
+            // These run before any screen opens, so a malformed proposal or
+            // account, or a missing request id, is refused with -32602 in both modes.
+            case 'wallet_setupRecovery':
+            case 'wallet_cancelRecovery':
+            case 'wallet_startRecovery':
+            case 'wallet_approveRecovery':
+                return normalizeRecoveryParams(request);
+
             // Runs before the screen opens, so a malformed chainId is refused
             // with -32602 in BOTH modes. Validating in the AppSpecific handler
             // alone left CrossPlatform unchecked: it has no per-method case of
@@ -245,6 +262,35 @@ export abstract class JAWSigner implements Signer {
             default:
                 return undefined;
         }
+    }
+
+    /**
+     * The page guardians open to approve a recovery this app starts, as the
+     * app set it in the `recoveryApproveUrl` preference; undefined when it set
+     * none. The page ends up in a link people share and open, so it is held to
+     * `isRecoveryApproveUrl`: an absolute https URL, or http on localhost or
+     * 127.0.0.1 for development, with no user name or password, a host
+     * written in plain ASCII, and no query string or fragment.
+     * @throws -32602 when the preference is set to anything else
+     */
+    protected configuredRecoveryApproveUrl(): string | undefined {
+        const configured: unknown = store.config.get().preference?.recoveryApproveUrl;
+        if (configured === undefined) return undefined;
+        if (!isRecoveryApproveUrl(configured)) {
+            throw standardErrors.rpc.invalidParams(
+                'The recoveryApproveUrl preference must be an absolute https URL (http is accepted only on localhost and 127.0.0.1), with no user name or password, a host written in plain ASCII (an internationalized name in its xn-- form), and no query string or fragment'
+            );
+        }
+        return configured;
+    }
+
+    /**
+     * The page guardians open to approve a recovery this app starts: the
+     * `recoveryApproveUrl` preference, or keys' own page.
+     * @throws -32602 when the preference is set to something other than an absolute https URL
+     */
+    protected recoveryApproveUrl(): string {
+        return this.configuredRecoveryApproveUrl() ?? DEFAULT_RECOVERY_APPROVE_URL;
     }
 
     private static readonly TRACKED_SIGN_METHODS: ReadonlySet<string> = new Set([
@@ -362,10 +408,16 @@ export abstract class JAWSigner implements Signer {
             // addFunds is in this group because the receive screen shows the
             // connected account's address: it needs the same account resolution
             // as the signing methods even though it signs nothing.
+            // wallet_startRecovery is here for the opposite reason: the user
+            // recovering has no account to resolve, so it never needs one.
             case 'wallet_sendCalls':
             case 'wallet_sign':
             case 'wallet_grantPermissions':
-            case 'wallet_revokePermissions': {
+            case 'wallet_revokePermissions':
+            case 'wallet_setupRecovery':
+            case 'wallet_cancelRecovery':
+            case 'wallet_startRecovery':
+            case 'wallet_approveRecovery': {
                 return this.dispatchSigningRequest(request);
             }
 
@@ -436,6 +488,12 @@ export abstract class JAWSigner implements Signer {
             case 'wallet_getPermissions':
                 return await handleGetPermissionsRequest(request, store.config.get().apiKey, this.accounts[0]);
 
+            case 'wallet_getRecovery':
+                return await handleGetRecoveryRequest(request, store.config.get().apiKey, this.accounts[0]);
+
+            case 'wallet_getRecoveryStatus':
+                return await handleGetRecoveryStatusRequest(request, store.config.get().apiKey);
+
             case 'wallet_getCapabilities': {
                 const config = store.config.get();
                 return await handleGetCapabilitiesRequest(
@@ -455,6 +513,10 @@ export abstract class JAWSigner implements Signer {
             case 'eth_signTypedData_v4':
             case 'wallet_grantPermissions':
             case 'wallet_revokePermissions':
+            case 'wallet_setupRecovery':
+            case 'wallet_cancelRecovery':
+            case 'wallet_startRecovery':
+            case 'wallet_approveRecovery':
                 return this.dispatchSigningRequest(request);
 
             case 'wallet_addFunds':
@@ -580,6 +642,23 @@ export abstract class JAWSigner implements Signer {
         this.chain = {
             id: this.metadata.defaultChainId ?? 1,
         };
+    }
+
+    /**
+     * Ends the session on disconnect: what `cleanup` clears. A signer whose screens can stay up
+     * after they answered closes them here too.
+     */
+    async disconnect(): Promise<void> {
+        await this.cleanup();
+    }
+
+    /**
+     * After a request served with no session and no handshake (a recovery start). Such a request
+     * stores no session, so nothing stored is cleared here: the stored account, signer type and
+     * keys may be the session another tab of the same app is using.
+     */
+    async releaseSessionless(): Promise<void> {
+        return Promise.resolve();
     }
 
     /**

@@ -34,8 +34,14 @@ import {
   useDisconnect,
   useGrantPermissions,
   useRevokePermissions,
+  useSetupRecovery,
+  useCancelRecovery,
+  useStartRecovery,
+  useApproveRecovery,
   useAddFunds,
   usePermissions,
+  useRecovery,
+  useRecoveryStatus,
   useGetAssets,
   useCapabilities,
   useSign,
@@ -64,6 +70,10 @@ const NEEDS_PASSKEY_APPROVAL: ReadonlySet<WagmiMethod['hookType']> = new Set([
   'useSendCalls',
   'useGrantPermissions',
   'useRevokePermissions',
+  'useSetupRecovery',
+  'useCancelRecovery',
+  'useStartRecovery',
+  'useApproveRecovery',
 ]);
 
 interface WagmiPageContentProps {
@@ -100,17 +110,30 @@ function WagmiPageContent({
   // handleExecute, which runMethod already brackets with runningMethodId.
   const { mutateAsync: grantPermissions } = useGrantPermissions();
   const { mutateAsync: revokePermissions } = useRevokePermissions();
+  const { mutateAsync: setupRecovery } = useSetupRecovery();
+  const { mutateAsync: cancelRecovery } = useCancelRecovery();
+  const { mutateAsync: startRecovery } = useStartRecovery();
+  const { mutateAsync: approveRecovery } = useApproveRecovery();
   const { mutateAsync: addFunds } = useAddFunds();
   const { mutateAsync: sign } = useSign();
 
   // State for query addresses (allows querying for arbitrary addresses)
   const [permissionsAddress, setPermissionsAddress] = useState<string | undefined>();
+  const [recoveryAddress, setRecoveryAddress] = useState<string | undefined>();
   const [assetsAddress, setAssetsAddress] = useState<string | undefined>();
   const [capabilitiesAddress, setCapabilitiesAddress] = useState<string | undefined>();
   const [callsHistoryAddress, setCallsHistoryAddress] = useState<string | undefined>();
 
   const { data: permissions, refetch: refetchPermissions } = usePermissions({
     address: (permissionsAddress || address) as Address | undefined,
+  });
+  const { refetch: refetchRecovery } = useRecovery({
+    address: (recoveryAddress || address) as Address | undefined,
+  });
+  const [recoveryRequestId, setRecoveryRequestId] = useState<string | undefined>();
+  const { refetch: refetchRecoveryStatus } = useRecoveryStatus({
+    requestId: recoveryRequestId as `0x${string}` | undefined,
+    query: { retry: false },
   });
   const { data: assets, refetch: refetchAssets } = useGetAssets({
     address: (assetsAddress || address) as Address | undefined,
@@ -302,6 +325,28 @@ function WagmiPageContent({
             });
             break;
 
+          case 'useSetupRecovery':
+            result = await setupRecovery(params as Parameters<typeof setupRecovery>[0]);
+            break;
+
+          case 'useCancelRecovery':
+            result = await cancelRecovery({
+              requestId: params.requestId as `0x${string}`,
+            });
+            break;
+
+          case 'useStartRecovery':
+            result = await startRecovery({
+              account: params.account as Address | undefined,
+            });
+            break;
+
+          case 'useApproveRecovery':
+            result = await approveRecovery({
+              requestId: params.requestId as `0x${string}`,
+            });
+            break;
+
           case 'useAddFunds':
             // Resolves null: the screen closing is the whole outcome.
             result = await addFunds({
@@ -316,6 +361,23 @@ function WagmiPageContent({
               flushSync(() => setPermissionsAddress(targetAddress));
             }
             const { data } = await refetchPermissions();
+            result = data;
+            break;
+          }
+
+          case 'useRecovery': {
+            const targetAddress = (params.address as string) || address;
+            if (targetAddress) {
+              flushSync(() => setRecoveryAddress(targetAddress));
+            }
+            const { data } = await refetchRecovery();
+            result = data;
+            break;
+          }
+
+          case 'useRecoveryStatus': {
+            flushSync(() => setRecoveryRequestId(params.requestId as string));
+            const { data } = await refetchRecoveryStatus({ throwOnError: true });
             result = data;
             break;
           }
@@ -434,9 +496,17 @@ function WagmiPageContent({
       capabilities,
       grantPermissions,
       revokePermissions,
+      setupRecovery,
+      cancelRecovery,
+      startRecovery,
+      approveRecovery,
       setPermissionsAddress,
       refetchPermissions,
       permissions,
+      setRecoveryAddress,
+      refetchRecovery,
+      setRecoveryRequestId,
+      refetchRecoveryStatus,
       setAssetsAddress,
       refetchAssets,
       assets,

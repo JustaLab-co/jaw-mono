@@ -12,10 +12,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 
-import { Communicator, standardErrorCodes, type RPCRequestMessage } from '@jaw.id/core';
+import {
+  Communicator,
+  decryptContent,
+  deriveSharedSecret,
+  exportKeyToHexString,
+  generateKeyPair,
+  importKeyFromHexString,
+  standardErrorCodes,
+  type RPCRequestMessage,
+  type RPCResponseMessage,
+} from '@jaw.id/core';
 import { createFlowLock } from './flow-lock';
 import { buildHandshakeFailure, routeHandshake, routeOwnsScreen } from './handshake-route';
 import { PopupCommunicator, type Message } from './popup-communicator';
+import { startRecoveryHandshake } from './start-recovery-handshake';
 
 // The iframe transport requires a real HTTPS origin (http://localhost falls
 // back to popup), so the dApp page must be served over HTTPS to exercise it.
@@ -367,6 +378,18 @@ function bootKeysRouter(keys: PopupCommunicator, originsWithSession: Set<string>
       if (route === 'cold-start' || route === 'connect') {
         keys.sendResponse(request.id as string, { accounts: [] });
       }
+      // The start screen answers at once with the request it opened.
+      if (route === 'start-recovery') {
+        void startRecoveryHandshake({
+          request,
+          origin: DAPP_ORIGIN,
+          metadata: null,
+          chain: undefined,
+          send: (response) => keys.sendMessage(response as unknown as Message),
+          refuse: () => undefined,
+          release: () => lock.release(),
+        }).then((pending) => pending.onApprove(STARTED));
+      }
     } finally {
       if (!routeOwnsScreen(route)) lock.release();
     }
@@ -378,6 +401,8 @@ function bootKeysRouter(keys: PopupCommunicator, originsWithSession: Set<string>
 function handshakeRequest(id: string, method: string) {
   return { id, sender: 'peer-key-hex', content: { handshake: { method, params: [] } } };
 }
+
+const STARTED = { requestId: `0x${'ab'.repeat(32)}` };
 
 describe('handshake routing over the iframe transport', () => {
   let sdk: Communicator;
@@ -456,6 +481,33 @@ describe('handshake routing over the iframe transport', () => {
     await sdk.postRequestAndWaitForResponse(handshakeRequest('hs-4b', 'handshake'));
     expect(router.routes).toEqual(['unsupported', 'cold-start']);
     expect(router.refusals).toEqual([]);
+  });
+
+  // The SDK sends a recovery start as a handshake of its own, under a key pair made for it.
+  it('serves a recovery start to an origin with no session, which still has to connect first afterwards', async () => {
+    const { keysWin, deliver } = createKeysWindow();
+    const keysApp = new PopupCommunicator(keysWin);
+    const sdkKeys = await generateKeyPair();
+
+    const startPromise = sdk.postRequestAndWaitForResponse({
+      id: 'hs-6a',
+      sender: await exportKeyToHexString('public', sdkKeys.publicKey),
+      content: { handshake: { method: 'wallet_startRecovery', params: [{}] }, chain: { id: 1 } },
+    });
+    await bridgeIframe(deliver);
+    const router = bootKeysRouter(keysApp, new Set());
+
+    const answer = (await startPromise) as unknown as RPCResponseMessage;
+    if (!('encrypted' in answer.content)) throw new Error('the start was not answered');
+    const secret = await deriveSharedSecret(sdkKeys.privateKey, await importKeyFromHexString('public', answer.sender));
+    await expect(decryptContent(answer.content.encrypted, secret)).resolves.toEqual({ result: { value: STARTED } });
+    expect(router.lock.isOpen()).toBe(false);
+
+    const exchange = (await sdk.postRequestAndWaitForResponse(handshakeRequest('hs-6b', 'handshake'))) as unknown as {
+      content: { failure?: { code: number } };
+    };
+    expect(exchange.content.failure?.code).toBe(standardErrorCodes.provider.unauthorized);
+    expect(router.routes).toEqual(['start-recovery', 'connect-first']);
   });
 
   it('releases the lock on a handshake with no handshake content', async () => {

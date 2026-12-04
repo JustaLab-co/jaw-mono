@@ -1,0 +1,256 @@
+# useRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook to get the recovery state of an account: its guardians on every network that supports recovery, and its recovery requests in two groups, those open somewhere and those closed everywhere whose guardian approvals have not expired yet. Reads the connected account, or any address given, always through the JAW wallet.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useRecovery } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useRecovery(parameters?: {
+  address?: Address;
+  connector?: Connector;
+  config?: Config;
+  query?: UseQueryParameters;
+}): UseQueryResult;
+```
+
+## Parameters
+
+### address
+
+Type: `Address` (optional)
+
+The account to read. Any address is read as given, whichever account is connected, and with no connection at all. Defaults to the connected account.
+
+### connector
+
+Type: `Connector` (optional)
+
+Specific connector to use. Defaults to the connected connector when it is JAW's, else the JAW connector in the config. Another wallet's connector is never asked: only the JAW wallet serves `wallet_getRecovery`. With no JAW connector in the config and none given, the query stays off.
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### query
+
+Type: `UseQueryParameters` (optional)
+
+TanStack React Query options (excluding `gcTime` and `staleTime` which are managed internally). `query.enabled` may be a boolean or a function of the query.
+
+## Returns
+
+Returns a TanStack React Query result:
+
+| Property     | Type            | Description                            |
+| ------------ | --------------- | -------------------------------------- |
+| `data`       | `RecoveryState` | Guardians per network and the requests |
+| `isLoading`  | `boolean`       | Whether initial load is in progress    |
+| `isFetching` | `boolean`       | Whether any fetch is in progress       |
+| `isSuccess`  | `boolean`       | Whether query succeeded                |
+| `isError`    | `boolean`       | Whether query failed                   |
+| `error`      | `Error`         | Error if query failed                  |
+| `refetch`    | `function`      | Manually refetch the state             |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type RecoveryState = {
+  /** The account's recovery config on every network that supports recovery */
+  chains: RecoveryChainConfig[];
+  /** The account's requests open somewhere, newest first */
+  pending: PendingRecoveryRequest[];
+  /** The account's requests closed everywhere whose approvals have not expired, newest first */
+  closedWithValidApprovals?: ClosedRecoveryRequest[];
+  /** True when the requests the recovery service lists as pending could not all be read: pending holds the ones read */
+  pendingIncomplete?: boolean;
+  /** True when the account's recent requests could not be read in full */
+  recentIncomplete?: boolean;
+};
+
+/** Narrow on `status` before reading the other fields */
+type RecoveryChainConfig =
+  | {
+      chainId: number;
+      status: 'OK';
+      /** Whether the account has code on this network */
+      deployed: boolean;
+      /** Whether the recovery manager is an owner of the account on this network */
+      enrolled: boolean;
+      /** Approvals a request needs: 1 when never set */
+      threshold: number;
+      /** The guardians on this network */
+      recoveries: Array<{
+        recoveryId: Hex;
+        provider: Address;
+        commitment: Hex;
+        delay: number;
+        /** Whether `provider` is the default verifier */
+        recognized: boolean;
+      }>;
+    }
+  | {
+      /** The network did not answer: nothing about the account there is known */
+      chainId: number;
+      status: 'UNREACHABLE';
+      deployed: null;
+      enrolled: null;
+      threshold: null;
+      recoveries: null;
+    };
+
+type PendingRecoveryRequest = {
+  requestId: Hex;
+  account: Address;
+  /** The new passkey's public key */
+  subject: Hex;
+  /** ISO 8601 */
+  expiry: string;
+  /** When the request was opened, ISO 8601 */
+  createdAt: string;
+  /** The request's state on each network */
+  chains: Array<{
+    chainId: number;
+    status: CeremonyChainStatus;
+    /** When the request can complete there, ISO 8601, once it landed; else null */
+    executeAt: string | null;
+    requestTxHash: Hex | null;
+    executeTxHash: Hex | null;
+    reason: string | null;
+  }>;
+  /** The request as each network's chain holds it; pending: null where the read failed */
+  onChain?: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  /** Present when not empty: the networks where the manager may hold the request and could not be read */
+  uncheckedChainIds?: number[];
+};
+
+/** The same fields, closed on every network, while its approvals stay valid until `expiry` */
+type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain' | 'uncheckedChainIds'> & {
+  onChain: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  /** Whether the approvals reached the threshold, as the recovery service's statuses show it; null when they do not say */
+  thresholdReached: boolean | null;
+};
+```
+
+A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). A network the service still reports as waiting out the delay, whose manager was read and holds no request, does not keep a request open: it was cancelled straight on that network, or completed there. `pending` is read from the requests the service lists as pending, for at most 20 pages, with `pendingIncomplete: true` when that list was cut there, and from the account's recent requests, those opened in the last 30 days. A request the service lists as closed is read only while it is that recent. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
+
+## Query Key
+
+```typescript
+import { getRecoveryQueryKey } from '@jaw.id/wagmi';
+
+getRecoveryQueryKey({ address, connector });
+// ['recovery', { address, connectorUid }]
+```
+
+The key carries no `chainId`: recovery is account-level, so switching chains does not refetch. `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery` and `useApproveRecovery` invalidate every query under `['recovery']` when they succeed, and when they fail in a way that says the change was kept or cannot tell whether it was.
+
+## Behavior
+
+1. **Reads through the JAW wallet only**: the connector given, else the connected one when it is JAW's, else the JAW connector in the config
+2. **Enabled** when there is such a connector and either an account is connected (or reconnecting from storage), or an `address` is given; then, as `query.enabled` says
+3. **Not polled**: `staleTime` is 30 seconds and `gcTime` is 0, both set by the hook. A request someone else opens shows on the next fetch; set `query.refetchInterval` to poll
+4. **Refreshed** after any recovery mutation from this package succeeds, or fails in a way that says the change was kept or cannot tell
+
+## Action (Non-React)
+
+```typescript
+import { getRecovery } from '@jaw.id/wagmi';
+
+const recovery = await getRecovery(config, { address: '0x1111111111111111111111111111111111111111' });
+```
+
+Without `address`, it reads the connected account and needs a connection. With `address`, it reads that account as it is, whichever account is connected and even when none is, including while a connection restored from storage waits for `reconnect()`. Either way it asks the connector given, else the connected one when it is JAW's, else the JAW connector in the config, and never another wallet. With no JAW connector in the config and none given, it throws.
+
+## Examples
+
+### Basic Usage
+
+```tsx
+import { useRecovery } from '@jaw.id/wagmi';
+
+function RecoverySummary() {
+  const { data: recovery, isLoading } = useRecovery();
+
+  if (isLoading) return <p>Loading...</p>;
+  if (!recovery) return null;
+
+  return (
+    <ul>
+      {recovery.chains.map((chain) => (
+        <li key={chain.chainId}>
+          Chain {chain.chainId}:{' '}
+          {chain.status !== 'OK'
+            ? 'did not answer'
+            : chain.recoveries.length > 0
+              ? `${chain.recoveries.length} guardian(s), ${chain.threshold} needed`
+              : 'no guardians'}
+        </li>
+      ))}
+    </ul>
+  );
+}
+```
+
+### Open Requests
+
+```tsx
+import { useRecovery } from '@jaw.id/wagmi';
+import { recoveryRequestCode } from '@jaw.id/core';
+
+function OpenRequests() {
+  const { data: recovery, refetch } = useRecovery({ query: { refetchInterval: 60_000 } });
+
+  const incomplete = !!recovery?.pendingIncomplete || !!recovery?.recentIncomplete;
+  if (!recovery || (!recovery.pending.length && !incomplete)) return null;
+
+  return (
+    <div>
+      {recovery.pending.length > 0 && <p>Someone is recovering this account.</p>}
+      {recovery.pending.map((request) => (
+        <p key={request.requestId}>
+          Request code {recoveryRequestCode(request.requestId)}, opened {new Date(request.createdAt).toLocaleString()}
+        </p>
+      ))}
+      {incomplete && (
+        <p>
+          Not every recovery request could be read. <button onClick={() => refetch()}>Try again</button>
+        </p>
+      )}
+    </div>
+  );
+}
+```
+
+### For Specific Address
+
+```tsx
+import { useRecovery } from '@jaw.id/wagmi';
+
+function RecoveryForAddress({ address }: { address: `0x${string}` }) {
+  const { data: recovery } = useRecovery({ address });
+
+  // ...
+}
+```
+
+## Related
+
+- [useSetupRecovery](/wagmi/useSetupRecovery) - Set up or edit guardians
+- [useCancelRecovery](/wagmi/useCancelRecovery) - Cancel a recovery request
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - RPC method reference

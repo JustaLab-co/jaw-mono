@@ -11,7 +11,7 @@ export default defineConfig({
       // A failing test still writes the summary the PR check compares.
       reportOnFailure: true,
       reportsDirectory: '../../coverage/packages/core',
-      thresholds: { lines: 86, branches: 86, functions: 86, statements: 86 },
+      thresholds: { lines: 91, branches: 90, functions: 90, statements: 91 },
     },
     globals: true,
     environment: 'node',

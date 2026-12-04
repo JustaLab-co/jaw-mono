@@ -31,5 +31,23 @@ export const CONTRACT_VERSION = '1';
 
 export const PERMISSIONS_MANAGER_ADDRESS = '0xf1b40E3D5701C04d86F7828f0EB367B9C90901D8';
 
+/**
+ * The recovery contracts, one address on every chain, as for
+ * `PERMISSIONS_MANAGER_ADDRESS`. Each is the deterministic CREATE2 address of
+ * the contract's creation code (`jaw-recovery` @ 7058c23) deployed through the
+ * Safe singleton factory 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7 with salt
+ * 0x…01, so it changes only if the deployed bytecode does. Every guardian
+ * approval names the manager and every owner signature binds it, so the same
+ * address everywhere is what lets one signature serve every chain.
+ */
+export const RECOVERY_MANAGER_ADDRESS: `0x${string}` = '0xdC1131981F1679Ab68B3a58F0FD89E210c0ffb57';
+export const SIGNATURE_RECOVERY_PROVIDER_ADDRESS: `0x${string}` = '0x20E42A7f6ab00fde4d3Ff861f7F30BE37B950dEb';
+
+/**
+ * The page guardians open to approve a recovery, unless the app sets
+ * `recoveryApproveUrl`. The request id is appended as a path segment.
+ */
+export const DEFAULT_RECOVERY_APPROVE_URL = `${JAW_KEYS_URL}/recover/approve`;
+
 export const EIP7702_CODE_PREFIX = '0xef0100';
 export const ERC20_PAYMASTER_ADDRESS = '0xcCE758d01775d6c9fc822A4e33B70f019DBDc963';

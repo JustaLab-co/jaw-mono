@@ -7,7 +7,13 @@ import { SUPPORTED_CHAINS } from '@jaw.id/core';
 // The example list and its parser live in rpc-methods so both registries offer
 // the same demo — the two registries duplicate their chain OPTIONS because the
 // sentinels differ, but this pair has no such split.
-import { DEPOSIT_CHAINS_EXAMPLE, parseDepositChains } from './rpc-methods';
+import {
+  DEPOSIT_CHAINS_EXAMPLE,
+  RECOVERY_REQUEST_ID_PARAMETER,
+  RECOVERY_SETUP_PARAMETERS,
+  parseDepositChains,
+  recoverySetupParams,
+} from './rpc-methods';
 
 /**
  * Chains for a parameter that names ONE chain, where omitting it falls back to
@@ -51,6 +57,7 @@ export type MethodCategory =
   | 'wallet'
   | 'capability'
   | 'permission'
+  | 'recovery'
   | 'asset'
   | 'utility';
 
@@ -62,6 +69,7 @@ export const CATEGORIES: MethodCategory[] = [
   'wallet',
   'capability',
   'permission',
+  'recovery',
   'asset',
   'utility',
 ];
@@ -74,6 +82,7 @@ export const CATEGORY_LABELS: Record<MethodCategory, string> = {
   wallet: 'Wallet',
   capability: 'Capability',
   permission: 'Permission',
+  recovery: 'Recovery',
   asset: 'Asset',
   utility: 'Utility',
 };
@@ -86,6 +95,7 @@ export const CATEGORY_COLORS: Record<MethodCategory, string> = {
   wallet: 'bg-pink-100 text-pink-800 dark:bg-pink-900 dark:text-pink-200',
   capability: 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900 dark:text-cyan-200',
   permission: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200',
+  recovery: 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200',
   asset: 'bg-teal-100 text-teal-800 dark:bg-teal-900 dark:text-teal-200',
   utility: 'bg-rose-100 text-rose-800 dark:bg-rose-900 dark:text-rose-200',
 };
@@ -118,6 +128,12 @@ export type WagmiHookType =
   | 'useGrantPermissions'
   | 'useRevokePermissions'
   | 'usePermissions'
+  | 'useSetupRecovery'
+  | 'useRecovery'
+  | 'useCancelRecovery'
+  | 'useStartRecovery'
+  | 'useRecoveryStatus'
+  | 'useApproveRecovery'
   | 'useGetAssets'
   | 'useCapabilities'
   | 'useGetCallsHistory'
@@ -1034,6 +1050,146 @@ const { data: permissions, isLoading, refetch } = usePermissions(${
 console.log('Permissions:', permissions);`,
     buildParams: (params) => ({
       address: params.address || undefined,
+    }),
+  },
+  // ===== Recovery Methods =====
+  {
+    id: 'wallet_setupRecovery',
+    name: 'useSetupRecovery',
+    method: 'wallet_setupRecovery',
+    hookType: 'useSetupRecovery',
+    category: 'recovery',
+    description: 'Ask the wallet to approve a recovery config: the guardians, their waits and the threshold',
+    requiresConnection: true,
+    parameters: RECOVERY_SETUP_PARAMETERS,
+    getCodeSnippet: (params) => `import { useSetupRecovery } from '@jaw.id/wagmi';
+
+const { mutate: setupRecovery } = useSetupRecovery();
+
+setupRecovery(${JSON.stringify(recoverySetupParams(params), null, 2)});`,
+    buildParams: (params) => recoverySetupParams(params),
+  },
+  {
+    id: 'wallet_getRecovery',
+    name: 'useRecovery',
+    method: 'wallet_getRecovery',
+    hookType: 'useRecovery',
+    category: 'recovery',
+    description:
+      'Recovery config on every supported chain, the requests open somewhere, and those closed while their approvals are valid',
+    requiresConnection: false,
+    parameters: [
+      {
+        name: 'address',
+        type: 'address',
+        label: 'ENS or Address',
+        description: 'Account address (optional if connected)',
+        required: false,
+        autoFill: 'address',
+      },
+    ],
+    getCodeSnippet: (params) => `import { useRecovery } from '@jaw.id/wagmi';
+
+// Works without wallet connection when address is provided
+const { data: recovery, isLoading, refetch } = useRecovery(${
+      params.address
+        ? `{
+  address: '${params.address}',
+}`
+        : ''
+    });
+
+console.log('Recovery:', recovery);`,
+    buildParams: (params) => ({
+      address: params.address || undefined,
+    }),
+  },
+  {
+    id: 'wallet_cancelRecovery',
+    name: 'useCancelRecovery',
+    method: 'wallet_cancelRecovery',
+    hookType: 'useCancelRecovery',
+    category: 'recovery',
+    description: 'Ask the owner to cancel a recovery request on every chain where it is queued or waiting',
+    requiresConnection: true,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useCancelRecovery } from '@jaw.id/wagmi';
+
+const { mutate: cancelRecovery } = useCancelRecovery();
+
+cancelRecovery({
+  requestId: '${params.requestId || '0x...'}',
+});`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
+    }),
+  },
+  {
+    id: 'wallet_startRecovery',
+    name: 'useStartRecovery',
+    method: 'wallet_startRecovery',
+    hookType: 'useStartRecovery',
+    category: 'recovery',
+    description:
+      'Open the wallet’s screen for a lost passkey: find the account, create a new passkey, ask the guardians',
+    requiresConnection: false,
+    parameters: [
+      {
+        name: 'account',
+        type: 'address',
+        label: 'Account',
+        description: 'The account to recover (optional: the wallet asks when it is left empty)',
+        required: false,
+      },
+    ],
+    getCodeSnippet: (params) => `import { useStartRecovery } from '@jaw.id/wagmi';
+
+// Needs no connection: the user lost the passkey they would connect with
+const { mutate: startRecovery } = useStartRecovery();
+
+startRecovery(${params.account ? `{ account: '${params.account}' }` : '{}'});`,
+    buildParams: (params) => (params.account ? { account: params.account } : {}),
+  },
+  {
+    id: 'wallet_getRecoveryStatus',
+    name: 'useRecoveryStatus',
+    method: 'wallet_getRecoveryStatus',
+    hookType: 'useRecoveryStatus',
+    category: 'recovery',
+    description: 'One recovery request: its guardians, the approvals collected and its state on every chain',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useRecoveryStatus } from '@jaw.id/wagmi';
+
+// Works without wallet connection
+const { data: ceremony, refetch } = useRecoveryStatus({
+  requestId: '${params.requestId || '0x...'}',
+});
+
+console.log('Recovery request:', ceremony);`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
+    }),
+  },
+  {
+    id: 'wallet_approveRecovery',
+    name: 'useApproveRecovery',
+    method: 'wallet_approveRecovery',
+    hookType: 'useApproveRecovery',
+    category: 'recovery',
+    description: 'Open the wallet’s screen for a guardian: review a recovery request and approve it',
+    requiresConnection: false,
+    parameters: [RECOVERY_REQUEST_ID_PARAMETER],
+    getCodeSnippet: (params) => `import { useApproveRecovery } from '@jaw.id/wagmi';
+
+// With the JAW connector, the wallet signs the guardian in: no connection needed
+const { mutate: approveRecovery } = useApproveRecovery();
+
+approveRecovery({
+  requestId: '${params.requestId || '0x...'}',
+});`,
+    buildParams: (params) => ({
+      requestId: params.requestId,
     }),
   },
 

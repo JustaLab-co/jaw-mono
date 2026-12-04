@@ -133,10 +133,13 @@ For non-React apps or when you need complete control over the UI, implement the 
 
 ```typescript
 interface UIHandler {
-  init(config: UIHandlerConfig): void;
-  request(method: string, params: unknown): Promise<UIResponse>;
-  canHandle(method: string): boolean;
-  cleanup(): void;
+  init?(config: UIHandlerConfig): void;
+  request<T = unknown>(request: UIRequest): Promise<UIResponse<T>>;
+  canHandle?(request: UIRequest): boolean;
+  /** A signer made for one request is done: close what waits, keep a dialog that already answered */
+  cleanup?(): Promise<void>;
+  /** The session ended: close every dialog */
+  disconnect?(): Promise<void>;
 }
 ```
 

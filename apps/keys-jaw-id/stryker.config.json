@@ -10,6 +10,8 @@
     "src/lib/popup-communicator.ts",
     "src/lib/crypto-handler.ts",
     "src/lib/handshake-route.ts",
+    "src/lib/start-recovery-handshake.ts",
+    "src/lib/recovery-error.ts",
     "src/middleware.ts",
     "src/lib/short-link.ts",
     "src/lib/link-kv.ts",

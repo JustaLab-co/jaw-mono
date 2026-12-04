@@ -1,0 +1,388 @@
+# Recovery Errors and Limits
+
+What a failed recovery call tells you, how to read it on either side of the provider, and the limits the SDK checks before anything is signed.
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+## RecoveryBackendError
+
+Every call the SDK makes to JAW's recovery service, and the passkey link a recovery start makes on the passkey server, fails with a `RecoveryBackendError` and nothing else: a refusal from the service, an answer from a proxy in front of it, no answer at all, or an answer that is not what the call expects. The error the HTTP client threw is kept as `cause` and is never part of the message.
+
+| Field    | Type                  | Description                                                                                      |
+| -------- | --------------------- | ------------------------------------------------------------------------------------------------ |
+| `name`   | `string`              | `'RecoveryBackendError'`                                                                         |
+| `code`   | `RecoveryBackendCode` | What happened, from a closed set; `unknown` when the answer named nothing the SDK knows          |
+| `status` | `number \| null`      | The HTTP status; `null` when no answer arrived or its status is not known                        |
+| `detail` | `string \| null`      | The text after the code (`quota_exceeded: account` carries `account`); `null` when there is none |
+| `route`  | `RecoveryRoute`       | The call that failed (see [route](#route))                                                       |
+| `retry`  | `RecoveryRetry`       | Whether and when the same request can pass (see [retry](#retry))                                 |
+| `stored` | `boolean \| null`     | Whether the service kept the caller's work despite the error (see [stored](#stored))             |
+| `cause`  | `unknown`             | What the HTTP client threw                                                                       |
+
+`isRecoveryBackendError(value)` is true for a `RecoveryBackendError`, including one thrown by another copy of `@jaw.id/core`.
+
+A request the passkey server refuses as malformed, with HTTP 400 and a list of messages instead of a code, is `invalid_request`, with the messages joined by `; ` as its `detail`.
+
+### route
+
+| Route                 | The call                                                  | Kind  |
+| --------------------- | --------------------------------------------------------- | ----- |
+| `GET_RECOVERY_CONFIG` | Read the account's recovery settings on every network     | Read  |
+| `SUBMIT_ADMIN_BATCH`  | Send a signed setup, edit or cancel to be relayed         | Write |
+| `GET_ADMIN_BATCH`     | Read a relayed change and its status on each network      | Read  |
+| `CREATE_CEREMONY`     | Open a recovery request                                   | Write |
+| `APPROVE_CEREMONY`    | Post a guardian's approval                                | Write |
+| `GET_CEREMONY`        | Read one request                                          | Read  |
+| `LIST_CEREMONIES`     | Read a page of the account's requests                     | Read  |
+| `ADD_ACCOUNT_PASSKEY` | Link the new passkey to the account on the passkey server | Write |
+
+### retry
+
+`retry` says whether sending the same request again can help, and when:
+
+| `retry`                     | Meaning                                                                                                   |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `{ kind: 'no' }`            | The same request gets the same answer.                                                                    |
+| `{ kind: 'soon', afterMs }` | A passing condition. The same request may pass after `afterMs` milliseconds.                              |
+| `{ kind: 'later' }`         | A limit or a switch the caller cannot change resets with time, such as a daily limit: hours, not seconds. |
+| `{ kind: 'after-fix' }`     | The request itself must change first: another key, a new signature, fewer networks.                       |
+
+The SDK already retries on its own before an error reaches you. It sends a call again only when `retry` is `soon` and sending it again is safe on that route: always for a read, an approval or a passkey link, and for a write only when the service shows nothing was stored or recognizes a repeat. It makes at most 3 attempts in all, and the wait between them doubles from `afterMs`, up to 8 seconds, with a random half of it as jitter; a wait the server asked for is never shortened. One call waits at most 15 seconds in all across its retries (`RECOVERY_RETRY_BUDGET_MS`): a retry whose wait would take the call past that is not sent, and the call ends with the error that asked for it. A server that asks for a wait longer than 15 seconds ends the call at once, with `retry` set to `later`. So an error with `retry.kind === 'soon'` that reaches you has used those attempts, reached that budget, or comes from a write the SDK does not send twice.
+
+`isFinalRecoveryError(error)` says whether a failed call gets the same answer however often it is sent: the service answered, and its `retry` is `no` or `after-fix`. A screen that reads on its own schedule, such as one polling a request, stops for good on such an error and tries again later on any other, keeping the last data it read. It reads a `RecoveryBackendError`, or its `data` once it crossed the provider.
+
+### stored
+
+`stored` says whether the service kept the caller's work despite the error:
+
+- `true`: the work was kept. An approval that a daily limit holds is recorded, for example.
+- `false`: nothing was kept, or the call only reads.
+- `null`: it cannot be told, as when no answer arrived to a write.
+
+On a write, `null` means the work may have reached the service. The SDK never sends a signed setup, edit or cancel again when no answer arrived. Read the account's recovery state or the request again ([`account.getRecovery()`](/account/getRecovery), [`wallet_getRecoveryStatus`](/api-reference/wallet_getRecoveryStatus)) before signing a new one.
+
+## describeRecoveryError
+
+```typescript
+function describeRecoveryError(error: unknown): RecoveryErrorDescription;
+```
+
+`describeRecoveryError` turns any recovery error into what a screen needs to write a sentence: a `kind` from a closed set, `retry`, `stored`, and the fields that kind's sentence uses. It reads:
+
+- a `RecoveryBackendError`;
+- [`RecoveryNotFinishedError`](#recoverynotfinishederror), [`AccountNotOnNetworkError`](#accountnotonnetworkerror), [`RecoveryListIncompleteError`](#recoverylistincompleteerror), [`RecoveryPasskeyNotLinkedError`](#recoverypasskeynotlinkederror) and [`RecoveryConfigMismatchError`](#recoveryconfigmismatcherror);
+- a [`RecoverySyncIncompleteError`](#recoverysyncincompleteerror), described by the failure that stopped it, with `stored: true` when it relayed a batch first;
+- any of these after it crossed the provider as a JSON-RPC error, read from its `data`;
+- any of these wrapped as the `cause` of another error.
+
+Anything else, [`RecoveryNetworkCancelError`](#recoverynetworkcancelerror), [`OwnerNotRemovedError`](#ownernotremovederror) and [`SignerNotOwnerError`](#signernotownererror) included, is `{ kind: 'unknown', retry: { kind: 'no' }, stored: null }`. It is pure and never throws, so the keys.jaw.id screens and your app describe the same failure the same way.
+
+Every description has `kind`, `retry` and `stored`. These kinds carry more fields:
+
+| `kind`                                            | Extra fields                                                                                         |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `network-down`                                    | `chainIds: number[]`: the networks that did not answer, when the service named them                  |
+| `network-off`, `network-unsupported`              | `chainId: number \| null`                                                                            |
+| `daily-limit`, `already-approved-held`            | `bucket: 'account' \| 'source' \| 'workspace' \| 'ceremonies' \| null`: the daily limit reached      |
+| `cancel-already-queued`                           | `batchId: Hex \| null`: the cancel already on its way                                                |
+| `nothing-to-cancel`, `change-rejected`            | `chainId: number \| null`, `reason: string \| null`: the network, and why, as the service named them |
+| `recovery-not-finished`, `account-not-on-network` | `account: Address`, `chainId: number`                                                                |
+| `list-incomplete`                                 | `account: Address`                                                                                   |
+| `passkey-not-linked`                              | `requestId: Hex`, `account: Address`, `credentialId: string`                                         |
+| `config-mismatch`                                 | `account: Address`, `chainId: number`, `mismatch: 'recovery-id' \| 'chain'`: which check failed      |
+
+### Kinds
+
+Every member of `RecoveryErrorKind`, the `RecoveryBackendError` codes that produce it, and whether trying again can help.
+
+| `kind`                       | Meaning                                                                                                                                                                                 | From                                                                                                                                                                                               | Trying again                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `request-expired`            | The request ran out before it collected its approvals.                                                                                                                                  | `ceremony_expired`                                                                                                                                                                                 | No                                                                                    |
+| `request-closed`             | The request already has its approvals and takes no more.                                                                                                                                | `ceremony_not_collecting`                                                                                                                                                                          | No                                                                                    |
+| `request-not-found`          | There is no such request, or none of this account's.                                                                                                                                    | `ceremony_not_found`, `request_not_found`                                                                                                                                                          | No                                                                                    |
+| `not-a-guardian`             | The approver is not one of the account's guardians.                                                                                                                                     | `not_a_guardian`                                                                                                                                                                                   | No                                                                                    |
+| `invalid-approval`           | The approval's signature did not check out.                                                                                                                                             | `invalid_proof`                                                                                                                                                                                    | No                                                                                    |
+| `already-approved-held`      | The approval is recorded, and a daily limit holds the request.                                                                                                                          | `quota_exceeded` on an approval (`stored: true`)                                                                                                                                                   | Later: sending any approval again sends the request out once the limit allows         |
+| `daily-limit`                | A daily limit refused the request, and nothing was kept.                                                                                                                                | `quota_exceeded`                                                                                                                                                                                   | Later                                                                                 |
+| `busy`                       | The service is busy.                                                                                                                                                                    | `quota_busy`, `database_unavailable`                                                                                                                                                               | Soon                                                                                  |
+| `no-connection`              | The service could not be reached, did not answer in time, or a proxy in front of it refused.                                                                                            | `network`, `timeout`, `gateway`                                                                                                                                                                    | Soon; later when the answer asked for a wait over 15 seconds                          |
+| `network-down`               | A blockchain network the request needs did not answer.                                                                                                                                  | `chain_unreachable`                                                                                                                                                                                | Soon                                                                                  |
+| `network-off`                | Recovery is switched off on a network.                                                                                                                                                  | `chain_disabled`                                                                                                                                                                                   | Later; for a signed change, only after leaving that network out                       |
+| `network-unsupported`        | Recovery does not run on a network.                                                                                                                                                     | `chain_not_supported`                                                                                                                                                                              | Only after leaving that network out                                                   |
+| `not-set-up`                 | Recovery is not set up for the account.                                                                                                                                                 | `account_not_enrolled`                                                                                                                                                                             | No                                                                                    |
+| `guardians-insufficient`     | The account needs more approvals than it has guardians.                                                                                                                                 | `unrecoverable_config`                                                                                                                                                                             | No                                                                                    |
+| `already-owner`              | The new key already owns the account.                                                                                                                                                   | `subject_already_owner`                                                                                                                                                                            | No                                                                                    |
+| `already-exists`             | The same request or change was already sent.                                                                                                                                            | `ceremony_exists`, `batch_exists`, `salt_used`                                                                                                                                                     | No, not as sent                                                                       |
+| `cancel-already-queued`      | A cancel of this request is already on its way.                                                                                                                                         | `cancel_already_queued`                                                                                                                                                                            | No                                                                                    |
+| `nothing-to-cancel`          | A network holds nothing to cancel.                                                                                                                                                      | `request_not_pending`                                                                                                                                                                              | Only after leaving that network out                                                   |
+| `change-not-found`           | There is no such recovery change.                                                                                                                                                       | `batch_not_found`                                                                                                                                                                                  | No                                                                                    |
+| `change-rejected`            | A network refused the change when it was tried there.                                                                                                                                   | `admin_batch_rejected`                                                                                                                                                                             | Only after the change is fixed                                                        |
+| `too-large`                  | The request is larger than the service takes.                                                                                                                                           | `payload_too_large`                                                                                                                                                                                | Only after the request is made smaller                                                |
+| `rejected-by-wallet-service` | The service refused the request as it was sent.                                                                                                                                         | `invalid_request`, `bad_request`, `not_found`, `unsupported_media_type`, `request_rejected`, `invalid_subject`, `invalid_admin_op`, `cancel_not_solo`, `invalid_owner_bytes`, `invalid_public_key` | No, not as sent                                                                       |
+| `device-clock-wrong`         | The service refused a signed change for an expiry outside the window it takes. The expiry is set from this device's clock a few minutes ahead, so the device's clock is probably wrong. | `expiry_out_of_range`                                                                                                                                                                              | Only after the device's clock is set right and the change is signed again             |
+| `app-not-allowed`            | The app's API key or origin is not allowed to do this.                                                                                                                                  | `api_key_required`, `api_key_invalid`, `api_key_not_found`, `origin_not_allowed`, `keyless_origin_refused`, `access_refused`                                                                       | Only with another API key or an allowed origin                                        |
+| `service-unavailable`        | The recovery service cannot take requests right now.                                                                                                                                    | `relayer_not_configured`, `api_key_service_unavailable`, `keyless_origin_unavailable`                                                                                                              | Soon, or later for `relayer_not_configured`                                           |
+| `account-not-found`          | The passkey server holds no account at that address.                                                                                                                                    | `account_not_found`                                                                                                                                                                                | No                                                                                    |
+| `passkey-in-use`             | The passkey is already linked to another account.                                                                                                                                       | `passkey_already_registered`                                                                                                                                                                       | No                                                                                    |
+| `recovery-not-finished`      | The new passkey is not an owner yet on that network.                                                                                                                                    | [`RecoveryNotFinishedError`](#recoverynotfinishederror)                                                                                                                                            | Later, once the recovery completes on that network                                    |
+| `account-not-on-network`     | The account is not deployed on that network.                                                                                                                                            | [`AccountNotOnNetworkError`](#accountnotonnetworkerror)                                                                                                                                            | Only on a network where the account is deployed                                       |
+| `list-incomplete`            | Not every recovery request of the account could be read.                                                                                                                                | [`RecoveryListIncompleteError`](#recoverylistincompleteerror)                                                                                                                                      | No                                                                                    |
+| `passkey-not-linked`         | The request is open, but the new passkey is not linked to the account.                                                                                                                  | [`RecoveryPasskeyNotLinkedError`](#recoverypasskeynotlinkederror)                                                                                                                                  | As the link's own failure says; the request stays open either way                     |
+| `config-mismatch`            | The guardians the service answered for a network are not the ones that network holds. Nothing was planned or signed from that answer.                                                   | [`RecoveryConfigMismatchError`](#recoveryconfigmismatcherror)                                                                                                                                      | No, not until the answers agree                                                       |
+| `unknown`                    | Anything else, including a code this SDK does not know.                                                                                                                                 | `internal_error`, `unknown`, any other error                                                                                                                                                       | No; soon on a read, for `internal_error` and for a `5xx` without the service's answer |
+
+## JSON-RPC Errors
+
+Through the provider, a `RecoveryBackendError` becomes a JSON-RPC error with a numeric `code` and its fields as `data`. The code comes from `retry` and the error:
+
+| Code     | When                                                                                                                                                    |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-32005` | `retry` is `later` (limit exceeded), such as a daily limit                                                                                              |
+| `-32002` | `retry` is `soon` (resource unavailable)                                                                                                                |
+| `-32001` | A request, change or account the service does not hold (`ceremony_not_found`, `request_not_found`, `batch_not_found`, `not_found`, `account_not_found`) |
+| `-32000` | `retry` is `after-fix` (invalid input)                                                                                                                  |
+| `-32603` | Anything else                                                                                                                                           |
+
+For example, a `wallet_getRecoveryStatus` call that could not reach the service, after the SDK's own retries:
+
+```json
+{
+  "code": -32002,
+  "message": "The recovery backend could not be reached for GET_CEREMONY",
+  "data": {
+    "code": "network",
+    "status": null,
+    "detail": null,
+    "retry": { "kind": "soon", "afterMs": 1000 },
+    "stored": false
+  }
+}
+```
+
+When one of the other recovery errors reaches a provider caller, it arrives like this:
+
+| Error                                                             | Code                                            | `data`                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`RecoveryListIncompleteError`](#recoverylistincompleteerror)     | `-32603`                                        | `{ name, account }`                                                                                                                                                                                                                                                                                                                |
+| [`RecoveryPasskeyNotLinkedError`](#recoverypasskeynotlinkederror) | `-32603`                                        | `{ name, requestId, account, credentialId, publicKey, cause }`                                                                                                                                                                                                                                                                     |
+| [`RecoveryNotFinishedError`](#recoverynotfinishederror)           | `-32603`                                        | `{ originalError: { name, account, publicKey, chainId } }`                                                                                                                                                                                                                                                                         |
+| [`AccountNotOnNetworkError`](#accountnotonnetworkerror)           | `-32603`                                        | `{ originalError: { name, account, publicKey, chainId } }`                                                                                                                                                                                                                                                                         |
+| [`RecoveryConfigMismatchError`](#recoveryconfigmismatcherror)     | `-32603`                                        | `{ name, account, chainId, mismatch }`                                                                                                                                                                                                                                                                                             |
+| [`RecoverySyncIncompleteError`](#recoverysyncincompleteerror)     | The code of the failure it wraps, else `-32603` | `{ name, sent, cause }`, where `cause` is the failure's own `data` or `null`                                                                                                                                                                                                                                                       |
+| Params or a check refused before anything opens or is signed      | `-32602`                                        | None, except from `account.cancelRecovery()`, which adds `networks` when no network can take the cancel, and from `account.setupRecovery()` and `account.syncRecovery()`, which add `openableRequests` and `unreadRequests` when the change would let a request be opened while its approvals are valid and it is not acknowledged |
+
+`describeRecoveryError` reads every one of these shapes, so pass it the error as the provider rejected it.
+
+## Handling Errors
+
+### From a provider call
+
+```typescript
+import { describeRecoveryError } from '@jaw.id/core';
+
+try {
+  const request = await jaw.provider.request({
+    method: 'wallet_getRecoveryStatus',
+    params: [{ requestId }],
+  });
+  console.log(request);
+} catch (error) {
+  const described = describeRecoveryError(error);
+
+  if (described.kind === 'request-not-found') {
+    console.log('No such request: check the link');
+  } else if (described.retry.kind === 'soon') {
+    console.log(`Try again in ${described.retry.afterMs} ms`);
+  } else if (described.retry.kind === 'later') {
+    console.log('Try again later');
+  } else {
+    console.log(`Recovery failed: ${described.kind}`);
+  }
+}
+```
+
+### From a headless call
+
+```typescript
+import { Account, RecoveryBackendError, describeRecoveryError } from '@jaw.id/core';
+import type { Hex } from 'viem';
+
+async function cancel(account: Account, requestId: Hex) {
+  try {
+    return await account.cancelRecovery(requestId);
+  } catch (error) {
+    const described = describeRecoveryError(error);
+
+    if (described.kind === 'cancel-already-queued') {
+      console.log('A cancel is already on its way', described.batchId);
+      return null;
+    }
+    if (error instanceof RecoveryBackendError && error.stored === null) {
+      // The signed cancel may have reached the service: read the request again before signing another
+      console.log('Check the request before cancelling again');
+    }
+    throw error;
+  }
+}
+```
+
+## Other Recovery Errors
+
+### RecoveryNotFinishedError
+
+Thrown at sign-in (`Account.get`, `Account.restore`, `Account.import`) with a passkey that a recovery added to an account, while the network signed in to does not list it as an owner: the recovery has not completed there yet, or was cancelled.
+
+| Field       | Type      | Description                                                   |
+| ----------- | --------- | ------------------------------------------------------------- |
+| `account`   | `Address` | The account the recovery adds this passkey to                 |
+| `publicKey` | `Hex`     | The passkey's public key, the subject of the recovery request |
+| `chainId`   | `number`  | The network the sign-in read the account's owners on          |
+
+`describeRecoveryError` gives `recovery-not-finished`, with `retry: { kind: 'later' }`.
+
+### AccountNotOnNetworkError
+
+A `RecoveryNotFinishedError` with the same fields, thrown when the account has no code on the network signed in to. The passkey cannot sign for the account there whatever the state of the recovery, so the user signs in on a network where the account is deployed. A screen that only knows `RecoveryNotFinishedError` still catches it.
+
+`describeRecoveryError` gives `account-not-on-network`, with `retry: { kind: 'after-fix' }`.
+
+### RecoveryListIncompleteError
+
+Thrown by `listAllCeremonies(account, filter, apiKey)` from `@jaw.id/core` when the account's request list could not be read in full: the service was still paging after the [page cap](#limits). A caller that needs every request gets this rather than part of the list.
+
+[`account.getRecovery()`](/account/getRecovery) and [`wallet_getRecovery`](/api-reference/wallet_getRecovery) never throw it: when the requests the service lists as pending run past the page cap, they return the ones read with `pendingIncomplete: true`, and when the recent requests cannot be read in full, with `recentIncomplete: true`. [`account.setupRecovery()`](/account/setupRecovery), [`account.syncRecovery()`](/account/syncRecovery) and their plans never throw it either: see [Approvals still valid](#limits).
+
+| Field     | Type      | Description                                        |
+| --------- | --------- | -------------------------------------------------- |
+| `code`    | `-32603`  | The JSON-RPC internal error                        |
+| `account` | `Address` | The account whose requests were being read         |
+| `data`    | `object`  | `{ name: 'RecoveryListIncompleteError', account }` |
+
+### RecoveryPasskeyNotLinkedError
+
+Thrown by [`Account.startRecovery`](/account/startRecovery) when the request is open but the new passkey could not be linked to the account on the passkey server. The request stays open until it expires, and the guardians can approve it. Signing in with the new passkey finds the account only once the link exists: make it again with `PasskeyManager.addPasskeyToAccount(account, credentialId, publicKey, name)` and the values this error carries.
+
+| Field          | Type      | Description                                                                                                                       |
+| -------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `code`         | `-32603`  | The JSON-RPC internal error                                                                                                       |
+| `requestId`    | `Hex`     | The open recovery request                                                                                                         |
+| `account`      | `Address` | The account being recovered                                                                                                       |
+| `credentialId` | `string`  | The new passkey's credential ID                                                                                                   |
+| `publicKey`    | `Hex`     | The new passkey's public key, the subject of the request                                                                          |
+| `cause`        | `unknown` | The passkey server's refusal of the link                                                                                          |
+| `data`         | `object`  | `{ name, requestId, account, credentialId, publicKey, cause }`, where `cause` is the link's `RecoveryBackendError` data or `null` |
+
+`describeRecoveryError` gives `passkey-not-linked`, with `stored: true` (the request is open) and the `retry` of the link's own failure.
+
+### RecoveryConfigMismatchError
+
+Thrown when the service's answer about the account's guardians on a network is not what that network holds. Nothing is planned or signed from such an answer.
+
+- `mismatch: 'recovery-id'`: a guardian's `recoveryId` is not the one its account, provider and commitment hash to. Thrown by any read of the account's recovery setup: [`account.getRecovery()`](/account/getRecovery), [`wallet_getRecovery`](/api-reference/wallet_getRecovery), [`account.getRecoveryNetworks()`](/account/getRecoveryNetworks) and the setup and repair plans.
+- `mismatch: 'chain'`: the recovery manager on the network holds other guardians, or another threshold, than the service answered. Thrown by [`account.setupRecovery()`](/account/setupRecovery) and [`account.syncRecovery()`](/account/syncRecovery), which read the guardians on chain just before they sign.
+
+| Field      | Type                       | Description                                                           |
+| ---------- | -------------------------- | --------------------------------------------------------------------- |
+| `code`     | `-32603`                   | The JSON-RPC internal error                                           |
+| `account`  | `Address`                  | The account whose setup was read                                      |
+| `chainId`  | `number`                   | The network whose setup does not check out                            |
+| `mismatch` | `'recovery-id' \| 'chain'` | Which check failed                                                    |
+| `data`     | `object`                   | `{ name: 'RecoveryConfigMismatchError', account, chainId, mismatch }` |
+
+`describeRecoveryError` gives `config-mismatch`, with `retry: { kind: 'no' }` and `stored: false`.
+
+### RecoverySyncIncompleteError
+
+Thrown by [`account.syncRecovery()`](/account/syncRecovery) when a group of networks after the first could not be signed or relayed. The groups before it are already relayed and `sent` lists them, so a screen follows those batches and offers the rest again. A failure of the first group is thrown as it is.
+
+| Field   | Type      | Description                                                                                                 |
+| ------- | --------- | ----------------------------------------------------------------------------------------------------------- |
+| `code`  | `number`  | The JSON-RPC code of the failure that stopped the repair; `-32603` when it has none                         |
+| `sent`  | `array`   | The batches relayed before the failure, in the order they were signed: `batchId`, `chainIds`, `chains`      |
+| `cause` | `unknown` | The failure that stopped the repair                                                                         |
+| `data`  | `object`  | `{ name: 'RecoverySyncIncompleteError', sent, cause }`, where `cause` is the failure's own `data` or `null` |
+
+`describeRecoveryError` describes the failure that stopped the repair. When `sent` lists a batch, the description has `stored: true`, and a failure it cannot describe is `unknown` with `stored: true`.
+
+### RecoveryNetworkCancelError
+
+Thrown by [`account.cancelRecoveryOnNetwork()`](/account/cancelRecoveryOnNetwork) when its transaction landed and reverted. The cancel did not take effect, and the request is as it was on that network.
+
+| Field             | Type     | Description                                                                   |
+| ----------------- | -------- | ----------------------------------------------------------------------------- |
+| `code`            | `-32003` | The JSON-RPC transaction rejected error                                       |
+| `requestId`       | `Hex`    | The request the cancel was for                                                |
+| `chainId`         | `number` | The network the transaction was sent on                                       |
+| `transactionHash` | `Hex`    | The transaction that reverted                                                 |
+| `data`            | `object` | `{ name: 'RecoveryNetworkCancelError', requestId, chainId, transactionHash }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof RecoveryNetworkCancelError`, and read the request again with [`account.getRecovery()`](/account/getRecovery) before sending another cancel.
+
+### OwnerNotRemovedError
+
+Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation landed and did not remove the owner: the operation failed inside its transaction, or the network still lists the owner at the block the transaction landed in. The owner can still sign for the account on that network.
+
+| Field             | Type     | Description                                                              |
+| ----------------- | -------- | ------------------------------------------------------------------------ |
+| `code`            | `-32003` | The JSON-RPC transaction rejected error                                  |
+| `ownerBytes`      | `Hex`    | The owner the removal was for                                            |
+| `chainId`         | `number` | The network the removal was sent on                                      |
+| `transactionHash` | `Hex`    | The transaction the operation landed in                                  |
+| `data`            | `object` | `{ name: 'OwnerNotRemovedError', ownerBytes, chainId, transactionHash }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof OwnerNotRemovedError`, and read the owners again with [`account.listOwners()`](/account/listOwners) before trying again.
+
+### SignerNotOwnerError
+
+Thrown by a send ([`account.sendTransaction()`](/account/sendTransaction), [`account.sendCalls()`](/account/sendCalls), and the methods that send through them) when the bundler refuses the operation for its signature and the network says the key the `Account` signs with is not an owner of the account there. That is a passkey another owner removed, for example the old passkey after a recovery: it can still open the account's screens on a device that has it stored, but can no longer sign for the account. Its message is "This passkey no longer controls this account on" the network's name. When the owners cannot be read, or the key is still an owner, the send throws the bundler's own error instead.
+
+| Field     | Type      | Description                                         |
+| --------- | --------- | --------------------------------------------------- |
+| `code`    | `-32003`  | The JSON-RPC transaction rejected error             |
+| `account` | `Address` | The account the operation was sent from             |
+| `chainId` | `number`  | The network the operation was sent on               |
+| `cause`   | `unknown` | The bundler's refusal                               |
+| `data`    | `object`  | `{ name: 'SignerNotOwnerError', account, chainId }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof SignerNotOwnerError`, and sign in with a passkey that still owns the account.
+
+## Limits
+
+The SDK checks the sizes and ranges before any signing or passkey prompt and refuses with `-32602`, and applies the timeouts, attempts and pages to every call. The exported constants come from `@jaw.id/core`.
+
+| Limit                                                  | Value                                              | Constant                                 |
+| ------------------------------------------------------ | -------------------------------------------------- | ---------------------------------------- |
+| Operations in one signed change                        | 16                                                 | `MAX_RECOVERY_ADMIN_OPS`                 |
+| Networks one signed change is relayed to               | 32                                                 | `MAX_RECOVERY_ADMIN_CHAINS`              |
+| How long a signed setup or edit can be submitted       | 600 seconds (10 minutes)                           | `DEFAULT_RECOVERY_ADMIN_EXPIRY_SECONDS`  |
+| How long a signed cancel can be submitted              | 85,800 seconds (a day less ten minutes)            | `DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS` |
+| Furthest a request's expiry may be when it is approved | 2,678,400 seconds (31 days) ahead                  | `MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS`   |
+| How long a request's approvals stay valid              | 2,592,000 seconds (30 days) from when it is opened | `RECOVERY_APPROVAL_LIFETIME_SECONDS`     |
+| Timeout of a read from the recovery service            | 15 seconds                                         |                                          |
+| Timeout of a write to the recovery service             | 30 seconds                                         |                                          |
+| Attempts per call, the first included                  | 3                                                  |                                          |
+| Longest wait between two attempts                      | 8 seconds, before jitter                           |                                          |
+| Longest wait in all across the retries of one call     | 15 seconds                                         | `RECOVERY_RETRY_BUDGET_MS`               |
+| Pages read for an account's open requests              | 20 pages of up to 50 requests (1,000)              | `MAX_CEREMONY_LIST_PAGES`                |
+| Pages read for an account's recent requests            | 4 pages of up to 50 requests (200)                 | `MAX_RECENT_REQUEST_PAGES`               |
+| Requests whose approvers a recovery change reads       | 20                                                 | `MAX_RECOVERY_APPROVER_READS`            |
+| A guardian's `delay`                                   | 0 to 4,294,967,295 seconds                         |                                          |
+| `threshold`                                            | 1 to the number of guardians                       |                                          |
+| Username of the new passkey                            | 1 to 100 characters, after trimming                |                                          |
+
+- **Signed changes.** A change that needs more operations or more networks than one signed change carries is refused before the signing prompt. [`account.syncRecovery()`](/account/syncRecovery) splits a repair into several signed changes when it names more than 32 networks.
+- **Approvals.** Before a guardian signs, the request's expiry must lie in the future and no more than 31 days ahead, its id must match its own contents, and the key must be one of its guardians. A request lasts 30 days from when it is opened.
+- **Only the official verification contract.** A guardian's `provider` must be left out or be `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`. Any other value is refused with `-32602` before any screen opens. A guardian already on chain with another provider is returned with `recognized: false`, and any change made through the SDK removes it.
+- **No smart account as a guardian address.** An approval from an address is checked with plain `ecrecover`, so a guardian address that has contract code on a network the change goes to, or the account's own address, is refused with `-32602`, and with `-32603` when its code cannot be read. An address delegated with EIP-7702 is accepted. For a JAW account, add the public key of its passkey instead.
+- **Listing requests.** An account's requests are read in two lists, 50 requests to a page. The open requests, those the service lists as pending, are read for at most 20 pages, the service looking through at most 500 of the account's requests for each page; a longer list is cut there and sets `pendingIncomplete: true`. The recent requests, opened within the last 30 days, are read newest first, up to the first whose approvals have expired, for at most 4 pages; a page that cannot be read, or a list longer than that, sets `recentIncomplete: true` and fails nothing. A request the service lists as closed is read only while it is recent.
+- **Approvals still valid.** A setup or a repair that neither adds a guardian nor lowers a threshold on any network it writes to (removing guardians, raising a threshold, changing a wait) reads no requests. Any other one reads them, and the approvers of at most 20 requests whose approvals may be valid. When some were not read, past that limit, because a list was cut or could not be read at all, the plan's `unreadRequests` is `true` and the change waits for `'unread-requests'`. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
+- **Proxies and server errors.** An answer without the service's own body, from a proxy in front of it (`429`, `502`, `503` or `504`) or any other `5xx` to a read, is the same for all of them: when it asks for a wait (`Retry-After`) longer than 15 seconds, the error's `retry` is `later` at once and the call is not sent again. Otherwise its `retry` is `soon`, with the wait it asked for, or 5 seconds after a `429` and 2 seconds after the others when it names none. Every retry of one call fits within 15 seconds of waiting in all.
+
+## Related
+
+- [Account Recovery](/concepts/recovery) - How recovery works
+- [Account Recovery Guide](/guides/account-recovery) - Set up recovery and walk through a request
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Read one request
+- [account.cancelRecovery()](/account/cancelRecovery) - Cancel a request headlessly

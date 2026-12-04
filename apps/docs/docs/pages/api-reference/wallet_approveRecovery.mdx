@@ -1,0 +1,117 @@
+# wallet_approveRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Approve a recovery request as one of its guardians. The guardian signs in with their own account, reviews the request, and approves it with one signature, which is posted to the recovery service.
+
+**Authentication Required:** No (the guardian signs in first when no account is connected)
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_approveRecovery',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+});
+```
+
+### Parameters
+
+| Name        | Type          | Required | Description                                                             |
+| ----------- | ------------- | -------- | ----------------------------------------------------------------------- |
+| `requestId` | `0x${string}` | Yes      | The request's id (32 bytes), from the link the person recovering shared |
+
+A missing `requestId`, or one that is not 32 bytes of hex, is refused with `-32602` before any screen opens.
+
+### Example
+
+```json
+[{ "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938" }]
+```
+
+## Response
+
+Returns the approvals collected so far.
+
+### Example
+
+```json
+{
+  "collected": 1,
+  "threshold": 2,
+  "queued": false
+}
+```
+
+| Field       | Type      | Description                                                   |
+| ----------- | --------- | ------------------------------------------------------------- |
+| `collected` | `number`  | Approvals collected so far                                    |
+| `threshold` | `number`  | Approvals it needs                                            |
+| `queued`    | `boolean` | `true` when this approval queued the request on every network |
+
+Once the request is queued, each network waits out the delay before it can complete. Follow it with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus).
+
+## Behavior
+
+- When no account is connected, the guardian signs in first. The screen then acts for that account only
+- Opens the approve screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It reads the request, checks that it is the request its id names, and shows the account being recovered and the request code to compare with the person recovering
+- A guardian is known by the key its account signs with: a passkey account by its passkey's public key, an account that signs with a local key by that key's address. That key must be one of the request's guardians
+- Before any signing prompt, the request is refused with `-32602` when it does not match its id, its expiry has passed or is more than 31 days ahead, the guardians could not be read, or the signed-in account is not one of its guardians. Nothing is signed
+- What is signed is the request the screen showed. Approving the same request again with the same guardian counts as the same approval
+- The request answers as soon as the approval is posted. The screen stays up with the count until the guardian closes it
+
+## Errors
+
+| Code   | Description                                                                                                                                                           |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                                                                                                             |
+| -32602 | Invalid params; the request does not match its id, has expired, or expires too far ahead; its guardians could not be read; or the account is not one of its guardians |
+| Other  | No request by this id, the request no longer takes approvals, or the recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)     |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, type CeremonyApproval } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+
+// The request id is the last segment of the link the guardian received
+const approval = (await jaw.provider.request({
+  method: 'wallet_approveRecovery',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+})) as CeremonyApproval;
+
+console.log(`${approval.collected} of ${approval.threshold} approvals`);
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type CeremonyApproval } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+  },
+});
+
+const approval = (await jaw.provider.request({
+  method: 'wallet_approveRecovery',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+})) as CeremonyApproval;
+```
+
+:::
+
+To approve as a guardian from a server or a browser wallet, without a JAW account, use `approveRecovery` from `@jaw.id/core`. See [account.approveRecovery()](/account/approveRecovery#approve-with-your-own-key).
+
+## Related Methods
+
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - Open a request
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Follow a request
+- [account.approveRecovery()](/account/approveRecovery) - Approve from the headless `Account`, or build your own guardian page

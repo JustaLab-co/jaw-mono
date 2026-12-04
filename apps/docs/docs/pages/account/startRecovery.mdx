@@ -1,0 +1,107 @@
+# Account.startRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Start the recovery of an account whose passkey is lost: create a new passkey and open a request for the account's guardians to approve. It needs no `Account` instance and no session.
+
+**Type:** `static async`
+
+## Signature
+
+```typescript
+static async startRecovery(
+  config: AccountConfig,
+  options: StartRecoveryOptions
+): Promise<StartedRecovery>
+```
+
+## Parameters
+
+### config
+
+Type: `AccountConfig`
+
+It reads only these properties. No network is involved, so `chainId` is required by the type but not used.
+
+| Property         | Type                    | Required | Description                                                                                                          |
+| ---------------- | ----------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `apiKey`         | `string`                | No       | API key for JAW services                                                                                             |
+| `storage`        | `SyncStorage`           | No       | Custom storage implementation                                                                                        |
+| `serverUrl`      | `string`                | No       | Passkey server endpoint (defaults to `https://api.justaname.id/wallet/v2/passkeys`)                                  |
+| `rpId`           | `string`                | No       | Relying party identifier for the new passkey (defaults to `window.location.hostname`). **Required in React Native.** |
+| `rpName`         | `string`                | No       | Relying party name (defaults to `'JAW'`)                                                                             |
+| `nativeCreateFn` | `NativePasskeyCreateFn` | No       | Native passkey create function for React Native                                                                      |
+| `nativeGetFn`    | `NativePasskeyGetFn`    | No       | Native passkey get function for React Native                                                                         |
+
+### options
+
+Type: `StartRecoveryOptions`
+
+| Property   | Type      | Required | Description                                                  |
+| ---------- | --------- | -------- | ------------------------------------------------------------ |
+| `account`  | `Address` | Yes      | The account to recover                                       |
+| `username` | `string`  | Yes      | Name for the new passkey, 1 to 100 characters after trimming |
+
+## Returns
+
+`Promise<StartedRecovery>` - The request to share with the guardians, and the new passkey.
+
+```typescript
+type StartedRecovery = {
+  /** The request's id, the same on every network */
+  requestId: Hex;
+  account: Address;
+  /** The new owner the guardians approve: the new passkey's public key */
+  subject: Hex;
+  salt: Hex;
+  /** The expiry every guardian signs over, ISO 8601 */
+  expiry: string;
+  /** The new passkey's credential id */
+  credentialId: string;
+  /** The new passkey's public key: the request's subject */
+  publicKey: Hex;
+};
+```
+
+## Behavior
+
+1. Checks the username. Refuses with `-32602` when it is empty or longer than 100 characters
+2. Reads the account's recovery setup and refuses with `-32602` when no network has recovery set up for it, or when none that answered has and another did not answer. Throws `RecoveryBackendError` when the setup cannot be read. No passkey is created in either case
+3. Creates the new passkey (the user's passkey prompt)
+4. Opens the request for the new passkey with a fresh salt. Throws `RecoveryBackendError` when it cannot be opened; its `stored` says whether a request is open anyway
+5. Links the new passkey to the account on the passkey server, so signing in with it later finds the account. When the link fails, it throws `RecoveryPasskeyNotLinkedError` (`-32603`): the request stays open and the guardians can approve it, but signing in finds the account only once the link exists. Retry it with `addPasskeyToAccount(account, credentialId, publicKey, name)` on a `PasskeyManager` from `@jaw.id/core`, using the values the error carries
+6. Does not add the new passkey to this device's stored accounts
+
+The refusals in steps 1 and 2 come before the passkey prompt, so no passkey is created. A refusal by the recovery service in step 4, such as its daily limit, comes after it: the passkey from step 3 already exists, and it is not attached to any account.
+
+After it returns:
+
+- Share the request with the guardians, as a link to a guardian page with `requestId` as the last path segment: `buildRecoveryApproveLink(approveUrl, requestId)` from `@jaw.id/core` builds it, and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses or whose path already ends with a request id, and a link longer than 2,048 characters. Follow the request with [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) or `getCeremony(requestId, apiKey)` from `@jaw.id/core`
+- The new passkey becomes an owner only after enough guardians approve and the wait has passed, and only on the networks where the request completes. Until then, signing in with it throws `RecoveryNotFinishedError`. On a network where the account has no code, it throws `AccountNotOnNetworkError`; sign in on a network where the account is deployed
+- Recovery covers only the networks where it was set up. The lost passkey stays an owner until it is removed with [removeOwner()](/account/removeOwner), one network at a time, as a paid transaction
+
+## Example
+
+```typescript
+import { Account, buildRecoveryApproveLink, recoveryRequestCode } from '@jaw.id/core';
+
+const started = await Account.startRecovery(
+  { chainId: 84532, apiKey: 'your-api-key' },
+  { account: '0x1234567890123456789012345678901234567890', username: 'alice' }
+);
+
+// Guardians open your guardian page with the request id as its last segment
+const link = buildRecoveryApproveLink('https://example.com/recover/approve', started.requestId);
+
+// Both people read this code to each other to confirm it is the same request
+console.log(link, recoveryRequestCode(started.requestId));
+```
+
+## Related
+
+- [account.approveRecovery()](/account/approveRecovery) - Approve as a guardian, or build a guardian page
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - The same start through the provider, with the wallet's screen
+- [account.removeOwner()](/account/removeOwner) - Remove the lost passkey afterwards
+- [Account recovery guide](/guides/account-recovery) - The whole flow, step by step

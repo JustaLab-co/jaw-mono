@@ -54,13 +54,33 @@ class MyCustomUIHandler implements UIHandler {
   }
 
   /**
-   * Optional: Clean up when handler is no longer needed.
+   * Optional: called when a signer made for one request is done with the handler,
+   * as soon as the dApp has the answer to a request served without a session.
    */
   async cleanup(): Promise<void> {
-    // Close any open dialogs, release resources
+    // Close the dialogs still waiting for the user. Leave up a dialog that already
+    // answered and is still showing, such as a recovery status: the user closes it.
+  }
+
+  /**
+   * Optional: called when the session ends, on disconnect or sign-out.
+   */
+  async disconnect(): Promise<void> {
+    // Close every dialog, one that already answered included, and release resources
   }
 }
 ```
+
+### cleanup and disconnect
+
+The SDK calls these two at different moments, and each must do something different:
+
+| Method         | When the SDK calls it                                                                                                                 | What it must do                                                                                                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cleanup()`    | When a signer made for one request is done with the handler: as soon as the dApp has the answer to a request served without a session | Close the dialogs still waiting for the user. Leave up a dialog that already answered and is still showing, such as a recovery status with the link a recovering user sends to their guardians: it is the user's to close |
+| `disconnect()` | When the session ends: the dApp disconnects or the user signs out                                                                     | Close every dialog, one that already answered included, so nothing stays on the page that acts for the account that was signed in                                                                                         |
+
+Both are optional. A handler without `disconnect` gets `cleanup` on disconnect instead, so a handler written before `disconnect` existed keeps working; add `disconnect` when your handler keeps a dialog up after it answered.
 
 ## UIHandlerConfig
 
@@ -470,6 +490,11 @@ export class VanillaUIHandler implements UIHandler {
   }
 
   async cleanup(): Promise<void> {
+    // No dialog here stays up after it answered, so close what is open
+    this.closeModal();
+  }
+
+  async disconnect(): Promise<void> {
     this.closeModal();
     this.modalContainer?.remove();
     this.modalContainer = null;
@@ -485,7 +510,7 @@ export class VanillaUIHandler implements UIHandler {
 
 3. **Provide clear user feedback** - Display relevant information about what the user is approving.
 
-4. **Implement cleanup** - Release resources and close dialogs when the handler is cleaned up.
+4. **Implement cleanup and disconnect** - `cleanup` closes the dialogs still waiting for the user and leaves up one that already answered; `disconnect` closes every dialog when the session ends. See [cleanup and disconnect](#cleanup-and-disconnect).
 
 5. **Use UIError for rejections** - This ensures consistent error handling across the SDK.
 

@@ -101,3 +101,95 @@ describe('splitMethodName', () => {
     expect(splitMethodName('encodeFunctionData')).toEqual({ prefix: '', rest: 'encodeFunctionData' });
   });
 });
+
+describe('wallet_startRecovery', () => {
+  const start = RPC_METHODS.find((r) => r.method === 'wallet_startRecovery');
+  const ACCOUNT = '0x2222222222222222222222222222222222222222';
+
+  it('opens the dialog and runs with no connection', () => {
+    expect(start && opensDialog(start)).toBe(true);
+    expect(start?.requiresConnection).toBe(false);
+  });
+
+  it('sends the account it is given, and an empty envelope without one so the wallet asks', () => {
+    expect(start?.buildParams({ account: ACCOUNT }, {})).toEqual([{ account: ACCOUNT }]);
+    expect(start?.buildParams({}, { address: ACCOUNT })).toEqual([{}]);
+  });
+
+  it('shows the same params in its snippet', () => {
+    expect(start?.getCodeSnippet({ account: ACCOUNT })).toContain(`params: [{ account: '${ACCOUNT}' }]`);
+    expect(start?.getCodeSnippet({})).toContain('params: [{}]');
+  });
+});
+
+describe('recovery entries', () => {
+  const REQUEST_ID = `0x${'ab'.repeat(32)}`;
+  const ACCOUNT = '0x2222222222222222222222222222222222222222';
+  const RECOVERY_METHODS = [
+    'wallet_setupRecovery',
+    'wallet_getRecovery',
+    'wallet_cancelRecovery',
+    'wallet_startRecovery',
+    'wallet_getRecoveryStatus',
+    'wallet_approveRecovery',
+  ];
+
+  it('has a core entry and a wagmi hook entry for every recovery method', () => {
+    for (const method of RECOVERY_METHODS) {
+      expect(RPC_METHODS.filter((r) => r.method === method && r.category === 'recovery')).toHaveLength(1);
+      expect(WAGMI_METHODS.filter((w) => w.method === method && w.category === 'recovery')).toHaveLength(1);
+    }
+    expect(WAGMI_METHODS.filter((w) => w.category === 'recovery').map((w) => w.name)).toEqual([
+      'useSetupRecovery',
+      'useRecovery',
+      'useCancelRecovery',
+      'useStartRecovery',
+      'useRecoveryStatus',
+      'useApproveRecovery',
+    ]);
+  });
+
+  it('opens the dialog for every method but the two reads', () => {
+    for (const method of RECOVERY_METHODS) {
+      const core = RPC_METHODS.find((r) => r.method === method);
+      const read = method === 'wallet_getRecovery' || method === 'wallet_getRecoveryStatus';
+      expect(core && opensDialog(core)).toBe(!read);
+    }
+  });
+
+  it('describes wallet_getRecovery as its two groups: the requests open somewhere and those closed while their approvals are valid', () => {
+    for (const entry of [...RPC_METHODS, ...WAGMI_METHODS].filter((x) => x.method === 'wallet_getRecovery')) {
+      expect(entry.description).toContain('the requests open somewhere');
+      expect(entry.description).toContain('closed while their approvals are valid');
+      expect(entry.description).not.toContain('not executed anywhere');
+    }
+  });
+
+  it.each(['wallet_cancelRecovery', 'wallet_getRecoveryStatus', 'wallet_approveRecovery'])(
+    '%s sends the request id it is given, in the envelope and in its snippet',
+    (method) => {
+      const core = RPC_METHODS.find((r) => r.method === method);
+      const wagmi = WAGMI_METHODS.find((w) => w.method === method);
+      expect(core?.buildParams({ requestId: REQUEST_ID }, {})).toEqual([{ requestId: REQUEST_ID }]);
+      expect(wagmi?.buildParams({ requestId: REQUEST_ID }, {})).toEqual({ requestId: REQUEST_ID });
+      expect(core?.getCodeSnippet({ requestId: REQUEST_ID })).toContain(`requestId: '${REQUEST_ID}'`);
+      expect(wagmi?.getCodeSnippet({ requestId: REQUEST_ID })).toContain(`requestId: '${REQUEST_ID}'`);
+      expect(core?.parameters?.find((p) => p.name === 'requestId')?.required).toBe(true);
+      expect(core && defaultParams(core.parameters)).toEqual({});
+    }
+  );
+
+  it('runs every recovery method but the setup and cancel hooks with no connection', () => {
+    const gated = WAGMI_METHODS.filter((w) => w.category === 'recovery' && w.requiresConnection).map((w) => w.name);
+    expect(gated).toEqual(['useSetupRecovery', 'useCancelRecovery']);
+    expect(RPC_METHODS.filter((r) => r.category === 'recovery' && r.requiresConnection)).toEqual([]);
+  });
+
+  it('starts with the wagmi hook the way the provider entry does', () => {
+    const start = WAGMI_METHODS.find((w) => w.name === 'useStartRecovery');
+    expect(start?.buildParams({ account: ACCOUNT }, {})).toEqual({ account: ACCOUNT });
+    expect(start?.buildParams({}, { address: ACCOUNT })).toEqual({});
+    expect(start?.getCodeSnippet({ account: ACCOUNT })).toContain(`startRecovery({ account: '${ACCOUNT}' })`);
+    expect(start?.getCodeSnippet({})).toContain('startRecovery({})');
+  });
+});

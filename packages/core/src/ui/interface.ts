@@ -1,5 +1,6 @@
 import { Address } from '../provider/interface.js';
 import { RequestCapabilities } from '../rpc/permissions.js';
+import type { RecoveryMethodInput } from '../rpc/recovery.js';
 import type { SendCallsVersion } from '../rpc/sendCallsParams.js';
 import type { JawTheme } from './theme.js';
 
@@ -15,6 +16,10 @@ export type UIRequestType =
     | 'eth_sendTransaction'
     | 'wallet_grantPermissions'
     | 'wallet_revokePermissions'
+    | 'wallet_setupRecovery'
+    | 'wallet_cancelRecovery'
+    | 'wallet_startRecovery'
+    | 'wallet_approveRecovery'
     | 'personal_sign'
     | 'eth_signTypedData_v4'
     | 'wallet_sign'
@@ -175,6 +180,87 @@ export interface RevokePermissionUIRequest extends BaseUIRequest {
 }
 
 /**
+ * Recovery setup request (wallet_setupRecovery)
+ *
+ * The wallet shows the account's current config and the changes the dApp asked
+ * for, and the user approves or declines, as for a permission grant. Approved,
+ * the change is one owner signature, relayed by JAW to every network that can
+ * take it, whether it is a first setup or an edit. Recovery is account-level,
+ * so `chainId` is the connected chain, resolved from the session and never from
+ * the params: the account is restored there, which makes it the network a
+ * change is planned from when it can take one, and it is where the activation
+ * transaction goes when no network can take the change yet.
+ */
+export interface SetupRecoveryUIRequest extends BaseUIRequest {
+    type: 'wallet_setupRecovery';
+    data: {
+        address: Address;
+        chainId: number;
+        /** Every method the config should hold */
+        recoveries: RecoveryMethodInput[];
+        /** Approvals a recovery needs */
+        threshold: number;
+        /** Optional capabilities: a paymaster service here pays for the activation transaction */
+        capabilities?: RequestCapabilities;
+    };
+}
+
+/**
+ * Recovery veto request (wallet_cancelRecovery)
+ *
+ * The cancel is one owner signature, relayed by JAW to every network of the
+ * request where it can still complete.
+ */
+export interface CancelRecoveryUIRequest extends BaseUIRequest {
+    type: 'wallet_cancelRecovery';
+    data: {
+        address: Address;
+        /** The connected chain, where the signing account is restored */
+        chainId: number;
+        /** The ceremony's request id, the same on every chain */
+        requestId: `0x${string}`;
+        /** The dApp's capabilities, as sent; the screen does not use them, since nothing is sent from the account */
+        capabilities?: RequestCapabilities;
+    };
+}
+
+/**
+ * Recovery start request (wallet_startRecovery)
+ *
+ * For a user who lost their passkeys: the wallet creates a new passkey, opens
+ * the request the guardians approve and shows the link to share with them.
+ * There is no session behind it, since the user has no account on this device,
+ * so nothing here comes from one.
+ */
+export interface StartRecoveryUIRequest extends BaseUIRequest {
+    type: 'wallet_startRecovery';
+    data: {
+        /** The account to recover, when the app named it; the screen asks when absent */
+        account?: Address;
+        /** The connected chain, or the app's default one */
+        chainId: number;
+        /** The page guardians open; the request id is appended as a path segment */
+        approveUrl: string;
+    };
+}
+
+/**
+ * Recovery approval request (wallet_approveRecovery)
+ *
+ * A guardian, signed in first when not already, approves one recovery request.
+ */
+export interface ApproveRecoveryUIRequest extends BaseUIRequest {
+    type: 'wallet_approveRecovery';
+    data: {
+        /** The guardian's account */
+        address: Address;
+        chainId: number;
+        /** The ceremony's request id, from the link the recovering user shared */
+        requestId: `0x${string}`;
+    };
+}
+
+/**
  * ERC-7871 PersonalSign request data
  */
 export interface PersonalSignRequestData {
@@ -247,6 +333,10 @@ export type UIRequest =
     | SendTransactionUIRequest
     | PermissionUIRequest
     | RevokePermissionUIRequest
+    | SetupRecoveryUIRequest
+    | CancelRecoveryUIRequest
+    | StartRecoveryUIRequest
+    | ApproveRecoveryUIRequest
     | WalletSignUIRequest
     | AddFundsUIRequest;
 
@@ -325,6 +415,13 @@ export interface UIHandlerConfig {
     theme?: JawTheme;
     /** Passkey server endpoint, passed on to Account as `serverUrl` */
     serverUrl?: string;
+    /**
+     * The page guardians open to approve a recovery started from this app's
+     * own screens: the `recoveryApproveUrl` preference, with the request id
+     * appended as a path segment. Absent when the app set no preference, or
+     * one that is not a valid URL, so a screen can tell no page is set.
+     */
+    recoveryApproveUrl?: string;
 }
 
 /**
@@ -357,9 +454,20 @@ export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
 
     /**
-     * Optional cleanup when handler is no longer needed
+     * Optional cleanup when a signer made for one request is done with the handler: as soon as the
+     * dApp has the answer to a request served without a session. Remove the screens still open,
+     * but leave up a screen that already answered and is still showing, such as a recovery status:
+     * it is the user's to close. On disconnect the SDK calls `disconnect` instead, when the handler
+     * has one.
      */
     cleanup?(): Promise<void>;
+
+    /**
+     * Optional teardown when the session ends: the dApp disconnects or the user signs out. Remove
+     * every screen, a screen that already answered included, so nothing stays up that acts for the
+     * account that was signed in. When a handler has none, the SDK calls `cleanup` on disconnect.
+     */
+    disconnect?(): Promise<void>;
 }
 
 /**

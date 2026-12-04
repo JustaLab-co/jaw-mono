@@ -152,6 +152,23 @@ const { mutate } = Hooks.useConnect();
 | [useCapabilities](/wagmi/useCapabilities)           | Query wallet capabilities per chain                        |
 | [useAddFunds](/wagmi/useAddFunds)                   | Show the receive screen (chains, QR, address)              |
 
+### Recovery Hooks (Preview)
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+| Hook                                            | Description                                         |
+| ----------------------------------------------- | --------------------------------------------------- |
+| [useSetupRecovery](/wagmi/useSetupRecovery)     | Set up or edit the guardians of the account         |
+| [useRecovery](/wagmi/useRecovery)               | Query the guardians and open requests of an account |
+| [useCancelRecovery](/wagmi/useCancelRecovery)   | Cancel a recovery request as the owner              |
+| [useStartRecovery](/wagmi/useStartRecovery)     | Open a recovery request for a lost passkey          |
+| [useRecoveryStatus](/wagmi/useRecoveryStatus)   | Follow one recovery request                         |
+| [useApproveRecovery](/wagmi/useApproveRecovery) | Approve a recovery request as a guardian            |
+
+See [Account recovery](/guides/account-recovery) for the whole flow.
+
 ## Connector
 
 | Function            | Description                      |
@@ -185,6 +202,8 @@ import { connect, disconnect, grantPermissions } from '@jaw.id/wagmi';
 // Use with your wagmi config
 await connect(config, { connector: jawConnector });
 ```
+
+The recovery actions are `setupRecovery`, `getRecovery`, `cancelRecovery`, `startRecovery`, `getRecoveryStatus` and `approveRecovery`, each documented on its hook's page. Their query keys are exported as `getRecoveryQueryKey` and `getRecoveryStatusQueryKey`.
 
 ## Related
 

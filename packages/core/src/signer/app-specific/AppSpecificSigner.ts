@@ -11,6 +11,10 @@ import {
     SendTransactionUIRequest,
     PermissionUIRequest,
     RevokePermissionUIRequest,
+    SetupRecoveryUIRequest,
+    CancelRecoveryUIRequest,
+    StartRecoveryUIRequest,
+    ApproveRecoveryUIRequest,
     WalletSignUIRequest,
     AddFundsUIRequest,
     PersonalSignRequestData,
@@ -26,6 +30,10 @@ import {
     getPermissionFromRelay,
     normalizeSendCallsParams,
     normalizeSendTransactionParams,
+    normalizeSetupRecoveryParams,
+    normalizeCancelRecoveryParams,
+    normalizeStartRecoveryParams,
+    normalizeRecoveryRequestParams,
 } from '../../rpc/index.js';
 import { store, SDKChain } from '../../store/index.js';
 import { ensureIntNumber } from '../../utils/index.js';
@@ -65,7 +73,23 @@ export class AppSpecificSigner extends JAWSigner {
                 ens: params.ens,
                 theme: params.theme,
                 serverUrl: params.serverUrl,
+                recoveryApproveUrl: this.recoveryApproveUrlForHandler(),
             });
+        }
+    }
+
+    /**
+     * The guardian page handed to the UI handler at init: the app's own, or
+     * undefined when it set none, since keys' page cannot serve a passkey of
+     * this app's domain. A preference that is not a valid URL is left out
+     * rather than failing the signer: the wallet_startRecovery that needs it
+     * refuses with -32602.
+     */
+    private recoveryApproveUrlForHandler(): string | undefined {
+        try {
+            return this.configuredRecoveryApproveUrl();
+        } catch {
+            return undefined;
         }
     }
 
@@ -429,6 +453,140 @@ export class AppSpecificSigner extends JAWSigner {
                 return response.data;
             }
 
+            case 'wallet_setupRecovery': {
+                const setup =
+                    normalized?.method === 'wallet_setupRecovery'
+                        ? normalized.params
+                        : normalizeSetupRecoveryParams(request.params);
+
+                // Account-level, so the params carry no chain: the screen restores
+                // the account on the connected chain, and offers the activation
+                // transaction there when no network can take the change yet.
+                const resolvedChain = this.resolveChain();
+
+                const uiRequest: SetupRecoveryUIRequest = {
+                    id: crypto.randomUUID(),
+                    type: 'wallet_setupRecovery',
+                    timestamp: Date.now(),
+                    correlationId,
+                    data: {
+                        address: this.accounts[0],
+                        chainId: resolvedChain.id,
+                        recoveries: setup.recoveries,
+                        threshold: setup.threshold,
+                        capabilities: setup.capabilities,
+                    },
+                };
+
+                const response = await this.uiHandler.request(uiRequest);
+
+                if (!response.approved) {
+                    throw response.error || UIError.userRejected();
+                }
+
+                return response.data;
+            }
+
+            case 'wallet_cancelRecovery': {
+                const cancel =
+                    normalized?.method === 'wallet_cancelRecovery'
+                        ? normalized.params
+                        : normalizeCancelRecoveryParams(request.params);
+
+                const resolvedChain = this.resolveChain();
+
+                const uiRequest: CancelRecoveryUIRequest = {
+                    id: crypto.randomUUID(),
+                    type: 'wallet_cancelRecovery',
+                    timestamp: Date.now(),
+                    correlationId,
+                    data: {
+                        address: this.accounts[0],
+                        chainId: resolvedChain.id,
+                        requestId: cancel.requestId,
+                        capabilities: cancel.capabilities,
+                    },
+                };
+
+                const response = await this.uiHandler.request(uiRequest);
+
+                if (!response.approved) {
+                    throw response.error || UIError.userRejected();
+                }
+
+                return response.data;
+            }
+
+            case 'wallet_startRecovery': {
+                const start =
+                    normalized?.method === 'wallet_startRecovery'
+                        ? normalized.params
+                        : normalizeStartRecoveryParams(request.params);
+
+                // A guardian's passkey here belongs to this app's domain and
+                // cannot sign on keys.jaw.id, so keys' page would be a dead end:
+                // the app names the page of its own where guardians approve.
+                // Refused before the screen opens, so no passkey is created.
+                if (this.configuredRecoveryApproveUrl() === undefined) {
+                    throw standardErrors.rpc.invalidParams(
+                        'wallet_startRecovery: in App-Specific mode, set the recoveryApproveUrl preference to the page of this app where guardians approve a recovery'
+                    );
+                }
+
+                const resolvedChain = this.resolveChain();
+
+                const uiRequest: StartRecoveryUIRequest = {
+                    id: crypto.randomUUID(),
+                    type: 'wallet_startRecovery',
+                    timestamp: Date.now(),
+                    correlationId,
+                    data: {
+                        // From the params alone: the user recovering has no
+                        // account on this device to take it from.
+                        account: start.account,
+                        chainId: resolvedChain.id,
+                        approveUrl: this.recoveryApproveUrl(),
+                    },
+                };
+
+                const response = await this.uiHandler.request(uiRequest);
+
+                if (!response.approved) {
+                    throw response.error || UIError.userRejected();
+                }
+
+                return response.data;
+            }
+
+            case 'wallet_approveRecovery': {
+                const approve =
+                    normalized?.method === 'wallet_approveRecovery'
+                        ? normalized.params
+                        : normalizeRecoveryRequestParams(request.params, 'wallet_approveRecovery');
+
+                const resolvedChain = this.resolveChain();
+
+                const uiRequest: ApproveRecoveryUIRequest = {
+                    id: crypto.randomUUID(),
+                    type: 'wallet_approveRecovery',
+                    timestamp: Date.now(),
+                    correlationId,
+                    data: {
+                        address: this.accounts[0],
+                        chainId: resolvedChain.id,
+                        requestId: approve.requestId,
+                    },
+                };
+
+                const response = await this.uiHandler.request(uiRequest);
+
+                if (!response.approved) {
+                    throw response.error || UIError.userRejected();
+                }
+
+                return response.data;
+            }
+
             case 'wallet_addFunds': {
                 // Already validated and hex-normalized by `validateSigningRequest`,
                 // like the other normalized methods, so there is no second parse
@@ -504,5 +662,27 @@ export class AppSpecificSigner extends JAWSigner {
         } finally {
             await super.cleanup();
         }
+    }
+
+    /**
+     * On disconnect the UI handler removes every screen, one that already answered included, so
+     * nothing stays up that acts for the account signed out of. A handler with no `disconnect`
+     * gets `cleanup`.
+     */
+    override async disconnect(): Promise<void> {
+        try {
+            if (this.uiHandler.disconnect) await this.uiHandler.disconnect();
+            else await this.uiHandler.cleanup?.();
+        } finally {
+            await super.cleanup();
+        }
+    }
+
+    /**
+     * After a session-less request (a recovery start): the UI handler's cleanup, which leaves up
+     * the screen that answered. The stored session is left as it is.
+     */
+    override async releaseSessionless(): Promise<void> {
+        await this.uiHandler.cleanup?.();
     }
 }

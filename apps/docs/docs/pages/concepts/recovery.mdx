@@ -1,0 +1,146 @@
+# Account Recovery
+
+How a user who lost their passkey gets back into the same account, with the help of people they chose in advance.
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+## What Recovery Is
+
+In JAW, a passkey is one owner of a smart account, not the account itself. If a user loses every passkey that owns the account, recovery adds a new passkey as an owner of the same account. It happens only once enough of the account's guardians approve and the waiting time the owner chose has passed, and the owner can cancel during that wait. The address stays the same and no funds move.
+
+Recovery is for a lost passkey. It is not a way to share control of the account.
+
+## Roles
+
+| Role                      | Who                                                                        | What they do                                                                               |
+| ------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| **Owner**                 | Whoever holds a working passkey for the account                            | Chooses the guardians, how many must approve and how long each wait is. Cancels a request. |
+| **Guardian**              | A wallet address or a passkey the owner chose                              | Approves a request with one signature, after checking the request code with the person.    |
+| **The person recovering** | The user who lost their passkey, on a device with no access to the account | Creates a new passkey, opens a request, and shares the link and the request code.          |
+
+## What a Guardian Can Be
+
+A guardian is one of two kinds of key:
+
+- **A wallet address.** An ordinary key, such as a browser wallet or a server key. It approves by signing typed data (EIP-712): on the guardian page with a browser wallet, or in code with the `approveRecovery` function of `@jaw.id/core` and a viem `LocalAccount`.
+- **A passkey.** The 64-byte public key of a passkey. Its holder approves by signing with that passkey, for example a JAW account approving with [`account.approveRecovery()`](/account/approveRecovery), which signs with the account's own passkey.
+
+An approval from a wallet address is checked with plain `ecrecover`, which a contract cannot produce. So a smart account cannot be a guardian by its address: before anything is signed, a change that adds an address with contract code on one of its networks, or the account's own address, is refused with `-32602`. An address delegated with EIP-7702 is still a key and is accepted. To make a JAW account a guardian, add the public key of its passkey instead of its address.
+
+## Threshold and Waiting Time
+
+The owner sets two things:
+
+- **The threshold**: how many guardians must approve a request, from 1 to the number of guardians.
+- **A waiting time (`delay`) for each guardian**, in seconds, from `0` to `4294967295`.
+
+Guardians collect approvals first. Nothing reaches any network until the approvals reach the threshold. Then the request is sent to each network, and once it lands on a network it waits there for **the longest delay among the guardians that approved it**. The wait starts when the request lands, not when the first guardian approves. The owner can cancel during that wait.
+
+Because the wait depends on who approved, the owner's time to cancel is at least the threshold-th shortest delay: sort the delays from shortest to longest and take the one at position `threshold`. `minimumRecoveryDelay(recoveries, threshold)` from `@jaw.id/core` computes it, and the setup and cancel screens show it.
+
+| Guardians and delays               | Threshold | Shortest time to cancel                                                |
+| ---------------------------------- | --------- | ---------------------------------------------------------------------- |
+| Alice 48 h, Bob 48 h               | 2         | 48 h                                                                   |
+| Alice 48 h, Bob 48 h, Carol 7 days | 2         | 48 h if Alice and Bob approve; 7 days if Carol is one of the approvers |
+| Alice 48 h, Bob 48 h, Carol 7 days | 3         | 7 days                                                                 |
+| Alice 0 s                          | 1         | None: an approved request can complete as soon as it lands             |
+
+## The Life of a Request
+
+1. **Start with a new passkey.** The person recovering opens the start screen: "Lost your passkey?" on the connect screen, or an app calls [`wallet_startRecovery`](/api-reference/wallet_startRecovery). This needs no session and no account on the device. They name the account, and the SDK first checks that recovery is set up for it on at least one network; if it is not, no passkey is created. Then they create a new passkey, the SDK opens a request to add that passkey's public key as an owner, and it links the new passkey to the account on the passkey server so that signing in with it later finds the account. When the recovery service refuses to open the request, such as at its daily limit, the new passkey already exists, and it is not attached to any account.
+2. **Share the link and the request code.** The status screen shows a link for the guardians (the approve page followed by the request id) and a short request code. The person sends the link to each guardian and reads them the code on a call or in person.
+3. **Guardians approve.** Each guardian opens the link, checks that the code on their screen is the one the person read, and approves with one signature. Before any signing prompt, the SDK checks that the request is the one the link names, that it has not expired, and that the key approving is one of its guardians. The approval that reaches the threshold sends the request to the networks.
+4. **Wait.** On each network the request waits out its delay, as described above. The owner sees a warning and can cancel.
+5. **Completes per network.** Once the wait has passed on a network, the request can be executed there, and the new passkey becomes an owner of the account on that network. Each network moves on its own.
+6. **Sign in with the new passkey.** The person signs in with the new passkey ("Open my account" on the status screen) and is in the same account. Signing in on a network where the recovery has not completed yet throws [`RecoveryNotFinishedError`](/advanced/recovery-errors#recoverynotfinishederror), and on a network where the account is not deployed, [`AccountNotOnNetworkError`](/advanced/recovery-errors#accountnotonnetworkerror).
+
+A request that does not collect enough approvals before it expires does not reach any network. [`wallet_getRecoveryStatus`](/api-reference/wallet_getRecoveryStatus) returns a request's approvals and its state on every network, for the person recovering or a guardian following the link.
+
+## The Request Code
+
+Every request has a short code such as `7KQ-M2D`. It is computed from the request id alone (the first 30 bits of its hash, in Crockford base32), so every screen that shows the same request shows the same code. `recoveryRequestCode(requestId)` from `@jaw.id/core` computes it.
+
+The code is for two people to confirm they are looking at the same request: the person recovering reads it out, and the guardian approves only if it matches the code on their screen. A different code means a different request.
+
+The code proves nothing about who opened the request. Anyone who has the request id can show its code. A guardian still has to confirm, by talking to the person on a number or account they already know, that the person asking is the one they agreed to help.
+
+## How the Owner Cancels
+
+**Where the owner sees a request.** While a request is open on some network, the connect screen shows a warning, "Someone is recovering this account", with a "Review and cancel" button. In Cross-Platform mode this is the keys.jaw.id screen; in App-Specific mode it is the app's own connect dialog, which `ReactUIHandler` provides. This warning is the only place the owner is told: JAW sends no other message. An app can also read the open requests itself with [`wallet_getRecovery`](/api-reference/wallet_getRecovery), which returns them in `pending`. The warning and that read cover every request the recovery service lists as open, and the requests opened in the last 30 days whatever the service says of them; a request it lists as closed is read only while it is that recent. A request cancelled straight on a network stops being open there as soon as that network's recovery manager no longer holds it, even while the service still reports it as waiting. When a list cannot be read in full, the warning says so with a "Try again" button, and the read says so in `pendingIncomplete` or `recentIncomplete`.
+
+**When.** A request can be cancelled once it has been sent to a network, which happens when the approvals reach the threshold. While guardians are still approving, there is nothing on any network to cancel yet: the cancel screen says so, and [`account.cancelRecovery()`](/account/cancelRecovery) fails with `-32602`.
+
+**How.** The owner signs once with their passkey. JAW relays the cancel to the networks where the request is pending or may still land and the cancel can be sent, and the signed cancel stays valid for a day less ten minutes. The result lists every network of the request, as either `cancel-requested` or `skipped` with the reason. If a cancel does not land on a network, the owner signs a new one. Where the request is still held but the relayed cancel cannot go, because recovery is paused on that network or the request was not listed for it, the owner can cancel it with an ordinary transaction from the account on that network, with a network fee: [`account.cancelRecoveryOnNetwork()`](/account/cancelRecoveryOnNetwork).
+
+## Networks
+
+Recovery is set up, requested and completed network by network.
+
+**Setting up.** A setup or an edit is one signature with the owner's key, which JAW relays to every network that can take it: the account is deployed there, the recovery manager and the signing key are owners there, and the network holds the same guardians and threshold as the network the change is planned from. That base network is the one whose guardians and threshold the most of the account's networks share; the connected network is the base only when it holds that setup, or wins a tie. With the headless `Account`, [`getRecoveryNetworks()`](/account/getRecoveryNetworks) says whether more than half of those networks hold the base's setup, only the most of them, or as many as hold another, and lists every setup with guardians it could be, and `baseChainId` plans from another network that can take a change and holds guardians. Networks that do not match are left as they are and listed in the result's `skipped`, with the reason. Before signing, the SDK reads the guardians on every network the change goes to and refuses the change when they are not the ones the recovery service answered.
+
+**A network that lacks the guardians.** A network the account starts using after setup holds no guardians yet (`behind`), and one that holds different guardians or a different threshold is `out-of-sync`. [`account.syncRecovery()`](/account/syncRecovery) copies the guardians and the threshold of the base network there, with one signature for each group of networks that need the same change. [`account.getRecoveryNetworks()`](/account/getRecoveryNetworks) shows the status of every network before anything is signed, and marks a network that one ordinary transaction from the account would prepare (for example by deploying the account there) with `enabledByTransaction`.
+
+**Which accounts can use it.** Recovery needs the recovery manager to be an owner of the account on the network:
+
+- A new passkey account starts with the recovery manager among its owners (see [Custom Passkey Server](/advanced/passkey-server#computing-the-account-record)), so recovery can be set up on any network that supports recovery where the account is deployed.
+- An account from `Account.fromLocalAccount`, with or without EIP-7702, gets the recovery manager added by its next transaction on each network.
+- A passkey account created with the earlier account recipe does not have it as an owner, and the SDK does not add it: such an account shows `not-available`.
+
+**A request.** The guardians and the threshold a request uses are read from one network, named in the request as `configChainId`. When the approvals reach the threshold, one request is sent to each network where the recovery manager is an owner of the account, and each moves on its own. It can complete on some networks and not on others, and a network that joins after the request was sent never receives it. The new passkey is an owner only on the networks where the request completed.
+
+**Approvals that are still valid.** A guardian's approval counts until the request's `expiry`, 30 days after the request was opened. Before a setup or a repair is signed, the SDK reads the account's requests whose approvals have not expired and lists, in the plan's `openableRequests`, each one the change would let be opened on a network it writes to. The change goes ahead only once the id of each listed request is passed in `acknowledgeOpenableRequests`, which a screen does after showing them; otherwise it is refused with `-32602`. The owner can also wait until those approvals expire, or choose other guardians. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid).
+
+**Removing the old passkey.** Recovery adds the new passkey and leaves the lost one in place. After signing in, [`account.listOwners()`](/account/listOwners) lists the lost passkey among the other owners, and [`account.removeOwner()`](/account/removeOwner) removes it on the connected network. Each removal is an ordinary transaction from the account on one network, with a network fee like any other, and every other network keeps the old passkey until it is removed there too. The screen after a completed recovery offers this as "Remove passkey". A removed passkey can still open the account's screens on a device that has it stored, but it can no longer sign for the account on that network.
+
+## Two Modes
+
+Recovery follows the [authentication mode](/configuration/mode) of the app.
+
+**Cross-Platform.** The screens are on keys.jaw.id: the setup screen for `wallet_setupRecovery`, the start screen, the cancel review, and the guardian page at `https://keys.jaw.id/recover/approve/<request id>`. Guardians who use a JAW passkey approve there with it, and wallet guardians approve there with a browser wallet. The `recoveryApproveUrl` preference is optional and defaults to that page.
+
+**App-Specific.** The screens are the app's own, through its `UIHandler` (`ReactUIHandler` from `@jaw.id/ui` provides them). Passkeys in this mode belong to the app's own domain, guardians' passkeys included, and cannot sign on keys.jaw.id. So the app must set `recoveryApproveUrl` to a page of its own where guardians approve: with [`account.approveRecovery()`](/account/approveRecovery) for a passkey guardian, or with the `approveRecovery` function and a signer for a wallet guardian. The request id is added to the URL as its last path segment.
+
+```typescript
+import { JAW, Mode } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'YOUR_API_KEY',
+  appName: 'My App',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+    // The page of this app where guardians approve: the request id is appended
+    recoveryApproveUrl: 'https://app.example.com/recover/approve',
+  },
+});
+```
+
+Without `recoveryApproveUrl` in App-Specific mode:
+
+- `wallet_startRecovery` fails with `-32602` before any screen opens, so no passkey is created.
+- `ReactUIHandler` does not show "Lost your passkey?" on the connect screen, and logs a console warning once.
+
+In both modes the value must be an absolute `https` URL (`http` is accepted only on `localhost` and `127.0.0.1`, for development), with no user name or password, no query string or fragment (not even an empty `?` or `#`), with its host written in plain ASCII (an internationalized name in its `xn--` form) with no empty label and no trailing dot, and at most 2,048 characters long. Any other value makes `wallet_startRecovery` fail with `-32602`. `isRecoveryApproveUrl(value)` from `@jaw.id/core` applies this rule, and `recoveryApproveUrlHost(value)` returns the host as a screen shows it, in its ASCII form with the port when it has one. `buildRecoveryApproveLink(approveUrl, requestId)` builds the guardian link: the page URL with the request id as its last path segment. It refuses with `-32602` a request id that is not 32 bytes of hex, a page URL whose path already ends with one (the page, not a link, is what it takes), and a link longer than 2,048 characters.
+
+## What Recovery Does Not Do
+
+- **It does not remove the lost passkey.** The old passkey stays an owner until the user removes it, one network at a time, each removal a transaction with a network fee.
+- **It does not protect against someone who holds a working passkey for the account.** Any owner's passkey controls the account. Recovery only adds a passkey for a user who has none left.
+- **It sends no emails, push messages or other alerts.** The owner sees a pending request only on the connect screen, the next time they open it.
+- **It covers only the networks where recovery was set up.** A network without the recovery manager or without guardians cannot be recovered on.
+- **It depends on JAW's hosted services.** Requests, approvals, setup and cancels go through JAW's recovery service at `api.justaname.id`, which relays them to the networks. It cannot be self-hosted.
+- **It relays one request per network.** A request can complete on some networks and not on others.
+- **The new passkey works only where the recovery completed.** On every other network it is not an owner of the account.
+
+## Related
+
+- [Account Recovery Guide](/guides/account-recovery) - Set up recovery and walk through a request
+- [wallet_setupRecovery](/api-reference/wallet_setupRecovery) - Choose the guardians, threshold and waiting times
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - Start a recovery with a new passkey
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - Cancel a request as the owner
+- [Recovery Errors and Limits](/advanced/recovery-errors) - What a failed recovery call means
+- [Passkeys & WebAuthn](/concepts/passkeys) - How the signer layer works
+- [Smart Accounts vs EOAs](/concepts/smart-accounts) - Why the account is decoupled from the key

@@ -106,7 +106,76 @@ function createRouter(env: RouterEnv = {}) {
 
 describe('CREDENTIAL_CREATING_METHODS', () => {
     it('contains exactly the methods that may create a passkey', () => {
-        expect(CREDENTIAL_CREATING_METHODS).toEqual(['eth_requestAccounts', 'wallet_connect']);
+        expect(CREDENTIAL_CREATING_METHODS).toEqual(['eth_requestAccounts', 'wallet_connect', 'wallet_startRecovery']);
+    });
+});
+
+// A recovery start creates the new passkey that the request adds as an owner.
+describe('wallet_startRecovery routing', () => {
+    it('routes to the popup on Safari, where an iframe cannot create a passkey', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: true });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('popup');
+    });
+
+    it('routes to the popup on Safari even when an account signed in before, since it creates a passkey anyway', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: true, iov2: false, trusted: true, hasAccount: true });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('popup');
+        expect(router.route({ method: 'wallet_connect' })).toBe('iframe');
+    });
+
+    it('stays on the iframe on other browsers, which create passkeys in an iframe', () => {
+        const { router } = createRouter({ mode: 'iframe', safari: false });
+        expect(router.route({ method: 'wallet_startRecovery' })).toBe('iframe');
+    });
+
+    it('acquires the popup and marks the iframe for a resync after the flow on Safari', async () => {
+        const { router, popupMock, iframeMock } = createRouter({ mode: 'iframe', safari: true });
+        await router.acquire({});
+
+        const transport = await router.acquire({ method: 'wallet_startRecovery' });
+        expect(transport).toBe(popupMock);
+
+        await router.acquire({});
+        expect(iframeMock.reload).toHaveBeenCalledTimes(1);
+    });
+
+    // A Cross-Platform start travels as a handshake that names its method, so the
+    // message itself carries what the router decides on: the transport readied
+    // by the method and the one the handshake is sent on are the same.
+    const startHandshake = {
+        id: 'start-1-1-1-1',
+        content: { handshake: { method: 'wallet_startRecovery', params: [{}] }, chain: { id: 1 } },
+    } as unknown as Message;
+
+    it.each([
+        ['with no account signed in before', false],
+        ['when an account signed in before', true],
+    ])('sends the start handshake on the popup it readied on Safari, %s', async (_, hasAccount) => {
+        const { router, popupMock, iframeMock } = createRouter({
+            mode: 'iframe',
+            safari: true,
+            iov2: false,
+            trusted: true,
+            hasAccount,
+        });
+
+        const readied = await router.acquire({ method: 'wallet_startRecovery' });
+        const sentOn = await router.acquire(getRouteContext(startHandshake));
+
+        expect(getRouteContext(startHandshake)).toEqual({ method: 'wallet_startRecovery' });
+        expect(readied).toBe(popupMock);
+        expect(sentOn).toBe(popupMock);
+        expect(iframeMock.ensureReady).not.toHaveBeenCalled();
+    });
+
+    it('sends the start handshake on the iframe it readied on other browsers', async () => {
+        const { router, iframeMock } = createRouter({ mode: 'iframe', safari: false });
+
+        const readied = await router.acquire({ method: 'wallet_startRecovery' });
+        const sentOn = await router.acquire(getRouteContext(startHandshake));
+
+        expect(readied).toBe(iframeMock);
+        expect(sentOn).toBe(iframeMock);
     });
 });
 

@@ -1,0 +1,165 @@
+# useApproveRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook for a guardian to approve a recovery request, with a JAW passkey or with another connected wallet.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useApproveRecovery } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useApproveRecovery(parameters?: { config?: Config; mutation?: UseMutationParameters }): UseMutationResult;
+```
+
+## Parameters
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### mutation
+
+Type: `UseMutationParameters` (optional)
+
+TanStack React Query mutation options.
+
+## Returns
+
+Returns a TanStack React Query mutation result:
+
+| Property      | Type               | Description                     |
+| ------------- | ------------------ | ------------------------------- |
+| `mutate`      | `function`         | Function to approve the request |
+| `mutateAsync` | `function`         | Async version of mutate         |
+| `data`        | `CeremonyApproval` | The approvals collected so far  |
+| `isPending`   | `boolean`          | Whether approval is in progress |
+| `isSuccess`   | `boolean`          | Whether the approval was posted |
+| `isError`     | `boolean`          | Whether approval failed         |
+| `error`       | `Error`            | Error if approval failed        |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type CeremonyApproval = {
+  /** Approvals collected so far */
+  collected: number;
+  /** Approvals the request needs */
+  threshold: number;
+  /** True when this approval queued the request on every network */
+  queued: boolean;
+};
+```
+
+## Mutation Variables
+
+When calling `mutate()`, pass an object with the following properties:
+
+### requestId (required)
+
+Type: `Hex`
+
+The request to approve, from the link the recovering user shared: its last path segment.
+
+### apiKey (optional)
+
+Type: `string`
+
+Your JAW API key. Required when the guardian approves with a wallet other than JAW: the approval is posted with this key. The JAW connector uses its own.
+
+### connector (optional)
+
+Type: `Connector`
+
+The wallet to approve with. Defaults to the connected connector, else the JAW connector in the config.
+
+## Behavior
+
+1. **With the JAW connector** (the one given, else the connected one, else the one in the config), it calls `wallet_approveRecovery`. The wallet signs the guardian in when needed, shows the request and its request code, and approves with the guardian's passkey. No connection is needed
+2. **With another wallet**, that wallet must be connected. It signs the request's typed data, and the approval is posted with `apiKey`. Without `apiKey`, it throws before anything is signed
+3. **Checked before any signing prompt**: the request must match its id, its expiry must not have passed, and the signer must be one of its guardians. Otherwise it fails with `-32602`
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`) and the `useRecoveryStatus` query of that request (`getRecoveryStatusQueryKey({ requestId })`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
+
+:::warning
+With a wallet other than JAW, no JAW screen shows the request: the guardian sees only their wallet's signing prompt. Show the account, the request code (`recoveryRequestCode` from `@jaw.id/core`) and the expiry on your page, and ask the guardian to confirm the code with the owner before they press approve. See [Host the guardian page](/guides/account-recovery#7-host-the-guardian-page).
+:::
+
+## Action (Non-React)
+
+```typescript
+import { approveRecovery } from '@jaw.id/wagmi';
+
+// A guardian with a JAW passkey
+await approveRecovery(config, { requestId: '0x...' });
+
+// A guardian with another connected wallet
+await approveRecovery(config, { requestId: '0x...', apiKey: 'YOUR_API_KEY' });
+```
+
+Takes the same variables as `mutate()` and returns a `CeremonyApproval`. For a server key with no wallet, use `approveRecovery({ requestId, signer, apiKey })` from `@jaw.id/core`: see [A service as a guardian](/guides/account-recovery#a-service-as-a-guardian).
+
+## Examples
+
+### With a JAW Passkey
+
+```tsx
+import { useApproveRecovery } from '@jaw.id/wagmi';
+import type { Hex } from 'viem';
+
+function ApproveButton({ requestId }: { requestId: Hex }) {
+  const { mutate: approveRecovery, data, isPending } = useApproveRecovery();
+
+  if (data) return <p>{`Approved: ${data.collected} of ${data.threshold}`}</p>;
+
+  return (
+    <button onClick={() => approveRecovery({ requestId })} disabled={isPending}>
+      {isPending ? 'Approving...' : 'Review the request'}
+    </button>
+  );
+}
+```
+
+### With Another Wallet
+
+```tsx
+import { useAccount } from 'wagmi';
+import { useApproveRecovery } from '@jaw.id/wagmi';
+import { recoveryRequestCode } from '@jaw.id/core';
+import type { Hex } from 'viem';
+
+function ApproveWithWallet({ requestId }: { requestId: Hex }) {
+  const { connector, isConnected } = useAccount();
+  const { mutate: approveRecovery, data, error, isPending } = useApproveRecovery();
+
+  if (!isConnected) return <p>Connect the wallet you are a guardian with.</p>;
+  if (data) return <p>{`Approved: ${data.collected} of ${data.threshold}`}</p>;
+
+  return (
+    <div>
+      <p>Request code: {recoveryRequestCode(requestId)}. Approve only if the owner reads you the same code.</p>
+      <button onClick={() => approveRecovery({ requestId, connector, apiKey: 'YOUR_API_KEY' })} disabled={isPending}>
+        Approve
+      </button>
+      {error && <p>{error.message}</p>}
+    </div>
+  );
+}
+```
+
+## Related
+
+- [useRecoveryStatus](/wagmi/useRecoveryStatus) - Follow the request
+- [wallet_approveRecovery](/api-reference/wallet_approveRecovery) - RPC method reference
+- [Account recovery guide](/guides/account-recovery) - Hosting the guardian page

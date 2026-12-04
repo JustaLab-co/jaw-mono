@@ -5,12 +5,19 @@ import { type Config, type ResolvedRegister, useAccount, useChainId, useConfig, 
 import { type UseMutationParameters, type UseQueryParameters, type UseQueryReturnType } from 'wagmi/query';
 import { type UseMutationResult, useMutation, useQuery, useQueryClient, skipToken } from '@tanstack/react-query';
 import type { EIP1193Provider } from 'viem';
+import { describeRecoveryError } from '@jaw.id/core';
 import {
   connect,
   disconnect,
   grantPermissions,
   getPermissions,
   revokePermissions,
+  setupRecovery,
+  cancelRecovery,
+  getRecovery,
+  startRecovery,
+  getRecoveryStatus,
+  approveRecovery,
   getAssets,
   getCapabilities,
   sign,
@@ -19,10 +26,49 @@ import {
 } from './core.js';
 import {
   getPermissionsQueryKey,
+  getRecoveryQueryKey,
+  getRecoveryStatusQueryKey,
   getAssetsQueryKey,
   getCapabilitiesQueryKey,
   getCallsHistoryQueryKey,
 } from './query.js';
+
+/**
+ * The `enabled` a query hook hands TanStack Query: off while the hook cannot
+ * read yet, else what the app set, a boolean or a function of the query that
+ * TanStack Query calls on each check.
+ */
+function gate<Enabled>(ready: boolean, enabled: Enabled | undefined): Enabled | boolean {
+  if (!ready) return false;
+  return enabled ?? true;
+}
+
+/** Whether a value is an object, not null and not an array. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The `stored` a recovery failure carries, on the error, its `data` or a `cause`; undefined when none says. */
+function storedOf(error: unknown, depth = 0): boolean | null | undefined {
+  if (!isRecord(error) || depth > 3) return undefined;
+  for (const fields of [error, error.data]) {
+    if (isRecord(fields) && 'stored' in fields && (fields.stored === null || typeof fields.stored === 'boolean')) {
+      return fields.stored;
+    }
+  }
+  return storedOf(error.cause, depth + 1);
+}
+
+/**
+ * Whether a recovery change that failed may have landed anyway, so the reads
+ * it touches are read again as after a success: the failure says the work was
+ * kept (`stored` true, or a request open without its passkey linked), or that
+ * it cannot tell (`stored` null).
+ */
+function mayHaveLanded(error: unknown): boolean {
+  if (describeRecoveryError(error).stored === true) return true;
+  return storedOf(error) === null;
+}
 
 // ============================================================================
 // useConnect
@@ -252,7 +298,7 @@ export function usePermissions<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -323,6 +369,459 @@ export function usePermissions<
     queryKey,
     staleTime: Number.POSITIVE_INFINITY,
   }) as usePermissions.ReturnType<selectData>;
+}
+
+// ============================================================================
+// useSetupRecovery
+// ============================================================================
+
+export namespace useSetupRecovery {
+  export type Parameters<config extends Config = Config, context = unknown> = {
+    config?: config;
+    mutation?:
+      | UseMutationParameters<
+          setupRecovery.ReturnType,
+          setupRecovery.ErrorType,
+          setupRecovery.Parameters<config>,
+          context
+        >
+      | undefined;
+  };
+
+  export type ReturnType<config extends Config = Config, context = unknown> = UseMutationResult<
+    setupRecovery.ReturnType,
+    setupRecovery.ErrorType,
+    setupRecovery.Parameters<config>,
+    context
+  >;
+}
+
+/**
+ * Hook to set up or edit recovery for the connected account. The app passes
+ * the whole end state, every method and the threshold; the wallet shows the
+ * account's current config and the changes, and the user approves or declines.
+ * Nothing on that screen is editable. On success every `useRecovery` query is
+ * invalidated, so the new config shows without the app doing anything.
+ *
+ * @example
+ * ```tsx
+ * const { mutate, data, isPending } = useSetupRecovery();
+ *
+ * // Two guardians, both of whom must approve
+ * mutate({
+ *   recoveries: [
+ *     { commitment: '0x...', delay: 48 * 3600 },
+ *     { commitment: '0x...', delay: 48 * 3600 },
+ *   ],
+ *   threshold: 2,
+ * });
+ * ```
+ */
+export function useSetupRecovery<config extends Config = ResolvedRegister['config'], context = unknown>(
+  parameters: useSetupRecovery.Parameters<config, context> = {}
+): useSetupRecovery.ReturnType<config, context> {
+  const { mutation } = parameters;
+  const config = useConfig(parameters as { config?: Config });
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    ...mutation,
+    mutationFn: async (variables) => {
+      return setupRecovery(config, variables);
+    },
+    mutationKey: ['setupRecovery'],
+    // The permissions hooks wait for a `permissionsChanged` event nothing
+    // emits. Invalidating here is what that listener was for.
+    onSuccess: (...args) => {
+      void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onSuccess?.(...args);
+    },
+    // A change whose failure says it was kept, or cannot tell, is read again too.
+    onError: (...args) => {
+      if (mayHaveLanded(args[0])) void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onError?.(...args);
+    },
+  }) as useSetupRecovery.ReturnType<config, context>;
+}
+
+// ============================================================================
+// useCancelRecovery
+// ============================================================================
+
+export namespace useCancelRecovery {
+  export type Parameters<config extends Config = Config, context = unknown> = {
+    config?: config;
+    mutation?:
+      | UseMutationParameters<
+          cancelRecovery.ReturnType,
+          cancelRecovery.ErrorType,
+          cancelRecovery.Parameters<config>,
+          context
+        >
+      | undefined;
+  };
+
+  export type ReturnType<config extends Config = Config, context = unknown> = UseMutationResult<
+    cancelRecovery.ReturnType,
+    cancelRecovery.ErrorType,
+    cancelRecovery.Parameters<config>,
+    context
+  >;
+}
+
+/**
+ * Hook to veto a pending recovery request on every chain it reached. Its data
+ * is the relayed batch and `networks`: every network of the request, with
+ * whether the cancel was sent there or why it was skipped. On success, or a
+ * failure that says the cancel was kept or cannot tell, every `useRecovery`
+ * query and the `useRecoveryStatus` query of that request are invalidated.
+ *
+ * @example
+ * ```tsx
+ * const { mutate, isPending } = useCancelRecovery();
+ *
+ * mutate({ requestId: '0x...' });
+ * ```
+ */
+export function useCancelRecovery<config extends Config = ResolvedRegister['config'], context = unknown>(
+  parameters: useCancelRecovery.Parameters<config, context> = {}
+): useCancelRecovery.ReturnType<config, context> {
+  const { mutation } = parameters;
+  const config = useConfig(parameters as { config?: Config });
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    ...mutation,
+    mutationFn: async (variables) => {
+      return cancelRecovery(config, variables);
+    },
+    mutationKey: ['cancelRecovery'],
+    onSuccess: (...args) => {
+      const [, variables] = args;
+      void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      return mutation?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      const [error, variables] = args;
+      if (mayHaveLanded(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+        void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      }
+      return mutation?.onError?.(...args);
+    },
+  }) as useCancelRecovery.ReturnType<config, context>;
+}
+
+// ============================================================================
+// useRecovery
+// ============================================================================
+
+export namespace useRecovery {
+  export type Parameters<
+    config extends Config = Config,
+    selectData = getRecovery.ReturnType,
+  > = getRecovery.Parameters<config> & {
+    config?: config;
+    query?:
+      | Omit<
+          UseQueryParameters<
+            getRecovery.ReturnType,
+            getRecovery.ErrorType,
+            selectData,
+            getRecoveryQueryKey.Value<config>
+          >,
+          'gcTime' | 'staleTime'
+        >
+      | undefined;
+  };
+
+  export type ReturnType<selectData = getRecovery.ReturnType> = UseQueryReturnType<selectData, getRecovery.ErrorType>;
+}
+
+/**
+ * Hook to get the recovery state of an account: the config on every supported
+ * chain, in `pending` its requests open somewhere, and in
+ * `closedWithValidApprovals` those closed everywhere whose approvals have not
+ * expired, which is what a veto banner needs. It reads through the JAW wallet
+ * (the connector given, else the connected one when it is JAW, else the JAW
+ * connector in the config) and never asks another wallet; with no JAW
+ * connector and none given it stays off, and a forced read fails saying so.
+ * Read again after `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery`
+ * and `useApproveRecovery` succeed, or fail in a way that says the change was
+ * kept or cannot tell. A read counts as fresh for 30 seconds: within them, a
+ * window focus or another component mounting the same query does not read
+ * again, and after them either one does. Set `query.refetchInterval` to follow
+ * a request someone else starts as it happens. `query.enabled` may be a
+ * boolean or a function of the query.
+ *
+ * @example
+ * ```tsx
+ * const { data: recovery, isLoading } = useRecovery();
+ *
+ * // With specific address (read whichever account is connected, and even when none is)
+ * const { data } = useRecovery({ address: '0x...' });
+ * ```
+ */
+export function useRecovery<config extends Config = ResolvedRegister['config'], selectData = getRecovery.ReturnType>(
+  parameters: useRecovery.Parameters<config, selectData> = {}
+): useRecovery.ReturnType<selectData> {
+  const { query = {}, ...rest } = parameters;
+
+  const config = useConfig(rest as { config?: Config });
+  const { address: connectedAddress, connector, status } = useAccount({ config });
+  const connectors = useConnectors({ config });
+  // Only the JAW wallet serves wallet_getRecovery: the connector given, else the connected one
+  // when it is JAW, else the JAW connector in the config. The config's list holds the instances,
+  // where a connection restored from storage holds a copy with no methods until it reconnects.
+  const connected = connector
+    ? (connectors.find((c) => c.uid === connector.uid) ?? connectors.find((c) => c.id === connector.id))
+    : undefined;
+  const activeConnector =
+    parameters.connector ?? (connected?.id === 'jaw' ? connected : connectors.find((c) => c.id === 'jaw'));
+
+  // Use explicit address if provided, otherwise fall back to connected address
+  const targetAddress = parameters.address ?? connectedAddress;
+
+  // Enable query if:
+  // 1. Connected (existing behavior), OR
+  // 2. Explicit address provided AND connector available (disconnected query)
+  const isConnected = Boolean(
+    activeConnector && (status === 'connected' || status === 'reconnecting') && connectedAddress
+  );
+  const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
+
+  const enabled = gate(isConnected || canQueryDisconnected, query.enabled);
+
+  // No chainId: recovery is account-level, so switching chains does not refetch.
+  const queryKey = useMemo(
+    () => getRecoveryQueryKey({ address: targetAddress, connector: activeConnector }),
+    [targetAddress, activeConnector]
+  );
+
+  return useQuery({
+    ...query,
+    enabled,
+    gcTime: 0,
+    queryFn: async () => {
+      if (!activeConnector) throw new Error('No JAW connector in the wagmi config');
+      if (!targetAddress) throw new Error('Address is required when not connected');
+      return getRecovery(config, { ...rest, address: targetAddress, connector: activeConnector });
+    },
+    queryKey,
+    // Read again on a window focus or a new mount once 30 seconds have passed: a request someone
+    // else starts shows up without a local mutation.
+    staleTime: 30_000,
+  }) as useRecovery.ReturnType<selectData>;
+}
+
+// ============================================================================
+// useStartRecovery
+// ============================================================================
+
+export namespace useStartRecovery {
+  export type Parameters<config extends Config = Config, context = unknown> = {
+    config?: config;
+    mutation?:
+      | UseMutationParameters<
+          startRecovery.ReturnType,
+          startRecovery.ErrorType,
+          startRecovery.Parameters<config>,
+          context
+        >
+      | undefined;
+  };
+
+  export type ReturnType<config extends Config = Config, context = unknown> = UseMutationResult<
+    startRecovery.ReturnType,
+    startRecovery.ErrorType,
+    startRecovery.Parameters<config>,
+    context
+  >;
+}
+
+/**
+ * Hook to open a recovery request for an account whose passkey is lost. Needs
+ * no connection. On success every `useRecovery` query is invalidated, so the
+ * new request shows as pending.
+ *
+ * @example
+ * ```tsx
+ * const { mutate, data, isPending } = useStartRecovery();
+ *
+ * // The wallet asks which account
+ * mutate({});
+ *
+ * // The app already knows it
+ * mutate({ account: '0x...' });
+ * ```
+ */
+export function useStartRecovery<config extends Config = ResolvedRegister['config'], context = unknown>(
+  parameters: useStartRecovery.Parameters<config, context> = {}
+): useStartRecovery.ReturnType<config, context> {
+  const { mutation } = parameters;
+  const config = useConfig(parameters as { config?: Config });
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    ...mutation,
+    mutationFn: async (variables) => {
+      return startRecovery(config, variables);
+    },
+    mutationKey: ['startRecovery'],
+    onSuccess: (...args) => {
+      void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      if (mayHaveLanded(args[0])) void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      return mutation?.onError?.(...args);
+    },
+  }) as useStartRecovery.ReturnType<config, context>;
+}
+
+// ============================================================================
+// useRecoveryStatus
+// ============================================================================
+
+export namespace useRecoveryStatus {
+  export type Parameters<config extends Config = Config, selectData = getRecoveryStatus.ReturnType> = Omit<
+    getRecoveryStatus.Parameters<config>,
+    'requestId'
+  > & {
+    /** The request to follow; the query waits until there is one */
+    requestId?: getRecoveryStatus.Parameters<config>['requestId'] | undefined;
+    config?: config;
+    query?:
+      | Omit<
+          UseQueryParameters<
+            getRecoveryStatus.ReturnType,
+            getRecoveryStatus.ErrorType,
+            selectData,
+            getRecoveryStatusQueryKey.Value<config>
+          >,
+          'gcTime' | 'staleTime'
+        >
+      | undefined;
+  };
+
+  export type ReturnType<selectData = getRecoveryStatus.ReturnType> = UseQueryReturnType<
+    selectData,
+    getRecoveryStatus.ErrorType
+  >;
+}
+
+/**
+ * Hook to follow a recovery request: the approvals collected so far and its
+ * state on every chain. Needs no connection. Read again after
+ * `useApproveRecovery` succeeds for that request. A read counts as fresh for
+ * 30 seconds: within them, a window focus or another component mounting the
+ * same query does not read again, and after them either one does. Set
+ * `query.refetchInterval` to follow it live.
+ *
+ * @example
+ * ```tsx
+ * const { data: ceremony } = useRecoveryStatus({
+ *   requestId: '0x...',
+ *   query: { refetchInterval: 10_000 },
+ * });
+ * ```
+ */
+export function useRecoveryStatus<
+  config extends Config = ResolvedRegister['config'],
+  selectData = getRecoveryStatus.ReturnType,
+>(parameters: useRecoveryStatus.Parameters<config, selectData> = {}): useRecoveryStatus.ReturnType<selectData> {
+  const { query = {}, requestId, ...rest } = parameters;
+
+  const config = useConfig(rest as { config?: Config });
+
+  const enabled = gate(Boolean(requestId), query.enabled);
+
+  const queryKey = useMemo(() => getRecoveryStatusQueryKey({ requestId }), [requestId]);
+
+  return useQuery({
+    ...query,
+    enabled,
+    gcTime: 0,
+    queryFn: requestId ? async () => getRecoveryStatus(config, { ...rest, requestId }) : skipToken,
+    queryKey,
+    // Read again on a window focus or a new mount once 30 seconds have passed: approvals from
+    // other guardians show up without a local mutation.
+    staleTime: 30_000,
+  }) as useRecoveryStatus.ReturnType<selectData>;
+}
+
+// ============================================================================
+// useApproveRecovery
+// ============================================================================
+
+export namespace useApproveRecovery {
+  export type Parameters<config extends Config = Config, context = unknown> = {
+    config?: config;
+    mutation?:
+      | UseMutationParameters<
+          approveRecovery.ReturnType,
+          approveRecovery.ErrorType,
+          approveRecovery.Parameters<config>,
+          context
+        >
+      | undefined;
+  };
+
+  export type ReturnType<config extends Config = Config, context = unknown> = UseMutationResult<
+    approveRecovery.ReturnType,
+    approveRecovery.ErrorType,
+    approveRecovery.Parameters<config>,
+    context
+  >;
+}
+
+/**
+ * Hook to approve a recovery request as one of its guardians, with the JAW
+ * wallet or any connected wallet. On success every `useRecovery` query and the
+ * `useRecoveryStatus` query of that request are invalidated.
+ *
+ * @example
+ * ```tsx
+ * const { mutate, data, isPending } = useApproveRecovery();
+ *
+ * // A guardian with a JAW passkey
+ * mutate({ requestId: '0x...' });
+ *
+ * // A guardian with the connected injected wallet
+ * mutate({ requestId: '0x...', apiKey: 'xxx' });
+ * ```
+ */
+export function useApproveRecovery<config extends Config = ResolvedRegister['config'], context = unknown>(
+  parameters: useApproveRecovery.Parameters<config, context> = {}
+): useApproveRecovery.ReturnType<config, context> {
+  const { mutation } = parameters;
+  const config = useConfig(parameters as { config?: Config });
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    ...mutation,
+    mutationFn: async (variables) => {
+      return approveRecovery(config, variables);
+    },
+    mutationKey: ['approveRecovery'],
+    onSuccess: (...args) => {
+      const [, variables] = args;
+      void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      void queryClient.invalidateQueries({
+        queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }),
+      });
+      return mutation?.onSuccess?.(...args);
+    },
+    onError: (...args) => {
+      const [error, variables] = args;
+      if (mayHaveLanded(error)) {
+        void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+        void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      }
+      return mutation?.onError?.(...args);
+    },
+  }) as useApproveRecovery.ReturnType<config, context>;
 }
 
 // ============================================================================
@@ -436,7 +935,7 @@ export function useGetAssets<config extends Config = ResolvedRegister['config'],
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -596,7 +1095,7 @@ export function useCapabilities<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>
@@ -782,7 +1281,7 @@ export function useGetCallsHistory<
   const isConnected = status === 'connected' || (status === 'reconnecting' && activeConnector?.getProvider);
   const canQueryDisconnected = Boolean(targetAddress && activeConnector?.getProvider);
 
-  const enabled = Boolean((isConnected || canQueryDisconnected) && (query.enabled ?? true));
+  const enabled = gate(Boolean(isConnected || canQueryDisconnected), query.enabled);
 
   const queryKey = useMemo(
     () =>

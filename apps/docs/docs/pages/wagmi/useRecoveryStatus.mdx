@@ -1,0 +1,216 @@
+# useRecoveryStatus
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook to follow one recovery request: its guardians and the approvals collected so far, and its state on every network. Needs no connection: the recovering user and the guardians follow the request by its id.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useRecoveryStatus } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useRecoveryStatus(parameters?: {
+  requestId?: Hex;
+  connector?: Connector;
+  config?: Config;
+  query?: UseQueryParameters;
+}): UseQueryResult;
+```
+
+## Parameters
+
+### requestId
+
+Type: `Hex` (optional)
+
+The request to follow, the same on every network. The query waits until it is set.
+
+### connector
+
+Type: `Connector` (optional)
+
+The JAW connector to read with. Defaults to the connected connector when it is JAW, else the JAW connector in the config.
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### query
+
+Type: `UseQueryParameters` (optional)
+
+TanStack React Query options (excluding `gcTime` and `staleTime` which are managed internally). Set `refetchInterval` to follow the request while it is on screen.
+
+## Returns
+
+Returns a TanStack React Query result:
+
+| Property     | Type       | Description                         |
+| ------------ | ---------- | ----------------------------------- |
+| `data`       | `Ceremony` | The request and its state           |
+| `isLoading`  | `boolean`  | Whether initial load is in progress |
+| `isFetching` | `boolean`  | Whether any fetch is in progress    |
+| `isSuccess`  | `boolean`  | Whether query succeeded             |
+| `isError`    | `boolean`  | Whether query failed                |
+| `error`      | `Error`    | Error if query failed               |
+| `refetch`    | `function` | Manually refetch the request        |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type Ceremony = {
+  /** The request id, the same on every network */
+  requestId: Hex;
+  account: Address;
+  /** The new passkey's public key: the owner the guardians approve */
+  subject: Hex;
+  salt: Hex;
+  /** The expiry every guardian signs over, ISO 8601 */
+  expiry: string;
+  /** When the request was opened, ISO 8601 */
+  createdAt: string;
+  /** The network the guardians and the threshold are read from */
+  configChainId: number;
+  /** Approvals the request needs; null when that network did not answer */
+  threshold: number | null;
+  /** Approvals collected so far; null when that network did not answer */
+  collected: number | null;
+  /** The guardians, each with when it approved (null: not yet); null when that network did not answer */
+  guardians: Array<{
+    recoveryId: Hex;
+    provider: Address;
+    commitment: Hex;
+    delay: number;
+    recognized: boolean;
+    approvedAt: string | null;
+  }> | null;
+  /** The request on each network */
+  chains: Array<{
+    chainId: number;
+    status: CeremonyChainStatus;
+    /** When the request can complete there, ISO 8601, once it landed; else null */
+    executeAt: string | null;
+    requestTxHash: Hex | null;
+    executeTxHash: Hex | null;
+    /** For QUEUE_BLOCKED, the daily limit that held the request; else null */
+    reason: string | null;
+  }>;
+};
+```
+
+### CeremonyChainStatus
+
+| Status                 | Meaning                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `COLLECTING`           | Approvals are still short of the threshold; nothing is queued                                                       |
+| `QUEUE_BLOCKED`        | Enough approvals, but a daily limit held the request; any guardian approving again queues it once allowed           |
+| `NOT_INCLUDED`         | The recovery manager became an owner here after the request was queued on the others; this request never reaches it |
+| `PENDING`              | The request is queued or in flight to the network                                                                   |
+| `REQUESTED`            | The request is on the network and waits out its delay                                                               |
+| `EXECUTED`             | The new passkey is an owner on this network                                                                         |
+| `CANCELLED`            | The owner's cancel landed on this network                                                                           |
+| `CANCEL_NOT_DELIVERED` | The owner's cancel ended without landing; the request may still complete there, and the owner cancels again         |
+| `EXPIRED`              | The request expired before it landed on this network                                                                |
+| `FAILED`               | A job failed on this network                                                                                        |
+| `SKIPPED`              | A job found nothing to do on this network                                                                           |
+| `DISABLED`             | Recovery is switched off on this network; nothing moves there until it is on again                                  |
+
+## Query Key
+
+```typescript
+import { getRecoveryStatusQueryKey } from '@jaw.id/wagmi';
+
+getRecoveryStatusQueryKey({ requestId });
+// ['recoveryStatus', { requestId }]
+```
+
+The key carries only the request id: the request is the same whichever connector reads it. `useApproveRecovery` and `useCancelRecovery` invalidate the key of the request they approved or cancelled when they succeed, or fail in a way that says the change was kept or cannot tell. The other recovery mutations do not.
+
+## Behavior
+
+1. **Waits for a request id**: nothing is read while `requestId` is unset
+2. **No connection needed**: reads through the JAW connector. It throws when the config has no JAW connector
+3. **Not polled**: `staleTime` is 30 seconds and `gcTime` is 0, both set by the hook. Approvals from other guardians show on the next fetch; set `query.refetchInterval` to poll
+
+## Action (Non-React)
+
+```typescript
+import { getRecoveryStatus } from '@jaw.id/wagmi';
+
+const ceremony = await getRecoveryStatus(config, { requestId: '0x...' });
+```
+
+`requestId` is required here. Returns a `Ceremony`.
+
+## Examples
+
+### Follow a Request
+
+```tsx
+import { useRecoveryStatus } from '@jaw.id/wagmi';
+import type { Hex } from 'viem';
+
+function RecoveryProgress({ requestId }: { requestId: Hex }) {
+  const { data: ceremony, isLoading } = useRecoveryStatus({
+    requestId,
+    query: { refetchInterval: 10_000 },
+  });
+
+  if (isLoading || !ceremony) return <p>Loading...</p>;
+
+  return (
+    <div>
+      <p>
+        Approvals: {ceremony.collected ?? '?'} of {ceremony.threshold ?? '?'}
+      </p>
+      <ul>
+        {ceremony.chains.map((chain) => (
+          <li key={chain.chainId}>
+            Chain {chain.chainId}: {chain.status}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+### Stop Polling Once Settled
+
+```tsx
+import { useRecoveryStatus } from '@jaw.id/wagmi';
+import type { Hex } from 'viem';
+
+const OPEN = ['COLLECTING', 'QUEUE_BLOCKED', 'PENDING', 'REQUESTED', 'CANCEL_NOT_DELIVERED', 'DISABLED'];
+
+function RecoveryOutcome({ requestId }: { requestId: Hex }) {
+  const { data: ceremony } = useRecoveryStatus({
+    requestId,
+    query: {
+      refetchInterval: (query) =>
+        query.state.data?.chains.some((chain) => OPEN.includes(chain.status)) === false ? false : 10_000,
+    },
+  });
+
+  const completedOn = ceremony?.chains.filter((chain) => chain.status === 'EXECUTED') ?? [];
+  return <p>Completed on {completedOn.length} network(s)</p>;
+}
+```
+
+## Related
+
+- [useStartRecovery](/wagmi/useStartRecovery) - Open a request
+- [useApproveRecovery](/wagmi/useApproveRecovery) - Approve as a guardian
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - RPC method reference

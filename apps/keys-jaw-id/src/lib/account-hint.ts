@@ -58,7 +58,15 @@ export type ApplyAccountHintOptions = {
  * credentialId against the backend passkey registry for the public key and
  * display name, and return the credentialId so the caller can prefer it as
  * the "Continue as" default. An already-listed credentialId short-circuits
- * without a backend roundtrip. Never throws or hangs: a storage failure,
+ * without a backend roundtrip.
+ *
+ * The entry is written without an address or a record: the registry answers
+ * the key, not the account, and the key alone does not say which recipe made
+ * the account. Every reader resolves it from one source, the passkey
+ * service's record for the credential: sign-in, the address backfill, and the
+ * connect screen's recovery check (`resolveStoredAccountAddress`).
+ *
+ * Never throws or hangs: a storage failure,
  * lookup failure or timeout must degrade to the no-hint experience, not
  * block the dialog.
  *
@@ -94,6 +102,7 @@ export async function applyAccountHint(hint: unknown, options: ApplyAccountHintO
     // Dedupe lives in addAccountToList: if the same credentialId landed while
     // the lookup was in flight (e.g. a second handshake config), this is a
     // no-op — existing entries are never replaced.
+    // No address and no record: see above, every reader looks the account up.
     manager.addAccountToList({
       username: passkey.displayName?.trim() || 'Passkey',
       // The hint's credentialId (what the ceremony will use), not the

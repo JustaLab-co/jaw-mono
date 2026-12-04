@@ -414,3 +414,215 @@ all. The fourth vector pins index 300, which the old declaration threw on.
 Do not regenerate one because a test went red. A red vector means the bytes we
 send no longer match the bytes the contract decodes, which is either a bug in
 the encoder or a change in the contract. Say which, in the PR description.
+
+## `recovery-calls.json`
+
+The recovery structs live in a separate repository, `jaw-recovery`
+(`src/interfaces/IRecoveryManager.sol` and
+`src/providers/SignatureRecoveryProvider.sol` @ `7058c23`), not in a submodule
+here. Copied verbatim:
+
+```solidity
+struct AdminOp {
+    uint8 opType;   // ADD_RECOVERY 0, REMOVE_RECOVERY 1, SET_THRESHOLD 2, CANCEL_REQUEST 3
+    bytes data;     // ADD_RECOVERY    => abi.encode(address provider, bytes commitment, uint32 delay)
+                    // REMOVE_RECOVERY => abi.encode(bytes32 recoveryId)
+                    // SET_THRESHOLD   => abi.encode(uint256 threshold)
+                    // CANCEL_REQUEST  => abi.encode(bytes32 requestId)
+}
+
+function addRecovery(address account, address provider, bytes commitment, uint32 delay) returns (bytes32);
+function removeRecovery(address account, bytes32 recoveryId);
+function setRecoveryThreshold(address account, uint256 threshold);
+function cancelRecoveryRequest(bytes32 requestId);
+function recoveryAdminDigest(address account, AdminOp[] ops, bytes32 salt, uint256 expiry) view returns (bytes32);
+function computeRecoveryId(address account, address provider, bytes commitment) pure returns (bytes32);
+```
+
+and from `src/providers/SignatureRecoveryProvider.sol`:
+
+```solidity
+bytes32 public constant RECOVER_TYPEHASH =
+    keccak256("Recover(address manager,address account,bytes subject,bytes32 salt,uint256 expiry)");
+
+function recoverDigest(address manager, address account, bytes subject, bytes32 salt, uint256 expiry) view returns (bytes32);
+```
+
+`manager` is the recovery manager that submits the approvals. `verify` builds
+the digest with `msg.sender` in that place, so a guardian's signature verifies
+only when the manager it names calls.
+
+The enrol call is `addOwnerAddress(address)` on the account itself,
+`contracts/justanaccount/src/MultiOwnable.sol`.
+
+The op payloads are `cast abi-encode` and the calls `cast calldata`, as above.
+Name the shared values once. `MANAGER` and `PROVIDER` are the SDK's
+`RECOVERY_MANAGER_ADDRESS` and `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`.
+`OP_PROVIDER` is the provider the op and call entries take as input, the
+value those entries were first made with. The add encoders accept only the
+provider of the deployment they encode for, so `recovery.vectors.test.ts`
+names `OP_PROVIDER` as that deployment's (`contracts.provider`) and the bytes
+stay as they are.
+
+```bash
+MANAGER=0xdC1131981F1679Ab68B3a58F0FD89E210c0ffb57
+PROVIDER=0x20E42A7f6ab00fde4d3Ff861f7F30BE37B950dEb
+OP_PROVIDER=0xf67C870EF05A5038a4225456Cb08e238fF3B59b8
+ACCOUNT=0x1111111111111111111111111111111111111111
+C32=0x0000000000000000000000003333333333333333333333333333333333333333
+C64=0x$(printf '44%.0s' {1..64})
+SALT=0x$(printf 'ab%.0s' {1..32})
+REQ=0x$(printf 'cd%.0s' {1..32})
+RID=0x$(printf 'ef%.0s' {1..32})
+
+cast abi-encode 'f(address,bytes,uint32)' $OP_PROVIDER $C32 172800     # addRecoveryOp
+cast abi-encode 'f(address,bytes,uint32)' $OP_PROVIDER $C64 172800     # addRecoveryOp, 64-byte commitment
+cast abi-encode 'f(bytes32)' $RID                                      # removeRecoveryOp
+cast abi-encode 'f(uint256)' 2                                         # setThresholdOp
+cast abi-encode 'f(bytes32)' $REQ                                      # cancelRequestOp
+cast calldata 'addOwnerAddress(address)' $MANAGER                      # buildEnrollRecoveryCall
+cast calldata 'addRecovery(address,address,bytes,uint32)' $ACCOUNT $OP_PROVIDER $C32 172800
+cast calldata 'removeRecovery(address,bytes32)' $ACCOUNT $RID
+cast calldata 'setRecoveryThreshold(address,uint256)' $ACCOUNT 2
+cast calldata 'cancelRecoveryRequest(bytes32)' $REQ
+```
+
+The digests and ids are not encodings but hashes under the contracts' own
+EIP-712 domains, which omit `chainId` and bind `verifyingContract`. Rather than
+re-derive the type hashes by hand, they come from the contracts' own view
+functions, `cast call` against a local `anvil` where both are deployed at the
+addresses the SDK's constants name.
+
+Those addresses are deterministic: each is the CREATE2 address of the
+contract's creation code at `7058c23` (`bytecode.object` in
+`out/<Contract>.sol/<Contract>.json`), deployed through the Safe singleton
+factory with salt 1. Without a chain:
+
+```bash
+F=0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7     # Safe singleton factory
+SALT1=0x0000000000000000000000000000000000000000000000000000000000000001
+cast create2 --deployer $F --salt $SALT1 \
+  --init-code-hash 0xf4ad2fb9d569302a00a01b258a87a435355c446fc2d38f3c445d67e9d22438e8   # $MANAGER
+cast create2 --deployer $F --salt $SALT1 \
+  --init-code-hash 0x6c16371f941e2679e2f1041a46eca6aa314d5a05f505dcb23fee171d2f476d5e   # $PROVIDER
+```
+
+and on the `anvil` the views are read from, with `R` a `jaw-recovery` checkout
+at `7058c23` whose `out/` holds that build:
+
+```bash
+anvil --port 18545 &
+RPC=http://127.0.0.1:18545
+cast rpc anvil_setCode $F "$(cast code $F --rpc-url https://sepolia.base.org)" --rpc-url $RPC
+FROM=$(cast rpc eth_accounts --rpc-url $RPC | jq -r '.[0]')
+for c in JustaRecoveryManager SignatureRecoveryProvider; do
+  cast send $F "$(cast concat-hex $SALT1 $(jq -r .bytecode.object $R/out/$c.sol/$c.json))" \
+    --unlocked --from $FROM --rpc-url $RPC
+done
+cast code $MANAGER --rpc-url $RPC     # 10063 bytes
+cast code $PROVIDER --rpc-url $RPC    # 2384 bytes
+```
+
+The digests and ids, against that deployment:
+
+```bash
+ADD=$(cast abi-encode 'f(address,bytes,uint32)' $OP_PROVIDER $C32 172800)
+THR=$(cast abi-encode 'f(uint256)' 2)
+
+cast call $MANAGER 'recoveryAdminDigest(address,(uint8,bytes)[],bytes32,uint256)(bytes32)' \
+  $ACCOUNT "[(0,$ADD),(2,$THR)]" $SALT 2000000000 --rpc-url $RPC
+cast call $MANAGER 'recoveryAdminDigest(address,(uint8,bytes)[],bytes32,uint256)(bytes32)' \
+  $ACCOUNT '[]' $SALT 2000000000 --rpc-url $RPC
+cast call $PROVIDER 'recoverDigest(address,address,bytes,bytes32,uint256)(bytes32)' \
+  $MANAGER $ACCOUNT $C32 $SALT 2000000000 --rpc-url $RPC
+cast call $PROVIDER 'recoverDigest(address,address,bytes,bytes32,uint256)(bytes32)' \
+  $MANAGER $ACCOUNT $C64 $SALT 2000000000 --rpc-url $RPC
+cast call $MANAGER 'computeRecoveryId(address,address,bytes)(bytes32)' $ACCOUNT $OP_PROVIDER $C32 --rpc-url $RPC
+cast call $MANAGER 'computeRecoveryId(address,address,bytes)(bytes32)' $ACCOUNT $OP_PROVIDER $C64 --rpc-url $RPC
+```
+
+The `recoverDigest` entries take no manager as input: the SDK fills in
+`RECOVERY_MANAGER_ADDRESS`, which is what `$MANAGER` stands for above. The
+64-byte subject entry is the one a passkey new owner signs over.
+
+`computeRequestId` has no view function; the interface states it as
+`keccak256(abi.encode(account, subject, salt))`:
+
+```bash
+cast keccak $(cast abi-encode 'f(address,bytes,bytes32)' $ACCOUNT $C64 $SALT)
+```
+
+Two things follow from where the digests come from. The entries pin
+`RECOVERY_MANAGER_ADDRESS` and `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, because
+each domain carries its `verifyingContract` and a guardian's approval carries
+the manager: a deployment at another address changes every digest, and
+regenerating them against it is the expected move, said so in the PR. And a
+digest that moves while the addresses do not is either a change in the
+contracts' domain or struct, or an encoder bug; say which.
+
+## `recovery-backend-fixtures.json`
+
+A second source for the recovery encodings, independent of the commands above:
+the recovery backend's pinned contract fixtures, copied unedited from
+`jan-back-mono` (`apps/recovery/test/external/recovery-contracts/fixtures/contract-fixtures.json`,
+branch `feat/recovery-module` @ `2e614f18`). Its `SOURCES.md` says how they
+were made: generated on 2026-11-26 from `jaw-recovery` @ `7058c23` with forge
+1.5.1 and cast, against both contracts deployed to a local Anvil by the repo's
+`forge script`. That deployment is at its own addresses (`deployment` in the
+file), so `recovery.fixtures.test.ts` hands them to `recoverTypedData` and
+`recoveryAdminTypedData` in place of the SDK's constants.
+
+Every section is kept except `abi`, which the `selectors` section covers item
+for item, and `adminBatchId`, which no SDK function computes. To take a newer
+copy:
+
+```bash
+jq '{contracts, deployment, typehashes, computeRecoveryId, requestId, recoverDigest,
+     recoveryAdminDigest, verify, calldata, getRecoveriesReturn, selectors}' \
+  <jan-back-mono>/apps/recovery/test/external/recovery-contracts/fixtures/contract-fixtures.json \
+  > recovery-backend-fixtures.json
+```
+
+## `recovery-passkey-proof.json`
+
+A passkey's proof as the recovery contracts verify it: a WebAuthn assertion
+whose challenge is the digest, checked by `SignatureProofLib.isValidPasskeyProof`
+in `jaw-recovery` @ `7058c23`. The provider uses it for a passkey guardian's
+approval and the manager for a passkey owner's admin batch, so one vector pins
+the proof bytes for both. Unlike the entries above, `expected` is not only an
+encoding: `SignatureRecoveryProvider.verify` accepted it, called by the manager.
+
+The proof is Solady's struct, `cast abi-encode`d as for `signature-webauthn.json`:
+
+```bash
+cast abi-encode "f((bytes,bytes,uint256,uint256,bytes32,bytes32))" \
+  "($AUTH,$(cast from-utf8 "$CLIENT_DATA_JSON"),23,1,$R,$S)"
+```
+
+with every value from `input`. The key is P-256 private key `0xa1` repeated 32
+times; `publicKey` is its `x ‖ y` and the guardian's commitment. The other
+inputs are the `recoverDigest` entry of `recovery-calls.json` for a 64-byte
+subject, so `digest` equals that entry's `expected`. `authenticatorData` is
+`sha256("keys.jaw.id") ‖ 0x05 ‖ 0x00000000` (user present and verified,
+counter 0). `clientDataJSON` carries the digest as its challenge in base64url
+without padding, the encoding Solady's `WebAuthn.verify` compares against.
+`r` and `s` are an ox `P256.sign` (low-s, no extra entropy) over
+`sha256(authenticatorData ‖ sha256(clientDataJSON))`. Since `r` and `s` are
+inputs, re-deriving the proof needs no key, only the command above.
+
+To see the contract accept it, deploy both contracts on an `anvil` started with
+`--hardfork osaka`, as in the `recovery-calls.json` section. Osaka has the
+P-256 precompile at `0x100` that Solady's `P256.verifySignature` calls first,
+so neither its fallback verifier nor its canary needs code. Then:
+
+```bash
+cast call $PROVIDER 'recoverDigest(address,address,bytes,bytes32,uint256)(bytes32)' \
+  $MANAGER $ACCOUNT $SUBJECT $SALT 2000000000 --rpc-url $RPC        # digest
+cast call $PROVIDER 'verify(address,bytes,bytes32,uint256,bytes,bytes)(bytes4)' \
+  $ACCOUNT $SUBJECT $SALT 2000000000 $PUBLIC_KEY $PROOF \
+  --from $MANAGER --rpc-url $RPC                                    # 0xc412c92e
+```
+
+`--from` matters: the digest binds its caller as the manager, so the same call
+from any other address reverts with `SignatureRecoveryProvider_InvalidSignature()`
+(`0xb518530a`), as does the proof with one bit of `s` flipped.

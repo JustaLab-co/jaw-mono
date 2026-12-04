@@ -28,6 +28,10 @@ export const DIALOG_METHODS: ReadonlySet<string> = new Set([
   'wallet_sign',
   'wallet_grantPermissions',
   'wallet_revokePermissions',
+  'wallet_setupRecovery',
+  'wallet_cancelRecovery',
+  'wallet_startRecovery',
+  'wallet_approveRecovery',
   'wallet_addFunds',
 ]);
 

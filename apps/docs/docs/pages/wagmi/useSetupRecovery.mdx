@@ -1,0 +1,228 @@
+# useSetupRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook to set up or edit the recovery guardians of the connected account. The wallet shows the account's current guardians and the changes, and the user approves or declines.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useSetupRecovery } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useSetupRecovery(parameters?: { config?: Config; mutation?: UseMutationParameters }): UseMutationResult;
+```
+
+## Parameters
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### mutation
+
+Type: `UseMutationParameters` (optional)
+
+TanStack React Query mutation options.
+
+## Returns
+
+Returns a TanStack React Query mutation result:
+
+| Property      | Type                  | Description                  |
+| ------------- | --------------------- | ---------------------------- |
+| `mutate`      | `function`            | Function to set up recovery  |
+| `mutateAsync` | `function`            | Async version of mutate      |
+| `data`        | `RecoverySetupResult` | Where the change was sent    |
+| `isPending`   | `boolean`             | Whether setup is in progress |
+| `isSuccess`   | `boolean`             | Whether setup succeeded      |
+| `isError`     | `boolean`             | Whether setup failed         |
+| `error`       | `Error`               | Error if setup failed        |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type RecoverySetupResult = {
+  /** 'relay': one owner signature that JAW relays to each network */
+  door: 'relay';
+  /** The relayed batch; poll it with getAdminBatch from @jaw.id/core */
+  batchId?: Hex;
+  /** One entry per network the change targets */
+  chains: Array<{
+    chainId: number;
+    status:
+      | 'PENDING'
+      | 'CLAIMED'
+      | 'SUBMITTED'
+      | 'COMPLETED'
+      | 'SKIPPED'
+      | 'EXPIRED'
+      | 'DEAD'
+      | 'NOT_DELIVERED'
+      | 'DISABLED';
+    /** The transaction hash once the job landed, else null */
+    txHash: Hex | null;
+  }>;
+  /** The networks the change was not sent to, and why */
+  skipped?: Array<{
+    chainId: number;
+    reason: 'behind' | 'out-of-sync' | 'not-owner' | 'unreachable';
+  }>;
+};
+```
+
+The hook resolves once the change is sent, and `chains` holds each network's status at that moment. A change that changes nothing sends nothing: `chains` is empty. See [Account recovery](/guides/account-recovery#after-setup-networks-without-the-guardians) for what to do with `skipped`.
+
+## Mutation Variables
+
+When calling `mutate()`, pass an object with the following properties. Pass the whole end state: the wallet does not merge it with the current guardians.
+
+### recoveries (required)
+
+Type: `RecoveryMethodInput[]`
+
+Every guardian the account should have. A guardian left out is removed.
+
+```typescript
+type RecoveryMethodInput = {
+  /** A 20-byte address (padded for you), a 32-byte padded address or a 64-byte passkey public key */
+  commitment: Hex;
+  /** Seconds between a recovery request and its execution */
+  delay: number;
+  /** The verifier. Only the default is accepted: leave it out */
+  provider?: Address;
+};
+```
+
+| Field        | Type      | Required | Description                                                                                                     |
+| ------------ | --------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `commitment` | `Hex`     | Yes      | The guardian: an address, or a passkey public key (64 bytes)                                                    |
+| `delay`      | `number`  | Yes      | Whole seconds, from 0 to 4294967295. A request waits for the longest delay among the guardians that approved it |
+| `provider`   | `Address` | No       | Leave it out. Any other value than the default verifier is refused                                              |
+
+The list must not be empty, and a guardian must not appear twice.
+
+### threshold (required)
+
+Type: `number`
+
+Approvals a recovery needs, between 1 and the number of guardians.
+
+### address (optional)
+
+Type: `Address`
+
+Checked against the connector's accounts before the request is sent. The wallet sets up the account it is connected as. Defaults to the connected account.
+
+### connector (optional)
+
+Type: `Connector`
+
+Specific connector to use. Defaults to the active connector.
+
+### capabilities (optional)
+
+Type: `RequestCapabilities`
+
+A paymaster service (`paymasterService`) for a transaction the setup screen sends from the account, such as the one that lets a network take the change when none can yet. The relayed change itself is not a transaction from the account.
+
+## Behavior
+
+1. **Needs a connection**: the setup is for the connected account.
+2. **Account-level**: there is no `chainId`. The change goes to every network where the account can take it, whatever chain is connected.
+3. **Checked before any screen opens**: an empty list, a repeated guardian, a `threshold` above the number of guardians, a `provider` other than the default, or a commitment the verifier could never accept fails with `-32602`.
+4. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`).
+
+## Action (Non-React)
+
+```typescript
+import { setupRecovery } from '@jaw.id/wagmi';
+
+const result = await setupRecovery(config, {
+  recoveries: [{ commitment: '0x1111111111111111111111111111111111111111', delay: 172800 }],
+  threshold: 1,
+});
+```
+
+The guardian addresses in these examples are placeholders: replace them with your guardians' own addresses.
+
+Takes the same variables as `mutate()` and returns a `RecoverySetupResult`.
+
+## Examples
+
+### Two Guardians, Both Must Approve
+
+```tsx
+import { useSetupRecovery } from '@jaw.id/wagmi';
+import type { Address } from 'viem';
+
+const FRIEND: Address = '0x1111111111111111111111111111111111111111';
+const BACKUP: Address = '0x2222222222222222222222222222222222222222';
+
+function SetUpRecovery() {
+  const { mutate: setupRecovery, isPending, data } = useSetupRecovery();
+
+  const handleSetup = () => {
+    setupRecovery({
+      recoveries: [
+        { commitment: FRIEND, delay: 172800 }, // 48 hours
+        { commitment: BACKUP, delay: 172800 },
+      ],
+      threshold: 2,
+    });
+  };
+
+  return (
+    <div>
+      <button onClick={handleSetup} disabled={isPending}>
+        {isPending ? 'Confirming...' : 'Set up recovery'}
+      </button>
+      {data && <p>Sent to {data.chains.length} network(s)</p>}
+    </div>
+  );
+}
+```
+
+### With Callbacks
+
+```tsx
+import { useSetupRecovery } from '@jaw.id/wagmi';
+
+function SetUpWithCallbacks() {
+  const { mutate: setupRecovery } = useSetupRecovery({
+    mutation: {
+      onSuccess: (data) => {
+        if (data.skipped?.length) {
+          console.log(
+            'Not sent to:',
+            data.skipped.map((network) => network.chainId)
+          );
+        }
+      },
+      onError: (error) => {
+        console.error('Recovery setup failed:', error);
+      },
+    },
+  });
+
+  // ...
+}
+```
+
+## Related
+
+- [useRecovery](/wagmi/useRecovery) - Read the guardians and open requests
+- [useCancelRecovery](/wagmi/useCancelRecovery) - Cancel a recovery request
+- [wallet_setupRecovery](/api-reference/wallet_setupRecovery) - RPC method reference
+- [Account recovery guide](/guides/account-recovery) - End-to-end integration

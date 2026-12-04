@@ -35,11 +35,15 @@ const world = {
   ownerChecks: 0,
   /** The connected account's name, if it has one. */
   connectedName: 'bee.justan.id' as string | null,
+  /** The account the restored passkey acts as. */
+  sessionAddress: CONNECTED,
 };
 
 /** Passkey B restored for this app, resolving other accounts the way core does. */
 const sessionAccount = {
-  address: CONNECTED,
+  get address() {
+    return world.sessionAddress;
+  },
   getSmartAccountFor: async (address?: string) => {
     world.ownerChecks++;
     if (world.checkHangs) await new Promise(() => undefined);
@@ -68,6 +72,9 @@ vi.mock('../PermissionModal', () => ({ PermissionModal: () => <div data-screen="
 vi.mock('../SignatureModal', () => ({ SignatureModal: () => <div data-screen="signature" /> }));
 vi.mock('../SiweModal', () => ({ SiweModal: () => <div data-screen="siwe" /> }));
 vi.mock('../Eip712Modal', () => ({ Eip712Modal: () => <div data-screen="typed-data" /> }));
+vi.mock('../RecoveryModal', () => ({ RecoveryModal: () => <div data-screen="recovery-setup" /> }));
+vi.mock('../RecoveryCancelModal', () => ({ RecoveryCancelModal: () => <div data-screen="recovery-cancel" /> }));
+vi.mock('../GuardianApproveModal', () => ({ GuardianApproveModal: () => <div data-screen="guardian-approve" /> }));
 
 const { RequestModals } = await import('./index');
 
@@ -145,6 +152,7 @@ beforeEach(() => {
   world.sessionReads = 0;
   world.ownerChecks = 0;
   world.connectedName = 'bee.justan.id';
+  world.sessionAddress = CONNECTED;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -437,5 +445,51 @@ describe('RequestModals when the next request arrives in the same popup', () => 
     await open(next);
     expect(waiting()).toBe(true);
     expect(screenShown('transaction')).toBe(false);
+  });
+});
+
+/** A recovery request: it names no account, and its screen acts as the connected account itself. */
+function recoveryRequest(type: SDKRequestType, method: string): PendingRequest {
+  return {
+    origin: ORIGIN,
+    type,
+    requestId: 'req-1',
+    correlationId: 'corr-1',
+    metadata: { appName: 'Example App' } as PendingRequest['metadata'],
+    method,
+    params: [{ requestId: `0x${'ab'.repeat(32)}` }],
+    chain: CHAIN,
+    onApprove: vi.fn(async () => undefined),
+    onReject: vi.fn(async () => undefined),
+  };
+}
+
+const RECOVERY = [
+  { name: 'wallet_setupRecovery', screen: 'recovery-setup', type: SDKRequestType.SETUP_RECOVERY },
+  { name: 'wallet_cancelRecovery', screen: 'recovery-cancel', type: SDKRequestType.CANCEL_RECOVERY },
+  { name: 'wallet_approveRecovery', screen: 'guardian-approve', type: SDKRequestType.APPROVE_RECOVERY },
+];
+
+describe.each(RECOVERY)('RequestModals $name', ({ name, screen, type }) => {
+  it("opens its screen when the connected passkey's own account is the connected account", async () => {
+    await open({ pendingRequest: recoveryRequest(type, name), txData: null });
+
+    expect(screenShown(screen)).toBe(true);
+  });
+
+  it('refuses it when the connected passkey acts as another account, even one it co-owns', async () => {
+    world.sessionAddress = CO_OWNED;
+    const pendingRequest = recoveryRequest(type, name);
+    const { communicator } = await open({ pendingRequest, txData: null });
+
+    expect(screenShown(screen)).toBe(false);
+    expect(container.textContent).toContain('This request is for 0xbbbb...bbbb');
+    expect(container.textContent).toContain('Example App is connected as 0xcccc...cccc');
+    // Read from the passkey's own account, never through core's co-owner lookup.
+    expect(world.ownerChecks).toBe(0);
+
+    await click('Close');
+    expect(pendingRequest.onReject).toHaveBeenCalledWith(expect.stringContaining(CONNECTED), -32602);
+    expect(communicator.requestClose).toHaveBeenCalledTimes(1);
   });
 });

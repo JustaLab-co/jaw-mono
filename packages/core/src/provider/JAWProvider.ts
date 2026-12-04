@@ -26,9 +26,12 @@ import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import {
     handleGetPermissionsRequest,
+    handleGetRecoveryRequest,
+    handleGetRecoveryStatusRequest,
     handleGetCapabilitiesRequest,
     handleGetCallsHistoryRequest,
 } from '../rpc/index.js';
+import { normalizeRecoveryParams } from '../rpc/recovery.js';
 import { Signer } from '../signer/index.js';
 
 import { createSigner, loadSignerType, storeSignerType, clearSignerType } from '../signer/index.js';
@@ -118,7 +121,10 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
 
     async disconnect() {
         try {
-            await (this.signer ?? this.expiredSigner)?.cleanup();
+            // The session ends: the signer's screens close too, one that already answered included.
+            const ending = this.signer ?? this.expiredSigner;
+            if (ending?.disconnect) await ending.disconnect();
+            else await ending?.cleanup();
         } catch (cleanupError) {
             // Log cleanup error but continue with disconnection
             console.warn('Signer cleanup failed during disconnect:', cleanupError);
@@ -166,6 +172,12 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
             }
             signer = this.signer;
             if (!signer) {
+                // With no session, the methods that open a screen sign in
+                // (AppSpecific) or exchange keys with keys (CrossPlatform)
+                // before the signer validates the request. A recovery request
+                // is validated here first, so one that is refused prompts and
+                // opens nothing.
+                normalizeRecoveryParams(args);
                 switch (args.method) {
                     case 'eth_requestAccounts': {
                         signer = this.initSigner(signerType);
@@ -206,31 +218,51 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                     // addFunds joins this group because the receive screen has
                     // nothing to show without an account, so it resolves one the
                     // same way the signing methods do rather than rendering an
-                    // empty state.
+                    // empty state. The recovery methods join it like the
+                    // permission methods: the throwaway signer resolves the
+                    // account the editor is for, or the guardian approving.
+                    // wallet_startRecovery is the one with no account to
+                    // resolve: the user recovering has none on this device.
                     case 'wallet_sendCalls':
                     case 'wallet_sign':
                     case 'wallet_grantPermissions':
                     case 'wallet_revokePermissions':
+                    case 'wallet_setupRecovery':
+                    case 'wallet_cancelRecovery':
+                    case 'wallet_startRecovery':
+                    case 'wallet_approveRecovery':
                     case 'wallet_addFunds': {
                         const ephemeralSigner = this.initSigner(signerType);
                         // AppSpecific authenticates silently so the signing UI is the
                         // only dialog. CrossPlatform exchanges Diffie-Hellman session keys.
+                        // A recovery start has no account to authenticate and needs no
+                        // session: AppSpecific sends it straight to the UI handler, and
+                        // CrossPlatform sends it as its own handshake, keyed for that
+                        // request alone (CrossPlatformSigner.startRecoveryInHandshake).
                         const handshake =
-                            signerType === 'appSpecific'
-                                ? { method: 'wallet_connect', params: [{ silent: true }] }
-                                : { method: 'handshake' };
+                            args.method === 'wallet_startRecovery'
+                                ? null
+                                : signerType === 'crossPlatform'
+                                  ? { method: 'handshake' }
+                                  : { method: 'wallet_connect', params: [{ silent: true }] };
 
                         try {
-                            await ephemeralSigner.handshake(handshake);
+                            if (handshake) await ephemeralSigner.handshake(handshake);
                             return (await ephemeralSigner.request(args)) as T;
                         } finally {
                             // Also on rejection: the handshake left session keys
                             // (CrossPlatform) or a persisted account (AppSpecific) behind.
                             // Skipped when a connect finished meanwhile: that session
                             // now owns the stored account, signer type and keys, and
-                            // the cleanup would wipe them page-wide.
+                            // the cleanup would wipe them page-wide. A recovery start
+                            // made no handshake and stored no session, so it releases
+                            // only what it left in its own signer: the stored session
+                            // may be another tab's of the same app.
                             try {
-                                if (!this.signer) await ephemeralSigner.cleanup();
+                                if (!this.signer) {
+                                    if (handshake) await ephemeralSigner.cleanup();
+                                    else await ephemeralSigner.releaseSessionless?.();
+                                }
                             } catch (cleanupError) {
                                 console.warn('Ephemeral signer cleanup failed:', cleanupError);
                             }
@@ -255,6 +287,18 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                     case 'wallet_getPermissions': {
                         // wallet_getPermissions requires an explicit address when not authenticated
                         const result = await handleGetPermissionsRequest(args, this.apiKey);
+
+                        return result as T;
+                    }
+                    case 'wallet_getRecovery': {
+                        // Like wallet_getPermissions: an explicit address is required when not authenticated
+                        const result = await handleGetRecoveryRequest(args, this.apiKey);
+
+                        return result as T;
+                    }
+                    case 'wallet_getRecoveryStatus': {
+                        // The request id names the ceremony, so no address is needed either
+                        const result = await handleGetRecoveryStatusRequest(args, this.apiKey);
 
                         return result as T;
                     }

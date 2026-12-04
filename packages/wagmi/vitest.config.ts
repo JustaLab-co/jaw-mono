@@ -17,7 +17,7 @@ export default defineConfig({
       // A failing test still writes the summary the PR check compares.
       reportOnFailure: true,
       reportsDirectory: '../../coverage/packages/wagmi',
-      thresholds: { lines: 30, branches: 85, functions: 66, statements: 30 },
+      thresholds: { lines: 95, branches: 90, functions: 95, statements: 95 },
     },
     globals: true,
     environment: 'node',

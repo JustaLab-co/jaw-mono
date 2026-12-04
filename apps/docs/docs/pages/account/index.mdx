@@ -10,7 +10,7 @@ The `Account` class is ideal for:
 
 - **AI Agents** - Issue programmable smart wallets for AI agents
 - **Headless Integration** - No UI required, direct programmatic access
-- **React Native** - Native mobile passkey support via `nativeGetFn` and `nativeCreateFn` — see the [React Native guide](/guides/react-native)
+- **React Native** - Native mobile passkey support via `nativeGetFn` and `nativeCreateFn`: see the [React Native guide](/guides/react-native)
 - **Server-side Applications** - Using `fromLocalAccount()` with embedded wallets (Privy, Dynamic, Turnkey)
 - **Custom UI Handlers** - When implementing your own `UIHandler` for app-specific mode
 - **Direct Integration** - When you need fine-grained control over account operations
@@ -61,6 +61,7 @@ Factory methods for creating Account instances:
 | [Account.import()](/account/import)                     | Import passkey from cloud backup                          |
 | [Account.restore()](/account/restore)                   | Restore account from credential data (no WebAuthn prompt) |
 | [Account.fromLocalAccount()](/account/fromLocalAccount) | Create from viem LocalAccount (server-side)               |
+| [Account.startRecovery()](/account/startRecovery)       | Start recovery after a lost passkey (preview)             |
 
 Utility methods:
 
@@ -111,6 +112,27 @@ Utility methods:
 | [grantPermissions()](/account/grantPermissions) | Grant permissions to a spender |
 | [revokePermission()](/account/revokePermission) | Revoke a permission            |
 | [getPermission()](/account/getPermission)       | Get permission details         |
+
+### Recovery (preview)
+
+| Method                                                                | Description                                                           |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| [setupRecovery()](/account/setupRecovery)                             | Set up or change the guardians                                        |
+| [getRecovery()](/account/getRecovery)                                 | Get the recovery setup and the open requests                          |
+| [getRecoveryNetworks()](/account/getRecoveryNetworks)                 | Get where a recovery change would go                                  |
+| [getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) | Get what a setup would sign, without signing                          |
+| [syncRecovery()](/account/syncRecovery)                               | Bring the other networks in line with the base network                |
+| [getRecoverySyncPlan()](/account/syncRecovery#plan-without-signing)   | Get what a repair would sign, without signing                         |
+| [cancelRecovery()](/account/cancelRecovery)                           | Cancel a recovery request                                             |
+| [cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork)         | Cancel a recovery request on the connected network with a transaction |
+| [approveRecovery()](/account/approveRecovery)                         | Approve a recovery request as a guardian                              |
+
+### Owners
+
+| Method                                | Description                              |
+| ------------------------------------- | ---------------------------------------- |
+| [listOwners()](/account/listOwners)   | List the owners on the connected network |
+| [removeOwner()](/account/removeOwner) | Remove an owner on the connected network |
 
 ## Interfaces
 
