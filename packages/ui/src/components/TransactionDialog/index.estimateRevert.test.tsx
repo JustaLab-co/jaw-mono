@@ -102,6 +102,9 @@ const PREVIEWS: Record<string, Preview> = {
   failed: { assetsOut: [], error: true, simulated: false, willRevert: false },
 };
 
+/** The fee hook of the open screen, so a test can act as the owner. */
+let feeNow: ReturnType<typeof useGasEstimation>;
+
 function Screen({ acct, tokens, preview }: { acct: Account; tokens: FeeTokenOption[]; preview: Preview }) {
   const [feeTokens, setFeeTokens] = useState(tokens);
   const fee = useGasEstimation({
@@ -112,6 +115,7 @@ function Screen({ acct, tokens, preview }: { acct: Account; tokens: FeeTokenOpti
     feeTokens,
     onFeeTokensUpdate: setFeeTokens,
   });
+  feeNow = fee;
   return (
     <TransactionDialog
       open
@@ -149,8 +153,11 @@ async function open(acct: Account, tokens: FeeTokenOption[], preview: Preview) {
   root = createRoot(container);
   await act(async () => root!.render(<Screen acct={acct} tokens={tokens} preview={preview} />));
   for (let i = 0; i < 30; i++) await act(() => Promise.resolve());
-  const confirm = [...container.querySelectorAll('button')].at(-1)!;
-  return { text: container.textContent ?? '', confirm };
+  const read = () => ({
+    text: container.textContent ?? '',
+    confirm: [...container.querySelectorAll('button')].at(-1)!,
+  });
+  return { ...read(), read };
 }
 
 beforeEach(() => {
@@ -207,5 +214,24 @@ describe('a batch the preview sees revert while the fee estimate passes', () => 
     expect(text).not.toContain('likely to fail');
     expect(text).not.toContain('Transaction will fail');
     expect(confirm.disabled).toBe(false);
+  });
+});
+
+describe('a fee estimate that fails because the calls revert, after the owner picked a token', () => {
+  it.each(REVERTS)('shows its own error on %s', async (_name, message, rowText) => {
+    erc20Mock.mockResolvedValue([usdcEstimate]);
+    const ethLeg = vi.fn(async () => '0.0002');
+    const { read } = await open(account(ethLeg), [eth(10n ** 18n), usdc], PREVIEWS.clean);
+    await act(async () => feeNow.setSelectedFeeToken({ ...usdc, ...usdcEstimate, isSelectable: true }));
+
+    erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', bundlerRevert(message), USDC));
+    ethLeg.mockRejectedValue(bundlerRevert(message));
+    await act(async () => feeNow.refetch());
+    for (let i = 0; i < 30; i++) await act(() => Promise.resolve());
+
+    const { text, confirm } = read();
+    expect(text).toContain(rowText);
+    expect(text).not.toContain('Estimation failed');
+    expect(confirm.disabled).toBe(true);
   });
 });

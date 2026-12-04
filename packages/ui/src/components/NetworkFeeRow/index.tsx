@@ -177,7 +177,11 @@ export function NetworkFeeRow({
             />
           );
         }
-        if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
+        // The calls revert, so a retry fails the same way; a balance revert is a shortfall.
+        if (selectedFeeToken.estimationReverted) {
+          return <InlineWarning text="Transaction will fail" detail={willFailDetail} />;
+        }
+        if (selectedFeeToken.gasCostFormatted === 'Estimation failed' && selectedFeeToken.estimationFailure) {
           return (
             <div className="flex flex-col items-start gap-1">
               <InlineWarning
