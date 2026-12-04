@@ -12,6 +12,12 @@ import {
 import { storeCallStatus, waitForReceiptInBackground } from '../rpc/wallet_sendCalls.js';
 import { normalizeAddFundsParams, type NormalizedAddFundsParams } from '../rpc/addFundsParams.js';
 import { normalizeGetPrivacyAccountParams } from '../rpc/getPrivacyAccountParams.js';
+import {
+    normalizePrivateTransferParams,
+    normalizePrivateWithdrawParams,
+    type NormalizedPrivateTransferParams,
+    type NormalizedPrivateWithdrawParams,
+} from '../rpc/privateSpendParams.js';
 import { normalizeSendCallsParams, type NormalizedSendCallsParams } from '../rpc/sendCallsParams.js';
 import { normalizeSendTransactionParams, type NormalizedSendTransactionParams } from '../rpc/sendTransactionParams.js';
 import {
@@ -59,7 +65,9 @@ export type NormalizedSigningParams =
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
     | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams }
-    | { method: 'wallet_getPrivacyAccount'; params: Record<string, never> };
+    | { method: 'wallet_getPrivacyAccount'; params: Record<string, never> }
+    | { method: 'wallet_privateTransfer'; params: NormalizedPrivateTransferParams }
+    | { method: 'wallet_privateWithdraw'; params: NormalizedPrivateWithdrawParams };
 
 /**
  * Abstract base class for all JAW signers.
@@ -247,6 +255,10 @@ export abstract class JAWSigner implements Signer {
             // Refused with -32602 before the consent screen opens.
             case 'wallet_getPrivacyAccount':
                 return { method: 'wallet_getPrivacyAccount', params: normalizeGetPrivacyAccountParams(request.params) };
+            case 'wallet_privateTransfer':
+                return { method: 'wallet_privateTransfer', params: normalizePrivateTransferParams(request.params) };
+            case 'wallet_privateWithdraw':
+                return { method: 'wallet_privateWithdraw', params: normalizePrivateWithdrawParams(request.params) };
 
             default:
                 return undefined;
@@ -372,7 +384,9 @@ export abstract class JAWSigner implements Signer {
             case 'wallet_sign':
             case 'wallet_grantPermissions':
             case 'wallet_revokePermissions':
-            case 'wallet_getPrivacyAccount': {
+            case 'wallet_getPrivacyAccount':
+            case 'wallet_privateTransfer':
+            case 'wallet_privateWithdraw': {
                 return this.dispatchSigningRequest(request);
             }
 
@@ -463,6 +477,8 @@ export abstract class JAWSigner implements Signer {
             case 'wallet_grantPermissions':
             case 'wallet_revokePermissions':
             case 'wallet_getPrivacyAccount':
+            case 'wallet_privateTransfer':
+            case 'wallet_privateWithdraw':
                 return this.dispatchSigningRequest(request);
 
             case 'wallet_addFunds':

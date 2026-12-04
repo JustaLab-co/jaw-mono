@@ -1,7 +1,21 @@
+# Git LFS: uploads the large files this push refers to (keys' proving circuits,
+# see .gitattributes). Hooks live in .husky/_, so git-lfs never installs its own
+# pre-push hook; it runs here. Git sends the pushed refs on stdin, which the
+# tests below read as well, so they are kept for both.
+refs=$(mktemp)
+trap 'rm -f "$refs"' EXIT
+cat >"$refs"
+if command -v git-lfs >/dev/null 2>&1; then
+  git lfs pre-push "$@" <"$refs"
+else
+  echo "pre-push: git-lfs is not installed, so LFS files (keys' circuits) are not uploaded."
+  echo "pre-push: install it with 'brew install git-lfs && git lfs install' before pushing them."
+fi
+
 # Runs the tests of the projects this push changes, excluding docs app. Build,
 # lint and typecheck run in CI. FULL_HOOKS=1 runs the previous full checks.
 if [ "$FULL_HOOKS" != 1 ]; then
-  sh "$(dirname "$0")/../tools/hooks/pre-push.sh" main vitest -t test --exclude=docs
+  sh "$(dirname "$0")/../tools/hooks/pre-push.sh" main vitest -t test --exclude=docs <"$refs"
   exit
 fi
 

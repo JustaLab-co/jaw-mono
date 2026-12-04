@@ -37,3 +37,6 @@ pnpm-lock.yaml
 
 # Binary / generated assets
 **/*.iife.js
+
+# 0xbow circuit files: served byte for byte and checked against the SDK pins
+apps/keys-jaw-id/public/circuits

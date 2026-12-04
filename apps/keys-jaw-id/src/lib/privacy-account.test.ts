@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { derivePrivacyAccount } from './privacy-account';
+import { derivePrivacyAccount, openPrivacyKeystore } from './privacy-account';
 
 const ADDRESS = '0xD413CC41024B17c1DA4123292dA650CF5cD6056b';
 const seed = () => new Uint8Array(32).map((_, i) => i + 1);
@@ -57,5 +57,20 @@ describe('derivePrivacyAccount', () => {
     const b = await derivePrivacyAccount(other, ADDRESS);
     expect(b.viewingPublicKey).not.toBe(a.viewingPublicKey);
     expect(b.nullifyingKeyHash).not.toBe(a.nullifyingKeyHash);
+  });
+});
+
+describe('openPrivacyKeystore', () => {
+  it('opens the same account the app sees, with the revocable key kept in keys', async () => {
+    const keystore = await openPrivacyKeystore(seed());
+    const account = await derivePrivacyAccount(seed(), ADDRESS);
+    expect(keystore.getViewingKeyPair().publicKey).toBe(account.viewingPublicKey);
+    expect(keystore.getPrivateNullifyingKey()).toBe(account.nullifyingKey);
+  });
+
+  it('wipes the seed once it is used', async () => {
+    const bytes = seed();
+    await openPrivacyKeystore(bytes);
+    expect(bytes.every((b) => b === 0)).toBe(true);
   });
 });

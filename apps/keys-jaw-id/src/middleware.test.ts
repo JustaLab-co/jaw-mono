@@ -149,3 +149,15 @@ describe('script-src allows WebAssembly, never JavaScript eval', () => {
     }
   );
 });
+
+describe('worker-src allows the prover, and nothing from other sites', () => {
+  const workerSrc = (path: string) =>
+    cspFor(path)
+      .split(';')
+      .map((d) => d.trim())
+      .find((d) => d.startsWith('worker-src')) ?? '';
+
+  it.each(['/', '/cli-bridge', '/about'])("allows 'self' and blob: workers on %s, for snarkjs", (path) => {
+    expect(workerSrc(path).split(' ').sort()).toEqual(["'self'", 'blob:', 'worker-src'].sort());
+  });
+});

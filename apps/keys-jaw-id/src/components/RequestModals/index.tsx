@@ -11,6 +11,7 @@ import { Eip712Modal } from '../Eip712Modal';
 import { PermissionModal, type PermissionRequestData } from '../PermissionModal';
 import { AddFundsModal } from '../AddFundsModal';
 import { PrivacyAccountModal } from '../PrivacyAccountModal';
+import { PrivateSpendModal } from '../PrivateSpendModal';
 import type { WalletSendCallsReturn, EthSendTransactionReturn } from '../../lib/tx-handler';
 import { SDKRequestType } from '../../lib/sdk-types';
 import { debugLog } from '../../lib/debug-log';
@@ -482,6 +483,46 @@ function RequestModal({
           } catch (err) {
             console.error('❌ Failed to send the private account:', err);
             setError(err instanceof Error ? err.message : 'Failed to send the private account');
+            setPhase('failed');
+          }
+        }}
+        onError={async (error, errorCode) => {
+          try {
+            await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
+          } catch (err) {
+            console.error('❌ Failed to reject:', err);
+          }
+          communicator.requestClose();
+        }}
+      />
+    );
+  }
+
+  if (
+    pendingRequest.type === SDKRequestType.PRIVATE_TRANSFER ||
+    pendingRequest.type === SDKRequestType.PRIVATE_WITHDRAW
+  ) {
+    return (
+      // Keyed by request — see TransactionModal above.
+      <PrivateSpendModal
+        key={pendingRequest.requestId}
+        kind={pendingRequest.type === SDKRequestType.PRIVATE_TRANSFER ? 'transfer' : 'withdraw'}
+        sessionOrigin={currentOrigin || undefined}
+        requestOrigin={pendingRequest.origin}
+        params={pendingRequest.params}
+        apiKey={apiKey}
+        appName={pendingRequest.metadata?.appName}
+        appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
+        onSuccess={async (result) => {
+          setPhase('working');
+          try {
+            // The relayed transaction and its fee; no key leaves keys.
+            await pendingRequest.onApprove(result);
+            finishDeliveredFlow();
+          } catch (err) {
+            console.error('❌ Failed to send the payment result:', err);
+            setError(err instanceof Error ? err.message : 'Failed to send the payment result');
             setPhase('failed');
           }
         }}

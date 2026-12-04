@@ -82,6 +82,21 @@ vi.mock('../PrivacyAccountModal', () => ({
   },
 }));
 
+type SpendModalProps = {
+  kind: 'transfer' | 'withdraw';
+  requestOrigin: string;
+  params: unknown;
+  onSuccess: (result: Record<string, string>) => Promise<void> | void;
+  onError: (error: Error, code?: number) => Promise<void> | void;
+};
+let spendProps: SpendModalProps | null = null;
+vi.mock('../PrivateSpendModal', () => ({
+  PrivateSpendModal: (props: SpendModalProps) => {
+    spendProps = props;
+    return <div data-screen={`private-${props.kind}`} />;
+  },
+}));
+
 const { RequestModals } = await import('./index');
 
 const ORIGIN = 'https://app.example';
@@ -526,5 +541,77 @@ describe('RequestModals wallet_getPrivacyAccount', () => {
     await act(async () => privacyProps?.onError(new Error('User rejected the request')));
     expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('User rejected the request', 4001);
     expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.each([
+  [SDKRequestType.PRIVATE_TRANSFER, 'wallet_privateTransfer', 'transfer'],
+  [SDKRequestType.PRIVATE_WITHDRAW, 'wallet_privateWithdraw', 'withdraw'],
+] as const)('RequestModals %s', (type, method, kind) => {
+  const PARAMS = [{ token: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', amount: '0x1', to: CONNECTED }];
+  const RESULT = { transactionHash: `0x${'01'.repeat(32)}`, fee: '0x64' };
+
+  async function openSpend(onApprove = vi.fn(async () => undefined)) {
+    spendProps = null;
+    const { pendingRequest } = requestFor(type, method, PARAMS);
+    pendingRequest.onApprove = onApprove;
+    const communicator = { requestClose: vi.fn() };
+    const finishDeliveredFlow = vi.fn();
+    const setPhase = vi.fn();
+    const setError = vi.fn();
+    await act(async () => {
+      root.render(
+        <RequestModals
+          pendingRequest={pendingRequest}
+          communicator={communicator as never}
+          apiKey="test-key"
+          currentOrigin={ORIGIN}
+          txData={null}
+          setPhase={setPhase}
+          setError={setError}
+          scheduleClose={vi.fn()}
+          finishDeliveredFlow={finishDeliveredFlow}
+          closeDelayMs={0}
+          signDelivered={false}
+          connectedAccount={{ address: CONNECTED, name: world.connectedName }}
+        />
+      );
+    });
+    return { pendingRequest, communicator, finishDeliveredFlow, setPhase, setError };
+  }
+
+  it('opens the payment screen with the verified origin and the raw params', async () => {
+    await openSpend();
+    expect(screenShown(`private-${kind}`)).toBe(true);
+    expect(spendProps?.kind).toBe(kind);
+    expect(spendProps?.requestOrigin).toBe(ORIGIN);
+    expect(spendProps?.params).toEqual(PARAMS);
+  });
+
+  it('sends the transaction hash and fee back and finishes the flow', async () => {
+    const opened = await openSpend();
+    await act(async () => spendProps?.onSuccess(RESULT));
+    expect(opened.pendingRequest.onApprove).toHaveBeenCalledWith(RESULT);
+    expect(opened.finishDeliveredFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed delivery instead of finishing', async () => {
+    const opened = await openSpend(
+      vi.fn(async () => {
+        throw new Error('channel closed');
+      })
+    );
+    await act(async () => spendProps?.onSuccess(RESULT));
+    expect(opened.setError).toHaveBeenCalledWith('channel closed');
+    expect(opened.setPhase).toHaveBeenLastCalledWith('failed');
+  });
+
+  it('rejects with the code the modal gives, or as declined, and closes', async () => {
+    const opened = await openSpend();
+    await act(async () => spendProps?.onError(new Error('not registered'), 4100));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('not registered', 4100);
+    await act(async () => spendProps?.onError(new Error('User rejected the request')));
+    expect(opened.pendingRequest.onReject).toHaveBeenLastCalledWith('User rejected the request', 4001);
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(2);
   });
 });

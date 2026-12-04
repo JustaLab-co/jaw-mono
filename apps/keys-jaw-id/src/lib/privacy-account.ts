@@ -1,4 +1,5 @@
 import type { Address, Hex } from 'viem';
+import type { IKeystoreManager } from '@0xbow/privacy-pools-v2-sdk';
 
 /**
  * A private account on 0xbow Privacy Pools v1, as wallet_getPrivacyAccount
@@ -65,6 +66,17 @@ export async function derivePrivacyAccount(seed: Uint8Array, address: Address): 
     authDigest: poseidon.hash([sdk.AUTH_TYPE_DIRECT_KEY, keys.privateRevocableKey]),
     revocableKeyIndex: '0x0',
   };
+}
+
+/**
+ * The full keystore of the private account, revocable key included, for keys'
+ * own spending screens (wallet_privateTransfer, wallet_privateWithdraw). It never
+ * leaves keys: nothing built from it but a proof and a transaction is sent out.
+ * Same derivation as derivePrivacyAccount, so both see the same account.
+ */
+export async function openPrivacyKeystore(seed: Uint8Array): Promise<IKeystoreManager> {
+  const { sdk, keys } = await deriveKeys(seed);
+  return new sdk.KeystoreManager({ ...keys, revocableKeyIndex: '0x0' });
 }
 
 type Sdk = typeof import('@0xbow/privacy-pools-v2-sdk');

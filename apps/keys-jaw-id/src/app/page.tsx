@@ -843,6 +843,10 @@ function KeysJawIdAppContent({
         requestType = SDKRequestType.ADD_FUNDS;
       } else if (method === 'wallet_getPrivacyAccount') {
         requestType = SDKRequestType.GET_PRIVACY_ACCOUNT;
+      } else if (method === 'wallet_privateTransfer') {
+        requestType = SDKRequestType.PRIVATE_TRANSFER;
+      } else if (method === 'wallet_privateWithdraw') {
+        requestType = SDKRequestType.PRIVATE_WITHDRAW;
       } else if (method === 'wallet_connect') {
         requestType = SDKRequestType.CONNECT;
       } else {

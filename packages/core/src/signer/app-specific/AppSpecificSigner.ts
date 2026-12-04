@@ -502,6 +502,14 @@ export class AppSpecificSigner extends JAWSigner {
                     'wallet_getPrivacyAccount is only available in cross-platform mode'
                 );
 
+            // Spending from the private account needs its revocable key, which only
+            // keys.jaw.id derives and holds. Same reason as above.
+            case 'wallet_privateTransfer':
+            case 'wallet_privateWithdraw':
+                throw standardErrors.provider.unsupportedMethod(
+                    `${request.method} is only available in cross-platform mode`
+                );
+
             default:
                 // For any other signing methods, delegate to base class behavior
                 // which will throw unsupportedMethod for unknown wallet_* methods

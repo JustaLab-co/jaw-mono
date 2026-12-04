@@ -9,6 +9,9 @@ JAW.id is an Nx monorepo for building smart account wallet infrastructure. It pr
 ## Common Commands
 
 ```bash
+# Once per machine: Git LFS, which holds keys' proving circuits (apps/keys-jaw-id/public/circuits)
+brew install git-lfs && git lfs install
+
 # Install dependencies
 bun install
 

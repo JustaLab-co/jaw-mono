@@ -23,6 +23,14 @@ export { derivePrfKeys, PrfUnavailableError, type EvaluatePrfOptions } from './p
 // wallet_getPrivacyAccount param check, so keys refuses a malformed request with the same
 // rule as the SDK: a page can post to keys directly, without the SDK's check in between.
 export { normalizeGetPrivacyAccountParams } from './rpc/getPrivacyAccountParams.js';
+// wallet_privateTransfer and wallet_privateWithdraw param checks, for the same reason.
+export {
+    normalizePrivateTransferParams,
+    normalizePrivateWithdrawParams,
+    type NormalizedPrivateTransferParams,
+    type NormalizedPrivateWithdrawParams,
+    type PrivateTransferRecipient,
+} from './rpc/privateSpendParams.js';
 
 // Safe (multisig) transactions read from the Safe's point of view, for the screens in
 // keys and @jaw.id/ui that show what a Safe transaction does before an owner approves it.

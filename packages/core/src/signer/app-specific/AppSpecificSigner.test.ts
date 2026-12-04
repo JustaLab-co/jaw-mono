@@ -434,6 +434,31 @@ describe('AppSpecificSigner', () => {
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 
+        it.each(['wallet_privateTransfer', 'wallet_privateWithdraw'])(
+            'should refuse %s with 4200 and no dialog: the revocable key never leaves keys.jaw.id',
+            async (method) => {
+                const params = [
+                    {
+                        token: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE',
+                        amount: '0x1',
+                        to: '0x1234567890123456789012345678901234567890',
+                    },
+                ];
+                await expect(signer.request({ method, params })).rejects.toMatchObject({ code: 4200 });
+                expect(mockUIHandler.request).not.toHaveBeenCalled();
+            }
+        );
+
+        it.each(['wallet_privateTransfer', 'wallet_privateWithdraw'])(
+            'should refuse malformed %s params with -32602 before anything else',
+            async (method) => {
+                await expect(signer.request({ method, params: [{ amount: '0x1' }] })).rejects.toMatchObject({
+                    code: -32602,
+                });
+                expect(mockUIHandler.request).not.toHaveBeenCalled();
+            }
+        );
+
         it('should refuse malformed wallet_getPrivacyAccount params with -32602 before anything else', async () => {
             await expect(
                 signer.request({ method: 'wallet_getPrivacyAccount', params: [{ origin: 'https://other.app' }] })

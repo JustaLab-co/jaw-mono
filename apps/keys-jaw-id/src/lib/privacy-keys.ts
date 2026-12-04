@@ -4,7 +4,8 @@ import { sha256, stringToBytes } from 'viem';
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /**
- * The PRF key label for a site's private account (wallet_getPrivacyAccount).
+ * The PRF key label for a site's private account (wallet_getPrivacyAccount,
+ * wallet_privateTransfer, wallet_privateWithdraw).
  *
  * In cross-platform mode every app sees the same PRF output (the passkey belongs
  * to keys.jaw.id), so the requesting origin goes into the label: each site gets
