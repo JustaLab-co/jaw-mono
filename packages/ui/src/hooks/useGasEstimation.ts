@@ -207,8 +207,15 @@ function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeToke
   });
 }
 
-/** The calls reverted because the account lacks an asset they spend, not the fee. */
+/** An EntryPoint error code (AA1x to AA5x): account or paymaster validation, the prefund, postOp. */
+const ENTRY_POINT_CODE = /\bAA[1-5]\d\b/;
+
+/**
+ * The calls reverted because the account lacks an asset they spend, not the fee. An error that
+ * names the prefund or an EntryPoint code is about the fee, whatever its reason says.
+ */
 function spendsMoreThanHeld(error: unknown): boolean {
+  if (isPrefundError(error) || ENTRY_POINT_CODE.test(messageOf(error))) return false;
   const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
   return reverted && classifyRevert(error) === 'balance';
 }

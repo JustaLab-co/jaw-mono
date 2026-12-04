@@ -215,3 +215,31 @@ describe('a fee no token can pay', () => {
     expect(confirm.disabled).toBe(true);
   });
 });
+
+// What a bundler answers when the fee side fails, each worded so it also matches a balance pattern.
+const FEE_SIDE = [
+  'execution reverted: insufficient funds for gas * price + value',
+  'execution reverted: AA33 reverted: ERC20: transfer amount exceeds balance',
+  'execution reverted: AA33 reverted 0xe450d38c',
+  "execution reverted: AA21 didn't pay prefund: insufficient balance",
+];
+
+describe('a fee-side error worded like a balance revert', () => {
+  it.each(FEE_SIDE.flatMap((m) => [[m, 'the same'] as const, [m, 'a prefund error'] as const]))(
+    'keeps the network-fee wording: %s, with %s on the ETH leg',
+    async (message, ethLeg) => {
+      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', bundlerRevert(message), USDC));
+      const { text, confirm } = await open(
+        account(async () => {
+          throw ethLeg === 'the same' ? bundlerRevert(message) : new Error(PREFUND);
+        }),
+        [eth(0n), usdc],
+        PREVIEWS.clean
+      );
+
+      expect(text).toContain('Insufficient funds');
+      expect(text).not.toContain(SPEND_SHORT);
+      expect(confirm.disabled).toBe(true);
+    }
+  );
+});
