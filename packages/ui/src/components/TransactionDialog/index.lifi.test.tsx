@@ -301,3 +301,40 @@ describe('TransactionDialog with a LI.FI Across bridge that leaves relayers too 
     expect(visible(root)).not.toContain(BLOCKED);
   });
 });
+
+// The swap LI.FI quoted on Base, sent through LI.FI's Permit2Proxy, which pulls the USDC and forwards the swap.
+describe('TransactionDialog with a LI.FI swap sent through the Permit2Proxy', () => {
+  const abi = parseAbi([
+    'function callDiamondWithEIP2612Signature(address tokenAddress, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s, bytes diamondCalldata)',
+  ]);
+  const word = `0x${'cd'.repeat(32)}` as Hex;
+  const through = (f: LifiQuoteFixture, amount = f.fromAmount): LifiQuoteFixture => ({
+    ...f,
+    to: '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c',
+    data: encodeFunctionData({
+      abi,
+      functionName: 'callDiamondWithEIP2612Signature',
+      args: [f.fromToken, amount, 1_900_000_000n, 27, word, word, f.data],
+    }),
+  });
+
+  it('shows what the swap takes and the least it pays, and lets the account confirm', async () => {
+    const f = through(baseUsdcWeth);
+    const root = await render([approve(f), swap(f)]);
+
+    expect(title(root)).toBe('Swap through LI.FI');
+    expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
+    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
+    expect(visible(root)).not.toContain(BLOCKED);
+    expect(notices(root)).toEqual([]);
+    expect(confirm(root)?.disabled).toBe(false);
+  });
+
+  it('keeps Confirm disabled and says why when the proxy pulls more than the swap takes', async () => {
+    const f = through(baseUsdcWeth, baseUsdcWeth.fromAmount + 1n);
+    const root = await render([approve(f), swap(f)]);
+
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+  });
+});

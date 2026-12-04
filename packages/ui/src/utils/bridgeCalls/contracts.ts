@@ -39,8 +39,11 @@ export type RelayContracts = {
   testnet?: true;
 };
 
-/** LI.FI's diamond, the only target a LI.FI call is read on. It comes only from the build. */
-export type LifiContracts = { diamond: Address };
+/**
+ * LI.FI's diamond, and the Permit2Proxy that pulls the token from the account and forwards a call to it. They are
+ * the only targets a LI.FI call is read on, and they come only from the build.
+ */
+export type LifiContracts = { diamond: Address; permit2Proxy?: Address };
 
 export type BridgeToken = { symbol: string; decimals: number };
 
@@ -87,6 +90,10 @@ const LINEA_PROXIES = [
 // repository lists none for it.
 const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
 const LIFI_DIAMOND_V2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
+// LI.FI's Permit2Proxy as the same files list it (Permit2Proxy) at e0c0ae44a7448b33b9323284cb9d01261be62e63. Each was
+// checked on chain: its LIFI_DIAMOND() is the diamond pinned next to it and its PERMIT2() is Uniswap's Permit2.
+const LIFI_PERMIT2_PROXY = '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c';
+const LIFI_PERMIT2_PROXY_V2 = '0xAF39813d05CB1667c91A830E634bD7C7274199Cf';
 const RELAY_SOLVER = '0xf70da97812CB96acDF810712Aa562db8dfA3dbEF';
 
 const ETHEREUM_SOLVERS = [
@@ -245,7 +252,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1: {
     name: 'Ethereum',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0x5c7BCd6E7De5423a257D81B442095A1a6ced35C5',
       periphery: ACROSS_PERIPHERY,
@@ -274,7 +281,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   8453: {
     name: 'Base',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
@@ -297,7 +304,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   10: {
     name: 'Optimism',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0x6f26Bf09B1C792e3228e5467807a900A503c0281',
       periphery: ACROSS_PERIPHERY,
@@ -325,7 +332,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   42161: {
     name: 'Arbitrum',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0xe35e9842fceaCA96570B734083f4a58e8F7C5f2A',
       periphery: ACROSS_PERIPHERY,
@@ -351,7 +358,10 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   59144: {
     name: 'Linea',
     nativeSymbol: 'ETH',
-    lifi: { diamond: '0xDE1E598b81620773454588B85D6b5D4eEC32573e' },
+    lifi: {
+      diamond: '0xDE1E598b81620773454588B85D6b5D4eEC32573e',
+      permit2Proxy: '0x9bC676E8ef3DF0873422137EF96155C5B869e68C',
+    },
     across: {
       spokePool: '0x7E63A5f1a8F0B4d0934B2f2327DAED3F6bb2ee75',
       periphery: ACROSS_PERIPHERY,
@@ -376,7 +386,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   43114: {
     name: 'Avalanche',
     nativeSymbol: 'AVAX',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0xFE9D541c92E4e90437C7152A00244886dE37a658',
       periphery: ACROSS_PERIPHERY,
@@ -399,7 +409,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   56: {
     name: 'BNB Chain',
     nativeSymbol: 'BNB',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0x4e8E101924eDE233C13e2D8622DC8aED2872d505',
       periphery: ACROSS_PERIPHERY,
@@ -423,7 +433,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   42220: {
     name: 'Celo',
     nativeSymbol: 'CELO',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'celo',
@@ -436,7 +446,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   137: {
     name: 'Polygon',
     nativeSymbol: 'POL',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     across: {
       spokePool: '0x9295ee1d8C5b022Be115A2AD3c30C72E34e7F096',
       periphery: ACROSS_PERIPHERY,
@@ -459,7 +469,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   57073: {
     name: 'Ink',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND_V2 },
+    lifi: { diamond: LIFI_DIAMOND_V2, permit2Proxy: LIFI_PERMIT2_PROXY_V2 },
     across: {
       spokePool: '0xeF684C38F94F48775959ECf2012D7E864ffb9dd4',
       periphery: ACROSS_PERIPHERY,
@@ -481,7 +491,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   100: {
     name: 'Gnosis',
     nativeSymbol: 'xDAI',
-    lifi: { diamond: LIFI_DIAMOND },
+    lifi: { diamond: LIFI_DIAMOND, permit2Proxy: LIFI_PERMIT2_PROXY },
     relay: {
       depository: RELAY_DEPOSITORY,
       protocolChain: 'gnosis',
@@ -514,7 +524,10 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       approvalProxies: RELAY_PROXIES,
       solvers: ROBINHOOD_SOLVERS,
     },
-    lifi: { diamond: '0xB477751B76CF82d00a686A1232f5fCD772414Af3' },
+    lifi: {
+      diamond: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+      permit2Proxy: '0x60f93734a7555ab6dAa272afA0C5FedFc4062fba',
+    },
     // Checked on chain by symbol and decimals. The stock tokens are not pinned, so they read by address.
     tokens: {
       '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73': weth,
@@ -524,7 +537,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   1868: {
     name: 'Soneium',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND_V2 },
+    lifi: { diamond: LIFI_DIAMOND_V2, permit2Proxy: LIFI_PERMIT2_PROXY_V2 },
     across: {
       spokePool: '0x3baD7AD0728f9917d1Bf08af5782dCbD516cDd96',
       periphery: ACROSS_PERIPHERY,
@@ -565,7 +578,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   130: {
     name: 'Unichain',
     nativeSymbol: 'ETH',
-    lifi: { diamond: LIFI_DIAMOND_V2 },
+    lifi: { diamond: LIFI_DIAMOND_V2, permit2Proxy: LIFI_PERMIT2_PROXY_V2 },
     across: {
       spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
       periphery: ACROSS_PERIPHERY,
@@ -588,7 +601,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   143: {
     name: 'Monad',
     nativeSymbol: 'MON',
-    lifi: { diamond: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37' },
+    lifi: { diamond: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37', permit2Proxy: LIFI_PERMIT2_PROXY_V2 },
     across: {
       spokePool: '0xd2ecb3afe598b746F8123CaE365a598DA831A449',
       periphery: ACROSS_PERIPHERY,
