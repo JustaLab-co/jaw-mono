@@ -28,6 +28,7 @@ import {
     calculateGas,
     getBundlerClient,
     createSmartAccountEip7702,
+    SUPPORTED_CHAINS,
     type BundledTransactionResult,
     type OwnerSetup,
 } from './smartAccount.js';
@@ -295,6 +296,103 @@ export class RecoveryPasskeyNotLinkedError extends Error {
         };
     }
 }
+
+/**
+ * Thrown by `Account.removeOwner` when the removal was sent and did not
+ * remove the owner: the operation failed inside the transaction it landed in,
+ * or the network still lists the owner at that transaction's block. Carries
+ * -32003 for JSON-RPC callers, and its name, the owner, the network and the
+ * transaction as `data`.
+ */
+export class OwnerNotRemovedError extends Error {
+    /** -32003, the transaction was rejected */
+    readonly code = standardErrorCodes.rpc.transactionRejected;
+    /** The owner the removal was for, as `listOwners` returns it */
+    readonly ownerBytes: Hex;
+    /** The network the removal was sent on */
+    readonly chainId: number;
+    /** The transaction the operation landed in */
+    readonly transactionHash: Hex;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: { name: 'OwnerNotRemovedError'; ownerBytes: Hex; chainId: number; transactionHash: Hex };
+
+    constructor(ownerBytes: Hex, chainId: number, transactionHash: Hex) {
+        super(
+            `Owner ${ownerBytes} was not removed on chain ${chainId}: the operation in ${transactionHash} did not remove it`
+        );
+        this.name = 'OwnerNotRemovedError';
+        this.ownerBytes = ownerBytes;
+        this.chainId = chainId;
+        this.transactionHash = transactionHash;
+        this.data = { name: 'OwnerNotRemovedError', ownerBytes, chainId, transactionHash };
+    }
+}
+
+/**
+ * Thrown by a send when the bundler refuses the operation for its signature
+ * and the network says the key this Account signs with is not an owner of the
+ * account there: the key was removed, so it can sign in but no longer sign for
+ * the account. The bundler's own error is the `cause`. Carries -32003 for
+ * JSON-RPC callers, and its name, the account and the network as `data`.
+ */
+export class SignerNotOwnerError extends Error {
+    /** -32003, the transaction was rejected */
+    readonly code = standardErrorCodes.rpc.transactionRejected;
+    /** The account the operation was sent from */
+    readonly account: Address;
+    /** The network the operation was sent on */
+    readonly chainId: number;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: { name: 'SignerNotOwnerError'; account: Address; chainId: number };
+
+    constructor(
+        signer: { account: Address; chainId: number; passkey: boolean },
+        /** The bundler's refusal */
+        public override readonly cause: unknown
+    ) {
+        super(
+            `This ${signer.passkey ? 'passkey' : 'key'} no longer controls this account on ${networkNameOf(signer.chainId)}`
+        );
+        this.name = 'SignerNotOwnerError';
+        this.account = signer.account;
+        this.chainId = signer.chainId;
+        this.data = { name: 'SignerNotOwnerError', account: signer.account, chainId: signer.chainId };
+    }
+}
+
+/** A network's name as a sentence says it: the SDK's own name for it, else its id. */
+function networkNameOf(chainId: number): string {
+    return SUPPORTED_CHAINS.find((chain) => chain.id === chainId)?.name ?? `network ${chainId}`;
+}
+
+/**
+ * Whether the bundler refused an operation for its account signature (AA24,
+ * or the signature check code -32507), anywhere along the error's causes. A
+ * paymaster's signature refusal (AA34) is not one.
+ */
+function isSignatureRefusal(error: unknown): boolean {
+    const seen = new Set<unknown>();
+    for (let e: unknown = error; typeof e === 'object' && e !== null && !seen.has(e); ) {
+        seen.add(e);
+        const { name, code, message } = e as { name?: unknown; code?: unknown; message?: unknown };
+        if (name === 'UserOperationSignatureError' || name === 'SignatureCheckFailedError') return true;
+        if (code === -32507) return true;
+        if (typeof message === 'string' && /\bAA24\b/i.test(message)) return true;
+        e = (e as { cause?: unknown }).cause;
+    }
+    return false;
+}
+
+/**
+ * The call gas a removal asks the bundler for on top of its estimate. Removing
+ * an owner clears its storage, and the gas that clearing refunds only comes
+ * back after the call: a bundler that estimates from the gas the call used net
+ * of refunds (Alto does) sets a limit the call runs out of before the refund.
+ * Clearing a 64-byte passkey owner refunds about 19,200 gas (four slots at
+ * 4,800); this covers it twice over, and gas left unused costs at most a tenth
+ * of it.
+ */
+const REMOVE_OWNER_CALL_GAS_HEADROOM = 40_000n;
 
 /**
  * Transaction call structure
@@ -1291,24 +1389,36 @@ export class Account {
      * Send calls from this account, wait for their result, and say whether the
      * operation succeeded and in which block: what `sendTransaction` does,
      * without taking a reverted operation for a landed one.
+     *
+     * @param callGasHeadroom - Call gas to ask for on top of the bundler's estimate, for a call it underestimates
      */
     private async sendCallsForResult(
-        calls: TransactionCall[]
+        calls: TransactionCall[],
+        callGasHeadroom?: bigint
     ): Promise<{ transactionHash: Hash; success: boolean; blockNumber: bigint }> {
-        return await this.sendWithPaymaster(calls, sendSmartAccountTransactionForResult);
+        return await this.sendWithPaymaster(
+            calls,
+            sendSmartAccountTransactionForResult,
+            undefined,
+            undefined,
+            undefined,
+            callGasHeadroom
+        );
     }
 
     /**
      * The send path of `sendTransaction`: the effective paymaster, the ERC-20
      * approval it needs prepended, the owner setup, and a refusal over the fee
-     * typed; `send` sends the final calls and waits.
+     * or over a signer that no longer owns the account typed; `send` sends the
+     * final calls and waits.
      */
     private async sendWithPaymaster<T>(
         calls: TransactionCall[],
         send: (...args: Parameters<typeof sendSmartAccountTransactionForResult>) => Promise<T>,
         paymasterUrlOverride?: string,
         paymasterContextOverride?: Record<string, unknown>,
-        from?: Address
+        from?: Address,
+        callGasHeadroom?: bigint
     ): Promise<T> {
         const smartAccount = await this.resolveSmartAccount(from);
         const isOverride = this.isAddressOverride(from);
@@ -1328,7 +1438,8 @@ export class Account {
                 paymaster.context,
                 formattedCalls,
                 smartAccount,
-                ownerSetup
+                ownerSetup,
+                callGasHeadroom
             );
             const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
 
@@ -1339,10 +1450,12 @@ export class Account {
                 paymaster.url,
                 paymaster.context,
                 this._apiKey,
-                ownerSetup
+                ownerSetup,
+                callGasHeadroom
             );
         } catch (error) {
-            throw await Account.typedFeeRefusal(error, paymaster.context);
+            const typed = await Account.typedFeeRefusal(error, paymaster.context);
+            throw typed === error ? await this.typedSignerRefusal(error, smartAccount.address) : typed;
         }
     }
 
@@ -1457,7 +1570,8 @@ export class Account {
                 );
             }
         } catch (error) {
-            throw await Account.typedFeeRefusal(error, paymaster.context);
+            const typed = await Account.typedFeeRefusal(error, paymaster.context);
+            throw typed === error ? await this.typedSignerRefusal(error, smartAccount.address) : typed;
         }
 
         // Store call status as pending and start background receipt waiting
@@ -2519,10 +2633,11 @@ export class Account {
      * `RECOVERY_APPROVAL_LIFETIME_SECONDS` (30 days), whatever their status.
      * A request the backend lists as closed is read only while it is recent.
      *
-     * `pending` holds the requests read that are open somewhere: the backend
-     * lists them as open, a manager holds them on a network whatever the
-     * backend says, or a network where one may could not be read
-     * (`uncheckedChainIds`). `closedWithValidApprovals` holds the recent
+     * `pending` holds the requests read that are open somewhere: a manager
+     * holds them on a network whatever the backend says, the backend lists
+     * them as open on a network whose manager does not answer that it holds
+     * none there (or where the request is still to be sent), or a network
+     * where one may could not be read (`uncheckedChainIds`). `closedWithValidApprovals` holds the recent
      * requests held nowhere whose guardian approvals have not expired, which
      * could still be opened where the same guardians are set up.
      * `pendingIncomplete` is true when the backend's list of open requests
@@ -2678,15 +2793,24 @@ export class Account {
     /**
      * Remove an owner on the connected network, such as the passkey a
      * recovery replaced. An ordinary transaction from the account on this one
-     * network, through `sendTransaction`, paid like any other (by the
-     * account's paymaster when it has one): the account calls its own
-     * `removeOwnerAtIndex` with the owner's slot. Other networks keep the owner
-     * until it is removed there too.
+     * network, paid like any other (by the account's paymaster when it has
+     * one): the account calls its own `removeOwnerAtIndex` with the owner's
+     * slot. Other networks keep the owner until it is removed there too.
+     *
+     * The method waits for the operation's own result, not only the
+     * transaction it landed in: an operation that failed inside it is an
+     * `OwnerNotRemovedError`. Once it succeeded, the owners are read again at
+     * the block it landed in, and the method resolves only when the owner is
+     * gone there. The call is sent with more call gas than the bundler
+     * estimates, since clearing the owner's storage is refunded only after the
+     * call.
      *
      * @param ownerBytes - The owner to remove: a 20-byte address, a 32-byte padded address or a 64-byte passkey public key, as `listOwners` returns it
-     * @returns The transaction hash, once it landed
+     * @returns The transaction hash, once the owner is gone on this network
      * @throws -32602 when the owner is the key this Account signs with, the permissions manager, the recovery manager, not an owner on this network, or the last owner; nothing is sent
-     * @throws -32603 when the owners cannot be read
+     * @throws -32603 when the owners cannot be read, before sending (nothing is sent) or after the operation succeeded (read them again)
+     * @throws {OwnerNotRemovedError} (-32003) when the operation failed, or the owner is still there at the block it landed in
+     * @throws what `sendTransaction` throws when the transaction cannot be sent, or was sent and no result came back; read the owners again before trying again
      *
      * @example
      * ```typescript
@@ -2719,16 +2843,44 @@ export class Account {
             throw standardErrors.rpc.invalidParams({ message: 'Cannot remove the last owner of this account' });
         }
 
-        return await this.sendTransaction([
-            {
-                to: this.address,
-                data: encodeFunctionData({
-                    abi: justanAccountAbi,
-                    functionName: 'removeOwnerAtIndex',
-                    args: [BigInt(owner.index), owner.ownerBytes],
-                }),
-            },
-        ]);
+        const chainId = this._chain.id;
+        const { transactionHash, success, blockNumber } = await this.sendCallsForResult(
+            [
+                {
+                    to: this.address,
+                    data: encodeFunctionData({
+                        abi: justanAccountAbi,
+                        functionName: 'removeOwnerAtIndex',
+                        args: [BigInt(owner.index), owner.ownerBytes],
+                    }),
+                },
+            ],
+            REMOVE_OWNER_CALL_GAS_HEADROOM
+        );
+        if (!success) throw new OwnerNotRemovedError(owner.ownerBytes, chainId, transactionHash);
+
+        const publicClient = createPublicClient({
+            chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
+            transport: jawHttp(this._chain.rpcUrl),
+        });
+        let stillOwner: boolean;
+        try {
+            // At the receipt's block: a node behind it fails the read rather than answer the state before.
+            stillOwner = await publicClient.readContract({
+                address: this.address,
+                abi: justanAccountAbi,
+                functionName: 'isOwnerBytes',
+                args: [owner.ownerBytes],
+                blockNumber,
+            });
+        } catch (error) {
+            throw standardErrors.rpc.internal({
+                message: `The removal landed in ${transactionHash} on chain ${chainId}, but the owners could not be read afterwards; read them again`,
+                data: { transactionHash, cause: error instanceof Error ? error.message : String(error) },
+            });
+        }
+        if (stillOwner) throw new OwnerNotRemovedError(owner.ownerBytes, chainId, transactionHash);
+        return transactionHash;
     }
 
     /** What an owner is to this Account, by its owner bytes. @internal */
@@ -3107,6 +3259,37 @@ export class Account {
     }
 
     /**
+     * The bundler refusing the operation for its signature while the network
+     * says the key this Account signs with is not an owner of `account`, as a
+     * SignerNotOwnerError. Any other error, a read that fails, a read that
+     * finds the key an owner, and an EIP-7702 account (whose key is the account
+     * itself) come back as they were.
+     */
+    private async typedSignerRefusal(error: unknown, account: Address): Promise<unknown> {
+        if (this._localAccount || !isSignatureRefusal(error)) return error;
+        const publicClient = createPublicClient({
+            chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
+            transport: jawHttp(this._chain.rpcUrl),
+        });
+        let owner: boolean;
+        try {
+            owner = await publicClient.readContract({
+                address: account,
+                abi: justanAccountAbi,
+                functionName: 'isOwnerBytes',
+                args: [this.recoveryOwnerBytes()],
+            });
+        } catch {
+            return error;
+        }
+        if (owner !== false) return error;
+        return new SignerNotOwnerError(
+            { account, chainId: this._chain.id, passkey: this._owner.type === 'webAuthn' },
+            error
+        );
+    }
+
+    /**
      * Create ERC-20 approval call for the paymaster if using JAW ERC-20 paymaster,
      * only if the current allowance is insufficient.
      * @internal
@@ -3116,7 +3299,8 @@ export class Account {
         paymasterContext?: Record<string, unknown>,
         calls?: Array<{ to: Address; value?: bigint; data?: Hex }>,
         smartAccount?: SmartAccount,
-        ownerSetup?: OwnerSetup
+        ownerSetup?: OwnerSetup,
+        callGasHeadroom?: bigint
     ): Promise<{ to: Address; value?: bigint; data: Hex } | null> {
         const account = smartAccount ?? this._smartAccount;
         // Only add approval if using JAW ERC-20 paymaster
@@ -3180,7 +3364,8 @@ export class Account {
             const gas = {
                 preVerificationGas: userOp.preVerificationGas,
                 verificationGasLimit: userOp.verificationGasLimit,
-                callGasLimit: userOp.callGasLimit,
+                // The send asks for the same headroom, so the approval covers the limit it sends.
+                callGasLimit: userOp.callGasLimit + (callGasHeadroom ?? 0n),
                 paymasterVerificationGasLimit:
                     'paymasterVerificationGasLimit' in userOp
                         ? (userOp as { paymasterVerificationGasLimit?: bigint }).paymasterVerificationGasLimit

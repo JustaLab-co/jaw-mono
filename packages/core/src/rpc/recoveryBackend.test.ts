@@ -710,6 +710,51 @@ describe('a refusal the backend answers', () => {
     });
 });
 
+describe('a validation refusal the wallet service answers as a list of messages', () => {
+    // The wallet service's answer to a passkey link whose public key is not 64 bytes of hex.
+    const MALFORMED_KEY = {
+        statusCode: 400,
+        result: { data: null, error: ['publicKey must match /^0x[0-9a-fA-F]{128}$/ regular expression'] },
+    };
+
+    it('reads a 400 whose error is a list of messages as an invalid request, with the messages as its detail', async () => {
+        serve('ADD_ACCOUNT_PASSKEY', http(400, MALFORMED_KEY));
+
+        const error = await failure('ADD_ACCOUNT_PASSKEY');
+
+        expect(error).toMatchObject({
+            code: 'invalid_request',
+            status: 400,
+            detail: 'publicKey must match /^0x[0-9a-fA-F]{128}$/ regular expression',
+            route: 'ADD_ACCOUNT_PASSKEY',
+            retry: { kind: 'after-fix' },
+            stored: false,
+        });
+        expect(calls('ADD_ACCOUNT_PASSKEY')).toHaveLength(1);
+    });
+
+    it('joins every message of the list into the detail, in the order the service sent them', async () => {
+        serve(
+            'ADD_ACCOUNT_PASSKEY',
+            http(400, {
+                statusCode: 400,
+                result: { data: null, error: ['credentialId must be a string', 'publicKey should not be empty'] },
+            })
+        );
+
+        expect(await failure('ADD_ACCOUNT_PASSKEY')).toMatchObject({
+            code: 'invalid_request',
+            detail: 'credentialId must be a string; publicKey should not be empty',
+        });
+    });
+
+    it('reads a list of messages on any status other than 400 as an answer this SDK does not know', async () => {
+        serve('ADD_ACCOUNT_PASSKEY', http(422, { ...MALFORMED_KEY, statusCode: 422 }));
+
+        expect(await failure('ADD_ACCOUNT_PASSKEY')).toMatchObject({ code: 'unknown', status: 422, detail: null });
+    });
+});
+
 describe('an answer that is not the backend envelope, or no answer', () => {
     it('reads a proxy page in HTML on a 502 as the gateway, without printing the page', async () => {
         serve('GET_CEREMONY', http(502, '<html><body><h1>502 Bad Gateway</h1>cloudflare</body></html>'));

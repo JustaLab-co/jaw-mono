@@ -67,6 +67,9 @@ export function recoveryTimeoutMs(route: string): number | undefined {
  *   `api_key_service_unavailable`, `keyless_origin_unavailable`) and the wallet
  *   API's on the passkey link (`account_not_found`,
  *   `passkey_already_registered`, `invalid_public_key`);
+ * - `invalid_request` for a validation refusal that answers a list of
+ *   messages instead (a 400, as the wallet API answers a malformed passkey
+ *   link), with the messages joined by `; ` as the detail;
  * - `network` (no answer), `timeout` (no answer in time) and `gateway` (a
  *   proxy in front of the backend answered 429, 502, 503 or 504 without the
  *   backend's envelope);
@@ -373,6 +376,25 @@ function envelopeError(body: unknown): string | undefined {
     return isRecord(result) && typeof result.error === 'string' ? result.error : undefined;
 }
 
+/** Whether a value is a non-empty list of strings. */
+function isMessageList(value: unknown): value is string[] {
+    return Array.isArray(value) && value.length > 0 && value.every((message) => typeof message === 'string');
+}
+
+/**
+ * The messages of a validation refusal: a 400 whose envelope `error` is a list
+ * of messages, one per field that failed, as the wallet service answers a
+ * malformed request. Undefined for any other answer.
+ */
+function validationMessages(status: number, error: unknown): string[] | undefined {
+    return status === 400 && isMessageList(error) ? error : undefined;
+}
+
+/** A validation refusal as `invalid_request`, its messages joined as the detail. */
+function invalidRequest(route: RecoveryRoute, messages: string[], raw: unknown): RecoveryBackendError {
+    return recoveryBackendError(route, 'invalid_request', 400, messages.join('; '), raw);
+}
+
 /** A `Retry-After` in seconds, as ms; undefined when absent, a date, or not a number. */
 function retryAfterMs(headers: unknown): number | undefined {
     if (!isRecord(headers)) return undefined;
@@ -584,6 +606,9 @@ export function toRecoveryBackendError(raw: unknown, route: RecoveryRoute): Reco
             const { code, detail } = readAnswer(text, answer.status);
             return recoveryBackendError(route, code, answer.status, detail, raw);
         }
+        const result = isRecord(answer.data) ? answer.data.result : undefined;
+        const messages = validationMessages(answer.status, isRecord(result) ? result.error : undefined);
+        if (messages) return invalidRequest(route, messages, raw);
         const gateway =
             answer.status === 429 || answer.status === 502 || answer.status === 503 || answer.status === 504;
         if (gateway || (answer.status >= 500 && isRecoveryReadRoute(route))) {
@@ -609,6 +634,8 @@ export function toRecoveryBackendError(raw: unknown, route: RecoveryRoute): Reco
 
     const status = isRecord(raw) || raw instanceof Error ? (raw as { status?: unknown }).status : undefined;
     if (raw instanceof Error && typeof status === 'number' && Number.isInteger(status)) {
+        const messages = validationMessages(status, (raw as { messages?: unknown }).messages);
+        if (messages) return invalidRequest(route, messages, raw);
         const { code, detail } = readAnswer(raw.message, status);
         return recoveryBackendError(route, code, status, detail, raw);
     }

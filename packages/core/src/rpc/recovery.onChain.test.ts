@@ -337,10 +337,75 @@ describe('readRecoveryRequests', () => {
 
     it('keeps listing, as open, a request the backend lists as pending, whatever its expiry', async () => {
         lists(entry(1, EXPIRED, [network(10, 'REQUESTED', HASH)]));
+        holds(10, 1);
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
         expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+    });
+
+    // A cancel sent straight to the manager leaves the backend reporting the network as REQUESTED
+    // until the wait would have ended there, and SKIPPED after.
+    it('leaves out of the open requests one whose only network the backend reports as waiting out its delay while the manager there holds no request', async () => {
+        lists(entry(1, VALID, [network(10, 'REQUESTED', HASH)]));
+
+        const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pending).toEqual([]);
+        expect(closedWithValidApprovals).toEqual([
+            {
+                ...entry(1, VALID, [network(10, 'REQUESTED', HASH)]),
+                onChain: [
+                    { chainId: 10, pending: false, executeAt: null },
+                    { chainId: 8453, pending: false, executeAt: null },
+                    { chainId: 42_161, pending: false, executeAt: null },
+                ],
+                thresholdReached: true,
+            },
+        ]);
+    });
+
+    it('leaves out a request the backend reports as waiting out its delay on every network while no manager holds it, whatever its expiry', async () => {
+        lists(entry(1, EXPIRED, [network(10, 'REQUESTED', HASH), network(8453, 'REQUESTED', HASH)]));
+
+        expect(await readRecoveryRequests(ACCOUNT, CONFIG)).toEqual({
+            pending: [],
+            closedWithValidApprovals: [],
+            pendingIncomplete: false,
+            recentIncomplete: false,
+        });
+    });
+
+    it('keeps open a request whose manager holds nothing on one network while the manager on another holds it', async () => {
+        lists(entry(1, VALID, [network(10, 'REQUESTED', HASH), network(8453, 'REQUESTED', HASH)]));
+        holds(8453, 1);
+
+        const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+        expect(pending[0].onChain).toContainEqual({ chainId: 10, pending: false, executeAt: null });
+        expect(closedWithValidApprovals).toEqual([]);
+    });
+
+    it.each(['COLLECTING', 'QUEUE_BLOCKED', 'PENDING', 'DISABLED', 'CANCEL_NOT_DELIVERED'] as const)(
+        'keeps open a request the backend reports as %s, still to be sent, on a network whose manager holds nothing yet',
+        async (status) => {
+            lists(entry(1, VALID, [network(10, status)]));
+
+            const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+            expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+        }
+    );
+
+    it('keeps open, as one it could not check there, a request the backend reports as waiting out its delay on a network that could not be read', async () => {
+        lists(entry(1, VALID, [network(10, 'REQUESTED', HASH)]));
+        held.set(10, 'fails');
+
+        const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG);
+
+        expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
+        expect(pending[0].uncheckedChainIds).toEqual([10]);
     });
 
     // A request the backend lists as closed is read only while it is recent.
@@ -389,6 +454,8 @@ describe('readRecoveryRequests', () => {
     it('reads the open requests through the backend’s pending filter, following every cursor', async () => {
         const open = Array.from({ length: 60 }, (_, i) => opened(1 + i, 40, [network(10, 'REQUESTED', HASH)]));
         backendHolding(open);
+        // Each landed: the manager holds every one of them.
+        held.set(10, { account: ACCOUNT, executeAt: EXECUTE_AT, subject: `0x${'44'.repeat(64)}` });
 
         const { pending } = await readRecoveryRequests(ACCOUNT, CONFIG, 'api-key');
 
@@ -407,6 +474,7 @@ describe('readRecoveryRequests', () => {
     it('lists the one open request among 1,200 older ones, with the recent requests read in full', async () => {
         const old = Array.from({ length: 1_200 }, (_, i) => opened(100 + i, 40 + i, [network(10, 'EXPIRED')]));
         backendHolding([...old.slice(0, 700), opened(1, 45, [network(10, 'REQUESTED', HASH)]), ...old.slice(700)]);
+        holds(10, 1);
 
         const { pending, closedWithValidApprovals, recentIncomplete } = await readRecoveryRequests(ACCOUNT, CONFIG);
 
@@ -526,6 +594,8 @@ describe('readRecoveryRequests', () => {
         const first = opened(1, 41, [network(10, 'REQUESTED', HASH)]);
         const past = opened(2, 60, [network(10, 'REQUESTED', HASH)]);
         backendHolding([...old.slice(0, 1_000), first, ...old.slice(1_000), past]);
+        holds(10, 1);
+        holds(10, 2);
 
         const { pending, pendingIncomplete, recentIncomplete } = await readRecoveryRequests(ACCOUNT, CONFIG);
 

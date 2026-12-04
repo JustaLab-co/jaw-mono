@@ -17,7 +17,7 @@ import {
     type Hex,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
-import { Account, RecoveryPasskeyNotLinkedError } from './Account.js';
+import { Account, OwnerNotRemovedError, RecoveryPasskeyNotLinkedError } from './Account.js';
 import { sendTransaction, sendTransactionForResult } from './smartAccount.js';
 import { restCall } from '../api/index.js';
 import {
@@ -98,7 +98,10 @@ vi.mock('../passkey-manager/utils.js', async (importOriginal) => ({
 // account's owner slots. Only the client is faked; the requests it is asked to
 // make are checked below.
 const { ownerReads, codeReads, requestReads, slotReads, managerReads } = vi.hoisted(() => ({
-    ownerReads: { owned: new Map<number, boolean | Error>(), asked: [] as Array<{ chainId: number; args: unknown }> },
+    ownerReads: {
+        owned: new Map<number, boolean | Error>(),
+        asked: [] as Array<{ chainId: number; args: unknown; blockNumber?: bigint }>,
+    },
     codeReads: {
         /** By `${chainId}:${address}`, lowercase; no entry is an address with no code */
         code: new Map<string, `0x${string}` | Error>(),
@@ -151,7 +154,11 @@ vi.mock('viem', async (importOriginal) => {
             }) => {
                 switch (functionName) {
                     case 'isOwnerBytes': {
-                        ownerReads.asked.push({ chainId: chain.id, args });
+                        ownerReads.asked.push({
+                            chainId: chain.id,
+                            args,
+                            ...(blockNumber === undefined ? {} : { blockNumber }),
+                        });
                         const owned = ownerReads.owned.get(chain.id) ?? false;
                         if (owned instanceof Error) throw owned;
                         return owned;
@@ -2031,12 +2038,17 @@ describe('removeOwner', () => {
             toOwnerBytes(RECOVERY_MANAGER_ADDRESS),
             OLD_PASSKEY,
         ];
+        // The removal lands, and the network no longer lists the owner after it.
+        vi.mocked(sendTransactionForResult).mockImplementation(async () => {
+            ownerReads.owned.set(CONNECTED, false);
+            return { transactionHash: TX_HASH, success: true, blockNumber: RECEIPT_BLOCK };
+        });
     });
 
     /** The one call the account sent to itself. */
     function sentCall() {
-        expect(sendTransaction).toHaveBeenCalledTimes(1);
-        const [, calls, chain] = vi.mocked(sendTransaction).mock.calls[0];
+        expect(sendTransactionForResult).toHaveBeenCalledTimes(1);
+        const [, calls, chain] = vi.mocked(sendTransactionForResult).mock.calls[0];
         expect(calls).toHaveLength(1);
         return { ...calls[0], chainId: chain.id };
     }
@@ -2051,6 +2063,58 @@ describe('removeOwner', () => {
         expect(decodeFunctionData({ abi: justanAccountAbi, data: call.data as Hex })).toEqual({
             functionName: 'removeOwnerAtIndex',
             args: [4n, OLD_PASSKEY],
+        });
+    });
+
+    it('resolves once the network no longer lists the owner at the block the removal landed in', async () => {
+        await (await account()).removeOwner(OLD_PASSKEY);
+
+        expect(ownerReads.asked).toEqual([{ chainId: CONNECTED, args: [OLD_PASSKEY], blockNumber: RECEIPT_BLOCK }]);
+    });
+
+    it('fails with OwnerNotRemovedError, naming the transaction, when the operation failed inside the transaction it landed in', async () => {
+        vi.mocked(sendTransactionForResult).mockImplementation(async () => ({
+            transactionHash: TX_HASH,
+            success: false,
+            blockNumber: RECEIPT_BLOCK,
+        }));
+
+        const error = await (await account()).removeOwner(OLD_PASSKEY).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(OwnerNotRemovedError);
+        expect(error).toMatchObject({
+            code: -32003,
+            ownerBytes: OLD_PASSKEY,
+            chainId: CONNECTED,
+            transactionHash: TX_HASH,
+            data: {
+                name: 'OwnerNotRemovedError',
+                ownerBytes: OLD_PASSKEY,
+                chainId: CONNECTED,
+                transactionHash: TX_HASH,
+            },
+        });
+    });
+
+    it('fails with OwnerNotRemovedError when the network still lists the owner at the block the removal landed in', async () => {
+        vi.mocked(sendTransactionForResult).mockImplementation(async () => ({
+            transactionHash: TX_HASH,
+            success: true,
+            blockNumber: RECEIPT_BLOCK,
+        }));
+
+        await expect((await account()).removeOwner(OLD_PASSKEY)).rejects.toBeInstanceOf(OwnerNotRemovedError);
+    });
+
+    it('fails with -32603 naming the transaction, never resolving, when the owners cannot be read after the removal landed', async () => {
+        vi.mocked(sendTransactionForResult).mockImplementation(async () => {
+            ownerReads.owned.set(CONNECTED, new Error('header not found'));
+            return { transactionHash: TX_HASH, success: true, blockNumber: RECEIPT_BLOCK };
+        });
+
+        await expect((await account()).removeOwner(OLD_PASSKEY)).rejects.toMatchObject({
+            code: -32603,
+            data: { transactionHash: TX_HASH },
         });
     });
 
@@ -2079,6 +2143,7 @@ describe('removeOwner', () => {
         });
 
         expect(slotReads.asked).toEqual([]);
+        expect(sendTransactionForResult).not.toHaveBeenCalled();
         expect(sendTransaction).not.toHaveBeenCalled();
     });
 
@@ -2090,6 +2155,7 @@ describe('removeOwner', () => {
             message: expect.stringContaining('is not an owner of this account'),
         });
 
+        expect(sendTransactionForResult).not.toHaveBeenCalled();
         expect(sendTransaction).not.toHaveBeenCalled();
     });
 
@@ -2101,12 +2167,14 @@ describe('removeOwner', () => {
             message: expect.stringContaining('last owner'),
         });
 
+        expect(sendTransactionForResult).not.toHaveBeenCalled();
         expect(sendTransaction).not.toHaveBeenCalled();
     });
 
     it('refuses with -32602 owner bytes of any other length', async () => {
         await expect((await account()).removeOwner('0x1234')).rejects.toMatchObject({ code: -32602 });
 
+        expect(sendTransactionForResult).not.toHaveBeenCalled();
         expect(sendTransaction).not.toHaveBeenCalled();
     });
 });

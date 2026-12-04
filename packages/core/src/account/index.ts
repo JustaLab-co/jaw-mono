@@ -7,6 +7,8 @@ export {
     RecoveryNotFinishedError,
     AccountNotOnNetworkError,
     RecoveryPasskeyNotLinkedError,
+    OwnerNotRemovedError,
+    SignerNotOwnerError,
     type TransactionCall,
     type SendCallsOptions,
     type AccountMetadata,

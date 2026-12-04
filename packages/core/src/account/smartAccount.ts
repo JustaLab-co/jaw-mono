@@ -442,6 +442,10 @@ export async function sendTransaction(
  * What `sendTransaction` does, answering also whether the operation succeeded
  * (a reverted operation lands in a transaction like a successful one) and the
  * block the transaction landed in.
+ *
+ * @param callGasHeadroom - Call gas to ask for on top of the bundler's estimate. The operation is
+ * estimated first and sent with the estimate's call gas limit plus this; the other limits are the
+ * bundler's own. For a call the bundler is known to underestimate; none when omitted.
  */
 export async function sendTransactionForResult(
     smartAccount: SmartAccount,
@@ -454,16 +458,30 @@ export async function sendTransactionForResult(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
-    ownerSetup?: OwnerSetup
+    ownerSetup?: OwnerSetup,
+    callGasHeadroom?: bigint
 ): Promise<{ transactionHash: Hash; success: boolean; blockNumber: bigint }> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(smartAccount, calls, chain, ownerSetup);
 
+    // Set before the paymaster signs, so its signature covers the limit that is sent.
+    const callGasLimit =
+        callGasHeadroom === undefined
+            ? undefined
+            : (
+                  await bundlerClient.estimateUserOperationGas({
+                      account: smartAccount,
+                      calls: finalCalls,
+                      ...(authorization ? { authorization } : {}),
+                  })
+              ).callGasLimit + callGasHeadroom;
+
     const userOpHash = await bundlerClient.sendUserOperation({
         account: smartAccount,
         calls: finalCalls,
         ...(authorization ? { authorization } : {}),
+        ...(callGasLimit === undefined ? {} : { callGasLimit }),
     });
 
     const receipt = await waitForOperationReceipt(bundlerClient, userOpHash);

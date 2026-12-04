@@ -1313,6 +1313,21 @@ export function normalizeSetupRecoveryParams(params: unknown): NormalizedSetupRe
 export function normalizeStartRecoveryParams(params: unknown): NormalizedStartRecoveryParams;
 
 // @public
+export class OwnerNotRemovedError extends Error {
+    constructor(ownerBytes: Hex, chainId: number, transactionHash: Hex);
+    readonly chainId: number;
+    readonly code: -32003;
+    readonly data: {
+        name: 'OwnerNotRemovedError';
+        ownerBytes: Hex;
+        chainId: number;
+        transactionHash: Hex;
+    };
+    readonly ownerBytes: Hex;
+    readonly transactionHash: Hex;
+}
+
+// @public
 export interface PasskeyAccount extends PasskeyAuthenticatorInfo {
     account?: AccountRecord;
     // (undocumented)
@@ -3054,6 +3069,25 @@ export interface SignatureUIRequest extends BaseUIRequest {
     };
     // (undocumented)
     type: 'personal_sign';
+}
+
+// @public
+export class SignerNotOwnerError extends Error {
+    constructor(signer: {
+        account: Address_2;
+        chainId: number;
+        passkey: boolean;
+    },
+    cause: unknown);
+    readonly account: Address_2;
+    readonly cause: unknown;
+    readonly chainId: number;
+    readonly code: -32003;
+    readonly data: {
+        name: 'SignerNotOwnerError';
+        account: Address_2;
+        chainId: number;
+    };
 }
 
 // @public (undocumented)

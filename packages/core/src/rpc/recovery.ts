@@ -548,9 +548,11 @@ export type ClosedRecoveryRequest = CeremonyListEntry & {
  */
 export type RecoveryRequests = {
     /**
-     * Open somewhere, newest first: every request read that the backend lists
-     * as open, the manager holds on a network, or a network where the
-     * manager may hold it could not be read (`uncheckedChainIds`).
+     * Open somewhere, newest first: every request read that the manager
+     * holds on a network, that the backend lists as open on a network where
+     * the manager does not answer that it holds none (or where the request
+     * is still to be sent), or that a manager may hold on a network that
+     * could not be read (`uncheckedChainIds`).
      */
     pending: PendingRecoveryRequest[];
     /**
@@ -2588,9 +2590,35 @@ const QUEUED_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainS
     'NOT_INCLUDED',
 ]);
 
+/**
+ * The statuses where the backend has yet to send the request to the network, or holds a cancel
+ * there that did not land: still to be sent, so the request stays open there whatever the
+ * manager holds at the moment. A pending status outside this set (`REQUESTED`) says the request
+ * landed, and the manager's own answer there decides.
+ */
+const STILL_TO_SEND_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainStatus>([
+    'COLLECTING',
+    'QUEUE_BLOCKED',
+    'PENDING',
+    'DISABLED',
+    'CANCEL_NOT_DELIVERED',
+]);
+
 /** Whether the backend lists the request as pending: what its `pending` filter keeps. */
 function isBackendPending(entry: Pick<CeremonyListEntry, 'chains'>): boolean {
     return entry.chains.some((chain) => BACKEND_PENDING_STATUSES.has(chain.status));
+}
+
+/**
+ * Whether the backend's status keeps the request open on one network, against the manager's own
+ * answer there (`pending`): a status the backend lists as pending, unless the manager was read and
+ * holds no request while nothing is still to be sent there. A cancel sent straight to the manager
+ * leaves the backend reporting `REQUESTED` until the wait would have ended, and the manager's
+ * answer is the one that holds.
+ */
+function backendKeepsOpen(chain: CeremonyChain, pending: boolean | null | undefined): boolean {
+    if (!BACKEND_PENDING_STATUSES.has(chain.status)) return false;
+    return pending !== false || STILL_TO_SEND_STATUSES.has(chain.status);
 }
 
 /**
@@ -2674,9 +2702,15 @@ function requestNetworks(entry: Pick<CeremonyListEntry, 'chains'>, chains: reado
  * own answer on every network of it and of the account's recovery config
  * (`chains`), folded into one call per network where it has Multicall3.
  *
- * A request is open when the backend lists it as pending, a manager holds it,
- * or a network where a manager may hold it could not be read: unknown counts
- * as open (`uncheckedChainIds`). A manager may hold it where it landed and the
+ * A request is open when a manager holds it, the backend lists it as pending
+ * on a network where the manager's answer does not say otherwise, or a
+ * network where a manager may hold it could not be read: unknown counts as
+ * open (`uncheckedChainIds`). The backend's status keeps a network open
+ * against a manager that holds no request there only while something is
+ * still to be sent there (collecting approvals, queued, held by a daily
+ * limit, paused, or a cancel that did not land): a request the backend
+ * reports as waiting out its delay where the manager holds none was
+ * cancelled or completed there. A manager may hold it where it landed and the
  * backend has not seen it leave, and, while its approvals may be valid, where
  * it was never opened. A request whose expiry cannot be read counts as one
  * whose approvals may be valid. A request held nowhere whose approvals
@@ -2715,7 +2749,9 @@ export async function recoveryRequestsOf(
             .map((network) => network.chainId)
             .sort((a, b) => a - b);
         const open =
-            isBackendPending(entry) ||
+            entry.chains.some((chain) =>
+                backendKeepsOpen(chain, onChain.find((network) => network.chainId === chain.chainId)?.pending)
+            ) ||
             onChain.some((network) => network.pending === true) ||
             uncheckedChainIds.length > 0;
         if (open) pending.push({ ...entry, onChain, ...(uncheckedChainIds.length > 0 ? { uncheckedChainIds } : {}) });
@@ -2728,8 +2764,10 @@ export async function recoveryRequestsOf(
 
 /**
  * The account's recovery requests a screen shows, in two groups: those open
- * somewhere (the backend lists them as pending, a manager holds them on a
- * network, or a network where one may could not be read), and those held
+ * somewhere (a manager holds them on a network, the backend lists them as
+ * pending on a network whose manager does not answer that it holds none
+ * while nothing is still to be sent there, or a network where one may could
+ * not be read), and those held
  * nowhere whose guardian approvals have not expired, which could still be
  * opened where the same guardians are set up. What `Account.getRecovery` and
  * wallet_getRecovery return, for a screen with no session behind it.
