@@ -1,6 +1,7 @@
 import type { Address } from '../provider/interface.js';
 import { standardErrors } from '../errors/index.js';
-import type { RequestCapabilities } from './permissions.js';
+import type { GasLimitsCapability, RequestCapabilities } from './permissions.js';
+import type { UserOpGasLimits } from '../account/smartAccount.js';
 import {
     describeValue,
     isRecord,
@@ -51,7 +52,7 @@ export interface NormalizedSendCallsParams {
  * the dapp did not mark `optional` is refused with EIP-5792 5700 — silently
  * dropping it would execute a batch whose terms differ from what was asked for.
  */
-const SUPPORTED_SEND_CALLS_CAPABILITIES = ['paymasterService', 'permissions'];
+const SUPPORTED_SEND_CALLS_CAPABILITIES = ['paymasterService', 'permissions', 'gasLimits'];
 
 function assertCapabilitiesSupported(capabilities: Record<string, unknown>): void {
     const unsupported = Object.entries(capabilities)
@@ -68,6 +69,35 @@ function assertCapabilitiesSupported(capabilities: Record<string, unknown>): voi
             `wallet_sendCalls: unsupported non-optional capabilities: ${unsupported.join(', ')}. Supported: ${SUPPORTED_SEND_CALLS_CAPABILITIES.join(', ')}`
         );
     }
+}
+
+const GAS_LIMIT_FIELDS = ['callGasLimit', 'verificationGasLimit', 'preVerificationGas'] as const;
+
+/** Validates a `gasLimits` capability and hex-encodes each limit it sets. */
+function normalizeGasLimits(gasLimits: unknown): GasLimitsCapability {
+    if (!isRecord(gasLimits)) {
+        throw standardErrors.rpc.invalidParams(`${METHOD}: capabilities.gasLimits must be an object`);
+    }
+    const out: GasLimitsCapability = {};
+    for (const field of GAS_LIMIT_FIELDS) {
+        const value = optionalHexQuantity(gasLimits[field], METHOD, `capabilities.gasLimits.${field}`);
+        if (value !== undefined) out[field] = value;
+    }
+    return out;
+}
+
+/**
+ * Reads a `gasLimits` capability into the gas limits `Account.sendCalls` takes, or `undefined`
+ * when the request sets none.
+ */
+export function gasLimitsFromCapability(gasLimits: GasLimitsCapability | undefined): UserOpGasLimits | undefined {
+    if (!gasLimits) return undefined;
+    const out: UserOpGasLimits = {};
+    for (const field of GAS_LIMIT_FIELDS) {
+        const value = gasLimits[field];
+        if (value !== undefined) out[field] = BigInt(value);
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function normalizeCall(call: unknown, index: number): NormalizedCall {
@@ -122,12 +152,15 @@ export function normalizeSendCallsParams(params: unknown): NormalizedSendCallsPa
         throw standardErrors.rpc.invalidParams(`${METHOD}: atomicRequired must be a boolean`);
     }
 
-    const capabilities = envelope.capabilities;
+    let capabilities = envelope.capabilities;
     if (capabilities !== undefined && capabilities !== null && !isRecord(capabilities)) {
         throw standardErrors.rpc.invalidParams(`${METHOD}: capabilities must be an object`);
     }
     if (isRecord(capabilities)) {
         assertCapabilitiesSupported(capabilities);
+        if (capabilities.gasLimits !== undefined) {
+            capabilities = { ...capabilities, gasLimits: normalizeGasLimits(capabilities.gasLimits) };
+        }
     }
 
     const chainId = optionalChainId(envelope.chainId, METHOD);

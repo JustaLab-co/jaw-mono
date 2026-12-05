@@ -269,3 +269,27 @@ describe('a note on Grant', () => {
         }
     );
 });
+
+describe('grant gas limits', () => {
+    it('sends the grant with the gas limits it was given', async () => {
+        const gas = { verificationGasLimit: 300_000n, callGasLimit: 500_000n };
+        await grantPermissions(
+            smartAccount,
+            2000000000,
+            SPENDER,
+            { calls, spends: [] },
+            chain,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { gas }
+        );
+        expect(vi.mocked(sendTransaction).mock.calls.at(-1)?.[7]).toEqual(gas);
+    });
+
+    it('leaves the limits to the bundler when none are given', async () => {
+        await grant();
+        expect(vi.mocked(sendTransaction).mock.calls.at(-1)?.[7]).toBeUndefined();
+    });
+});

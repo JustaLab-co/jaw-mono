@@ -687,7 +687,8 @@ describe('Account', () => {
                 // The permission-manager call, built up here so the paymaster
                 // approval is sized over the shape that actually goes out.
                 { to: '0x0000000000000000000000000000000000009999', value: 0n, data: '0xbeefbeef' },
-                onSigned
+                onSigned,
+                undefined
             );
             expect(storeCallStatus).toHaveBeenCalledWith(mockUserOpHash, 1, 'test-api-key');
             expect(waitForReceiptInBackground).toHaveBeenCalledWith(mockUserOpHash, 1, 'test-api-key');
@@ -1636,6 +1637,25 @@ describe('Account — ERC-20 paymaster approval', () => {
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
+    });
+
+    it('passes the gas limits it was given to the grant', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+        const gas = { verificationGasLimit: 300_000n };
+
+        const account = await makeAccount();
+        await account.grantPermissions(
+            9999999999,
+            RECIPIENT,
+            { calls: [{ target: RECIPIENT, selector: '0xa9059cbb' }] } as never,
+            undefined,
+            undefined,
+            undefined,
+            { gas }
+        );
+
+        expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[9]).toMatchObject({ gas });
     });
 
     it('sizes a permission send over the permission-manager call, not the raw calls', async () => {

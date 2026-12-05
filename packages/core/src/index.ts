@@ -200,7 +200,8 @@ export {
     EthereumRpcError,
     EthereumProviderError,
 } from './errors/errors.js';
-export type { CallPermission, SpendLimit } from './rpc/permissions.js';
+export type { CallPermission, SpendLimit, GasLimitsCapability } from './rpc/permissions.js';
+export { gasLimitsFromCapability } from './rpc/sendCallsParams.js';
 
 /** Add Funds (wallet_addFunds) **/
 export type { NormalizedAddFundsParams } from './rpc/addFundsParams.js';

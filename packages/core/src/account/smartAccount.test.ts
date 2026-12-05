@@ -560,6 +560,18 @@ describe('sendTransaction — receipt reporting', () => {
 
     // A permission grant goes through here and waits for the receipt. Etherspot
     // fails that lookup for EntryPoint v0.8, which failed a grant that had landed.
+    it('puts the given gas limits on the userOp and estimates the rest', async () => {
+        await sendTransaction({} as never, CALLS, CHAIN, undefined, undefined, undefined, undefined, {
+            verificationGasLimit: 300_000n,
+        });
+
+        const client = vi.mocked(createBundlerClient).mock.results.at(-1)?.value;
+        const request = client.sendUserOperation.mock.calls[0][0];
+        expect(request.verificationGasLimit).toBe(300_000n);
+        expect(request).not.toHaveProperty('callGasLimit');
+        expect(request).not.toHaveProperty('preVerificationGas');
+    });
+
     it('returns the transaction hash from the chain when the bundler has no receipt', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         vi.mocked(createBundlerClient).mockReturnValue({

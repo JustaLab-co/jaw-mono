@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeSendCallsParams } from './sendCallsParams.js';
+import { gasLimitsFromCapability, normalizeSendCallsParams } from './sendCallsParams.js';
 import { standardErrorCodes } from '../errors/index.js';
 
 /** Exactly what viem's sendCalls() puts in params[0] by default (version '2.0.0'). */
@@ -244,5 +244,47 @@ describe('normalizeSendCallsParams', () => {
         // The describeValue fallback, proving the message was built rather than
         // the stringify having thrown on the way to it.
         expect(message).toContain('[object Object]');
+    });
+});
+
+describe('gasLimits capability', () => {
+    it('is accepted and preserved on wallet_sendCalls', () => {
+        const capabilities = { gasLimits: { callGasLimit: '0x53ec60', verificationGasLimit: '0x493e0' } };
+        const result = normalizeSendCallsParams([{ ...viemV2Params, capabilities }]);
+
+        expect(result.capabilities).toEqual(capabilities);
+    });
+
+    it('hex-encodes a gas limit given as a number or decimal string', () => {
+        const result = normalizeSendCallsParams([
+            { ...viemV2Params, capabilities: { gasLimits: { callGasLimit: 5500000, preVerificationGas: '50000' } } },
+        ]);
+
+        expect(result.capabilities?.gasLimits).toEqual({ callGasLimit: '0x53ec60', preVerificationGas: '0xc350' });
+    });
+
+    it('rejects a gas limit that is not a quantity with -32602 naming the field', () => {
+        const message = expectInvalidParams(() =>
+            normalizeSendCallsParams([{ ...viemV2Params, capabilities: { gasLimits: { callGasLimit: 'lots' } } }])
+        );
+        expect(message).toContain('capabilities.gasLimits.callGasLimit');
+    });
+
+    it('rejects a gasLimits value that is not an object with -32602', () => {
+        expectInvalidParams(() =>
+            normalizeSendCallsParams([{ ...viemV2Params, capabilities: { gasLimits: '0x53ec60' } }])
+        );
+    });
+
+    it('reads into bigint limits, keeping only the fields given', () => {
+        expect(gasLimitsFromCapability({ callGasLimit: '0x53ec60', preVerificationGas: '0xc350' })).toEqual({
+            callGasLimit: 5_500_000n,
+            preVerificationGas: 50_000n,
+        });
+    });
+
+    it('reads an absent or empty capability as no limits', () => {
+        expect(gasLimitsFromCapability(undefined)).toBeUndefined();
+        expect(gasLimitsFromCapability({})).toBeUndefined();
     });
 });

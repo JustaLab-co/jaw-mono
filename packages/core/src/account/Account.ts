@@ -14,6 +14,7 @@ import {
     getBundlerClient,
     createSmartAccountEip7702,
     type BundledTransactionResult,
+    type UserOpGasLimits,
 } from './smartAccount.js';
 import {
     storeCallStatus,
@@ -124,6 +125,8 @@ export interface SendCallsOptions {
      * the caller failed to keep.
      */
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
+    /** Gas limits for the userOp; each one given replaces the bundler's estimate for that field */
+    gas?: UserOpGasLimits;
 }
 
 /**
@@ -1034,7 +1037,8 @@ export class Account {
                     localAccount,
                     approvalCall ?? undefined,
                     permissionCall,
-                    options.onSigned
+                    options.onSigned,
+                    options.gas
                 );
             } else {
                 // Standard execution (EIP-7702 handled inside sendSmartAccountCalls)
@@ -1053,7 +1057,8 @@ export class Account {
                     paymaster.url,
                     paymaster.context,
                     localAccount,
-                    options?.onSigned
+                    options?.onSigned,
+                    options?.gas
                 );
             }
         } catch (error) {
@@ -1262,7 +1267,7 @@ export class Account {
             paymaster.url,
             paymaster.context,
             [approvalCall, prefundCall].filter((call) => call !== null),
-            { note: options?.note }
+            { note: options?.note, gas: options?.gas }
         );
     }
 

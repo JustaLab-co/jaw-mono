@@ -12,7 +12,7 @@ import {
 } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
-import { sendTransaction, getBundlerClient } from '../account/smartAccount.js';
+import { sendTransaction, getBundlerClient, type UserOpGasLimits } from '../account/smartAccount.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -166,6 +166,16 @@ export type PermissionsCapability = {
     id: `0x${string}`;
 };
 
+/** Gas limits a dapp sets on a `wallet_sendCalls` userOp, as hex quantities. */
+export type GasLimitsCapability = {
+    /** Gas for executing the calls */
+    callGasLimit?: `0x${string}`;
+    /** Gas for the account's validation of the userOp, including account deployment */
+    verificationGasLimit?: `0x${string}`;
+    /** Gas paid to the bundler for overhead outside execution and validation */
+    preVerificationGas?: `0x${string}`;
+};
+
 /**
  * Request capabilities for wallet methods
  * Used in wallet_sendCalls, wallet_grantPermissions, wallet_revokePermissions
@@ -182,6 +192,11 @@ export type RequestCapabilities = {
      * grant screen before the user confirms; the request only asks.
      */
     prefundSpender?: boolean;
+    /**
+     * On `wallet_sendCalls`, gas limits for the userOp as hex quantities. Each one given replaces
+     * the bundler's estimate for that field.
+     */
+    gasLimits?: GasLimitsCapability;
     /** Additional capabilities can be added here */
     [key: string]: unknown;
 };
@@ -589,6 +604,7 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * is the shape this parameter had when it only ever carried the ERC-20 approval.
  * @param options.note - What the app says the permission is for. Checked before anything is sent,
  * stored next to the permission in the relay and returned, but never signed.
+ * @param options.gas - Gas limits for the grant's userOp, each replacing the bundler's estimate for that field.
  */
 export async function grantPermissions(
     smartAccount: SmartAccount,
@@ -600,7 +616,7 @@ export async function grantPermissions(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     prependCalls?: { to: Address; value?: bigint; data?: Hex } | Array<{ to: Address; value?: bigint; data?: Hex }>,
-    options: { note?: string } = {}
+    options: { note?: string; gas?: UserOpGasLimits } = {}
 ): Promise<WalletGrantPermissionsResponse> {
     // Checked again here, so keys.jaw.id refuses a note from an SDK without the signer's check.
     const storedNote = normalizePermissionNote(options.note);
@@ -623,7 +639,9 @@ export async function grantPermissions(
         chain,
         paymasterUrlOverride,
         paymasterContextOverride,
-        apiKey
+        apiKey,
+        undefined,
+        options.gas
     );
 
     // Extract the permission hash from the PermissionApproved event
