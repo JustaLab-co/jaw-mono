@@ -46,7 +46,9 @@ vi.mock('@jaw.id/ui', async (importActual) => {
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
-  return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
+  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
+  const { gasLimitsFromCapability } = await import('../../testing/gas-limits-standin');
+  return { ...actual, gasLimitsFromCapability, handleGetCapabilitiesRequest: async () => ({}) };
 });
 
 const OWNER: Address = '0x1111111111111111111111111111111111111111';

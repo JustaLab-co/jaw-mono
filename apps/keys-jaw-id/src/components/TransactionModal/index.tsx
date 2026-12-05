@@ -23,6 +23,8 @@ import {
   buildErc20PaymasterContext,
   jawPaymasterUrl,
   JAW_RPC_URL,
+  gasLimitsFromCapability,
+  type GasLimitsCapability,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -372,10 +374,14 @@ export const TransactionModal = ({
       let result: TransactionResult;
       // Use sendCalls for wallet_sendCalls, sendTransaction for eth_sendTransaction
       if (transactionRequest?.method === 'wallet_sendCalls') {
-        // Build options with permissionId if available
+        // Gas limits the dapp set for the bundler to keep rather than estimate. Each one left out is
+        // still estimated; extractTransactionData already refused a malformed set before the dialog.
+        const gas = gasLimitsFromCapability(
+          transactionRequest?.capabilities?.gasLimits as GasLimitsCapability | undefined
+        );
         const options =
-          transactionRequest?.permissionId || transactionRequest?.from
-            ? { permissionId: transactionRequest?.permissionId, from: transactionRequest?.from }
+          transactionRequest?.permissionId || transactionRequest?.from || gas
+            ? { permissionId: transactionRequest?.permissionId, from: transactionRequest?.from, gas }
             : undefined;
 
         const bundledResult = await account.sendCalls(

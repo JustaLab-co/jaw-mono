@@ -39,6 +39,8 @@ import {
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
+  gasLimitsFromCapability,
+  type GasLimitsCapability,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -129,6 +131,19 @@ const formatExpiryDate = (timestamp: number): string => {
 const swapDestinationOf = (value: unknown): Address | null | undefined => {
   if (value === undefined) return undefined;
   return typeof value === 'string' && isAddress(value) ? getAddress(value) : null;
+};
+
+/**
+ * The userOp gas limits the requester set for the bundler to keep rather than estimate, or why
+ * they cannot be read. A set that cannot be read refuses the request on open, never silently
+ * dropped: the requester set them because the estimate is too low for this grant.
+ */
+const gasLimitsOf = (value: unknown): { gas?: ReturnType<typeof gasLimitsFromCapability>; gasRefusal?: string } => {
+  try {
+    return { gas: gasLimitsFromCapability(value as GasLimitsCapability | undefined) };
+  } catch (error) {
+    return { gasRefusal: error instanceof Error ? error.message : 'capabilities.gasLimits is invalid' };
+  }
 };
 
 // Token info cache type
@@ -245,6 +260,7 @@ export const PermissionModal = ({
         // permission does not bring it back.
         prefundSpender: grantParams.capabilities?.prefundSpender === true,
         swapDestination: swapDestinationOf(grantParams.capabilities?.swapDestination),
+        ...gasLimitsOf(grantParams.capabilities?.gasLimits),
       };
     } else {
       const params = permissionRequest.params as WalletRevokePermissionsRequest['params'];
@@ -603,13 +619,16 @@ export const PermissionModal = ({
   const swapDestination =
     permissionDetails && 'swapDestination' in permissionDetails ? permissionDetails.swapDestination : undefined;
 
+  const gasRefusal = permissionDetails && 'spender' in permissionDetails ? permissionDetails.gasRefusal : undefined;
+  const refusal = swapDestination === null ? 'capabilities.swapDestination must be a token address' : gasRefusal;
+
   // RequestModals passes onError inline, so without the latch every re-render refuses again.
   const refusedRef = useRef(false);
   useEffect(() => {
-    if (swapDestination !== null || refusedRef.current) return;
+    if (!refusal || refusedRef.current) return;
     refusedRef.current = true;
-    onError?.(new Error('capabilities.swapDestination must be a token address'), standardErrorCodes.rpc.invalidParams);
-  }, [swapDestination, onError]);
+    onError?.(new Error(refusal), standardErrorCodes.rpc.invalidParams);
+  }, [refusal, onError]);
 
   // Token info for spend tokens, the swap destination, and any call target that turns out to be a token.
   useEffect(() => {
@@ -725,7 +744,9 @@ export const PermissionModal = ({
 
         // Account.grantPermissions with paymaster URL and context for ERC-20 payment. The prefund
         // is the one the screen showed; core checks it and fails the grant rather than send
-        // anything else.
+        // anything else. Gas limits the requester set go along for the bundler to keep.
+        const opts = grantOptions(prefund, grantNote.note);
+        const gas = permissionDetails.gas;
         const result = await account.grantPermissions(
           permissionDetails.expiry,
           permissionDetails.spender,
@@ -736,7 +757,7 @@ export const PermissionModal = ({
           computedPaymasterUrl,
           computedPaymasterContext,
           permissionDetails.address,
-          grantOptions(prefund, grantNote.note)
+          gas ? { ...opts, gas } : opts
         );
 
         console.log('Permissions granted:', result);

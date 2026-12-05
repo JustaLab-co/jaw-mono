@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { extractTransactionData } from './tx-handler';
+
+vi.mock('@jaw.id/core', async (importActual) => ({
+  ...(await importActual<typeof import('@jaw.id/core')>()),
+  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
+  gasLimitsFromCapability: (await import('../testing/gas-limits-standin')).gasLimitsFromCapability,
+}));
 
 const CHAIN = { id: 421614, rpcUrl: 'https://arb-sepolia.test' };
 const TO = '0x0987654321098765432109876543210987654321';
@@ -87,5 +93,27 @@ describe('extractTransactionData / wallet_sendCalls envelopes', () => {
     );
 
     expect(result.capabilities).toEqual({ jawRelayOrder });
+  });
+});
+
+/**
+ * A dapp sets gas limits because the bundler's estimate is too low for its calls. Ones keys cannot
+ * read are refused before the dialog opens (page.tsx answers -32602), never dropped and estimated.
+ */
+describe('extractTransactionData / gasLimits capability', () => {
+  const sendWith = (gasLimits: unknown) =>
+    extractTransactionData(
+      'wallet_sendCalls',
+      [{ version: '2.0.0', chainId: '0x66eee', calls: [{ to: TO, data: '0x' }], capabilities: { gasLimits } }],
+      CHAIN
+    );
+
+  it('refuses a limit that is not a hex quantity', () => {
+    expect(() => sendWith({ callGasLimit: '5500000' })).toThrow(/callGasLimit/);
+  });
+
+  it('carries limits it can read through for the screen', () => {
+    const gasLimits = { optional: true, verificationGasLimit: '0x493e0' };
+    expect(sendWith(gasLimits).capabilities).toEqual({ gasLimits });
   });
 });

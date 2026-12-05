@@ -83,8 +83,11 @@ vi.mock('@jaw.id/ui', async (importActual) => {
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
+  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
+  const { gasLimitsFromCapability } = await import('../../testing/gas-limits-standin');
   return {
     ...actual,
+    gasLimitsFromCapability,
     handleGetCapabilitiesRequest: async () => {
       if (capabilitiesFail) throw new Error('offline');
       return feeTokenCapability ? { '0x2105': { feeToken: feeTokenCapability } } : {};
@@ -208,6 +211,28 @@ describe('TransactionModal sends what the owner confirms', () => {
     await confirm();
 
     expect(sendCalls.mock.calls[0][1]).toBeUndefined();
+  });
+
+  it('wallet_sendCalls hands the gas limits the dapp asked for to sendCalls', async () => {
+    await open({
+      ...request(),
+      from: undefined,
+      capabilities: { gasLimits: { optional: true, verificationGasLimit: '0x493e0', callGasLimit: '0x53ec60' } },
+    });
+    await confirm();
+
+    expect(sendCalls.mock.calls[0][1]).toEqual({
+      permissionId: undefined,
+      from: undefined,
+      gas: { verificationGasLimit: 300_000n, callGasLimit: 5_500_000n },
+    });
+  });
+
+  it('wallet_sendCalls without gas limits leaves gas unset', async () => {
+    await open(request());
+    await confirm();
+
+    expect(sendCalls.mock.calls[0][1].gas).toBeUndefined();
   });
 
   it('eth_sendTransaction goes through sendTransaction and reports its hash', async () => {

@@ -45,7 +45,9 @@ vi.mock('@jaw.id/ui', async (importActual) => {
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
-  return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
+  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
+  const { gasLimitsFromCapability } = await import('../../testing/gas-limits-standin');
+  return { ...actual, gasLimitsFromCapability, handleGetCapabilitiesRequest: async () => ({}) };
 });
 
 // The relay is read over axios, outside the fetch the refusing account fakes, so
@@ -438,5 +440,71 @@ describe('PermissionModal and the note of a permission', () => {
     await open(REQUEST);
 
     expect(dialogProps.note).toBe('Daily DCA into ETH');
+  });
+});
+
+/**
+ * A dapp can set the userOp gas limits the bundler would otherwise estimate too low. Keys hands
+ * them to the grant as asked, and refuses a set it cannot read before anything can be confirmed.
+ */
+describe('PermissionModal gas limits', () => {
+  const grantWith = (capabilities?: Record<string, unknown>) => ({
+    method: 'wallet_grantPermissions' as const,
+    params: [
+      {
+        expiry: Math.floor(Date.now() / 1000) + 86_400,
+        spender: '0x2222222222222222222222222222222222222222',
+        permissions: {
+          calls: [
+            { target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', functionSignature: 'transfer(address,uint256)' },
+          ],
+        },
+        ...(capabilities ? { capabilities } : {}),
+      },
+    ],
+  });
+  const render = async (request: unknown, onError = vi.fn()) => {
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={request as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={onError}
+        />
+      );
+    });
+    return onError;
+  };
+
+  it('hands the grant the gas limits the dapp asked for', async () => {
+    await render(
+      grantWith({ gasLimits: { optional: true, verificationGasLimit: '0x493e0', callGasLimit: '0x53ec60' } })
+    );
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(grantPermissions).toHaveBeenCalledTimes(1);
+    expect(grantPermissions.mock.calls[0][6]).toEqual({
+      gas: { verificationGasLimit: 300_000n, callGasLimit: 5_500_000n },
+    });
+  });
+
+  it('leaves gas unset when the dapp sets none', async () => {
+    await render(grantWith());
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(grantPermissions).toHaveBeenCalledTimes(1);
+    expect(grantPermissions.mock.calls[0][6]?.gas).toBeUndefined();
+  });
+
+  it('refuses gas limits it cannot read with -32602, once, and grants nothing', async () => {
+    const onError = await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }));
+    // A re-render must not refuse a second time.
+    await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }), onError);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+    expect(grantPermissions).not.toHaveBeenCalled();
   });
 });

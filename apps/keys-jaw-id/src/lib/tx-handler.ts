@@ -1,5 +1,12 @@
 import type { Address, Hex } from 'viem';
-import type { ViemRPCReturnType, ViemRPCParams, RequestCapabilities, PermissionsCapability } from '@jaw.id/core';
+import {
+  gasLimitsFromCapability,
+  type ViemRPCReturnType,
+  type ViemRPCParams,
+  type RequestCapabilities,
+  type PermissionsCapability,
+  type GasLimitsCapability,
+} from '@jaw.id/core';
 import type { TransactionRequestData } from '../components/TransactionModal';
 
 // ==========================================
@@ -74,6 +81,10 @@ export function extractTransactionData(
       capabilities?.paymasterService as { context?: Record<string, unknown> } | undefined
     )?.context;
     const effectivePaymasterContext = capabilitiesPaymasterContext || chain?.paymaster?.context;
+
+    // Gas limits the dapp set for the bundler to keep. Read here only to refuse a set that cannot be
+    // read before the dialog opens; the modal reads them again from the capabilities it sends with.
+    gasLimitsFromCapability(capabilities?.gasLimits as GasLimitsCapability | undefined);
 
     // Extract permissionId from capabilities if present
     const permissionId = (capabilities?.permissions as PermissionsCapability | undefined)?.id;
