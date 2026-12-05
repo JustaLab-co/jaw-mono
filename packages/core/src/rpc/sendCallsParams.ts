@@ -78,7 +78,8 @@ function normalizeGasLimits(gasLimits: unknown, method: string): GasLimitsCapabi
     if (!isRecord(gasLimits)) {
         throw standardErrors.rpc.invalidParams(`${method}: capabilities.gasLimits must be an object`);
     }
-    const out: GasLimitsCapability = {};
+    // Kept as sent, so a wallet that cannot set the limits can still tell it may go ahead without them.
+    const out: GasLimitsCapability = gasLimits.optional === true ? { optional: true } : {};
     for (const field of GAS_LIMIT_FIELDS) {
         const value = optionalHexQuantity(gasLimits[field], method, `capabilities.gasLimits.${field}`);
         if (value !== undefined) out[field] = value;

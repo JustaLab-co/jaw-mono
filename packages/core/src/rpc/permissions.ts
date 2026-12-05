@@ -166,8 +166,10 @@ export type PermissionsCapability = {
     id: `0x${string}`;
 };
 
-/** Gas limits a dapp sets on a `wallet_sendCalls` userOp, as hex quantities. */
+/** Gas limits a dapp sets on the userOp of a `wallet_sendCalls` or a grant, as hex quantities. */
 export type GasLimitsCapability = {
+    /** EIP-5792: a wallet that cannot set the limits may go ahead without them */
+    optional?: boolean;
     /** Gas for executing the calls */
     callGasLimit?: `0x${string}`;
     /** Gas for the account's validation of the userOp, including account deployment */
@@ -193,8 +195,9 @@ export type RequestCapabilities = {
      */
     prefundSpender?: boolean;
     /**
-     * On `wallet_sendCalls`, gas limits for the userOp as hex quantities. Each one given replaces
-     * the bundler's estimate for that field.
+     * On `wallet_sendCalls` and `wallet_grantPermissions`, gas limits for the userOp as hex
+     * quantities. Each one given replaces the bundler's estimate for that field. keys.jaw.id
+     * honours them; the app-specific dialog does not yet, and refuses them unless `optional`.
      */
     gasLimits?: GasLimitsCapability;
     /** Additional capabilities can be added here */

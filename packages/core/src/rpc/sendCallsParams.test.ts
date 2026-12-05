@@ -255,6 +255,14 @@ describe('gasLimits capability', () => {
         expect(result.capabilities).toEqual(capabilities);
     });
 
+    it('keeps optional as sent, so a wallet that cannot set the limits may go ahead without them', () => {
+        const result = normalizeSendCallsParams([
+            { ...viemV2Params, capabilities: { gasLimits: { optional: true, callGasLimit: '0x53ec60' } } },
+        ]);
+
+        expect(result.capabilities?.gasLimits).toEqual({ optional: true, callGasLimit: '0x53ec60' });
+    });
+
     it('hex-encodes a gas limit given as a number or decimal string', () => {
         const result = normalizeSendCallsParams([
             { ...viemV2Params, capabilities: { gasLimits: { callGasLimit: 5500000, preVerificationGas: '50000' } } },

@@ -625,6 +625,7 @@ export function fetchTokenQuotes(paymasterUrl: string, chainId: number, tokens: 
 
 // @public
 export type GasLimitsCapability = {
+    optional?: boolean;
     callGasLimit?: `0x${string}`;
     verificationGasLimit?: `0x${string}`;
     preVerificationGas?: `0x${string}`;
