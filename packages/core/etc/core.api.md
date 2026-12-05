@@ -30,12 +30,14 @@ export class Account {
     calculateGasCost(calls: TransactionCall[], options?: {
         permissionId?: Hex;
         address?: Address_2;
+        gas?: UserOpGasLimits;
     }): Promise<string>;
     get chainId(): number;
     static create(config: AccountConfig, options: CreateAccountOptions): Promise<Account>;
     estimateGas(calls: TransactionCall[], options?: {
         permissionId?: Hex;
         address?: Address_2;
+        gas?: UserOpGasLimits;
     }): Promise<bigint>;
     static fromLocalAccount(config: AccountConfig, localAccount: LocalAccount, options?: {
         eip7702?: boolean;
@@ -551,6 +553,7 @@ export function estimateErc20PaymasterCosts(smartAccount: SmartAccount, calls: A
 }>, chain: Chain, paymasterUrl: string, tokens: TokenInfo[], options?: {
     permissionId?: Hex;
     apiKey?: string;
+    gas?: UserOpGasLimits;
 }): Promise<TokenEstimate[]>;
 
 // @public (undocumented)
@@ -621,6 +624,17 @@ export function fetchRPCRequest(request: RequestArguments, rpcUrl: string): Prom
 export function fetchTokenQuotes(paymasterUrl: string, chainId: number, tokens: Address_2[]): Promise<TokenQuote[]>;
 
 // @public
+export type GasLimitsCapability = {
+    optional?: boolean;
+    callGasLimit?: `0x${string}`;
+    verificationGasLimit?: `0x${string}`;
+    preVerificationGas?: `0x${string}`;
+};
+
+// @public
+export function gasLimitsFromCapability(gasLimits: unknown, method?: string): UserOpGasLimits | undefined;
+
+// @public
 export function generateKeyPair(): Promise<CryptoKeyPair>;
 
 // @public (undocumented)
@@ -640,6 +654,7 @@ export function getSupportedChains(showTestnets?: boolean): readonly Chain_2[];
 
 // @public
 export interface GrantPermissionsOptions {
+    gas?: UserOpGasLimits;
     note?: string;
     prefund?: SpenderPrefund;
 }
@@ -1171,6 +1186,7 @@ export type RequestCapabilities = {
     paymasterService?: PaymasterServiceCapability;
     permissions?: PermissionsCapability;
     prefundSpender?: boolean;
+    gasLimits?: GasLimitsCapability;
     [key: string]: unknown;
 };
 
@@ -1264,6 +1280,7 @@ export const SDK_VERSION: string;
 // @public
 export interface SendCallsOptions {
     from?: Address_2;
+    gas?: UserOpGasLimits;
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
     permissionId?: Hex;
 }
@@ -1679,6 +1696,13 @@ export interface UserOpGasFields {
     preVerificationGas: bigint;
     // (undocumented)
     verificationGasLimit: bigint;
+}
+
+// @public
+export interface UserOpGasLimits {
+    callGasLimit?: bigint;
+    preVerificationGas?: bigint;
+    verificationGasLimit?: bigint;
 }
 
 // @public (undocumented)

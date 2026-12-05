@@ -27,6 +27,7 @@ import {
     normalizeSendCallsParams,
     normalizeSendTransactionParams,
 } from '../../rpc/index.js';
+import type { GasLimitsCapability } from '../../rpc/permissions.js';
 import { store, SDKChain } from '../../store/index.js';
 import { ensureIntNumber } from '../../utils/index.js';
 import { resolveDestination } from '../../addFunds/destination.js';
@@ -274,6 +275,16 @@ export class AppSpecificSigner extends JAWSigner {
                     normalized?.method === 'wallet_sendCalls'
                         ? normalized.params
                         : normalizeSendCallsParams(request.params);
+
+                // This dialog does not put the dapp's gas limits on the userOp yet, so a request
+                // that needs them is refused, as before they were a supported capability, rather
+                // than sent on the bundler's estimate. Marked optional, it goes ahead without them.
+                const gasLimits = callsData.capabilities?.gasLimits as GasLimitsCapability | undefined;
+                if (gasLimits !== undefined && gasLimits.optional !== true) {
+                    throw standardErrors.provider.unsupportedNonOptionalCapability(
+                        'wallet_sendCalls: this wallet does not set gasLimits yet; mark the capability optional to send without them'
+                    );
+                }
 
                 // Resolve chain: param chainId -> current chain -> defaultChainId
                 const resolvedChain = this.resolveChain(callsData.chainId);

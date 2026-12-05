@@ -2,6 +2,7 @@ import { encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
 import { NATIVE_TOKEN } from '../rpc/permissions.js';
 import type { PermissionsDetail } from '../rpc/permissions.js';
 import { withApprovalMargin } from './erc20Paymaster.js';
+import type { UserOpGasLimits } from './smartAccount.js';
 
 /**
  * The spender of a permission sends every userOp that permission authorises, and
@@ -148,6 +149,11 @@ export interface GrantPermissionsOptions {
      * transaction costs.
      */
     prefund?: SpenderPrefund;
+    /**
+     * Gas limits for the grant's userOp. Each one given replaces the bundler's estimate for that
+     * field; the rest are still estimated.
+     */
+    gas?: UserOpGasLimits;
     /**
      * What the app that asked says the permission is for, as the grant screen showed it. Checked
      * and stored next to the permission; never signed. See `normalizePermissionNote`.

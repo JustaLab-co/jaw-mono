@@ -89,3 +89,25 @@ describe('extractTransactionData / wallet_sendCalls envelopes', () => {
     expect(result.capabilities).toEqual({ jawRelayOrder });
   });
 });
+
+/**
+ * A dapp sets gas limits because the bundler's estimate is too low for its calls. Ones keys cannot
+ * read are refused before the dialog opens (page.tsx answers -32602), never dropped and estimated.
+ */
+describe('extractTransactionData / gasLimits capability', () => {
+  const sendWith = (gasLimits: unknown) =>
+    extractTransactionData(
+      'wallet_sendCalls',
+      [{ version: '2.0.0', chainId: '0x66eee', calls: [{ to: TO, data: '0x' }], capabilities: { gasLimits } }],
+      CHAIN
+    );
+
+  it('refuses a limit that is not a quantity', () => {
+    expect(() => sendWith({ callGasLimit: 'lots' })).toThrow(/callGasLimit/);
+  });
+
+  it('carries limits it can read through for the screen', () => {
+    const gasLimits = { optional: true, verificationGasLimit: '0x493e0' };
+    expect(sendWith(gasLimits).capabilities).toEqual({ gasLimits });
+  });
+});

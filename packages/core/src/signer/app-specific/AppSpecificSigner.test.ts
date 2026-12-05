@@ -424,6 +424,43 @@ describe('AppSpecificSigner', () => {
             );
         });
 
+        // The app-specific dialog does not put the dapp's gas limits on the userOp, so a request
+        // that needs them is refused as an unsupported capability rather than sent on the
+        // bundler's estimate. One marked optional goes ahead without them, as EIP-5792 allows.
+        describe('a gasLimits capability', () => {
+            const sendWith = (gasLimits: object) =>
+                signer.request({
+                    method: 'wallet_sendCalls',
+                    params: [
+                        {
+                            version: '2.0.0',
+                            from: '0x1234567890123456789012345678901234567890',
+                            chainId: '0x1',
+                            calls: [{ to: '0x0987654321098765432109876543210987654321', data: '0x' }],
+                            capabilities: { gasLimits },
+                        },
+                    ],
+                });
+
+            it('it needs is refused with 5700 and no dialog', async () => {
+                await expect(sendWith({ callGasLimit: '0x53ec60' })).rejects.toMatchObject({ code: 5700 });
+                expect(mockUIHandler.request).not.toHaveBeenCalled();
+            });
+
+            it('marked optional goes to the dialog', async () => {
+                (mockUIHandler.request as Mock).mockResolvedValue({
+                    id: 'test-response-id',
+                    approved: true,
+                    data: { id: '0xbatchId', chainId: 1 },
+                } satisfies UIResponse<{ id: string; chainId: number }>);
+
+                await expect(sendWith({ optional: true, callGasLimit: '0x53ec60' })).resolves.toEqual({
+                    id: '0xbatchId',
+                    chainId: 1,
+                });
+            });
+        });
+
         it('should reject an eth_sendTransaction without `to` with -32602 and no dialog', async () => {
             // Arrange
             const request: RequestArguments = {

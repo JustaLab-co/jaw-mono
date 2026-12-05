@@ -22,6 +22,7 @@ export { type AccountRecord } from './accountRecord.js';
 
 // Advanced: Temporary smart account for signing on behalf of another account
 export { createSmartAccountForAddress } from './smartAccount.js';
+export type { UserOpGasLimits } from './smartAccount.js';
 
 // EIP-7702 delegation utilities
 export { isDelegatedToImplementation } from './delegation.js';

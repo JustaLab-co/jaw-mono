@@ -19,6 +19,8 @@ type DialogProps = {
   swapDestination?: string;
 };
 let dialogProps: DialogProps = {};
+/** The gas limits the modal handed the gas estimate, on the last render. */
+let estimatedGas: unknown;
 let storedPermission: unknown = null;
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -29,17 +31,20 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       return null;
     },
     usePermissionRevocation: () => ({ permission: storedPermission, loading: false, problem: null }),
-    useGasEstimation: () => ({
-      gasFee: '',
-      gasFeeLoading: false,
-      gasEstimationError: '',
-      tokenEstimates: [],
-      estimatingTokenCosts: false,
-      selectedFeeToken: null,
-      setSelectedFeeToken: () => undefined,
-      isPayingWithErc20: false,
-      refetch: () => undefined,
-    }),
+    useGasEstimation: (params: { gas?: unknown }) => {
+      estimatedGas = params.gas;
+      return {
+        gasFee: '',
+        gasFeeLoading: false,
+        gasEstimationError: '',
+        tokenEstimates: [],
+        estimatingTokenCosts: false,
+        selectedFeeToken: null,
+        setSelectedFeeToken: () => undefined,
+        isPayingWithErc20: false,
+        refetch: () => undefined,
+      };
+    },
   };
 });
 
@@ -438,5 +443,85 @@ describe('PermissionModal and the note of a permission', () => {
     await open(REQUEST);
 
     expect(dialogProps.note).toBe('Daily DCA into ETH');
+  });
+});
+
+/**
+ * A dapp can set the userOp gas limits the bundler would otherwise estimate too low. Keys hands
+ * them to the grant as asked, and refuses a set it cannot read before anything can be confirmed.
+ */
+describe('PermissionModal gas limits', () => {
+  const grantWith = (capabilities?: Record<string, unknown>) => ({
+    method: 'wallet_grantPermissions' as const,
+    params: [
+      {
+        expiry: Math.floor(Date.now() / 1000) + 86_400,
+        spender: '0x2222222222222222222222222222222222222222',
+        permissions: {
+          calls: [
+            { target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', functionSignature: 'transfer(address,uint256)' },
+          ],
+        },
+        ...(capabilities ? { capabilities } : {}),
+      },
+    ],
+  });
+  const render = async (request: unknown, onError = vi.fn()) => {
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={request as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={onError}
+        />
+      );
+    });
+    return onError;
+  };
+
+  it('hands the grant the gas limits the dapp asked for', async () => {
+    await render(
+      grantWith({ gasLimits: { optional: true, verificationGasLimit: '0x493e0', callGasLimit: '0x53ec60' } })
+    );
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(grantPermissions).toHaveBeenCalledTimes(1);
+    expect(grantPermissions.mock.calls[0][6]).toEqual({
+      gas: { verificationGasLimit: 300_000n, callGasLimit: 5_500_000n },
+    });
+    // The fee shown is priced over the limits the grant is sent with.
+    expect(estimatedGas).toEqual(grantPermissions.mock.calls[0][6].gas);
+  });
+
+  it('leaves gas unset when the dapp sets none', async () => {
+    await render(grantWith());
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(grantPermissions).toHaveBeenCalledTimes(1);
+    expect(grantPermissions.mock.calls[0][6]?.gas).toBeUndefined();
+    expect(estimatedGas).toBeUndefined();
+  });
+
+  it('refuses once when the note is refused too', async () => {
+    const request = grantWith({ gasLimits: { callGasLimit: 'lots' } });
+    (request.params[0] as Record<string, unknown>).note = 42;
+    const onError = await render(request);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+  });
+
+  it('refuses gas limits it cannot read with -32602, once, and offers nothing to confirm', async () => {
+    const onError = await render(grantWith({ gasLimits: { callGasLimit: 'lots' } }));
+    // A re-render must not refuse a second time.
+    await render(grantWith({ gasLimits: { callGasLimit: 'lots' } }), onError);
+    // The refusal goes out before the request closes; nothing on screen may grant meanwhile.
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+    expect(grantPermissions).not.toHaveBeenCalled();
   });
 });

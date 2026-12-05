@@ -80,6 +80,7 @@ import {
     type Permission,
 } from '../rpc/permissions.js';
 import { notifyReceiptReceived } from '../analytics/index.js';
+import { gasLimitOverrides } from './userOpGasLimits.js';
 
 export type FindOwnerIndexParams = {
     /**
@@ -374,7 +375,8 @@ export async function sendTransaction(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
-    localAccount?: LocalAccount
+    localAccount?: LocalAccount,
+    gas?: UserOpGasLimits
 ): Promise<Hash> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
@@ -389,6 +391,7 @@ export async function sendTransaction(
         account: smartAccount,
         calls: finalCalls,
         ...(authorization ? { authorization } : {}),
+        ...gasLimitOverrides(gas),
     });
 
     const receipt = await waitForOperationReceipt(bundlerClient, userOpHash);
@@ -409,6 +412,19 @@ export async function sendTransaction(
 
 type OnUserOpSigned = (userOpHash: Hash) => void | Promise<void>;
 
+/**
+ * Gas limits a caller sets on a userOp. Each one given replaces the bundler's estimate for that
+ * field; the rest are still estimated.
+ */
+export interface UserOpGasLimits {
+    /** Gas for executing the calls */
+    callGasLimit?: bigint;
+    /** Gas for the account's validation of the userOp, including account deployment */
+    verificationGasLimit?: bigint;
+    /** Gas paid to the bundler for overhead outside execution and validation */
+    preVerificationGas?: bigint;
+}
+
 // Three steps rather than viem's one, so the caller has the hash even when the
 // answer to eth_sendUserOperation is lost after the bundler took the op.
 async function submitUserOperation(
@@ -417,13 +433,15 @@ async function submitUserOperation(
     chainId: number,
     calls: Array<{ to: Address; value: bigint; data: Hex }>,
     authorization: PreparedCalls['authorization'],
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    gas?: UserOpGasLimits
 ): Promise<Hash> {
     // The union over entry point versions does not narrow here; viem casts the same way.
     const prepared = (await bundlerClient.prepareUserOperation({
         account: smartAccount,
         calls,
         ...(authorization ? { authorization } : {}),
+        ...gasLimitOverrides(gas),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
     const { address, version } = smartAccount.entryPoint;
@@ -452,7 +470,8 @@ export async function sendCalls(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     localAccount?: LocalAccount,
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    gas?: UserOpGasLimits
 ): Promise<BundledTransactionResult> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
@@ -469,7 +488,8 @@ export async function sendCalls(
         chain.id,
         finalCalls,
         authorization,
-        onSigned
+        onSigned,
+        gas
     );
 
     return {
@@ -544,7 +564,8 @@ export async function sendCallsWithPermission(
     localAccount?: LocalAccount,
     approvalCall?: { to: Address; value?: bigint; data: Hex },
     permissionCall?: { to: Address; value: bigint; data: Hex },
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    gas?: UserOpGasLimits
 ): Promise<BundledTransactionResult> {
     // A caller that sized an ERC-20 paymaster approval already built this call to
     // size it over; reuse it rather than fetching the permission a second time and
@@ -584,7 +605,8 @@ export async function sendCallsWithPermission(
         chain.id,
         finalCalls,
         authorization,
-        onSigned
+        onSigned,
+        gas
     );
 
     return {
@@ -601,11 +623,12 @@ export async function estimateUserOpGas(
         data?: Hex;
     }>,
     chain: Chain,
-    paymasterUrlOverride?: string
+    paymasterUrlOverride?: string,
+    gas?: UserOpGasLimits
 ): Promise<bigint> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride);
 
-    const gasEstimate = await bundlerClient.estimateUserOperationGas({
+    const estimate = await bundlerClient.estimateUserOperationGas({
         account: smartAccount,
         calls: calls.map((call) => ({
             to: call.to,
@@ -614,7 +637,7 @@ export async function estimateUserOpGas(
         })),
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    return sumGasLimits(estimate, gas);
 }
 
 /**
@@ -626,6 +649,7 @@ export async function estimateUserOpGas(
  * @param chain - The chain to estimate on
  * @param permissionId - The ID (hash) of the permission to use
  * @param apiKey - API key for fetching permission from relay
+ * @param gas - Limits the caller set, each counted in place of the estimate
  * @returns The estimated gas amount
  */
 export async function estimateUserOpGasWithPermission(
@@ -637,7 +661,8 @@ export async function estimateUserOpGasWithPermission(
     }>,
     chain: Chain,
     permissionId: Hex,
-    apiKey?: string
+    apiKey?: string,
+    gas?: UserOpGasLimits
 ): Promise<bigint> {
     // Built the same way the send builds it, so what is estimated stays the shape
     // that goes out.
@@ -648,12 +673,18 @@ export async function estimateUserOpGasWithPermission(
 
     const bundlerClient = getBundlerClient(chain);
 
-    const gasEstimate = await bundlerClient.estimateUserOperationGas({
+    const estimate = await bundlerClient.estimateUserOperationGas({
         account: smartAccount,
         calls: [permissionCall],
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    return sumGasLimits(estimate, gas);
+}
+
+/** The three limits a fee is priced from, each one the caller set in place of the estimate. */
+function sumGasLimits(estimate: Required<UserOpGasLimits>, gas: UserOpGasLimits | undefined): bigint {
+    const limits = { ...estimate, ...gasLimitOverrides(gas) };
+    return limits.callGasLimit + limits.preVerificationGas + limits.verificationGasLimit;
 }
 
 /**
