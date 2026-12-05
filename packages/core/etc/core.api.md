@@ -628,7 +628,7 @@ export type GasLimitsCapability = {
 };
 
 // @public
-export function gasLimitsFromCapability(gasLimits: GasLimitsCapability | undefined): UserOpGasLimits | undefined;
+export function gasLimitsFromCapability(gasLimits: unknown, method?: string): UserOpGasLimits | undefined;
 
 // @public
 export function generateKeyPair(): Promise<CryptoKeyPair>;

@@ -5,7 +5,6 @@ import {
   type ViemRPCParams,
   type RequestCapabilities,
   type PermissionsCapability,
-  type GasLimitsCapability,
 } from '@jaw.id/core';
 import type { TransactionRequestData } from '../components/TransactionModal';
 
@@ -84,7 +83,7 @@ export function extractTransactionData(
 
     // Gas limits the dapp set for the bundler to keep. Read here only to refuse a set that cannot be
     // read before the dialog opens; the modal reads them again from the capabilities it sends with.
-    gasLimitsFromCapability(capabilities?.gasLimits as GasLimitsCapability | undefined);
+    gasLimitsFromCapability(capabilities?.gasLimits);
 
     // Extract permissionId from capabilities if present
     const permissionId = (capabilities?.permissions as PermissionsCapability | undefined)?.id;

@@ -283,6 +283,23 @@ describe('gasLimits capability', () => {
         });
     });
 
+    // keys.jaw.id reads the capability straight off the request, without normalizeSendCallsParams
+    // in front, so the reader refuses what it cannot read rather than drop or misread it.
+    it.each([
+        ['a limit that is not a quantity', { callGasLimit: 'lots' }],
+        ['a negative limit', { verificationGasLimit: -1 }],
+        ['a capability that is not an object', '0x53ec60'],
+    ])('refuses %s with -32602', (_, gasLimits) => {
+        expectInvalidParams(() => gasLimitsFromCapability(gasLimits as never));
+    });
+
+    it('reads a limit given as a number or decimal string, as the request normalizer does', () => {
+        expect(gasLimitsFromCapability({ callGasLimit: 5500000, verificationGasLimit: '300000' } as never)).toEqual({
+            callGasLimit: 5_500_000n,
+            verificationGasLimit: 300_000n,
+        });
+    });
+
     it('reads an absent or empty capability as no limits', () => {
         expect(gasLimitsFromCapability(undefined)).toBeUndefined();
         expect(gasLimitsFromCapability({})).toBeUndefined();

@@ -40,7 +40,6 @@ import {
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
   gasLimitsFromCapability,
-  type GasLimitsCapability,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -140,7 +139,7 @@ const swapDestinationOf = (value: unknown): Address | null | undefined => {
  */
 const gasLimitsOf = (value: unknown): { gas?: ReturnType<typeof gasLimitsFromCapability>; gasRefusal?: string } => {
   try {
-    return { gas: gasLimitsFromCapability(value as GasLimitsCapability | undefined) };
+    return { gas: gasLimitsFromCapability(value, 'wallet_grantPermissions') };
   } catch (error) {
     return { gasRefusal: error instanceof Error ? error.message : 'capabilities.gasLimits is invalid' };
   }

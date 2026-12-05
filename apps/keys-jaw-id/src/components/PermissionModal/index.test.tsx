@@ -45,9 +45,7 @@ vi.mock('@jaw.id/ui', async (importActual) => {
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
-  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
-  const { gasLimitsFromCapability } = await import('../../testing/gas-limits-standin');
-  return { ...actual, gasLimitsFromCapability, handleGetCapabilitiesRequest: async () => ({}) };
+  return { ...actual, handleGetCapabilitiesRequest: async () => ({}) };
 });
 
 // The relay is read over axios, outside the fetch the refusing account fakes, so
@@ -499,7 +497,7 @@ describe('PermissionModal gas limits', () => {
   });
 
   it('refuses once when the note is refused too', async () => {
-    const request = grantWith({ gasLimits: { callGasLimit: '5500000' } });
+    const request = grantWith({ gasLimits: { callGasLimit: 'lots' } });
     (request.params[0] as Record<string, unknown>).note = 42;
     const onError = await render(request);
 
@@ -508,9 +506,9 @@ describe('PermissionModal gas limits', () => {
   });
 
   it('refuses gas limits it cannot read with -32602, once, and offers nothing to confirm', async () => {
-    const onError = await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }));
+    const onError = await render(grantWith({ gasLimits: { callGasLimit: 'lots' } }));
     // A re-render must not refuse a second time.
-    await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }), onError);
+    await render(grantWith({ gasLimits: { callGasLimit: 'lots' } }), onError);
     // The refusal goes out before the request closes; nothing on screen may grant meanwhile.
     await act(async () => dialogProps.onConfirm?.());
 

@@ -67,8 +67,6 @@ vi.mock('@jaw.id/ui', async (importActual) => ({
 const estimateErc20 = vi.fn<() => Promise<TokenEstimate[]>>();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
-  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
-  gasLimitsFromCapability: (await import('../../testing/gas-limits-standin')).gasLimitsFromCapability,
   handleGetCapabilitiesRequest: async () => ({ '0x14a34': { feeToken: { supported: true } } }),
   estimateErc20PaymasterCosts: () => estimateErc20(),
 }));

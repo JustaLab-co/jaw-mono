@@ -74,27 +74,33 @@ function assertCapabilitiesSupported(capabilities: Record<string, unknown>): voi
 const GAS_LIMIT_FIELDS = ['callGasLimit', 'verificationGasLimit', 'preVerificationGas'] as const;
 
 /** Validates a `gasLimits` capability and hex-encodes each limit it sets. */
-function normalizeGasLimits(gasLimits: unknown): GasLimitsCapability {
+function normalizeGasLimits(gasLimits: unknown, method: string): GasLimitsCapability {
     if (!isRecord(gasLimits)) {
-        throw standardErrors.rpc.invalidParams(`${METHOD}: capabilities.gasLimits must be an object`);
+        throw standardErrors.rpc.invalidParams(`${method}: capabilities.gasLimits must be an object`);
     }
     const out: GasLimitsCapability = {};
     for (const field of GAS_LIMIT_FIELDS) {
-        const value = optionalHexQuantity(gasLimits[field], METHOD, `capabilities.gasLimits.${field}`);
+        const value = optionalHexQuantity(gasLimits[field], method, `capabilities.gasLimits.${field}`);
         if (value !== undefined) out[field] = value;
     }
     return out;
 }
 
 /**
- * Reads a `gasLimits` capability into the gas limits `Account.sendCalls` takes, or `undefined`
- * when the request sets none.
+ * Reads a `gasLimits` capability into the gas limits `Account.sendCalls` and
+ * `Account.grantPermissions` take, or `undefined` when the request sets none.
+ *
+ * Checked as `normalizeSendCallsParams` checks it, since keys.jaw.id reads it straight off the
+ * request: a value that is not a quantity is refused with -32602, never dropped or misread.
+ *
+ * @param method - The request it came on, named in the refusal.
  */
-export function gasLimitsFromCapability(gasLimits: GasLimitsCapability | undefined): UserOpGasLimits | undefined {
-    if (!gasLimits) return undefined;
+export function gasLimitsFromCapability(gasLimits: unknown, method: string = METHOD): UserOpGasLimits | undefined {
+    if (gasLimits === undefined || gasLimits === null) return undefined;
+    const normalized = normalizeGasLimits(gasLimits, method);
     const out: UserOpGasLimits = {};
     for (const field of GAS_LIMIT_FIELDS) {
-        const value = gasLimits[field];
+        const value = normalized[field];
         if (value !== undefined) out[field] = BigInt(value);
     }
     return Object.keys(out).length > 0 ? out : undefined;
@@ -159,7 +165,7 @@ export function normalizeSendCallsParams(params: unknown): NormalizedSendCallsPa
     if (isRecord(capabilities)) {
         assertCapabilitiesSupported(capabilities);
         if (capabilities.gasLimits !== undefined) {
-            capabilities = { ...capabilities, gasLimits: normalizeGasLimits(capabilities.gasLimits) };
+            capabilities = { ...capabilities, gasLimits: normalizeGasLimits(capabilities.gasLimits, METHOD) };
         }
     }
 

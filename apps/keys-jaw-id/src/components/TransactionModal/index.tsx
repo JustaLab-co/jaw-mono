@@ -24,7 +24,6 @@ import {
   jawPaymasterUrl,
   JAW_RPC_URL,
   gasLimitsFromCapability,
-  type GasLimitsCapability,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -376,9 +375,7 @@ export const TransactionModal = ({
       if (transactionRequest?.method === 'wallet_sendCalls') {
         // Gas limits the dapp set for the bundler to keep rather than estimate. Each one left out is
         // still estimated; extractTransactionData already refused a malformed set before the dialog.
-        const gas = gasLimitsFromCapability(
-          transactionRequest?.capabilities?.gasLimits as GasLimitsCapability | undefined
-        );
+        const gas = gasLimitsFromCapability(transactionRequest?.capabilities?.gasLimits);
         const options =
           transactionRequest?.permissionId || transactionRequest?.from || gas
             ? { permissionId: transactionRequest?.permissionId, from: transactionRequest?.from, gas }

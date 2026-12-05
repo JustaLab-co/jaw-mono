@@ -1,11 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { extractTransactionData } from './tx-handler';
-
-vi.mock('@jaw.id/core', async (importActual) => ({
-  ...(await importActual<typeof import('@jaw.id/core')>()),
-  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
-  gasLimitsFromCapability: (await import('../testing/gas-limits-standin')).gasLimitsFromCapability,
-}));
 
 const CHAIN = { id: 421614, rpcUrl: 'https://arb-sepolia.test' };
 const TO = '0x0987654321098765432109876543210987654321';
@@ -108,8 +102,8 @@ describe('extractTransactionData / gasLimits capability', () => {
       CHAIN
     );
 
-  it('refuses a limit that is not a hex quantity', () => {
-    expect(() => sendWith({ callGasLimit: '5500000' })).toThrow(/callGasLimit/);
+  it('refuses a limit that is not a quantity', () => {
+    expect(() => sendWith({ callGasLimit: 'lots' })).toThrow(/callGasLimit/);
   });
 
   it('carries limits it can read through for the screen', () => {

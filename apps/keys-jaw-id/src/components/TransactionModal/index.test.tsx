@@ -83,11 +83,8 @@ vi.mock('@jaw.id/ui', async (importActual) => {
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
-  // TODO(core): drop once @jaw.id/core exports gasLimitsFromCapability.
-  const { gasLimitsFromCapability } = await import('../../testing/gas-limits-standin');
   return {
     ...actual,
-    gasLimitsFromCapability,
     handleGetCapabilitiesRequest: async () => {
       if (capabilitiesFail) throw new Error('offline');
       return feeTokenCapability ? { '0x2105': { feeToken: feeTokenCapability } } : {};
