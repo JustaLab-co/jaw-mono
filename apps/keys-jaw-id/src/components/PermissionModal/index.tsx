@@ -622,13 +622,14 @@ export const PermissionModal = ({
   const gasRefusal = permissionDetails && 'spender' in permissionDetails ? permissionDetails.gasRefusal : undefined;
   const refusal = swapDestination === null ? 'capabilities.swapDestination must be a token address' : gasRefusal;
 
-  // RequestModals passes onError inline, so without the latch every re-render refuses again.
+  // RequestModals passes onError inline, so without the latch every re-render refuses again. A
+  // refused note has already answered the request, so this one stays quiet.
   const refusedRef = useRef(false);
   useEffect(() => {
-    if (!refusal || refusedRef.current) return;
+    if (!refusal || grantNote.refusal !== undefined || refusedRef.current) return;
     refusedRef.current = true;
     onError?.(new Error(refusal), standardErrorCodes.rpc.invalidParams);
-  }, [refusal, onError]);
+  }, [refusal, grantNote.refusal, onError]);
 
   // Token info for spend tokens, the swap destination, and any call target that turns out to be a token.
   useEffect(() => {
@@ -829,8 +830,8 @@ export const PermissionModal = ({
   // Refused on open above; nothing to show.
   if (grantNote.refusal !== undefined) return null;
 
-  // Don't render if no permission details
-  if (!permissionDetails || swapDestination === null) {
+  // Don't render if no permission details, or once refused above
+  if (!permissionDetails || refusal !== undefined) {
     return null;
   }
 

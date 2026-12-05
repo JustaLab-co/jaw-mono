@@ -498,10 +498,21 @@ describe('PermissionModal gas limits', () => {
     expect(grantPermissions.mock.calls[0][6]?.gas).toBeUndefined();
   });
 
-  it('refuses gas limits it cannot read with -32602, once, and grants nothing', async () => {
+  it('refuses once when the note is refused too', async () => {
+    const request = grantWith({ gasLimits: { callGasLimit: '5500000' } });
+    (request.params[0] as Record<string, unknown>).note = 42;
+    const onError = await render(request);
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+  });
+
+  it('refuses gas limits it cannot read with -32602, once, and offers nothing to confirm', async () => {
     const onError = await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }));
     // A re-render must not refuse a second time.
     await render(grantWith({ gasLimits: { callGasLimit: '5500000' } }), onError);
+    // The refusal goes out before the request closes; nothing on screen may grant meanwhile.
+    await act(async () => dialogProps.onConfirm?.());
 
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
