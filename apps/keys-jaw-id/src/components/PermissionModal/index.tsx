@@ -377,6 +377,8 @@ export const PermissionModal = ({
     feeTokens,
     isSponsored,
     address: permissionDetails?.address as Address | undefined,
+    // The limits the grant is sent with, so the fee shown and the approve cover them.
+    gas: permissionDetails && 'spender' in permissionDetails ? permissionDetails.gas : undefined,
     onFeeTokensUpdate: setFeeTokens,
   });
 

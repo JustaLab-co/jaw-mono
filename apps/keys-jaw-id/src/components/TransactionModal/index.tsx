@@ -222,6 +222,14 @@ export const TransactionModal = ({
     enabled: chain?.id !== undefined,
   });
 
+  // Gas limits the dapp set for the bundler to keep rather than estimate. Read once, so the fee is
+  // priced over the same limits the send carries. Each one left out is still estimated;
+  // extractTransactionData already refused a malformed set before the dialog.
+  const gas = useMemo(
+    () => gasLimitsFromCapability(transactionRequest?.capabilities?.gasLimits),
+    [transactionRequest?.capabilities?.gasLimits]
+  );
+
   // Use gas estimation hook for parallel ETH and ERC-20 estimation
   const {
     gasFee,
@@ -243,6 +251,7 @@ export const TransactionModal = ({
     isSponsored,
     permissionId,
     address: transactionRequest?.from,
+    gas,
     onFeeTokensUpdate: setFeeTokens,
   });
 
@@ -373,9 +382,6 @@ export const TransactionModal = ({
       let result: TransactionResult;
       // Use sendCalls for wallet_sendCalls, sendTransaction for eth_sendTransaction
       if (transactionRequest?.method === 'wallet_sendCalls') {
-        // Gas limits the dapp set for the bundler to keep rather than estimate. Each one left out is
-        // still estimated; extractTransactionData already refused a malformed set before the dialog.
-        const gas = gasLimitsFromCapability(transactionRequest?.capabilities?.gasLimits);
         const options =
           transactionRequest?.permissionId || transactionRequest?.from || gas
             ? { permissionId: transactionRequest?.permissionId, from: transactionRequest?.from, gas }
@@ -445,6 +451,7 @@ export const TransactionModal = ({
     transactionRequest,
     computedPaymasterUrl,
     computedPaymasterContext,
+    gas,
     onSuccess,
     onError,
     markFeeRefused,

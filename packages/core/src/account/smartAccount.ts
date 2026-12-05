@@ -80,6 +80,7 @@ import {
     type Permission,
 } from '../rpc/permissions.js';
 import { notifyReceiptReceived } from '../analytics/index.js';
+import { gasLimitOverrides } from './userOpGasLimits.js';
 
 export type FindOwnerIndexParams = {
     /**
@@ -390,9 +391,7 @@ export async function sendTransaction(
         account: smartAccount,
         calls: finalCalls,
         ...(authorization ? { authorization } : {}),
-        ...(gas?.callGasLimit !== undefined && { callGasLimit: gas.callGasLimit }),
-        ...(gas?.verificationGasLimit !== undefined && { verificationGasLimit: gas.verificationGasLimit }),
-        ...(gas?.preVerificationGas !== undefined && { preVerificationGas: gas.preVerificationGas }),
+        ...gasLimitOverrides(gas),
     });
 
     const receipt = await waitForOperationReceipt(bundlerClient, userOpHash);
@@ -442,9 +441,7 @@ async function submitUserOperation(
         account: smartAccount,
         calls,
         ...(authorization ? { authorization } : {}),
-        ...(gas?.callGasLimit !== undefined && { callGasLimit: gas.callGasLimit }),
-        ...(gas?.verificationGasLimit !== undefined && { verificationGasLimit: gas.verificationGasLimit }),
-        ...(gas?.preVerificationGas !== undefined && { preVerificationGas: gas.preVerificationGas }),
+        ...gasLimitOverrides(gas),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
     const { address, version } = smartAccount.entryPoint;
@@ -626,11 +623,12 @@ export async function estimateUserOpGas(
         data?: Hex;
     }>,
     chain: Chain,
-    paymasterUrlOverride?: string
+    paymasterUrlOverride?: string,
+    gas?: UserOpGasLimits
 ): Promise<bigint> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride);
 
-    const gasEstimate = await bundlerClient.estimateUserOperationGas({
+    const estimate = await bundlerClient.estimateUserOperationGas({
         account: smartAccount,
         calls: calls.map((call) => ({
             to: call.to,
@@ -639,7 +637,7 @@ export async function estimateUserOpGas(
         })),
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    return sumGasLimits(estimate, gas);
 }
 
 /**
@@ -651,6 +649,7 @@ export async function estimateUserOpGas(
  * @param chain - The chain to estimate on
  * @param permissionId - The ID (hash) of the permission to use
  * @param apiKey - API key for fetching permission from relay
+ * @param gas - Limits the caller set, each counted in place of the estimate
  * @returns The estimated gas amount
  */
 export async function estimateUserOpGasWithPermission(
@@ -662,7 +661,8 @@ export async function estimateUserOpGasWithPermission(
     }>,
     chain: Chain,
     permissionId: Hex,
-    apiKey?: string
+    apiKey?: string,
+    gas?: UserOpGasLimits
 ): Promise<bigint> {
     // Built the same way the send builds it, so what is estimated stays the shape
     // that goes out.
@@ -673,12 +673,18 @@ export async function estimateUserOpGasWithPermission(
 
     const bundlerClient = getBundlerClient(chain);
 
-    const gasEstimate = await bundlerClient.estimateUserOperationGas({
+    const estimate = await bundlerClient.estimateUserOperationGas({
         account: smartAccount,
         calls: [permissionCall],
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    return sumGasLimits(estimate, gas);
+}
+
+/** The three limits a fee is priced from, each one the caller set in place of the estimate. */
+function sumGasLimits(estimate: Required<UserOpGasLimits>, gas: UserOpGasLimits | undefined): bigint {
+    const limits = { ...estimate, ...gasLimitOverrides(gas) };
+    return limits.callGasLimit + limits.preVerificationGas + limits.verificationGasLimit;
 }
 
 /**

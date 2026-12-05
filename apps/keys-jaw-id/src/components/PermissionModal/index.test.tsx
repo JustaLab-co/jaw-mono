@@ -19,6 +19,8 @@ type DialogProps = {
   swapDestination?: string;
 };
 let dialogProps: DialogProps = {};
+/** The gas limits the modal handed the gas estimate, on the last render. */
+let estimatedGas: unknown;
 let storedPermission: unknown = null;
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
@@ -29,17 +31,20 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       return null;
     },
     usePermissionRevocation: () => ({ permission: storedPermission, loading: false, problem: null }),
-    useGasEstimation: () => ({
-      gasFee: '',
-      gasFeeLoading: false,
-      gasEstimationError: '',
-      tokenEstimates: [],
-      estimatingTokenCosts: false,
-      selectedFeeToken: null,
-      setSelectedFeeToken: () => undefined,
-      isPayingWithErc20: false,
-      refetch: () => undefined,
-    }),
+    useGasEstimation: (params: { gas?: unknown }) => {
+      estimatedGas = params.gas;
+      return {
+        gasFee: '',
+        gasFeeLoading: false,
+        gasEstimationError: '',
+        tokenEstimates: [],
+        estimatingTokenCosts: false,
+        selectedFeeToken: null,
+        setSelectedFeeToken: () => undefined,
+        isPayingWithErc20: false,
+        refetch: () => undefined,
+      };
+    },
   };
 });
 
@@ -486,6 +491,8 @@ describe('PermissionModal gas limits', () => {
     expect(grantPermissions.mock.calls[0][6]).toEqual({
       gas: { verificationGasLimit: 300_000n, callGasLimit: 5_500_000n },
     });
+    // The fee shown is priced over the limits the grant is sent with.
+    expect(estimatedGas).toEqual(grantPermissions.mock.calls[0][6].gas);
   });
 
   it('leaves gas unset when the dapp sets none', async () => {
@@ -494,6 +501,7 @@ describe('PermissionModal gas limits', () => {
 
     expect(grantPermissions).toHaveBeenCalledTimes(1);
     expect(grantPermissions.mock.calls[0][6]?.gas).toBeUndefined();
+    expect(estimatedGas).toBeUndefined();
   });
 
   it('refuses once when the note is refused too', async () => {

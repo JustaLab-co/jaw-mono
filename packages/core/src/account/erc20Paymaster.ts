@@ -10,7 +10,7 @@ import {
     getAddress,
 } from 'viem';
 import { SmartAccount, UserOperationExecutionError, entryPoint08Address } from 'viem/account-abstraction';
-import { getBundlerClient } from './smartAccount.js';
+import { getBundlerClient, type UserOpGasLimits } from './smartAccount.js';
 import { Chain, getClient, store } from '../store/index.js';
 import { ERC20_PAYMASTER_ADDRESS, JAW_PROXY_URL, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import {
@@ -20,6 +20,7 @@ import {
 } from '../rpc/permissions.js';
 import { balancesAfterCalls, simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimulation.js';
 import { jawHttp } from '../utils/jawHttp.js';
+import { gasLimitOverrides } from './userOpGasLimits.js';
 
 /**
  * Token quote from the JAW ERC-20 paymaster
@@ -407,7 +408,7 @@ export async function estimateErc20PaymasterCosts(
     chain: Chain,
     paymasterUrl: string,
     tokens: TokenInfo[],
-    options?: { permissionId?: Hex; apiKey?: string }
+    options?: { permissionId?: Hex; apiKey?: string; gas?: UserOpGasLimits }
 ): Promise<TokenEstimate[]> {
     if (tokens.length === 0) {
         return [];
@@ -463,7 +464,13 @@ export async function estimateErc20PaymasterCosts(
         const bundlerClient = getBundlerClient(chain, paymasterUrl, { token });
         return inPhase(
             'userOp',
-            () => bundlerClient.prepareUserOperation({ account: smartAccount, calls: [approvalCall, ...userCalls] }),
+            () =>
+                bundlerClient.prepareUserOperation({
+                    account: smartAccount,
+                    calls: [approvalCall, ...userCalls],
+                    // The limits the userOp is signed with, so the ceiling and the approve cover them.
+                    ...gasLimitOverrides(options?.gas),
+                }),
             token
         );
     };

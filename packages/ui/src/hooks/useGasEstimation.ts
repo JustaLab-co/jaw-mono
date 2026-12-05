@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { parseEther, type Address, type Hex } from 'viem';
-import type { Account, TokenEstimate, TransactionCall } from '@jaw.id/core';
+import type { Account, TokenEstimate, TransactionCall, UserOpGasLimits } from '@jaw.id/core';
 import { Erc20EstimationError, estimateErc20PaymasterCosts, jawPaymasterUrl } from '@jaw.id/core';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
 import { outflowOf, paysAfterOutflow, preselectFeeToken, provenErc20 } from '../utils/feePreselect';
@@ -34,6 +34,11 @@ export interface UseGasEstimationConfig {
   permissionId?: Hex;
   /** Override account address — estimate gas for a different account this passkey owns */
   address?: Address;
+  /**
+   * Gas limits the send will carry, from the request's `gasLimits` capability. Both fees are
+   * priced over them, so the fee shown and the approve sized from the estimate cover what is signed.
+   */
+  gas?: UserOpGasLimits;
   /** Callback when fee tokens are updated with estimates */
   onFeeTokensUpdate?: (tokens: FeeTokenOption[]) => void;
   /** What the asset preview says the batch moves out of the paying account, once it has run. */
@@ -268,6 +273,7 @@ export function useGasEstimation({
   isSponsored = false,
   permissionId,
   address,
+  gas,
   onFeeTokensUpdate,
   assetsOut,
   previewFailed = false,
@@ -307,6 +313,13 @@ export function useGasEstimation({
   const onFeeTokensUpdateRef = useRef(onFeeTokensUpdate);
   onFeeTokensUpdateRef.current = onFeeTokensUpdate;
 
+  // Keyed by value: a caller building the limits afresh on each render must not re-estimate.
+  const gasKey = JSON.stringify([gas?.callGasLimit, gas?.verificationGasLimit, gas?.preVerificationGas], (_, v) =>
+    typeof v === 'bigint' ? v.toString() : v
+  );
+  const gasRef = useRef(gas);
+  gasRef.current = gas;
+
   // The ETH estimate depends on the calls, the account and the endpoint, never on the fee-token
   // list. Keyed separately so the list arriving later doesn't force a second identical bundler
   // round-trip. `apiKey` and `isSponsored` are inputs too: a fee measured before the key arrived
@@ -320,8 +333,9 @@ export function useGasEstimation({
         apiKey ?? null,
         isSponsored,
         transactionCalls.map((c) => [c.to, c.value?.toString() ?? null, c.data ?? null]),
+        gasKey,
       ]),
-    [chainId, permissionId, address, apiKey, isSponsored, transactionCalls]
+    [chainId, permissionId, address, apiKey, isSponsored, transactionCalls, gasKey]
   );
   const ethEstimatedForRef = useRef<string>('');
 
@@ -493,7 +507,9 @@ export function useGasEstimation({
                 decimals: t.decimals,
                 balance: t.balance,
               })),
-              permissionId ? { permissionId, apiKey } : undefined
+              permissionId || gasRef.current
+                ? { ...(permissionId && { permissionId, apiKey }), gas: gasRef.current }
+                : undefined
             );
           } catch (error) {
             const address = refusedFeeToken(error);
@@ -515,7 +531,10 @@ export function useGasEstimation({
         // ETH gas estimation
         reuseEthEstimate
           ? Promise.resolve(gasFeeRef.current)
-          : account.calculateGasCost(effectiveCalls, permissionId || address ? { permissionId, address } : undefined),
+          : account.calculateGasCost(
+              effectiveCalls,
+              permissionId || address || gasRef.current ? { permissionId, address, gas: gasRef.current } : undefined
+            ),
         // ERC-20 gas estimation (only for tokens with balance > 0)
         // Tokens with 0 balance will be marked as not selectable below
         estimateErc20(),
@@ -643,6 +662,7 @@ export function useGasEstimation({
     isSponsored,
     permissionId,
     address,
+    gasKey,
     feeTokenAddresses,
     ethInputsKey,
     outflowKey,

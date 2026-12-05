@@ -30,12 +30,14 @@ export class Account {
     calculateGasCost(calls: TransactionCall[], options?: {
         permissionId?: Hex;
         address?: Address_2;
+        gas?: UserOpGasLimits;
     }): Promise<string>;
     get chainId(): number;
     static create(config: AccountConfig, options: CreateAccountOptions): Promise<Account>;
     estimateGas(calls: TransactionCall[], options?: {
         permissionId?: Hex;
         address?: Address_2;
+        gas?: UserOpGasLimits;
     }): Promise<bigint>;
     static fromLocalAccount(config: AccountConfig, localAccount: LocalAccount, options?: {
         eip7702?: boolean;
@@ -551,6 +553,7 @@ export function estimateErc20PaymasterCosts(smartAccount: SmartAccount, calls: A
 }>, chain: Chain, paymasterUrl: string, tokens: TokenInfo[], options?: {
     permissionId?: Hex;
     apiKey?: string;
+    gas?: UserOpGasLimits;
 }): Promise<TokenEstimate[]>;
 
 // @public (undocumented)

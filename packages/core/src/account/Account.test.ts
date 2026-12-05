@@ -62,6 +62,7 @@ vi.mock('./smartAccount.js', () => ({
         data: '0xbeefbeef',
     }),
     estimateUserOpGas: vi.fn(),
+    estimateUserOpGasWithPermission: vi.fn(),
     calculateGas: vi.fn(),
     getBundlerClient: vi.fn().mockReturnValue({
         client: 'mockBundlerClient',
@@ -1637,6 +1638,51 @@ describe('Account — ERC-20 paymaster approval', () => {
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
+    });
+
+    // The native fee shown is priced from this estimate, so it counts the limits the send carries.
+    it.each([
+        ['without a permission', undefined, 'estimateUserOpGas'],
+        ['under a permission', PERMISSION_ID, 'estimateUserOpGasWithPermission'],
+    ] as const)('estimates the native fee over the gas limits it was given, %s', async (_, permissionId, fn) => {
+        const smartAccountModule = await import('./smartAccount.js');
+        vi.mocked(smartAccountModule[fn]).mockResolvedValue(1n);
+        const gas = { callGasLimit: 5_500_000n };
+        const account = await makeAccount();
+
+        await account.calculateGasCost([{ to: RECIPIENT }], { permissionId, gas });
+
+        expect(vi.mocked(smartAccountModule[fn]).mock.calls[0].at(-1)).toEqual(gas);
+    });
+
+    // With no `gas` in the context the account sizes the approve itself, over a userOp that has to
+    // carry the limits the send is signed with, or it approves less than the paymaster charges.
+    it.each([
+        ['a send', (account: Account, gas: object) => account.sendCalls([{ to: RECIPIENT }], { gas })],
+        [
+            'a grant',
+            (account: Account, gas: object) =>
+                account.grantPermissions(
+                    9999999999,
+                    RECIPIENT,
+                    { calls: [{ target: RECIPIENT, selector: '0xa9059cbb' }] } as never,
+                    undefined,
+                    undefined,
+                    undefined,
+                    { gas }
+                ),
+        ],
+    ])('sizes the approve for %s over the gas limits it was given', async (_, send) => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+        const account = await makeAccount();
+
+        await send(account, { callGasLimit: 5_500_000n, verificationGasLimit: 300_000n });
+
+        expect(prepareUserOperation).toHaveBeenCalledWith(
+            expect.objectContaining({ callGasLimit: 5_500_000n, verificationGasLimit: 300_000n })
+        );
+        expect(prepareUserOperation.mock.calls[0][0]).not.toHaveProperty('preVerificationGas');
     });
 
     it('passes the gas limits it was given to the grant', async () => {

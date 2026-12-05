@@ -23,7 +23,12 @@ vi.mock('@jaw.id/core', async (importOriginal) => ({
     `https://paymaster.test?chainId=${chainId}${apiKey ? `&api-key=${apiKey}` : ''}`,
 }));
 
-import { Erc20EstimationError, estimateErc20PaymasterCosts, fetchTokenQuotes } from '@jaw.id/core';
+import {
+  Erc20EstimationError,
+  estimateErc20PaymasterCosts,
+  fetchTokenQuotes,
+  type UserOpGasLimits,
+} from '@jaw.id/core';
 import type { Account } from '@jaw.id/core';
 import { useGasEstimation, type UseGasEstimationResult, type TransactionCall } from './useGasEstimation';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
@@ -132,7 +137,7 @@ let setCallsExternally: (calls: TransactionCall[]) => void;
 let setApiKeyExternally: (apiKey: string) => void;
 let setAssetsOutExternally: (assetsOut: AssetDelta[] | undefined) => void;
 /** Hook options a test sets before mounting; reset before each test. */
-let probeOptions: { previewFailed?: boolean; permissionId?: `0x${string}` } = {};
+let probeOptions: { previewFailed?: boolean; permissionId?: `0x${string}`; gas?: UserOpGasLimits } = {};
 
 function Probe({
   account,
@@ -556,6 +561,42 @@ describe('useGasEstimation fee-token selection', () => {
 
 // What each fee token says after a round, for every way the ERC-20 leg can end. The dialog
 // derives its block reason from these fields, so a stale or misplaced one changes the banner.
+// The send carries the gas limits the dapp set, so the fee shown and the approve sized from the
+// estimate have to be priced over them too.
+describe('useGasEstimation with gas limits the send will carry', () => {
+  const GAS = { callGasLimit: 5_500_000n, verificationGasLimit: 300_000n };
+  beforeEach(() => {
+    erc20Mock.mockReset();
+    erc20Mock.mockResolvedValue([usdcEstimate]);
+  });
+
+  it('prices both the coin and the token fee over them', async () => {
+    const calculateGasCost = vi.fn(async () => '0.0001');
+    probeOptions = { gas: GAS };
+    await mount(makeAccount(calculateGasCost), [nativeEth(10n ** 18n), token({})]);
+
+    expect(calculateGasCost).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ gas: GAS }));
+    expect(erc20Mock.mock.calls.at(-1)?.[5]).toMatchObject({ gas: GAS });
+  });
+
+  it('estimates once when the same limits come in a new object on every render', async () => {
+    const calculateGasCost = vi.fn(async () => '0.0001');
+    Object.defineProperty(probeOptions, 'gas', { get: () => ({ ...GAS }), enumerable: true });
+    await mount(makeAccount(calculateGasCost), [nativeEth(10n ** 18n), token({})]);
+    await flush();
+
+    expect(calculateGasCost).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for neither leg with gas when none is set', async () => {
+    const calculateGasCost = vi.fn(async () => '0.0001');
+    await mount(makeAccount(calculateGasCost), [nativeEth(10n ** 18n), token({})]);
+
+    expect(calculateGasCost.mock.calls[0][1]?.gas).toBeUndefined();
+    expect(erc20Mock.mock.calls.at(-1)?.[5]?.gas).toBeUndefined();
+  });
+});
+
 describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
   const ZERO_TOKEN = '0x2222222222222222222222222222222222222222' as Address;
   const usdcNow = () => tokensNow.find((t) => t.symbol === 'USDC')!;

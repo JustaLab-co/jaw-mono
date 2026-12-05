@@ -10,6 +10,8 @@ import { refusingAccount } from '../../testing/refusing-account';
 
 /** What the modal handed the gas estimate as the batch's outflow, on the last render. */
 let estimatedAssetsOut: unknown = 'never called';
+/** The gas limits the modal handed the gas estimate, on the last render. */
+let estimatedGas: unknown = 'never called';
 
 type FeeToken = { address: string; isNative: boolean };
 type DialogProps = {
@@ -65,6 +67,7 @@ vi.mock('@jaw.id/ui', async (importActual) => {
     }),
     useGasEstimation: (params: object) => {
       estimatedAssetsOut = 'assetsOut' in params ? params.assetsOut : 'not passed';
+      estimatedGas = (params as { gas?: unknown }).gas;
       return {
         gasFee: '',
         gasFeeLoading: false,
@@ -230,6 +233,15 @@ describe('TransactionModal sends what the owner confirms', () => {
     await confirm();
 
     expect(sendCalls.mock.calls[0][1].gas).toBeUndefined();
+    expect(estimatedGas).toBeUndefined();
+  });
+
+  it('prices the fee over the gas limits it sends with', async () => {
+    await open({ ...request(), capabilities: { gasLimits: { callGasLimit: '0x53ec60' } } });
+    await confirm();
+
+    expect(estimatedGas).toEqual({ callGasLimit: 5_500_000n });
+    expect(sendCalls.mock.calls[0][1].gas).toEqual(estimatedGas);
   });
 
   it('eth_sendTransaction goes through sendTransaction and reports its hash', async () => {

@@ -16,6 +16,7 @@ import {
     type BundledTransactionResult,
     type UserOpGasLimits,
 } from './smartAccount.js';
+import { gasLimitOverrides } from './userOpGasLimits.js';
 import {
     storeCallStatus,
     waitForReceiptInBackground,
@@ -1023,7 +1024,8 @@ export class Account {
                     paymaster.context,
                     [permissionCall],
                     smartAccount,
-                    localAccount
+                    localAccount,
+                    options.gas
                 );
 
                 result = await sendSmartAccountCallsWithPermission(
@@ -1047,7 +1049,8 @@ export class Account {
                     paymaster.context,
                     formattedCalls,
                     smartAccount,
-                    localAccount
+                    localAccount,
+                    options?.gas
                 );
                 const finalCalls = approvalCall ? [approvalCall, ...formattedCalls] : formattedCalls;
                 result = await sendSmartAccountCalls(
@@ -1132,7 +1135,8 @@ export class Account {
      * Estimate gas for a transaction
      *
      * @param calls - Array of transaction calls
-     * @param options - Optional settings including permissionId for permission-based execution
+     * @param options - Optional settings: permissionId for permission-based execution, and gas for
+     * limits the send will carry, each counted in place of the estimate
      * @returns Promise resolving to the estimated gas amount
      *
      * @example
@@ -1145,7 +1149,10 @@ export class Account {
      * console.log('Estimated gas:', gas.toString());
      * ```
      */
-    async estimateGas(calls: TransactionCall[], options?: { permissionId?: Hex; address?: Address }): Promise<bigint> {
+    async estimateGas(
+        calls: TransactionCall[],
+        options?: { permissionId?: Hex; address?: Address; gas?: UserOpGasLimits }
+    ): Promise<bigint> {
         const smartAccount = await this.resolveSmartAccount(options?.address);
 
         const formattedCalls = calls.map((call) => ({
@@ -1161,18 +1168,20 @@ export class Account {
                 formattedCalls,
                 this._chain,
                 options.permissionId,
-                this._apiKey
+                this._apiKey,
+                options.gas
             );
         }
 
-        return await estimateUserOpGas(smartAccount, formattedCalls, this._chain);
+        return await estimateUserOpGas(smartAccount, formattedCalls, this._chain, undefined, options?.gas);
     }
 
     /**
      * Calculate gas cost in ETH
      *
      * @param calls - Array of transaction calls
-     * @param options - Optional settings including permissionId for permission-based execution
+     * @param options - Optional settings: permissionId for permission-based execution, and gas for
+     * limits the send will carry, each counted in place of the estimate
      * @returns Promise resolving to the gas cost in ETH as a string
      *
      * @example
@@ -1187,7 +1196,7 @@ export class Account {
      */
     async calculateGasCost(
         calls: TransactionCall[],
-        options?: { permissionId?: Hex; address?: Address }
+        options?: { permissionId?: Hex; address?: Address; gas?: UserOpGasLimits }
     ): Promise<string> {
         const gas = await this.estimateGas(calls, options);
         return await calculateGas(this._chain, gas);
@@ -1255,7 +1264,14 @@ export class Account {
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer
         // included, since the transfer was known before the screen rendered.
-        const approvalCall = await this.createErc20ApprovalCall(paymaster.url, paymaster.context, calls, smartAccount);
+        const approvalCall = await this.createErc20ApprovalCall(
+            paymaster.url,
+            paymaster.context,
+            calls,
+            smartAccount,
+            undefined,
+            options?.gas
+        );
 
         return await grantSmartAccountPermissions(
             smartAccount,
@@ -1653,7 +1669,8 @@ export class Account {
         paymasterContext?: Record<string, unknown>,
         calls?: Array<{ to: Address; value?: bigint; data?: Hex }>,
         smartAccount?: SmartAccount,
-        localAccount?: LocalAccount
+        localAccount?: LocalAccount,
+        gasLimits?: UserOpGasLimits
     ): Promise<{ to: Address; value?: bigint; data: Hex } | null> {
         const account = smartAccount ?? this._smartAccount;
         // Only add approval if using JAW ERC-20 paymaster
@@ -1712,6 +1729,8 @@ export class Account {
                 account,
                 calls: callsWithApproval,
                 ...(authorization ? { authorization } : {}),
+                // The limits the send is signed with, so the approve covers them.
+                ...gasLimitOverrides(gasLimits),
             });
 
             const gas = {

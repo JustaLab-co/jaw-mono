@@ -100,6 +100,8 @@ import { getPermissionFromRelay, encodeExecuteBatchWithPermission } from '../rpc
 import { notifyReceiptReceived } from '../analytics/index.js';
 import {
     createSmartAccountForAddress,
+    estimateUserOpGas,
+    estimateUserOpGasWithPermission,
     findOwnerIndex,
     getBundlerClient,
     sendCalls,
@@ -606,6 +608,34 @@ describe('sendTransaction — receipt reporting', () => {
 
         expect(notifyReceiptReceived).not.toHaveBeenCalled();
         vi.useRealTimers();
+    });
+});
+
+// The native fee is priced from this sum, so it has to count the limits the userOp is signed with.
+describe('estimateUserOpGas — gas limits the caller sets', () => {
+    const CHAIN = { id: 84532, rpcUrl: 'https://rpc.example' } as never;
+    const CALLS = [{ to: MOCK_TARGET_ADDRESS, data: '0xabcd' as Hex }];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(createBundlerClient).mockReturnValue({
+            estimateUserOperationGas: vi.fn(async () => ({
+                preVerificationGas: 50_000n,
+                verificationGasLimit: 60_000n,
+                callGasLimit: 70_000n,
+            })),
+        } as never);
+    });
+
+    it.each([
+        ['without a permission', (gas?: object) => estimateUserOpGas(SIGNER, CALLS, CHAIN, undefined, gas)],
+        [
+            'under a permission',
+            (gas?: object) => estimateUserOpGasWithPermission(SIGNER, CALLS, CHAIN, '0xabc123', 'key', gas),
+        ],
+    ])('counts each limit given in place of the estimate, %s', async (_, estimate) => {
+        expect(await estimate()).toBe(180_000n);
+        expect(await estimate({ callGasLimit: 5_500_000n, verificationGasLimit: 300_000n })).toBe(5_850_000n);
     });
 });
 

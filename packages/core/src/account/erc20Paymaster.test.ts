@@ -699,6 +699,31 @@ describe('estimateErc20PaymasterCosts failures', () => {
         expect(result.hasSufficientBalance).toBe(false);
     });
 
+    // The ceiling is what the approve is sized from, so it has to cover the limits the userOp is
+    // signed with. Every gas unit costs the same, so raising callGasLimit by a million prices the
+    // gas unit, and the caller's limits then move the ceiling by exactly what they add.
+    it('prices the ceiling from the gas limits the caller sets, over the bundler ones', async () => {
+        answers.eth_estimateUserOperationGas = {
+            preVerificationGas: '0xc350',
+            verificationGasLimit: '0xea60', // 60,000
+            callGasLimit: '0x11170', // 70,000
+            paymasterVerificationGasLimit: '0x9c40',
+            paymasterPostOpGasLimit: '0x10d88',
+        };
+        stubNetwork({ code: -32601, message: 'eth_simulateV1 not supported' }, QUOTES, 'eth_simulateV1');
+        const withGas = (gas?: object) =>
+            estimateErc20PaymasterCosts(account, calls, chain, PAYMASTER_URL, tokens, { gas } as never);
+
+        const [bundlers] = await withGas();
+        const [oneMillionMore] = await withGas({ callGasLimit: 1_070_000n });
+        const [callers] = await withGas({ callGasLimit: 5_500_000n, verificationGasLimit: 300_000n });
+
+        const perMillion = oneMillionMore.tokenCostMax - bundlers.tokenCostMax;
+        expect(perMillion).toBeGreaterThan(0n);
+        // (5,500,000 - 70,000) + (300,000 - 60,000) = 5,670,000 more gas.
+        expect((callers.tokenCostMax - bundlers.tokenCostMax) * 1_000_000n).toBe(perMillion * 5_670_000n);
+    });
+
     // PR 653: an owner holding a token the paymaster cannot price, listed before
     // USDC, could not pay with USDC either — the stub request named the unpriced one.
     it('estimates with a token the paymaster priced when an unpriced one comes first', async () => {
