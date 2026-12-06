@@ -239,7 +239,7 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   // From lifinance/contracts deployments/<network>.json, each checked on chain to forward to the diamond above.
   it('then each pinned Permit2Proxy sits next to the diamond it calls', () => {
-    // LIFI_DIAMOND() of each pinned proxy, read on chain on 2026-12-04. The proxy calls only that diamond, and its
+    // LIFI_DIAMOND() of each pinned proxy, read on chain on 2026-12-04, Base Sepolia's on 2026-12-06. The proxy calls only that diamond, and its
     // calldata does not name one, so a diamond pinned next to another proxy would be read in place of the one called.
     const calls: Record<number, string> = {
       1: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
@@ -257,13 +257,14 @@ describe('given the pinned bridge table of the signing screen', () => {
       43114: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
       57073: '0x864b314D4C5a0399368609581d3E8933a63b9232',
       59144: '0xDE1E598b81620773454588B85D6b5D4eEC32573e',
+      84532: '0x816Fc6EeE47e3157A666827a0C06205294C81770',
     };
     const pinned = Object.fromEntries(chains.filter((c) => c.lifi?.permit2Proxy).map((c) => [c.id, c.lifi?.diamond]));
 
     expect(pinned).toEqual(calls);
   });
 
-  it('then a LI.FI Permit2Proxy is pinned on every chain with a diamond but Base Sepolia, where LI.FI lists none', () => {
+  it('then a LI.FI Permit2Proxy is pinned on every chain with a diamond', () => {
     const pinned = Object.fromEntries(chains.filter((c) => c.lifi).map((c) => [c.id, c.lifi?.permit2Proxy]));
     const main = '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c';
     const v2 = '0xAF39813d05CB1667c91A830E634bD7C7274199Cf';
@@ -283,12 +284,12 @@ describe('given the pinned bridge table of the signing screen', () => {
       43114: main,
       57073: v2,
       59144: '0x9bC676E8ef3DF0873422137EF96155C5B869e68C',
-      84532: undefined,
+      84532: '0xC55CB7741da5519f0AdF5f13E9609311e7097A24',
     });
   });
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('24da90b1298e2cbadc64354fd38a42f88769aed4259b17d09aea3cd11db77dfe');
+    expect(digest).toBe('428d4d759da1c842631038f4efcaf99124e72628f836dffc7ca28d3f20fe31a4');
   });
 });

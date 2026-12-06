@@ -738,7 +738,7 @@ describe('readLifiCall, on calls sent through the Permit2Proxy on Base', () => {
     expect(readLifiCall(contracts, { ...callOf(baseUsdcWethMcp), to: BASE_PROXY })).toEqual(UNREADABLE);
   });
 
-  it('given the Base proxy on Base Sepolia, where no proxy is pinned, then it is not a LI.FI call', () => {
+  it('given the Base proxy on Base Sepolia, where another proxy is pinned, then it is not a LI.FI call', () => {
     expect(readLifiCall(contracts, { ...plain(baseProxyEip2612Single), chainId: 84532 })).toBeUndefined();
   });
 

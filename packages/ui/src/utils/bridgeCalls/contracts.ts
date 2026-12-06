@@ -86,8 +86,7 @@ const LINEA_PROXIES = [
   '0x8754Bc615047de01228a7527B712806A71A8dc9a',
 ] as const;
 // LI.FI's diamonds as lifinance/contracts lists them in deployments/<network>.json (LiFiDiamond) at
-// 42f4cee8a93ec45b507ca53240f7fdc4bb1a231a. Base Sepolia's is from li.quest /v1/chains, since that
-// repository lists none for it.
+// 42f4cee8a93ec45b507ca53240f7fdc4bb1a231a.
 const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
 const LIFI_DIAMOND_V2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
 // LI.FI's Permit2Proxy as the same files list it (Permit2Proxy) at e0c0ae44a7448b33b9323284cb9d01261be62e63. Each was
@@ -646,7 +645,10 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   84532: {
     name: 'Base Sepolia',
     nativeSymbol: 'ETH',
-    lifi: { diamond: '0x816Fc6EeE47e3157A666827a0C06205294C81770' },
+    lifi: {
+      diamond: '0x816Fc6EeE47e3157A666827a0C06205294C81770',
+      permit2Proxy: '0xC55CB7741da5519f0AdF5f13E9609311e7097A24',
+    },
     across: {
       spokePool: '0x82B564983aE7274c86695917BBf8C99ECb6F0F8F',
       periphery: ACROSS_TESTNET_PERIPHERY,
