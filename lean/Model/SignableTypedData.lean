@@ -130,9 +130,39 @@ def structNamesWord (p : List Nat) (ts : Types) : Bool :=
   let fieldTypes := (reached p ts).flatMap fun t => ((lookup ts t).getD []).map (·.type)
   ts.all fun (k, _) => (!k.isEmpty && k.all isWord) || !fieldTypes.any (names ts · k)
 
+def isDigit (n : Nat) : Bool := 48 ≤ n && n ≤ 57
+
+/-- One EIP-712 array suffix off the end, `[n]` or `[]`, if the type ends in one. -/
+def dropSuffix (t : List Nat) : Option (List Nat) :=
+  match t.reverse with
+  | 93 :: rest =>
+    match rest.dropWhile isDigit with
+    | 91 :: pre => some pre.reverse
+    | _ => none
+  | _ => none
+
+/-- Every EIP-712 array suffix off the end. Each step drops a character, so `t.length` rounds do. -/
+def dropSuffixes : Nat → List Nat → List Nat
+  | 0, t => t
+  | fuel + 1, t => match dropSuffix t with
+    | some p => dropSuffixes fuel p
+    | none => t
+
+/-- toJustanAccount.ts `isWellFormedStructType`: a field type viem's hash reads as a struct, or an
+array of one, is that struct's name or a name then `[n]` or `[]` suffixes only, `/^[^[\]]+(\[\d*\])+$/`. -/
+def wellFormedStructType (ts : Types) (t : List Nat) : Bool :=
+  (lookup ts t).isSome || (structRead ts t.length t).isNone ||
+    (let b := dropSuffixes t.length t
+     b != t && !b.isEmpty && !b.contains 91 && !b.contains 93)
+
+/-- toJustanAccount.ts `unsignableReason`: every field type of a reached type that viem's hash
+reads as a struct says so the way EIP-712 does (ENGR-1588). -/
+def structTypesWellFormed (p : List Nat) (ts : Types) : Bool :=
+  (reached p ts).all fun t => ((lookup ts t).getD []).all fun f => wellFormedStructType ts f.type
+
 /-- toJustanAccount.ts `unsignableReason` returns undefined. -/
 def signable (primary : List Nat) (types : Types) : Bool :=
-  structNamesWord primary types &&
+  structNamesWord primary types && structTypesWellFormed primary types &&
   isSignablePrimaryType primary && sortContentsType (encodeType primary types) == eip712 primary types
 
 /-! Vectors, the same as packages/core/src/account/signableTypedData.vectors.json. Each is a
@@ -173,6 +203,16 @@ def mail (field dep : String) : Types :=
 #guard ["Foo]", "Foo][]"].all fun t => !signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Foo]", [⟨codes "n", codes "string"⟩])]
 #guard !signable (codes "Mail") (mail "a" "")
+-- ENGR-1588: viem reads a type ending in ']' as an array even when it is no EIP-712 array.
+#guard [("0]", "0"), ("Person]", "Person"), ("Person]]", "Person"), ("Person[2]x]", "Person")].all
+  fun (t, k) => !signable (codes "Mail")
+    [(codes "Mail", [⟨codes "p", codes t⟩]), (codes k, [⟨codes "n", codes "string"⟩])]
+-- In a dependency, not only in the primary type's own fields.
+#guard !signable (codes "Mail")
+  [(codes "Mail", [⟨codes "h", codes "Holder"⟩]), (codes "Holder", [⟨codes "p", codes "0]"⟩]),
+   (codes "0", [⟨codes "n", codes "string"⟩])]
+#guard ["Person[]", "Person[2]", "Person[2][]"].all fun t => signable (codes "Mail")
+  [(codes "Mail", [⟨codes "p", codes t⟩]), (codes "Person", [⟨codes "n", codes "string"⟩])]
 #guard !signable (codes "Mail")
   [(codes "Mail", [⟨codes "p", codes "Person"⟩]), (codes "Person", [⟨codes "q", codes "Per$son"⟩]),
    (codes "Per$son", [⟨codes "n", codes "string"⟩])]
@@ -253,7 +293,7 @@ primary type is unsignable or the envelope's sort reorders the contents type, so
 leaves the order alone signs. -/
 theorem signable_iff (p : List Nat) (ts : Types) :
     signable p ts = true ↔
-      structNamesWord p ts = true ∧ isSignablePrimaryType p = true ∧
+      structNamesWord p ts = true ∧ structTypesWellFormed p ts = true ∧ isSignablePrimaryType p = true ∧
         sortContentsType (encodeType p ts) = eip712 p ts := by
   simp [signable, Bool.and_assoc]
 

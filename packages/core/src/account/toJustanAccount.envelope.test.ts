@@ -326,6 +326,56 @@ describe('a signature the account agrees to make', () => {
         expect(unsignableReason('Mail', types)).toContain(JSON.stringify(struct));
     });
 
+    // ENGR-1588: viem reads any type ending in ']' as an array of what comes before its
+    // last '[', or of the type less its last character when it has no '['. None of these is
+    // EIP-712's Type[n] or Type[], so the hash viem signs is not the EIP-712 one.
+    it.each([
+        ['0]', '0', [{ n: 'x' }]],
+        ['Person]', 'Person', [{ n: 'x' }]],
+        ['Person]]', 'Person', [[{ n: 'x' }]]],
+        ['Person[2]x]', 'Person', [{ n: 'x' }]],
+    ])('refuses a field typed %j, whose hash is not the EIP-712 one', async (type, struct, p) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], [struct]: [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p },
+        };
+        expect(unsignableReason(r.primaryType, r.types)).toContain(JSON.stringify(type));
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it('refuses a field typed "0]" in a dependency, not only in the primary type', async () => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: {
+                Mail: [{ name: 'h', type: 'Holder' }],
+                Holder: [{ name: 'p', type: '0]' }],
+                '0': [{ name: 'n', type: 'string' }],
+            },
+            primaryType: 'Mail',
+            message: { h: { p: [{ n: 'x' }] } },
+        };
+        expect(unsignableReason(r.primaryType, r.types)).toContain('"0]"');
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it.each([
+        ['Person[]', [{ n: 'x' }]],
+        ['Person[2]', [{ n: 'x' }, { n: 'y' }]],
+        ['Person[2][]', [[{ n: 'x' }, { n: 'y' }]]],
+    ])('validates with a field typed %j', async (type, p) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], Person: [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p },
+        };
+        expect(await onChain(r)).toBe('valid');
+    });
+
     it.each([
         ['implicit mode', 'Mail', 'Person'],
         ['explicit mode', 'Zed', 'Alpha'],

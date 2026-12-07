@@ -509,8 +509,11 @@ export function isSignablePrimaryType(name: string): boolean {
  * the EIP-712 hash. And the envelope sorts the contents
  * type by splitting it after each ')', so a ')' in a field of a type the
  * primary type reaches can reorder it, and the contract then rebuilds another
- * type. Only those types are read, and viem's hash has already checked that
- * each of their fields has a type, though not a name.
+ * type. viem also hashes a field type ending in ']' that is not `Type[n]` or
+ * `Type[]`, such as `Person]` or `0]`, as an array of a struct, a type no
+ * contract can declare, so its hash is not the EIP-712 one. Only those types are
+ * read, and viem's hash has already checked that each of their fields has a
+ * type, though not a name.
  */
 export function unsignableReason(
     primaryType: string,
@@ -526,6 +529,12 @@ export function unsignableReason(
     if (struct !== undefined) {
         return `the struct name ${JSON.stringify(struct)} must be made of ASCII letters, digits and underscores`;
     }
+    const malformed = reached
+        .flatMap((t) => types[t].map((f) => f.type))
+        .find((type) => !isWellFormedStructType(type, types));
+    if (malformed !== undefined) {
+        return `the field type ${JSON.stringify(malformed)} is not an EIP-712 array: an array of a struct is written Type[] or Type[n]`;
+    }
     // EIP-712 order, the one the signed hash encodes the contents types in.
     const eip712 = reached.map((t) => `${t}(${types[t].map((f) => `${f.type} ${f.name}`).join(',')})`).join('');
     if (sortContentsType(TypedDataOx.encodeType({ primaryType, types: types as TypedData })) === eip712) {
@@ -536,6 +545,16 @@ export function unsignableReason(
         .find((s) => typeof s === 'string' && s.includes(')'));
     if (paren === undefined) return 'a ")" in the types reorders the contents type';
     return `${JSON.stringify(paren)} in the types contains a ")" that reorders the contents type`;
+}
+
+/**
+ * Whether a field type that viem's hash reads as a struct, or an array of one, says so
+ * the way EIP-712 does: the struct's name, then `[n]` or `[]` suffixes only. viem also
+ * reads any other type ending in ']' as an array, of what comes before its last '[', or
+ * of the type less its last character when it has no '['.
+ */
+function isWellFormedStructType(type: string, types: Record<string, unknown>): boolean {
+    return Object.hasOwn(types, type) || structRead(type, types) === undefined || /^[^[\]]+(\[\d*\])+$/.test(type);
 }
 
 /**
