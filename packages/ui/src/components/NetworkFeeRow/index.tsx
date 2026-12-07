@@ -182,8 +182,8 @@ export function NetworkFeeRow({
           return <InlineWarning text="Transaction will fail" detail={willFailDetail} />;
         }
         if (selectedFeeToken.gasCostFormatted === 'Estimation failed') {
-          // No reason recorded means a balance revert: the calls spend more than the account holds.
-          if (!selectedFeeToken.estimationFailure) {
+          // The calls spend more than the account holds.
+          if (selectedFeeToken.balanceReverted) {
             return (
               <InlineWarning
                 text="Insufficient funds"

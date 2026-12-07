@@ -47,9 +47,19 @@ describe('NetworkFeeRow — ERC-20 fee slot', () => {
   });
 
   it("reads a balance revert behind the 'Estimation failed' sentinel as insufficient funds", () => {
-    const html = markup(usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined }));
+    const html = markup(
+      usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined, balanceReverted: true })
+    );
     expect(html).toContain('Insufficient funds');
     expect(html).not.toContain('Estimation failed');
+  });
+
+  // A shortfall in the fee path, such as the paymaster failing to take the fee token, records no
+  // reason either, but the calls did not revert.
+  it("keeps a shortfall the calls did not revert on as 'Estimation failed'", () => {
+    const html = markup(usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined }));
+    expect(html).toContain('Estimation failed');
+    expect(html).not.toContain('Insufficient funds');
   });
 
   it('reads a call revert on the selected token as a transaction that will fail', () => {

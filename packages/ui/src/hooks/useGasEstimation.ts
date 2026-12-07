@@ -168,6 +168,7 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
     ...token,
     estimationFailure: undefined,
     estimationReverted: undefined,
+    balanceReverted: undefined,
     usedByTransaction: undefined,
     gasCostFormatted: undefined,
     gasCostMaxFormatted: undefined,
@@ -184,20 +185,28 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
 const REVERTED_FAILURE = "The bundler's estimate of this transaction reverted.";
 
 /**
- * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error is a
- * balance revert, which is a real shortfall and keeps reading as one, along with whether the calls
- * reverted.
+ * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error reads
+ * as a balance shortfall, which keeps reading as one, along with whether the calls reverted. A
+ * shortfall only blames the calls when they reverted: one in the fee path, such as the paymaster
+ * failing to take the fee token, is the fee token's.
  */
 function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeTokenOption[] {
   const balance = classifyRevert(error) === 'balance';
   // A round that throws before estimating has no Erc20EstimationError to read.
   const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
   const estimationReverted = !balance && reverted;
+  const balanceReverted = balance && reverted;
   const estimationFailure = balance ? undefined : estimationReverted ? REVERTED_FAILURE : describeFailure(error);
   return tokens.map((token) => {
     if (token.isNative) return token;
     if (token.balance === 0n) return unpriced(token);
-    return { ...unpriced(token), gasCostFormatted: 'Estimation failed', estimationFailure, estimationReverted };
+    return {
+      ...unpriced(token),
+      gasCostFormatted: 'Estimation failed',
+      estimationFailure,
+      estimationReverted,
+      balanceReverted,
+    };
   });
 }
 
@@ -513,6 +522,7 @@ export function useGasEstimation({
             ...token,
             estimationFailure: undefined,
             estimationReverted: undefined,
+            balanceReverted: undefined,
             gasCostFormatted: estimate.tokenCostFormatted,
             gasCostMaxFormatted: estimate.tokenCostApprovedFormatted,
             gasCost: estimate.tokenCost,

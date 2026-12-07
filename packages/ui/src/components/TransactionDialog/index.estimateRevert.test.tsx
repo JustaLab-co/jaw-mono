@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { RpcRequestError, type Address } from 'viem';
+import { RpcRequestError, encodeErrorResult, parseAbi, type Address } from 'viem';
 import { getUserOperationError } from 'viem/account-abstraction';
 
 vi.mock('@jaw.id/core', async (importOriginal) => {
@@ -257,5 +257,32 @@ describe('a fee estimate that fails because the calls revert, after the owner pi
     expect(text).not.toContain('to cover the network fee');
     expect(text).not.toContain('Pick another token');
     expect(text).not.toContain('Retry');
+  });
+
+  // The paymaster fails to take the fee token in its validation (AA33), so the calls never ran. The
+  // coin estimate fails for another reason, so the pick stays on USDC.
+  it('keeps the retry on a fee-token shortfall in paymaster validation', async () => {
+    erc20Mock.mockResolvedValue([usdcEstimate]);
+    const ethLeg = vi.fn(async () => '0.0002');
+    const { read } = await open(account(ethLeg), [eth(10n ** 18n), usdc], PREVIEWS.clean);
+    await act(async () => feeNow.setSelectedFeeToken({ ...usdc, ...usdcEstimate, isSelectable: true }));
+
+    const shortfall = encodeErrorResult({
+      abi: parseAbi(['error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)']),
+      errorName: 'ERC20InsufficientBalance',
+      args: [WALLET, 10_000n, 50_000n],
+    });
+    const aa33 = bundlerRevert(`FailedOpWithRevert(0,"AA33 reverted",${shortfall})`);
+    erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', aa33, USDC));
+    ethLeg.mockRejectedValue(new Error('HTTP request failed. Status: 503'));
+    await act(async () => feeNow.refetch());
+    for (let i = 0; i < 30; i++) await act(() => Promise.resolve());
+
+    const { text } = read();
+    expect(feeNow.selectedFeeToken?.symbol).toBe('USDC');
+    expect(text).toContain('Estimation failed');
+    expect(text).toContain("The fee in USDC couldn't be estimated");
+    expect(text).toContain('Retry');
+    expect(text).not.toContain("doesn't hold enough of the asset this transaction spends");
   });
 });

@@ -826,6 +826,26 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
     });
   });
 
+  it.each([
+    ['a quote', () => erc20Mock.mockResolvedValueOnce([usdcEstimate])],
+    ['a prefund shortfall', () => erc20Mock.mockRejectedValueOnce(new Error("AA21 didn't pay prefund"))],
+    ['another failure', () => erc20Mock.mockRejectedValueOnce(new Error('timeout'))],
+  ])('a later round clears a balance revert of the calls by %s', async (_label, next) => {
+    erc20Mock.mockRejectedValueOnce(
+      new Erc20EstimationError(
+        'userOp',
+        bundlerError(-32521, 'execution reverted: ERC20: transfer amount exceeds balance')
+      )
+    );
+    await mount(ethOk(), [nativeEth(0n), token({})]);
+    expect(usdcNow().balanceReverted).toBe(true);
+
+    next();
+    await act(async () => hook.refetch());
+    await flush();
+    expect(usdcNow().balanceReverted).toBeFalsy();
+  });
+
   it('dust ETH short of the prefund does not hide a funded token that failed to estimate', async () => {
     erc20Mock.mockRejectedValue(new Error('HTTP request failed. Status: 503'));
     await mount(
@@ -925,6 +945,7 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
       await rejectWith(new Erc20EstimationError('userOp', bundlerError(-32521, 'execution reverted: AA33 reverted')));
 
       expect(usdcNow().estimationReverted).toBe(true);
+      expect(usdcNow().balanceReverted).toBe(false);
       expect(blockNow()).toBe('will-fail');
     });
 
@@ -984,6 +1005,7 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
 
       expect(usdcNow().estimationFailure).toBeUndefined();
       expect(blockNow()).toBe('funds');
+      expect(usdcNow().balanceReverted).toBe(true);
     });
   });
 
