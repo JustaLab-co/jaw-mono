@@ -1,3 +1,47 @@
+## 1.23.0 (2026-12-07)
+
+### 🚀 Features
+
+- **ui:** read lifi calls sent through the permit2proxy ([#738](https://github.com/JustaLab-co/jaw-mono/pull/738))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.22.6 (2026-12-07)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.18.2
+
+## 1.22.5 (2026-12-07)
+
+### 🩹 Fixes
+
+- **ui:** name the short spent asset from the fee estimate ([#737](https://github.com/JustaLab-co/jaw-mono/pull/737))
+- **ui:** pin the erc-7730 registry to a commit ([#740](https://github.com/JustaLab-co/jaw-mono/pull/740))
+- **ui:** pin the moved across v1 prefunded store ([#734](https://github.com/JustaLab-co/jaw-mono/pull/734))
+- **ui:** keep permission screens open on a fee refusal ([#725](https://github.com/JustaLab-co/jaw-mono/pull/725))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.18.1
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.22.4 (2026-12-07)
+
+### 🩹 Fixes
+
+- **ui:** show nothing when the asset preview fails ([#735](https://github.com/JustaLab-co/jaw-mono/pull/735))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.22.3 (2026-12-03)
 
 ### 🩹 Fixes

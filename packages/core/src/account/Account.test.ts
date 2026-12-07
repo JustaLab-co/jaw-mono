@@ -1793,6 +1793,81 @@ describe('Account — ERC-20 paymaster approval', () => {
         await expect(account.sendCalls([{ to: RECIPIENT }])).rejects.toBe(other);
     });
 
+    // The grant and the revoke are userOps through the same paymaster, so a fee the calls leave
+    // short is refused the same way, and a wallet keeps the request open on it the same way.
+    describe('on a permission grant or revoke', () => {
+        const SPENDER = '0x2222222222222222222222222222222222222222' as `0x${string}`;
+        const RELAY_PERMISSION = {
+            permissionId: PERMISSION_ID,
+            account: '0x1234567890123456789012345678901234567890',
+            spender: SPENDER,
+            start: 1_700_000_000,
+            end: 2_000_000_000,
+            salt: '0x2a',
+            calls: [{ target: USDC, selector: '0xa9059cbb' }],
+            spends: [],
+            chainId: '0x1',
+        };
+
+        async function grant() {
+            const account = await makeAccount();
+            return account.grantPermissions(9999999999, SPENDER, {
+                spends: [{ token: USDC, allowance: '10000000', unit: 'day' }],
+            } as never);
+        }
+
+        async function revoke() {
+            const { getPermissionFromRelay } = await import('../rpc/permissions.js');
+            vi.mocked(getPermissionFromRelay).mockResolvedValueOnce(RELAY_PERMISSION as never);
+            const account = await makeAccount();
+            return account.revokePermission(PERMISSION_ID);
+        }
+
+        const sends = { grant: ['grantPermissions', grant], revoke: ['revokePermission', revoke] } as const;
+
+        it.each(Object.keys(sends) as Array<keyof typeof sends>)(
+            'types a fee refused while sizing the approval of a %s, naming the token',
+            async (name) => {
+                const permissions = await import('../rpc/permissions.js');
+                prepareUserOperation.mockRejectedValue(FEE_REFUSAL);
+
+                const error = await sendFailure(sends[name][1]());
+
+                expect(error.reason).toBe('fee-not-payable-after-calls');
+                expect(error.token).toBe(USDC);
+                expect(error.message).toContain('insufficient fee balance');
+                expect(permissions[sends[name][0]]).not.toHaveBeenCalled();
+            }
+        );
+
+        it.each(Object.keys(sends) as Array<keyof typeof sends>)(
+            'types a fee refused at the send of a %s, keeping the -32602 code',
+            async (name) => {
+                const permissions = await import('../rpc/permissions.js');
+                vi.mocked(permissions[sends[name][0]]).mockRejectedValue(
+                    paymasterRefusal('insufficient fee allowance: the paymaster may take 10 of USDC')
+                );
+
+                const error = await sendFailure(sends[name][1]());
+
+                expect(error.reason).toBe('fee-not-payable-after-calls');
+                expect(error.token).toBe(USDC);
+                expect(serializeError(error).code).toBe(-32602);
+            }
+        );
+
+        it.each(Object.keys(sends) as Array<keyof typeof sends>)(
+            'passes any other failure of a %s through as it came',
+            async (name) => {
+                const permissions = await import('../rpc/permissions.js');
+                const other = paymasterRefusal('sender is not deployed');
+                vi.mocked(permissions[sends[name][0]]).mockRejectedValue(other);
+
+                await expect(sends[name][1]()).rejects.toBe(other);
+            }
+        );
+    });
+
     it('throws rather than sending unapproved when the paymaster quotes no price', async () => {
         const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
         const { sendCalls } = await import('./smartAccount.js');

@@ -225,3 +225,28 @@ describe('given a merged table whose Relay approval proxies come from the build'
     );
   });
 });
+
+describe('given a merged table whose LI.FI Permit2Proxy comes from the build', () => {
+  const problem = (change: (chain: BridgeChain) => void) => {
+    const chains = JSON.parse(JSON.stringify(BRIDGE_CHAINS)) as Record<string, BridgeChain>;
+    change(chains['8453']);
+    return tableProblem(chains);
+  };
+  const proxy = BRIDGE_CHAINS[8453].lifi!.permit2Proxy!;
+
+  it('when the build table is merged as it is, then it is accepted', () => {
+    expect(problem(() => undefined)).toBeUndefined();
+  });
+
+  it('when a live table names the proxy as the Across periphery, then it is rejected', () => {
+    expect(problem((c) => (c.across!.periphery = proxy))).toBe('chain 8453: an address holds two roles');
+  });
+
+  it('when a live table names the proxy as the Relay depository, then it is rejected', () => {
+    expect(problem((c) => (c.relay!.depository = proxy))).toBe('chain 8453: an address holds two roles');
+  });
+
+  it('when the proxy is the diamond, then it is rejected', () => {
+    expect(problem((c) => (c.lifi!.permit2Proxy = c.lifi!.diamond))).toBe('chain 8453: an address holds two roles');
+  });
+});

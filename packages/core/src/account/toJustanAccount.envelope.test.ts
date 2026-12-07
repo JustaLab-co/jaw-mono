@@ -108,17 +108,44 @@ function soladyHash(dappHash: Hex, signature: Hex): Hex | null {
 }
 
 /**
- * `encodeType` as EIP-712 defines it: a field whose type, less any array suffix, is
- * a key of `types` is a struct, whatever characters its name holds.
+ * EIP-712: "A struct type has valid identifier as name". This reads the characters an
+ * identifier is made of, letters, digits, '_' and '$', and not its first-character rule,
+ * which the account's check does not apply either: a name like "0x" stays signable.
  */
-function eip712EncodeType({ primaryType, types }: Request): string {
+const IDENTIFIER_CHARS = /^[\w$]+$/;
+
+/** EIP-712's atomic types: bytes1 to bytes32, uint8 to uint256 and int8 to int256 in steps of 8, address, bool. */
+function isAtomic(type: string): boolean {
+    const bits = /^u?int(\d+)$/.exec(type)?.[1];
+    if (bits !== undefined) return Number(bits) % 8 === 0 && Number(bits) >= 8 && Number(bits) <= 256;
+    const bytes = /^bytes(\d+)$/.exec(type)?.[1];
+    if (bytes !== undefined) return Number(bytes) >= 1 && Number(bytes) <= 32;
+    return ['address', 'bool', 'bytes', 'string'].includes(type);
+}
+
+/**
+ * `encodeType` as EIP-712 defines it. A field type is an atomic type, a struct named by
+ * a key of `types`, or `Type[n]` or `Type[]` of either. Null when a field type the
+ * primary type reaches is none of those, or a struct it reaches, the primary type
+ * included, is named with a character no identifier holds: EIP-712 defines no encoding
+ * for either. viem reads more, such as any type ending in ']' as an array of what comes
+ * before its last '[', and the check follows viem, not this.
+ */
+function eip712EncodeType({ primaryType, types }: Request): string | null {
     const reached = new Set<string>();
+    let encodable = true;
     const visit = (name: string) => {
-        if (reached.has(name) || !Object.hasOwn(types, name)) return;
+        if (reached.has(name)) return;
         reached.add(name);
-        for (const f of types[name]) visit(f.type.replace(/(\[\d*\])+$/, ''));
+        for (const f of types[name]) {
+            const base = Object.hasOwn(types, f.type) ? f.type : f.type.replace(/(\[\d*\])+$/, '');
+            if (Object.hasOwn(types, base)) visit(base);
+            else if (!isAtomic(base)) encodable = false;
+        }
     };
+    if (!Object.hasOwn(types, primaryType)) return null;
     visit(primaryType);
+    if (!encodable || ![...reached].every((t) => IDENTIFIER_CHARS.test(t))) return null;
     reached.delete(primaryType);
     return [primaryType, ...[...reached].sort()]
         .map((t) => `${t}(${types[t].map((f) => `${f.type} ${f.name}`).join(',')})`)
@@ -127,7 +154,8 @@ function eip712EncodeType({ primaryType, types }: Request): string {
 
 /** Whether the hash viem signs for the app is the EIP-712 hash a contract would check. */
 function hashesAsEip712(request: Request): boolean {
-    return TypedDataOx.encodeType(request as never) === eip712EncodeType(request);
+    const eip712 = eip712EncodeType(request);
+    return eip712 !== null && TypedDataOx.encodeType(request as never) === eip712;
 }
 
 /** Signs `request` and says whether the contract would accept it, or 'refused' when the account will not sign. */
@@ -174,7 +202,7 @@ const ident = fc
     .array(
         fc.oneof(
             { arbitrary: fc.constantFrom('A', 'M', 'Z', '_', '0'), weight: 6 },
-            { arbitrary: fc.constantFrom('a', 'z', ')', '(', ',', ' ', ':', '$'), weight: 1 }
+            { arbitrary: fc.constantFrom('a', 'z', ')', '(', ',', ' ', ':', '$', '[', ']'), weight: 1 }
         ),
         { minLength: 1, maxLength: 4 }
     )
@@ -326,6 +354,80 @@ describe('a signature the account agrees to make', () => {
         expect(unsignableReason('Mail', types)).toContain(JSON.stringify(struct));
     });
 
+    // ENGR-1588: viem reads any type ending in ']' as an array of what comes before its
+    // last '[', or of the type less its last character when it has no '['. None of these is
+    // EIP-712's Type[n] or Type[], so the hash viem signs is not the EIP-712 one.
+    it.each([
+        ['0]', '0', [{ n: 'x' }]],
+        ['Person]', 'Person', [{ n: 'x' }]],
+        ['Person]]', 'Person', [[{ n: 'x' }]]],
+        ['Person[2]x]', 'Person', [{ n: 'x' }]],
+    ])('refuses a field typed %j, whose hash is not the EIP-712 one', async (type, struct, p) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], [struct]: [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p },
+        };
+        expect(unsignableReason(r.primaryType, r.types)).toContain(JSON.stringify(type));
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it('refuses a field typed "0]" in a dependency, not only in the primary type', async () => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: {
+                Mail: [{ name: 'h', type: 'Holder' }],
+                Holder: [{ name: 'p', type: '0]' }],
+                '0': [{ name: 'n', type: 'string' }],
+            },
+            primaryType: 'Mail',
+            message: { h: { p: [{ n: 'x' }] } },
+        };
+        expect(unsignableReason(r.primaryType, r.types)).toContain('"0]"');
+        expect(guardOff(r)).toBe('invalid');
+        expect(await onChain(r)).toBe('refused');
+    });
+
+    it.each([
+        ['Person[]', [{ n: 'x' }]],
+        ['Person[2]', [{ n: 'x' }, { n: 'y' }]],
+        ['Person[2][]', [[{ n: 'x' }, { n: 'y' }]]],
+    ])('validates with a field typed %j', async (type, p) => {
+        const r: Request = {
+            domain: DOMAIN,
+            types: { Mail: [{ name: 'p', type }], Person: [{ name: 'n', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { p },
+        };
+        expect(await onChain(r)).toBe('valid');
+    });
+
+    // The ticket's ",A]": the check follows the field type the way viem's hash does, so it
+    // refuses the struct it names, and EIP-712 defines no hash for any of these. As a key,
+    // ",A]" holds characters no identifier does. Otherwise it is no array, since viem's
+    // "before the last '['" is not EIP-712's Type[n], and the same goes for a bare "[]".
+    it.each([
+        [',A]', 'a struct named ",A]"', { ',A]': [{ name: 'n', type: 'string' }] }, { n: 'x' }, '",A]"'],
+        [',A]', 'a struct named ",A"', { ',A': [{ name: 'n', type: 'string' }] }, [{ n: 'x' }], '",A"'],
+        ['[]', 'a struct named "[]"', { '[]': [{ name: 'n', type: 'string' }] }, { n: 'x' }, '"[]"'],
+    ])(
+        'refuses a field typed %j that reaches %s, which EIP-712 defines no hash for',
+        async (type, _label, extra, p, named) => {
+            const r = {
+                domain: DOMAIN,
+                types: { Mail: [{ name: 'p', type }], ...extra },
+                primaryType: 'Mail',
+                message: { p },
+            } as unknown as Request;
+            expect(eip712EncodeType(r)).toBeNull();
+            expect(unsignableReason(r.primaryType, r.types)).toContain(named);
+            expect(guardOff(r)).toBe('invalid');
+            expect(await onChain(r)).toBe('refused');
+        }
+    );
+
     it.each([
         ['implicit mode', 'Mail', 'Person'],
         ['explicit mode', 'Zed', 'Alpha'],
@@ -356,5 +458,30 @@ describe('a signature the account agrees to make', () => {
         expect(unsignableReason(r.primaryType, r.types) === undefined).toBe(signable);
         expect(await onChain(r)).toBe(signable ? 'valid' : 'refused');
         expect(guardOff(r)).toBe(signable ? 'valid' : 'invalid');
+    });
+});
+
+// The name rule alone, over far more names than the signing replays above can afford.
+describe('the check and the EIP-712 reference', () => {
+    const nameChar = fc.oneof(
+        { arbitrary: fc.constantFrom('A', 'Z', 'a', 'z', '_', '0'), weight: 6 },
+        { arbitrary: fc.constantFrom('$', ',', '[', ']', '(', ')', ' ', ':', 'é'), weight: 2 }
+    );
+    const structName = fc.array(nameChar, { minLength: 1, maxLength: 6 }).map((cs) => cs.join(''));
+
+    it('agree that a struct the check accepts has an EIP-712 encoding', () => {
+        fc.assert(
+            // A malformed suffix such as ']' on a word name still signs: ENGR-1588.
+            fc.property(structName, fc.constantFrom('', '[]', '[2]'), (name, suffix) => {
+                const r: Request = {
+                    domain: DOMAIN,
+                    types: { Mail: [{ name: 'p', type: name + suffix }], [name]: [{ name: 'n', type: 'string' }] },
+                    primaryType: 'Mail',
+                    message: {},
+                };
+                if (unsignableReason(r.primaryType, r.types) === undefined) expect(eip712EncodeType(r)).not.toBeNull();
+            }),
+            { numRuns: 5000 }
+        );
     });
 });

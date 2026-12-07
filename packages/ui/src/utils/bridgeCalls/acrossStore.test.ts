@@ -9,9 +9,9 @@ import type { BridgeCall } from './view';
 
 const contracts = snapshotContracts();
 
-const STORE = '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94';
+const STORE = '0xC3C54DEB984E847949CB0400e0baDA8103e1F069';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
-const ORDER_ID = '0x1732e19275968d23d44fc2e93f2b92ad6322a61fa1143fea32407016886a299c';
+const ORDER_ID = '0x433656bc0785064a0c9d6a59188b070b9f8f2824dec28bdb51214f06ce53fcb4';
 const UNREADABLE = { kind: 'unreadable', what: 'deposit' };
 const ACROSS_HIDDEN =
   'Across keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.';
@@ -21,13 +21,13 @@ const USDC_STORE: BridgeCall = {
   chainId: 8453,
   to: STORE.toLowerCase(),
   value: '0',
-  data: '0x1e04ce081732e19275968d23d44fc2e93f2b92ad6322a61fa1143fea32407016886a299c000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda0291300000000000000000000000000000000000000000000000000000000004c4b40',
+  data: '0x1e04ce08433656bc0785064a0c9d6a59188b070b9f8f2824dec28bdb51214f06ce53fcb4000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda0291300000000000000000000000000000000000000000000000000000000004c4b40',
 };
 const ETH_STORE: BridgeCall = {
   chainId: 8453,
   to: STORE.toLowerCase(),
   value: '3000000000000000',
-  data: '0x1e04ce08e4076372fc03b5ce5980db34d06c6c9f8c375755ddf02427a59e6274dab0e94e00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
+  data: '0x1e04ce08219dc308247ecc3ddfa203784cd17ff67d71a980eaa6c9985cdc7cf6942141bb00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000',
 };
 const APPROVE: BridgeCall = {
   chainId: 8453,
@@ -89,7 +89,7 @@ describe('given the Across v1 batch, approve to the prefunded store then store',
         title: 'Deposit to Across',
         send: expect.objectContaining({ amount: 5_000_000n }),
         origin: { name: 'Base', nativeSymbol: 'ETH' },
-        details: [{ label: 'Order', value: '0x1732…299c', copy: ORDER_ID }],
+        details: [{ label: 'Order', value: '0x4336…fcb4', copy: ORDER_ID }],
       },
       steps: [null, null],
       alerts: [],

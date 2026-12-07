@@ -20,10 +20,7 @@ function nativeAmount(gasFee: string, symbol: string): string {
 export interface NetworkFeeRowProps {
   /** Resolved by the caller (see `utils/transactionFailure`), so the button can gate on the same value. */
   blockReason: BlockReason;
-  /**
-   * Replaces the funds-shortfall tooltip when the caller knows the shortfall is the asset being
-   * spent rather than the fee itself.
-   */
+  /** Wording for the `funds` state, when the estimate found the calls short rather than the fee. */
   fundsShortfallDetail?: string;
   /** Wording for the `will-fail` state; the transaction screen can explain the simulation. */
   willFailDetail?: string;

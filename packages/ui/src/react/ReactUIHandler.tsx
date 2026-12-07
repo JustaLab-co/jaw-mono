@@ -2453,14 +2453,12 @@ function TransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
-    loading: assetPreviewLoading,
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
-    revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
     // Under a permission the calls execute as the granter, so the balance changes are theirs.
     // Left undefined until the granter resolves: simulating from the spender would preview the
-    // wrong account, and a shortfall there would briefly read as "Insufficient funds".
+    // wrong account.
     account: permissionId ? onBehalfOf : (request.data.from as Address | undefined),
     calls: transactionCalls,
     chainId,
@@ -2489,9 +2487,6 @@ function TransactionDialogWrapper({
     permissionId,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
-    // Under a permission the preview reads the granter, and another account pays the fee.
-    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
-    previewFailed: assetPreviewError && !permissionId,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -2686,10 +2681,8 @@ function TransactionDialogWrapper({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
-      assetPreviewLoading={assetPreviewLoading}
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
-      assetPreviewRevertCause={assetPreviewRevertCause}
       onBehalfOf={onBehalfOf}
       onBehalfOfLoading={onBehalfOfLoading}
       permissionProblem={permissionProblem}
@@ -2805,10 +2798,8 @@ function SendTransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
-    loading: assetPreviewLoading,
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
-    revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
     account: request.data.from as Address | undefined,
     calls: transactionCalls,
@@ -2837,8 +2828,6 @@ function SendTransactionDialogWrapper({
     isSponsored,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
-    assetsOut: assetPreviewSimulated ? assetsOut : undefined,
-    previewFailed: assetPreviewError,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -3026,10 +3015,8 @@ function SendTransactionDialogWrapper({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
-      assetPreviewLoading={assetPreviewLoading}
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
-      assetPreviewRevertCause={assetPreviewRevertCause}
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
@@ -3182,6 +3169,7 @@ function PermissionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -3472,6 +3460,11 @@ function PermissionDialogWrapper({
       onApprove(result);
     } catch (error) {
       console.error('Permission grant failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        setStatus('');
+        return;
+      }
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
       if (isPasskeyCancel(error)) {
@@ -3855,6 +3848,7 @@ function RevokePermissionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -4136,6 +4130,11 @@ function RevokePermissionDialogWrapper({
       onApprove(result.pending ? { success: true, pending: true } : { success: true });
     } catch (error) {
       console.error('Permission revoke failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        setStatus('');
+        return;
+      }
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
       if (isPasskeyCancel(error)) {

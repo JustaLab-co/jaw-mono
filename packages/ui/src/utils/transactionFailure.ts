@@ -1,9 +1,10 @@
+import { decodeErrorResult, type Hex } from 'viem';
+
 // ============================================================================
 // Why a transaction can't go through, and which of the two causes to report.
 // ----------------------------------------------------------------------------
-// Two detectors feed one conclusion: the asset simulation's revert reason, and the gas
-// estimator's error. classifyRevert reads the message string, and isRevert reads viem's typed
-// error names along the cause chain.
+// The fee estimate's error decides; the asset preview is display only. classifyRevert reads
+// the message string, and isRevert reads viem's typed error names along the cause chain.
 // ============================================================================
 
 /**
@@ -15,6 +16,9 @@ export type RevertCause = 'balance' | 'other';
 
 /** The `gasEstimationError` value that means a shortfall rather than a generic failure. */
 export const INSUFFICIENT_FUNDS_ERROR = 'Insufficient funds';
+
+/** The `gasEstimationError` value for calls that spend more of an asset than the account holds. */
+export const SPEND_SHORT_ERROR = 'Insufficient funds for the calls';
 
 /** Revert messages meaning "not enough of the asset", across common token implementations. */
 const BALANCE_REVERT_PATTERNS = [
@@ -35,13 +39,46 @@ export function messageOf(error: unknown): string {
   return typeof message === 'string' ? message : '';
 }
 
+/** Revert data for a Solidity `Error(string)`, which viem decodes with no ABI. */
+const ERROR_STRING_DATA = /0x08c379a0[0-9a-f]*/gi;
+
+/** The reason in `Error(string)` revert data, or '' when it does not decode. */
+function errorString(data: string): string {
+  try {
+    const { args } = decodeErrorResult({ abi: [], data: data as Hex });
+    return typeof args?.[0] === 'string' ? args[0] : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The text a revert can be classified from: the message, the revert data a bundler error keeps
+ * along its cause chain (`data` or `data.revertData`), and any `Error(string)` reason in either.
+ */
+function revertText(error: unknown): string {
+  const parts = [messageOf(error)];
+  const seen = new Set<object>();
+  for (let e = error; typeof e === 'object' && e !== null && !seen.has(e); e = (e as { cause?: unknown }).cause) {
+    seen.add(e);
+    const { data } = e as { data?: unknown };
+    const revertData = (data as { revertData?: unknown } | undefined)?.revertData;
+    if (typeof data === 'string') parts.push(data);
+    if (typeof revertData === 'string') parts.push(revertData);
+  }
+  const text = parts.join('\n');
+  const reasons = (text.match(ERROR_STRING_DATA) ?? []).map(errorString);
+  return [text, ...reasons].join('\n');
+}
+
 /**
  * Classify a revert from its reason. viem puts the decoded reason, or the raw error data when
- * it can't decode, in `error.message` — so one substring sweep covers both. Used on both
- * simulation failures and bundler estimation failures.
+ * it can't decode, in `error.message`, and a bundler's revert data on the error's `data`, so one
+ * substring sweep over both covers either. Used on both simulation failures and bundler
+ * estimation failures.
  */
 export function classifyRevert(error: unknown): RevertCause {
-  const haystack = messageOf(error).toLowerCase();
+  const haystack = revertText(error).toLowerCase();
   return BALANCE_REVERT_PATTERNS.some((p) => haystack.includes(p)) ? 'balance' : 'other';
 }
 
@@ -90,7 +127,8 @@ export interface BlockReasonInput {
   gasEstimationError: string;
   sponsored: boolean;
   isPayingWithErc20: boolean;
-  revertCause?: RevertCause;
+  /** The fee estimation failed because the calls revert, so a retry can't change the outcome. */
+  callsRevert?: boolean;
   /** Why a fee token with a balance could not be estimated, when it was not a shortfall. */
   feeEstimationFailure?: string;
 }
@@ -105,18 +143,18 @@ export function resolveBlockReason({
   gasEstimationError,
   sponsored,
   isPayingWithErc20,
-  revertCause,
+  callsRevert = false,
   feeEstimationFailure,
 }: BlockReasonInput): BlockReason {
   const gasError = !!gasEstimationError && !sponsored && !isPayingWithErc20;
   if (hasSelectablePaymentOption && !gasError) return null;
 
-  if (revertCause === 'balance') return 'funds';
-
   // No option can pay, or the ETH leg fell short of the prefund (dust ETH stays selectable).
-  const feeShort = !hasSelectablePaymentOption || gasEstimationError === INSUFFICIENT_FUNDS_ERROR;
-  // A call the simulation already saw revert fails the fee estimation the same way, so a retry can't help.
-  if (feeShort && feeEstimationFailure) return revertCause === 'other' ? 'will-fail' : 'estimation-failed';
+  const feeShort =
+    !hasSelectablePaymentOption ||
+    gasEstimationError === INSUFFICIENT_FUNDS_ERROR ||
+    gasEstimationError === SPEND_SHORT_ERROR;
+  if (feeShort && feeEstimationFailure) return callsRevert ? 'will-fail' : 'estimation-failed';
   return feeShort ? 'funds' : 'will-fail';
 }
 
@@ -136,26 +174,18 @@ interface FeeTokenFacts {
 export function resolveFeeBlock({
   feeTokens,
   pending,
-  callsSimulated = false,
   ...input
-}: Omit<BlockReasonInput, 'hasSelectablePaymentOption' | 'feeEstimationFailure'> & {
+}: Omit<BlockReasonInput, 'hasSelectablePaymentOption' | 'feeEstimationFailure' | 'callsRevert'> & {
   feeTokens?: FeeTokenFacts[];
   /** The fee is still being estimated, so a token that looks unpayable may become selectable. */
   pending: boolean;
-  /**
-   * The asset simulation answered on the same path the fee estimation runs, so its `revertCause`
-   * is the verdict on the calls.
-   */
-  callsSimulated?: boolean;
 }) {
   const hasSelectablePaymentOption = !feeTokens?.length || feeTokens.some((t) => t.isSelectable);
   const failed = feeTokens?.find((t) => t.estimationFailure);
   const feeEstimationFailure = failed?.estimationFailure;
-  // Where no asset simulation answered, a reverting fee estimation is the only sign the calls revert.
-  const estimationRevert = !callsSimulated && failed?.estimationReverted ? 'other' : undefined;
-  const revertCause = input.revertCause ?? estimationRevert;
-  const reason = resolveBlockReason({ ...input, revertCause, hasSelectablePaymentOption, feeEstimationFailure });
-  // A fee shortfall is not final until the estimate lands. A shortfall the simulation saw is.
-  const blockReason = pending && reason === 'funds' && revertCause !== 'balance' ? null : reason;
+  const callsRevert = !!failed?.estimationReverted;
+  const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
+  // A fee shortfall is not final until the estimate lands.
+  const blockReason = pending && reason === 'funds' ? null : reason;
   return { blockReason, hasSelectablePaymentOption, feeEstimationFailure };
 }

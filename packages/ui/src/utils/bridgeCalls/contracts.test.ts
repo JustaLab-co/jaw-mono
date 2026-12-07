@@ -18,7 +18,10 @@ describe('given the pinned bridge table of the signing screen', () => {
     expect(BRIDGE_CHAINS[8453]).toEqual({
       name: 'Base',
       nativeSymbol: 'ETH',
-      lifi: { diamond: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE' },
+      lifi: {
+        diamond: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+        permit2Proxy: '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c',
+      },
       across: {
         spokePool: '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64',
         periphery: '0x4E9eF0a5fe749079Dd11e68AAd5d75FCcfaAf9Af',
@@ -27,7 +30,7 @@ describe('given the pinned bridge table of the signing screen', () => {
         eventEmitter: '0xBF75133b48b0a42AB9374027902E83C5E2949034',
         wrappedNative: '0x4200000000000000000000000000000000000006',
         swapRouter: '0xd6145b2D3F379919E8CdEda7B97e37c4b2Ca9c40',
-        prefundedStore: '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94',
+        prefundedStore: '0xC3C54DEB984E847949CB0400e0baDA8103e1F069',
       },
       relay: {
         depository: '0x4cD00E387622C35bDDB9b4c962C136462338BC31',
@@ -234,8 +237,59 @@ describe('given the pinned bridge table of the signing screen', () => {
     });
   });
 
+  // From lifinance/contracts deployments/<network>.json, each checked on chain to forward to the diamond above.
+  it('then each pinned Permit2Proxy sits next to the diamond it calls', () => {
+    // LIFI_DIAMOND() of each pinned proxy, read on chain on 2026-12-04, Base Sepolia's on 2026-12-06. The proxy calls only that diamond, and its
+    // calldata does not name one, so a diamond pinned next to another proxy would be read in place of the one called.
+    const calls: Record<number, string> = {
+      1: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      10: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      56: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      100: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      130: '0x864b314D4C5a0399368609581d3E8933a63b9232',
+      137: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      143: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
+      1868: '0x864b314D4C5a0399368609581d3E8933a63b9232',
+      4663: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+      8453: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      42161: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      42220: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      43114: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
+      57073: '0x864b314D4C5a0399368609581d3E8933a63b9232',
+      59144: '0xDE1E598b81620773454588B85D6b5D4eEC32573e',
+      84532: '0x816Fc6EeE47e3157A666827a0C06205294C81770',
+    };
+    const pinned = Object.fromEntries(chains.filter((c) => c.lifi?.permit2Proxy).map((c) => [c.id, c.lifi?.diamond]));
+
+    expect(pinned).toEqual(calls);
+  });
+
+  it('then a LI.FI Permit2Proxy is pinned on every chain with a diamond', () => {
+    const pinned = Object.fromEntries(chains.filter((c) => c.lifi).map((c) => [c.id, c.lifi?.permit2Proxy]));
+    const main = '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c';
+    const v2 = '0xAF39813d05CB1667c91A830E634bD7C7274199Cf';
+    expect(pinned).toEqual({
+      1: main,
+      10: main,
+      56: main,
+      100: main,
+      130: v2,
+      137: main,
+      143: v2,
+      1868: v2,
+      4663: '0x60f93734a7555ab6dAa272afA0C5FedFc4062fba',
+      8453: main,
+      42161: main,
+      42220: main,
+      43114: main,
+      57073: v2,
+      59144: '0x9bC676E8ef3DF0873422137EF96155C5B869e68C',
+      84532: '0xC55CB7741da5519f0AdF5f13E9609311e7097A24',
+    });
+  });
+
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('a36056af0ee03f9c1610432d796570b28267394d776e6365b21f56581b486d01');
+    expect(digest).toBe('e819939e1a9a2e0584448335ff96c4cba6ded7c61e87814057fc9365ce7e2a5b');
   });
 });

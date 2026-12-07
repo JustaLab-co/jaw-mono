@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import { HttpRequestError, RpcRequestError, TimeoutError, type Address } from 'viem';
+import { HttpRequestError, RpcRequestError, TimeoutError, encodeErrorResult, type Address, type Hex } from 'viem';
 import { getUserOperationError } from 'viem/account-abstraction';
 import fc from 'fast-check';
 
@@ -27,8 +27,7 @@ import { Erc20EstimationError, estimateErc20PaymasterCosts, fetchTokenQuotes } f
 import type { Account } from '@jaw.id/core';
 import { useGasEstimation, type UseGasEstimationResult, type TransactionCall } from './useGasEstimation';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
-import type { AssetDelta } from '../utils/assetPreview';
-import { INSUFFICIENT_FUNDS_ERROR, resolveFeeBlock } from '../utils/transactionFailure';
+import { INSUFFICIENT_FUNDS_ERROR, resolveFeeBlock, SPEND_SHORT_ERROR } from '../utils/transactionFailure';
 
 const erc20Mock = vi.mocked(estimateErc20PaymasterCosts);
 
@@ -43,11 +42,14 @@ const TRANSFER_CALLDATA = ('0xa9059cbb' +
 const CALLS: TransactionCall[] = [{ to: USDC, value: 0n, data: TRANSFER_CALLDATA }];
 
 /** A bundler JSON-RPC error as viem's `prepareUserOperation` throws it. */
-const bundlerError = (code: number, message: string) =>
-  getUserOperationError(new RpcRequestError({ body: {}, error: { code, message }, url: 'https://bundler.test' }), {
-    callData: '0x',
-    sender: RECIPIENT,
-  } as Parameters<typeof getUserOperationError>[1]);
+const bundlerError = (code: number, message: string, data?: Hex) =>
+  getUserOperationError(
+    new RpcRequestError({ body: {}, error: { code, message, data }, url: 'https://bundler.test' }),
+    {
+      callData: '0x',
+      sender: RECIPIENT,
+    } as Parameters<typeof getUserOperationError>[1]
+  );
 
 /** What core throws when the quote endpoint answers `response`, from the real quote request. */
 const quoteFailure = async (response: Response) => {
@@ -130,9 +132,8 @@ const blockNow = () =>
 let setTokensExternally: (tokens: FeeTokenOption[]) => void;
 let setCallsExternally: (calls: TransactionCall[]) => void;
 let setApiKeyExternally: (apiKey: string) => void;
-let setAssetsOutExternally: (assetsOut: AssetDelta[] | undefined) => void;
 /** Hook options a test sets before mounting; reset before each test. */
-let probeOptions: { previewFailed?: boolean; permissionId?: `0x${string}` } = {};
+let probeOptions: { permissionId?: `0x${string}` } = {};
 
 function Probe({
   account,
@@ -140,17 +141,13 @@ function Probe({
   initialCalls = CALLS,
   isSponsored = false,
   permissionId,
-  initialAssetsOut,
 }: {
   account: Account;
   initialTokens: FeeTokenOption[];
   initialCalls?: TransactionCall[];
   isSponsored?: boolean;
   permissionId?: `0x${string}`;
-  initialAssetsOut?: AssetDelta[];
 }) {
-  const [assetsOut, setAssetsOut] = useState(initialAssetsOut);
-  setAssetsOutExternally = setAssetsOut;
   const [tokens, setTokens] = useState(initialTokens);
   const [calls, setCalls] = useState(initialCalls);
   const [apiKey, setApiKey] = useState('test-key');
@@ -166,7 +163,6 @@ function Probe({
     feeTokens: tokens,
     isSponsored,
     permissionId,
-    assetsOut,
     onFeeTokensUpdate: setTokens,
     ...probeOptions,
   });
@@ -176,28 +172,13 @@ function Probe({
 
 let root: Root | null = null;
 
-async function mount(
-  account: Account,
-  initialTokens: FeeTokenOption[],
-  initialCalls?: TransactionCall[],
-  initialAssetsOut?: AssetDelta[]
-) {
+async function mount(account: Account, initialTokens: FeeTokenOption[], initialCalls?: TransactionCall[]) {
   root = createRoot(document.createElement('div'));
   await act(async () => {
-    root!.render(createElement(Probe, { account, initialTokens, initialCalls, initialAssetsOut }));
+    root!.render(createElement(Probe, { account, initialTokens, initialCalls }));
   });
   await settle();
 }
-
-/** What the asset preview says the batch moves out of the account in `address`. */
-const spends = (address: string, amount: bigint): AssetDelta => ({
-  address,
-  decimals: 6,
-  diff: -amount,
-  direction: 'out',
-  amountFormatted: '',
-  isNative: false,
-});
 
 async function flush() {
   for (let i = 0; i < 20; i++) await act(() => Promise.resolve());
@@ -972,6 +953,27 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
       expect(blockNow()).toBe('estimation-failed');
     });
 
+    // A bundler that leaves the revert as raw Error(string) data, with the coin able to pay the fee.
+    it('reads a balance revert left as raw Error(string) data as insufficient funds', async () => {
+      const data = encodeErrorResult({
+        abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }],
+        errorName: 'Error',
+        args: ['ERC20: transfer amount exceeds balance'],
+      });
+      const revert = () => bundlerError(-32521, 'execution reverted', data);
+      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', revert()));
+      await mount(
+        makeAccount(async () => {
+          throw revert();
+        }),
+        [nativeEth(10n ** 18n), token({})]
+      );
+
+      expect(hook.gasEstimationError).toBe(SPEND_SHORT_ERROR);
+      expect(usdcNow().estimationFailure).toBeUndefined();
+      expect(blockNow()).toBe('funds');
+    });
+
     it('reads a call revert on a balance shortfall as insufficient funds', async () => {
       await rejectWith(
         new Erc20EstimationError(
@@ -1454,123 +1456,6 @@ describe('useGasEstimation preselects a fee token the account can pay with', () 
   });
 });
 
-describe('useGasEstimation offers a fee token only if what the batch leaves of it covers the fee', () => {
-  const FEE = '0.0002';
-  const passingEth = () => makeAccount(async () => FEE);
-  const usdc = () => tokensNow.find((t) => t.symbol === 'USDC')!;
-
-  it('a batch that spends all the USDC: USDC is not offered and the dialog opens on the coin', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})], undefined, [spends(USDC, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(usdc().usedByTransaction).toBe(true);
-    expect(hook.selectedFeeToken?.isNative).toBe(true);
-  });
-
-  it('a batch that spends all the USDC, read short after the calls by core: USDC is used by the transaction', async () => {
-    // What core returns for a token the calls drain: short after the calls, so not sufficient.
-    const estimate = {
-      ...usdcEstimate,
-      hasSufficientBalance: false,
-      feeAfterCalls: { status: 'short' as const, balanceAfter: 0n },
-    };
-    erc20Mock.mockResolvedValue([estimate]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})], undefined, [spends(USDC, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(usdc().usedByTransaction).toBe(true);
-    expect(hook.selectedFeeToken?.isNative).toBe(true);
-  });
-
-  it('a batch that spends all the USDC and a dust coin: nothing is preselected and funds block the send', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})], undefined, [spends(USDC, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(hook.selectedFeeToken).toBeNull();
-    expect(blockNow()).toBe('funds');
-  });
-
-  it('a batch that leaves exactly the approved fee of USDC: USDC is offered', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})], undefined, [
-      spends(USDC, 10_000_000n - usdcEstimate.tokenCostApproved),
-    ]);
-
-    expect(usdc().isSelectable).toBe(true);
-    expect(usdc().usedByTransaction).toBe(false);
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-  });
-
-  it('a batch that leaves one unit less than the approved fee: USDC is not offered', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})], undefined, [
-      spends(USDC, 10_000_000n - usdcEstimate.tokenCostApproved + 1n),
-    ]);
-
-    expect(usdc().isSelectable).toBe(false);
-  });
-
-  it('a USDC balance short of the fee before any outflow reads as short, not as used by the batch', async () => {
-    erc20Mock.mockResolvedValue([{ ...usdcEstimate, hasSufficientBalance: false }]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})], undefined, [spends(USDC, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(usdc().usedByTransaction).toBe(false);
-  });
-
-  it('the address of the outflow in other letter case still counts', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})], undefined, [spends(USDC.toLowerCase(), 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-  });
-
-  it('the preview arriving after the estimate takes USDC out of the offer and off the preselection', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})]);
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-
-    await act(async () => setAssetsOutExternally([spends(USDC, 10_000_000n)]));
-    await flush();
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(hook.selectedFeeToken).toBeNull();
-  });
-
-  it('a USDC the owner picked hands the choice back once the preview spends it all', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
-    act(() => hook.setSelectedFeeToken(usdc()));
-
-    await act(async () => setAssetsOutExternally([spends(USDC, 10_000_000n)]));
-    await flush();
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(hook.selectedFeeToken?.isNative).toBe(true);
-    expect(hook.isPayingWithErc20).toBe(false);
-  });
-
-  it('a preview of a batch that moves no fee token out does not ask the paymaster again', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})]);
-    const asked = erc20Mock.mock.calls.length;
-
-    await act(async () => setAssetsOutExternally([spends('0x9999999999999999999999999999999999999999', 5n)]));
-    await flush();
-
-    expect(erc20Mock.mock.calls.length).toBe(asked);
-  });
-
-  it('an outflow of another token leaves USDC offered', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [nativeEth(1n), token({})], undefined, [spends(USDT, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(true);
-  });
-});
-
 describe('useGasEstimation reads what the fee estimate found after the calls', () => {
   const FEE = '0.0002';
   const passingEth = () => makeAccount(async () => FEE);
@@ -1640,16 +1525,8 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
     expect(hook.selectedFeeToken?.symbol).toBe('USDC');
   });
 
-  it('the asset preview still takes a token out of the offer when the estimate found it covered', async () => {
-    erc20Mock.mockResolvedValue([covered]);
-    await mount(passingEth(), [nativeEth(10n ** 18n), token({})], undefined, [spends(USDC, 10_000_000n)]);
-
-    expect(usdc().isSelectable).toBe(false);
-    expect(usdc().usedByTransaction).toBe(true);
-  });
-
   describe('dust coin and USDC (#693)', () => {
-    it('with the preview still loading, opens on USDC and nothing blocks', async () => {
+    it('with the estimate covering USDC, opens on USDC and nothing blocks', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(1n), token({})]);
 
@@ -1657,8 +1534,7 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(blockNow()).toBeNull();
     });
 
-    it('with the preview failed on a batch that calls no fee token, opens on USDC and nothing blocks', async () => {
-      probeOptions = { previewFailed: true };
+    it('on a batch that calls no fee token, opens on USDC and nothing blocks', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(1n), token({})], OTHER_CALLS);
 
@@ -1666,9 +1542,7 @@ describe('useGasEstimation reads what the fee estimate found after the calls', (
       expect(blockNow()).toBeNull();
     });
 
-    // The failed preview still blocks a token the batch calls until the preview gates go.
-    it.fails('with the preview failed on an approve of USDC, opens on USDC and nothing blocks', async () => {
-      probeOptions = { previewFailed: true };
+    it('on an approve of USDC, opens on USDC and nothing blocks', async () => {
       erc20Mock.mockResolvedValue([covered]);
       await mount(passingEth(), [nativeEth(1n), token({})], APPROVE_CALLS);
 

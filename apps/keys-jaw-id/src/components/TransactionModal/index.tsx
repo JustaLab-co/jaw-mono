@@ -206,14 +206,12 @@ export const TransactionModal = ({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
-    loading: assetPreviewLoading,
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
-    revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
     // Under a permission the calls execute as the granter, so the balance changes are theirs.
     // Left undefined until the granter resolves: simulating from the spender would preview the
-    // wrong account, and a shortfall there would briefly read as "Insufficient funds".
+    // wrong account.
     account: permissionId ? onBehalfOf : signerAddress,
     calls: transactionCalls,
     chainId: chain?.id ?? 1,
@@ -484,10 +482,8 @@ export const TransactionModal = ({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
-      assetPreviewLoading={assetPreviewLoading}
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
-      assetPreviewRevertCause={assetPreviewRevertCause}
       onBehalfOf={onBehalfOf}
       onBehalfOfLoading={onBehalfOfLoading}
       permissionProblem={permissionProblem}

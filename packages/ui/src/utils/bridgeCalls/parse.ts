@@ -53,14 +53,19 @@ const failure = (reason: string): ParseResult => ({ ok: false, reason });
 
 const hasDuplicate = (list: readonly string[]) => new Set(list.map((a) => a.toLowerCase())).size !== list.length;
 
-function chainProblem({ across, relay }: BridgeChain): string | undefined {
+function chainProblem({ across, relay, lifi }: BridgeChain): string | undefined {
   if (relay && hasDuplicate(relay.solvers)) return 'a Relay solver is listed twice';
   if (relay && hasDuplicate(relay.approvalProxies ?? [])) return 'a Relay approval proxy is listed twice';
   const roles = [
     ...Object.values(across ?? {}),
     ...(relay ? [relay.depository, ...relay.solvers, ...relay.erc20Routers, ...(relay.approvalProxies ?? [])] : []),
+    ...(lifi?.permit2Proxy ? [lifi.permit2Proxy] : []),
   ];
   if (hasDuplicate(roles)) return 'an address holds two roles';
+  // The diamond is left out of the roles: Across names it as the destination swap target on Robinhood Chain.
+  if (lifi?.permit2Proxy && lifi.permit2Proxy.toLowerCase() === lifi.diamond.toLowerCase()) {
+    return 'an address holds two roles';
+  }
   if (relay && relay.erc20Routers.length === 0 && !relay.testnet) return 'a Relay chain has no routers';
   return undefined;
 }
