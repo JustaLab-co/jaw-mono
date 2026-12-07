@@ -81,15 +81,12 @@ const usdcEstimate = {
   hasSufficientBalance: true,
 };
 
-/** A bundler's -32521 call revert, as viem's `prepareUserOperation` throws it. */
-const bundlerRevert = (message: string) =>
-  getUserOperationError(
-    new RpcRequestError({ body: {}, error: { code: -32521, message }, url: 'https://bundler.test' }),
-    {
-      callData: '0x',
-      sender: WALLET,
-    } as Parameters<typeof getUserOperationError>[1]
-  );
+/** A bundler error, a -32521 call revert unless `code` says otherwise, as viem's `prepareUserOperation` throws it. */
+const bundlerRevert = (message: string, code = -32521) =>
+  getUserOperationError(new RpcRequestError({ body: {}, error: { code, message }, url: 'https://bundler.test' }), {
+    callData: '0x',
+    sender: WALLET,
+  } as Parameters<typeof getUserOperationError>[1]);
 
 const PREFUND = "UserOperation reverted during simulation: AA21 didn't pay prefund";
 
@@ -285,4 +282,29 @@ describe('a fee estimate that fails because the calls revert, after the owner pi
     expect(text).toContain('Retry');
     expect(text).not.toContain("doesn't hold enough of the asset this transaction spends");
   });
+
+  // Dust ETH stays selectable, so its prefund error keeps USDC selected with no block, and the
+  // paymaster's own transfer of USDC is what fails, whatever code the bundler sends it with.
+  it.each([-32521, -32500, -32501])(
+    'keeps the retry with dust ETH on an AA33 fee-token shortfall sent as %i',
+    async (code) => {
+      erc20Mock.mockResolvedValue([usdcEstimate]);
+      const ethLeg = vi.fn(async () => '0.0002');
+      const { read } = await open(account(ethLeg), [eth(1000n), usdc], PREVIEWS.clean);
+      await act(async () => feeNow.setSelectedFeeToken({ ...usdc, ...usdcEstimate, isSelectable: true }));
+
+      const aa33 = bundlerRevert('execution reverted: AA33 reverted: ERC20: transfer amount exceeds balance', code);
+      erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', aa33, USDC));
+      ethLeg.mockRejectedValue(new Error(PREFUND));
+      await act(async () => feeNow.refetch());
+      for (let i = 0; i < 30; i++) await act(() => Promise.resolve());
+
+      const { text } = read();
+      expect(feeNow.selectedFeeToken?.symbol).toBe('USDC');
+      expect(text).toContain('Estimation failed');
+      expect(text).toContain("The fee in USDC couldn't be estimated");
+      expect(text).toContain('Retry');
+      expect(text).not.toContain("doesn't hold enough of the asset this transaction spends");
+    }
+  );
 });
