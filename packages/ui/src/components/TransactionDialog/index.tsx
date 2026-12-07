@@ -25,7 +25,7 @@ import { TokenIcon } from '../TokenIcon';
 import { SubText } from '../SubText';
 import { AssetPreview } from './AssetPreview';
 import { callTitle } from './DecodedCalldata';
-import { resolveFeeBlock } from '../../utils/transactionFailure';
+import { resolveFeeBlock, SPEND_SHORT_ERROR } from '../../utils/transactionFailure';
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
 import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
@@ -447,6 +447,11 @@ export const TransactionDialog = ({
           <div className="border-border/40 flex-none space-y-2 border-t px-6 pb-5 pt-3">
             <NetworkFeeRow
               blockReason={feeBlockReason}
+              fundsShortfallDetail={
+                gasEstimationError === SPEND_SHORT_ERROR
+                  ? "This account doesn't hold enough of the asset this transaction spends."
+                  : undefined
+              }
               gasFee={gasFee}
               gasFeeLoading={gasFeeLoading}
               sponsored={sponsored}

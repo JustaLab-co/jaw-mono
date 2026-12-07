@@ -1,15 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { decodeFunctionData, encodeFunctionData, getAddress, parseAbi, zeroAddress, type Hex } from 'viem';
+import {
+  decodeFunctionData,
+  encodeFunctionData,
+  getAddress,
+  parseAbi,
+  zeroAddress,
+  type Address,
+  type Hex,
+} from 'viem';
 import { MAX_RELATIVE_TIME_SECONDS } from './across';
 import { BRIDGE_CHAINS } from './contracts';
-import { lifiBlocks, readLifiCall } from './lifi';
+import { PERMIT2_ADDRESS } from '../allowances';
+import { lifiBlocks, lifiSpender, readLifiCall } from './lifi';
 import {
   baseArbitrumAcrossMcp,
   baseArbitrumPolymerMcp,
+  baseProxyEip2612Single,
+  baseProxyPermit2Single,
   baseUsdcWethMcp,
   LIFI_BRIDGE_QUOTES,
+  LIFI_PROXY_SWAPS,
+  LIFI_PROXY_UNREAD_CALLS,
   LIFI_SWAP_QUOTES,
   LIFI_UNREAD_CALLS,
+  robinhoodUsdgWeth,
   type LifiQuoteFixture,
 } from './lifi.fixtures';
 import { overlay } from './overlay';
@@ -520,5 +534,281 @@ describe('readLifiCall, on a bridge call it does not read', () => {
       terms: { ...a.terms, polymerTokenFee: (a.bridge.minAmount as bigint) - 1n, maxCCTPFee: 0n },
     }));
     expect(readLifiCall(contracts, call)).toMatchObject({ receive: { amount: { amount: 1n } } });
+  });
+});
+
+// LI.FI's Permit2Proxy, from its Solidity source, to wrap and change the calls these tests send to it.
+const PROXY_ABI = parseAbi([
+  'struct TokenPermissions { address token; uint256 amount; }',
+  'struct PermitTransferFrom { TokenPermissions permitted; uint256 nonce; uint256 deadline; }',
+  'function callDiamondWithEIP2612Signature(address tokenAddress, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s, bytes diamondCalldata)',
+  'function callDiamondWithPermit2(bytes _diamondCalldata, PermitTransferFrom _permit, bytes _signature)',
+  'function callDiamondWithPermit2Witness(bytes _diamondCalldata, address _signer, PermitTransferFrom _permit, bytes _signature)',
+]);
+const BASE_PROXY = getAddress('0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c');
+const BASE_DIAMOND = getAddress('0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE');
+const SIGNATURE = `0x${'ab'.repeat(65)}` as Hex;
+const WORD = `0x${'cd'.repeat(32)}` as Hex;
+// ERC-8021 ends a call's data with its codes, their length, a schema id and this marker.
+const ERC8021_MARKER = '80218021802180218021802180218021';
+
+// The diamond call a proxy call forwards.
+function forwardedBy(data: Hex): Hex {
+  const { functionName, args } = decodeFunctionData({ abi: PROXY_ABI, data });
+  return functionName === 'callDiamondWithEIP2612Signature' ? args[6] : args[0];
+}
+
+// The proxy call with the ERC-8021 builder code dropped from the call it forwards, and nothing else changed.
+function withoutBuilderCode(data: Hex): Hex {
+  const forwarded = forwardedBy(data).toLowerCase();
+  if (!forwarded.endsWith(ERC8021_MARKER)) throw new Error('the forwarded call carries no ERC-8021 suffix');
+  const end = forwarded.length - ERC8021_MARKER.length - 2;
+  const codes = Number.parseInt(forwarded.slice(end - 2, end), 16);
+  const stripped = forwarded.slice(0, end - 2 - codes * 2) as Hex;
+  const call = decodeFunctionData({ abi: PROXY_ABI, data });
+  if (call.functionName === 'callDiamondWithEIP2612Signature') {
+    const [token, amount, deadline, v, r, sig] = call.args;
+    return encodeFunctionData({
+      abi: PROXY_ABI,
+      functionName: call.functionName,
+      args: [token, amount, deadline, v, r, sig, stripped],
+    });
+  }
+  if (call.functionName === 'callDiamondWithPermit2') {
+    return encodeFunctionData({
+      abi: PROXY_ABI,
+      functionName: call.functionName,
+      args: [stripped, call.args[1], call.args[2]],
+    });
+  }
+  throw new Error(`unexpected ${call.functionName}`);
+}
+
+// A forwarded call wrapped the way each proxy function takes it, pulling `amount` of `token`.
+const eip2612 = (forwarded: Hex, token: Address, amount: bigint) =>
+  encodeFunctionData({
+    abi: PROXY_ABI,
+    functionName: 'callDiamondWithEIP2612Signature',
+    args: [token, amount, 1_900_000_000n, 27, WORD, WORD, forwarded],
+  });
+const permit = (token: Address, amount: bigint) => ({
+  permitted: { token, amount },
+  nonce: 7n,
+  deadline: 1_900_000_000n,
+});
+const permit2 = (forwarded: Hex, token: Address, amount: bigint) =>
+  encodeFunctionData({
+    abi: PROXY_ABI,
+    functionName: 'callDiamondWithPermit2',
+    args: [forwarded, permit(token, amount), SIGNATURE],
+  });
+const toProxy = (data: Hex): BridgeCall => ({ chainId: 8453, to: BASE_PROXY, data, value: '0x0' });
+const direct = (data: Hex): BridgeCall => ({ chainId: 8453, to: BASE_DIAMOND, data, value: '0x0' });
+const plain = (fixture: LifiQuoteFixture): BridgeCall => toProxy(withoutBuilderCode(fixture.data));
+
+describe('readLifiCall, on calls sent through the Permit2Proxy on Base', () => {
+  it.each(LIFI_PROXY_SWAPS.map((f) => [f.source, f] as const))(
+    'given %s as sent, then it reads as the call it forwards would sent to the diamond: unreadable, for its builder code',
+    (_, fixture) => {
+      expect(readLifiCall(contracts, callOf(fixture))).toEqual(UNREADABLE);
+      expect(readLifiCall(contracts, direct(forwardedBy(fixture.data)))).toEqual(UNREADABLE);
+    }
+  );
+
+  it.each(LIFI_PROXY_SWAPS.map((f) => [f.source, f] as const))(
+    'given %s without the builder code, then it reads what left the sender, the floor and the receiver',
+    (_, fixture) => {
+      const amount = (token: string, value: bigint) => ({
+        chainId: fixture.chainId,
+        amount: value,
+        token: expect.objectContaining({ address: getAddress(token) }),
+      });
+
+      expect(readLifiCall(contracts, plain(fixture))).toEqual({
+        kind: 'swap',
+        provider: 'lifi',
+        send: amount(fixture.fromToken, fixture.fromAmount),
+        receive: { kind: 'minimum', amount: amount(fixture.toToken, fixture.toAmountMin) },
+        receiver: getAddress(fixture.receiver),
+      });
+    }
+  );
+
+  it.each(LIFI_PROXY_SWAPS.map((f) => [f.source, f] as const))(
+    'given %s without the builder code, then it reads as the call it forwards would sent to the diamond',
+    (_, fixture) => {
+      const call = plain(fixture);
+      expect(readLifiCall(contracts, call)).toEqual(readLifiCall(contracts, direct(forwardedBy(call.data as Hex))));
+    }
+  );
+
+  it.each(LIFI_PROXY_UNREAD_CALLS.map((c) => [c.source, c] as const))(
+    'given %s, then it is unreadable and keeps Confirm closed',
+    (_, call) => {
+      expect(readLifiCall(contracts, call)).toEqual(UNREADABLE);
+      expect(lifiBlocks(contracts, [call])).toBe(true);
+    }
+  );
+
+  it('given a quoted swap wrapped in either call, then it reads as the swap sent to the diamond', () => {
+    const f = baseUsdcWethMcp;
+    const expected = readLifiCall(contracts, callOf(f));
+
+    expect(expected).toMatchObject({ kind: 'swap' });
+    expect(readLifiCall(contracts, toProxy(eip2612(f.data, f.fromToken, f.fromAmount)))).toEqual(expected);
+    expect(readLifiCall(contracts, toProxy(permit2(f.data, f.fromToken, f.fromAmount)))).toEqual(expected);
+  });
+
+  it('given the Polymer bridge the MCP server builds, wrapped in the proxy, then it reads as the bridge does', () => {
+    const f = baseArbitrumPolymerMcp;
+    const expected = readLifiCall(contracts, callOf(f));
+
+    expect(expected).toMatchObject({ kind: 'deposit', via: 'Polymer CCTP' });
+    expect(readLifiCall(contracts, toProxy(eip2612(f.data, f.fromToken, f.fromAmount)))).toEqual(expected);
+    expect(readLifiCall(contracts, toProxy(permit2(f.data, f.fromToken, f.fromAmount)))).toEqual(expected);
+  });
+
+  it('given the Across bridge the MCP server builds, wrapped in the proxy, then it is unreadable', () => {
+    const f = baseArbitrumAcrossMcp;
+
+    expect(readLifiCall(contracts, callOf(f))).toMatchObject({ kind: 'deposit', via: 'Across V4' });
+    expect(readLifiCall(contracts, toProxy(eip2612(f.data, f.fromToken, f.fromAmount)))).toEqual(UNREADABLE);
+    expect(readLifiCall(contracts, toProxy(permit2(f.data, f.fromToken, f.fromAmount)))).toEqual(UNREADABLE);
+  });
+
+  describe('when the proxy pulls other than what the forwarded call takes', () => {
+    const f = baseProxyEip2612Single;
+    const forwarded = forwardedBy(withoutBuilderCode(f.data));
+
+    it.each([
+      ['EIP-2612', eip2612],
+      ['Permit2', permit2],
+    ])('with %s and exactly what it takes, then it reads', (_, wrap) => {
+      expect(readLifiCall(contracts, toProxy(wrap(forwarded, f.fromToken, f.fromAmount)))).toMatchObject({
+        kind: 'swap',
+        send: { amount: f.fromAmount },
+      });
+    });
+
+    it.each([
+      ['EIP-2612', 'one unit more', eip2612, f.fromToken, f.fromAmount + 1n],
+      ['EIP-2612', 'one unit less', eip2612, f.fromToken, f.fromAmount - 1n],
+      ['EIP-2612', 'another token', eip2612, OTHER, f.fromAmount],
+      ['Permit2', 'one unit more', permit2, f.fromToken, f.fromAmount + 1n],
+      ['Permit2', 'one unit less', permit2, f.fromToken, f.fromAmount - 1n],
+      ['Permit2', 'another token', permit2, OTHER, f.fromAmount],
+    ])('with %s and %s, then it is unreadable', (_, __, wrap, token, amount) => {
+      expect(readLifiCall(contracts, toProxy(wrap(forwarded, token, amount)))).toEqual(UNREADABLE);
+    });
+  });
+
+  it('given the witness call, which pulls from the signer it names, then it is unreadable', () => {
+    const f = baseProxyPermit2Single;
+    const forwarded = forwardedBy(withoutBuilderCode(f.data));
+    const data = encodeFunctionData({
+      abi: PROXY_ABI,
+      functionName: 'callDiamondWithPermit2Witness',
+      args: [forwarded, f.receiver, permit(f.fromToken, f.fromAmount), SIGNATURE],
+    });
+
+    expect(readLifiCall(contracts, toProxy(permit2(forwarded, f.fromToken, f.fromAmount)))).toMatchObject({
+      kind: 'swap',
+    });
+    expect(readLifiCall(contracts, toProxy(data))).toEqual(UNREADABLE);
+  });
+
+  it('given a call that sends value, then it is unreadable, since the proxy forwards it to the diamond', () => {
+    const call = plain(baseProxyEip2612Single);
+
+    expect(readLifiCall(contracts, call)).toMatchObject({ kind: 'swap' });
+    expect(readLifiCall(contracts, { ...call, value: '0x1' })).toEqual(UNREADABLE);
+  });
+
+  it('given a byte after the call, then it is unreadable', () => {
+    const call = plain(baseProxyPermit2Single);
+    expect(readLifiCall(contracts, { ...call, data: `${call.data}00` })).toEqual(UNREADABLE);
+  });
+
+  it('given a diamond call it does not read, forwarded with what it pulls, then it is unreadable', () => {
+    const data = eip2612(LIFI_UNREAD_CALLS[0].data, baseUsdcWethMcp.fromToken, 1_000_000n);
+    expect(readLifiCall(contracts, toProxy(data))).toEqual(UNREADABLE);
+  });
+
+  it('given a diamond call sent to the proxy as it is, then it is unreadable', () => {
+    expect(readLifiCall(contracts, { ...callOf(baseUsdcWethMcp), to: BASE_PROXY })).toEqual(UNREADABLE);
+  });
+
+  it('given the Base proxy on Base Sepolia, where another proxy is pinned, then it is not a LI.FI call', () => {
+    expect(readLifiCall(contracts, { ...plain(baseProxyEip2612Single), chainId: 84532 })).toBeUndefined();
+  });
+
+  it('given a lowercase proxy address, then it still reads', () => {
+    const call = plain(baseProxyEip2612Single);
+    expect(readLifiCall(contracts, { ...call, to: BASE_PROXY.toLowerCase() })).toMatchObject({ kind: 'swap' });
+  });
+
+  it('given an unreadable proxy call in a batch, then it keeps Confirm closed; a readable one does not', () => {
+    const call = plain(baseProxyEip2612Single);
+    expect(lifiBlocks(contracts, [call])).toBe(false);
+    expect(lifiBlocks(contracts, [call, { ...call, value: '0x1' }])).toBe(true);
+  });
+});
+
+describe('readLifiCall, on calls sent through the Permit2Proxy on Robinhood Chain, which has its own diamond and proxy', () => {
+  const f = robinhoodUsdgWeth;
+  const ROBINHOOD_PROXY = getAddress('0x60f93734a7555ab6dAa272afA0C5FedFc4062fba');
+  const at = (chainId: number, to: Address, data: Hex): BridgeCall => ({ chainId, to, data, value: '0x0' });
+
+  it.each([
+    ['EIP-2612', eip2612],
+    ['Permit2', permit2],
+  ])(
+    'given the swap wrapped with %s and sent to its proxy, then it reads as the swap sent to its diamond',
+    (_, wrap) => {
+      const expected = readLifiCall(contracts, callOf(f));
+
+      expect(expected).toMatchObject({ kind: 'swap', send: { amount: f.fromAmount } });
+      expect(readLifiCall(contracts, at(4663, ROBINHOOD_PROXY, wrap(f.data, f.fromToken, f.fromAmount)))).toEqual(
+        expected
+      );
+    }
+  );
+
+  it("given the wrapped swap sent to Base's proxy on Robinhood Chain, then it is not a LI.FI call", () => {
+    expect(readLifiCall(contracts, at(4663, BASE_PROXY, eip2612(f.data, f.fromToken, f.fromAmount)))).toBeUndefined();
+  });
+
+  it("given the wrapped swap sent to Robinhood Chain's proxy on Base, then it is not a LI.FI call", () => {
+    expect(
+      readLifiCall(contracts, at(8453, ROBINHOOD_PROXY, eip2612(f.data, f.fromToken, f.fromAmount)))
+    ).toBeUndefined();
+  });
+});
+
+describe('lifiSpender', () => {
+  it('given a call to the diamond, then it spends what the account let the diamond spend', () => {
+    expect(lifiSpender(callOf(baseUsdcWethMcp))).toBe(BASE_DIAMOND);
+  });
+
+  it('given the EIP-2612 proxy call, then it spends what the account let the proxy spend', () => {
+    expect(lifiSpender(plain(baseProxyEip2612Single))).toBe(BASE_PROXY);
+  });
+
+  it('given the Permit2 proxy call, then it spends what the account let Permit2 spend', () => {
+    expect(lifiSpender(plain(baseProxyPermit2Single))).toBe(PERMIT2_ADDRESS);
+  });
+});
+
+describe('given a live bridge table that names a Permit2Proxy', () => {
+  it('then the screen keeps the one in the build', () => {
+    const lifi = { diamond: BASE_DIAMOND, permit2Proxy: OTHER };
+    const parsed = parse({ version: 9, chains: { 8453: { ...BRIDGE_CHAINS[8453], lifi } } });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const merged = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, parsed.contracts.chains) });
+    const call = plain(baseProxyEip2612Single);
+
+    expect(merged.chain(8453)?.lifi).toEqual(BRIDGE_CHAINS[8453].lifi);
+    expect(readLifiCall(merged, { ...call, to: OTHER })).toBeUndefined();
+    expect(readLifiCall(merged, call)).toMatchObject({ kind: 'swap' });
   });
 });

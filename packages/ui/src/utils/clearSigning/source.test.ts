@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { resolveRelativePath, mergeDescriptor, loadDescriptor } from './source';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveRelativePath, mergeDescriptor, loadDescriptor, getDefaultDescriptorSource } from './source';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Imports from './source' directly (not the barrel), so this stays free of the
@@ -107,5 +107,56 @@ describe('loadDescriptor', () => {
     // a.json (initial) + b.json, then a.json is already visited → stop. Without the
     // guard the hop cap would fetch ~5 times.
     expect(fetches).toBe(2);
+  });
+});
+
+describe('given the default descriptor source', () => {
+  // The reviewed registry commit. Moving the pin is a change to this line as well as to
+  // source.ts, so it shows up in review with the registry diff it brings in.
+  const PINNED =
+    'https://raw.githubusercontent.com/ethereum/clear-signing-erc7730-registry/e17fd36acaa416abc5014a665da17796ffef277e/';
+
+  const stubFetch = (files: Record<string, unknown>) => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        const path = url.startsWith(PINNED) ? url.slice(PINNED.length) : undefined;
+        if (path === undefined || !(path in files)) return new Response('not found', { status: 404 });
+        return new Response(JSON.stringify(files[path]), { status: 200 });
+      })
+    );
+    return urls;
+  };
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('when it reads both indexes, then each comes from the pinned commit', async () => {
+    const urls = stubFetch({ 'index.calldata.json': { a: 1 }, 'index.eip712.json': { b: 2 } });
+    const source = getDefaultDescriptorSource();
+
+    await expect(source.getCalldataIndex()).resolves.toEqual({ a: 1 });
+    await expect(source.getEip712Index()).resolves.toEqual({ b: 2 });
+    expect(urls).toEqual([`${PINNED}index.calldata.json`, `${PINNED}index.eip712.json`]);
+  });
+
+  it('when it loads a descriptor that includes another, then both files come from the pinned commit', async () => {
+    const urls = stubFetch({
+      'registry/permit/usdc.json': { includes: '../../ercs/permit.json', display: { formats: {} } },
+      'ercs/permit.json': { display: { formats: { 'Permit(address owner)': { intent: 'Permit' } } } },
+    });
+
+    const d = await loadDescriptor(getDefaultDescriptorSource(), 'registry/permit/usdc.json');
+
+    expect(Object.keys(d.display.formats)).toEqual(['Permit(address owner)']);
+    expect(urls).toEqual([`${PINNED}registry/permit/usdc.json`, `${PINNED}ercs/permit.json`]);
+  });
+
+  it('when a file is missing at the pinned commit, then it fails instead of reading another ref', async () => {
+    const urls = stubFetch({});
+
+    await expect(getDefaultDescriptorSource().getDescriptor('registry/new.json')).rejects.toThrow(/404/);
+    expect(urls).toEqual([`${PINNED}registry/new.json`]);
   });
 });

@@ -1,3 +1,23 @@
+## 1.18.2 (2026-12-07)
+
+### 🩹 Fixes
+
+- **core:** refuse a field type with a malformed array suffix that reaches a struct ([#742](https://github.com/JustaLab-co/jaw-mono/pull/742))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
+## 1.18.1 (2026-12-07)
+
+### 🩹 Fixes
+
+- **ui:** keep permission screens open on a fee refusal ([#725](https://github.com/JustaLab-co/jaw-mono/pull/725))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.18.0 (2026-12-03)
 
 ### 🚀 Features

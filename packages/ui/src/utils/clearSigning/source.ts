@@ -14,8 +14,14 @@
 import type { CalldataIndex, Descriptor, Eip712Index } from './types';
 
 const REGISTRY_REPO = 'ethereum/clear-signing-erc7730-registry';
-const REGISTRY_BRANCH = 'master';
-const REGISTRY_BASE = `https://raw.githubusercontent.com/${REGISTRY_REPO}/${REGISTRY_BRANCH}`;
+// The registry commit every descriptor is read from. A descriptor decides what the signing
+// screen shows, so a change on the registry's master reaches users only when this pin moves.
+// To move it: pick a commit on the registry's master (GitHub also serves commits that exist
+// only in a fork under this repo's URL), read the registry diff from this commit to it
+// (https://github.com/ethereum/clear-signing-erc7730-registry/compare/<old>...<new>),
+// then change the full 40-character hash here and in source.test.ts, in the same PR.
+const REGISTRY_COMMIT = 'e17fd36acaa416abc5014a665da17796ffef277e';
+const REGISTRY_BASE = `https://raw.githubusercontent.com/${REGISTRY_REPO}/${REGISTRY_COMMIT}`;
 
 export interface DescriptorSource {
   getCalldataIndex(): Promise<CalldataIndex>;
@@ -29,7 +35,7 @@ async function fetchJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-// No application-level cache or inflight dedup — every call hits GitHub raw fresh.
+// No application-level cache or inflight dedup: every call hits GitHub raw at the pinned commit.
 // (The browser still honours GitHub's HTTP Cache-Control: max-age=300 on the response
 // itself; that's outside our control. If even that's undesirable, callers can add
 // `cache: 'no-store'` to the fetch.)

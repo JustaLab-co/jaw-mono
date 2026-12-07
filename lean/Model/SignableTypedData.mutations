@@ -122,3 +122,21 @@ mutation unwrap an array only once
 mutation keep the whole type when it has no '['
 -   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t.dropLast
 +   if t.contains 91 then (t.reverse.dropWhile (· != 91)).reverse.dropLast else t
+
+mutation skip the array suffix check, the rule before ENGR-1588
+-   structNamesWord primary types && structTypesWellFormed primary types &&
++   structNamesWord primary types &&
+
+mutation take a ']' without its '[' as an array suffix
+-     | 91 :: pre => some pre.reverse
+-     | _ => none
++     | 91 :: pre => some pre.reverse
++     | pre => some pre.reverse
+
+mutation accept anything between the brackets of an array suffix
+-     match rest.dropWhile isDigit with
++     match rest.dropWhile (· != 91) with
+
+mutation check only the primary type's own field types for an array suffix
+-   (reached p ts).all fun t => ((lookup ts t).getD []).all fun f => wellFormedStructType ts f.type
++   ((lookup ts p).getD []).all fun f => wellFormedStructType ts f.type

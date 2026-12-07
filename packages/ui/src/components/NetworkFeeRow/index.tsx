@@ -20,6 +20,8 @@ function nativeAmount(gasFee: string, symbol: string): string {
 export interface NetworkFeeRowProps {
   /** Resolved by the caller (see `utils/transactionFailure`), so the button can gate on the same value. */
   blockReason: BlockReason;
+  /** Wording for the `funds` state, when the estimate found the calls short rather than the fee. */
+  fundsShortfallDetail?: string;
   /** Wording for the `will-fail` state; the transaction screen can explain the simulation. */
   willFailDetail?: string;
   /**
@@ -57,6 +59,7 @@ export interface NetworkFeeRowProps {
  */
 export function NetworkFeeRow({
   blockReason,
+  fundsShortfallDetail,
   onRetryEstimation,
   estimatingTokenCosts = false,
   willFailDetail = 'Simulating this transaction reverted, so the fee can’t be estimated and it can’t be submitted.',
@@ -125,7 +128,10 @@ export function NetworkFeeRow({
       return (
         <InlineWarning
           text="Insufficient funds"
-          detail={`This account can't cover the network fee in ${nativeSymbol} or any supported token.`}
+          detail={
+            fundsShortfallDetail ??
+            `This account can't cover the network fee in ${nativeSymbol} or any supported token.`
+          }
         />
       );
     }

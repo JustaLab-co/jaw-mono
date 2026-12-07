@@ -103,6 +103,33 @@ describe('Account.signTypedData primary type', () => {
         expect(getFn).not.toHaveBeenCalled();
     });
 
+    // viem hashes "0]" as an array of the struct "0", a type no contract can declare (ENGR-1588).
+    it('refuses a field typed "0]" before the passkey prompt', async () => {
+        const { account, getFn } = await restore();
+        const request = {
+            domain: { name: 'Mail', version: '1', chainId: 1 },
+            types: { Mail: [{ name: 'from', type: '0]' }], '0': [{ name: 'name', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { from: [{ name: 'Cow' }] },
+        };
+
+        await expect(account.signTypedData(request as never)).rejects.toThrow(/"0\]"/);
+        expect(getFn).not.toHaveBeenCalled();
+    });
+
+    it('reaches the passkey prompt for an array of a struct', async () => {
+        const { account, getFn } = await restore();
+        const request = {
+            domain: { name: 'Mail', version: '1', chainId: 1 },
+            types: { Mail: [{ name: 'from', type: 'Holder[]' }], Holder: [{ name: 'name', type: 'string' }] },
+            primaryType: 'Mail',
+            message: { from: [{ name: 'Cow' }] },
+        };
+
+        await expect(account.signTypedData(request as never)).rejects.toThrow(/passkey prompt reached/);
+        expect(getFn).toHaveBeenCalledTimes(1);
+    });
+
     it('reaches the passkey prompt for a closing paren the contents type keeps in place', async () => {
         const { account, getFn } = await restore();
 

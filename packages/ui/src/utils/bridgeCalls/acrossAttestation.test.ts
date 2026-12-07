@@ -7,7 +7,7 @@ import type { BridgeCall } from './view';
 
 const { erc20, native, robinhood } = ACROSS_ATTESTED_QUOTES;
 const ACCOUNT = ACROSS_QUOTE_DEPOSITOR;
-const STORE = '0x794dbdbdbfd3f8a3b887f4513bf5ff29edd04a94';
+const STORE = '0xc3c54deb984e847949cb0400e0bada8103e1f069';
 const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
 const OTHER = '0x2222222222222222222222222222222222222222';
 const ANVIL_FIRST_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -39,23 +39,23 @@ const storeWithAmount = (amount: bigint) => ({
 describe('given a live Across quote and the calls it signed', () => {
   it('when the USDC to Arbitrum quote is read, then the order is what Across signed, with no refund', async () => {
     expect(await read(capability(erc20.attestation), erc20.calls)).toEqual({
-      orderId: '0xc9e948ec69724498f977735755b35b79f27c735002cc60ba92a3f6a5b80931f1',
+      orderId: '0xaba4c5e6d6062eadcd7cfb3e8e49e18c33c9d6dad500c5c73b980c50086baec5',
       destinationChainId: 42161,
       token: '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
       recipient: ACCOUNT,
-      minAmount: 9_910_089n,
+      minAmount: 9_890_034n,
       refund: null,
-      expiresAt: 1_795_182_104,
+      expiresAt: 1_796_398_644,
     });
   });
 
   it('when the ETH to Arbitrum quote is read, then the refund goes to the account in ETH or WETH on Base', async () => {
     expect(await read(capability(native.attestation), native.calls)).toEqual({
-      orderId: '0x2b32c6471a1e46b24a0fbe567df91db0efc99864cf9cedab6fce8870cee239be',
+      orderId: '0x86d27127c5b31402ed3ac41685c712b75dda7e459c3cc28c2825a379a9a80ae3',
       destinationChainId: 42161,
       token: zeroAddress,
       recipient: ACCOUNT,
-      minAmount: 4_972_917_598_016_540n,
+      minAmount: 4_960_230_475_872_650n,
       refund: {
         recipient: ACCOUNT,
         tokens: [
@@ -63,19 +63,19 @@ describe('given a live Across quote and the calls it signed', () => {
           { chainId: 8453, address: '0x4200000000000000000000000000000000000006' },
         ],
       },
-      expiresAt: 1_795_182_105,
+      expiresAt: 1_796_398_644,
     });
   });
 
   it('when the USDC to Robinhood Chain stock quote is read, then the order names the stock token there', async () => {
     expect(await read(capability(robinhood.attestation), robinhood.calls)).toEqual({
-      orderId: '0x11b6c567ecf89c9e72d5c9895687acd961d0c4ca7c5c0be1c8e28000eedd17a4',
+      orderId: '0x69166ecfcce3d271d44c470bff1d8330ea7ff3af2e468690984b03edbe41f35e',
       destinationChainId: 4663,
       token: '0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec',
       recipient: ACCOUNT,
-      minAmount: 334_882_914_395_428_028n,
+      minAmount: 334_811_360_978_098_553n,
       refund: { recipient: ACCOUNT, tokens: [{ chainId: 8453, address: BASE_USDC }] },
-      expiresAt: 1_795_182_106,
+      expiresAt: 1_796_398_646,
     });
   });
 
