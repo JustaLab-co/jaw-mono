@@ -486,6 +486,15 @@ describe('assertSignableTypedData', () => {
             '"Foo]"',
         ],
         [
+            'a field typed "0]", which viem hashes as an array of the struct "0" (ENGR-1588)',
+            {
+                primaryType: 'Mail',
+                types: { Mail: [{ name: 'p', type: '0]' }], '0': [{ name: 'n', type: 'string' }] },
+                message: { p: [{ n: 'x' }] },
+            },
+            '"0]"',
+        ],
+        [
             'a field name that is not a string, whose closing paren reorders the contents type',
             {
                 primaryType: 'Permit',
@@ -526,6 +535,16 @@ describe('assertSignableTypedData', () => {
         ['a type with a null field', { Junk: [null] }, {}],
         ['a type with a field without a name', { Junk: [{ type: 'uint256' }] }, {}],
         ['a closing paren in a type nothing reaches', { Unused: [{ name: 'a)b', type: 'uint256' }] }, {}],
+        [
+            'an array of a struct, fixed and dynamic',
+            { Permit: [{ name: 'h', type: 'Holder[2][]' }], Holder: [{ name: 'n', type: 'string' }] },
+            { h: [[{ n: 'x' }, { n: 'y' }]] },
+        ],
+        [
+            'a malformed array suffix in a type nothing reaches',
+            { Unused: [{ name: 'p', type: 'Holder]' }], Holder: [{ name: 'n', type: 'string' }] },
+            {},
+        ],
         [
             'a struct named outside word characters that nothing reaches',
             { Per$son: [{ name: 'n', type: 'string' }] },
