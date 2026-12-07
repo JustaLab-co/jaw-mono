@@ -1,16 +1,19 @@
 /**
  * A recovery request as the manager on each network holds it. Only the
- * transport is faked: it answers `eth_call` as the manager would, through the
- * manager's ABI, alone or folded into a Multicall3 `aggregate3`, so the read
- * and its decoding are the real ones.
+ * transport is faked: it answers `eth_call` as the manager and the account
+ * would, through their ABIs, alone or folded into a Multicall3 `aggregate3`,
+ * and the block number and a transaction's receipt as a node would, so the
+ * reads and their decoding are the real ones.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import {
     custom,
     decodeFunctionData,
     encodeFunctionResult,
     getAddress,
     multicall3Abi,
+    numberToHex,
     toFunctionSelector,
     zeroAddress,
     type Address,
@@ -32,6 +35,7 @@ import {
     type RecoveryChainConfig,
 } from './recovery.js';
 import { RECOVERY_MANAGER_ABI } from './recoveryAbi.js';
+import { abi as justanAccountAbi } from '../account/toJustanAccount.js';
 
 vi.mock('../utils/jawHttp.js', () => ({ jawHttp: vi.fn() }));
 vi.mock('../api/index.js', async (importOriginal) => ({
@@ -53,6 +57,62 @@ let heldById: Map<string, { account: Address; executeAt: bigint; subject: Hex }>
 let calls: Array<{ url: string | undefined; to: Address; functionName: string; args: readonly unknown[] }>;
 /** Every eth_call that reached a network: one per call, a folded batch counting once. */
 let sent: Array<{ chainId: number; batched: boolean }>;
+/**
+ * The block each network's node is at: `HEAD` unless a test says so; `fails` for a node that does
+ * not answer. Multicall3 is deployed on every network read here long before it.
+ */
+let head: Map<number, bigint | 'fails'>;
+/**
+ * The block a transaction is in, as each node knows it, by `${chainId}:${hash}`; null for one the
+ * node does not know yet. Ten blocks before `HEAD` for any other: a node in step with the network.
+ */
+let landedIn: Map<string, bigint | null>;
+/** Whether a key is an owner of the account, by `${chainId}:${ownerBytes}` in lowercase; not an owner when unset. */
+let owners: Map<string, boolean | 'fails'>;
+/** The block a node is at unless a test says otherwise. */
+const HEAD = 40_000_000n;
+/** Every read of whether a key is an owner, and the block it was read at. */
+let ownerCalls: Array<{ chainId: number; ownerBytes: Hex; block: string }>;
+/** Every receipt read. */
+let receiptCalls: Array<{ chainId: number; hash: Hex }>;
+/** Networks whose node answers a read pinned to a block with "header not found", as a node behind it does. */
+let behind: Set<number>;
+
+/** The account's answer to `isOwnerBytes` on a network, at `block`. */
+function accountAnswer(chainId: number, data: Hex, block: string): Hex {
+    const { functionName, args } = decodeFunctionData({ abi: justanAccountAbi, data });
+    if (functionName !== 'isOwnerBytes') throw new Error(`unexpected account call ${functionName}`);
+    const ownerBytes = (args as readonly [Hex])[0];
+    ownerCalls.push({ chainId, ownerBytes, block });
+    const owner = owners.get(`${chainId}:${ownerBytes.toLowerCase()}`) ?? false;
+    if (owner === 'fails') throw new Error('rpc down');
+    return encodeFunctionResult({ abi: justanAccountAbi, functionName: 'isOwnerBytes', result: owner });
+}
+
+/** One call on a network: the account's or the manager's. */
+function callAnswer(url: string | undefined, chainId: number, to: Address, data: Hex, block: string): Hex {
+    return getAddress(to) === getAddress(ACCOUNT)
+        ? accountAnswer(chainId, data, block)
+        : managerAnswer(url, chainId, to, data);
+}
+
+/** A receipt for a transaction in `block`, with what viem's formatter reads. */
+const receiptOf = (hash: Hex, block: bigint) => ({
+    transactionHash: hash,
+    transactionIndex: '0x0',
+    blockHash: `0x${'22'.repeat(32)}`,
+    blockNumber: numberToHex(block),
+    from: '0x3333333333333333333333333333333333333333',
+    to: RECOVERY_MANAGER_ADDRESS,
+    cumulativeGasUsed: '0x1',
+    gasUsed: '0x1',
+    effectiveGasPrice: '0x1',
+    contractAddress: null,
+    logs: [],
+    logsBloom: `0x${'00'.repeat(256)}`,
+    status: '0x1',
+    type: '0x2',
+});
 
 /** The manager's answer to one call on a network. */
 function managerAnswer(url: string | undefined, chainId: number, to: Address, data: Hex): Hex {
@@ -75,16 +135,37 @@ beforeEach(() => {
     heldById = new Map();
     calls = [];
     sent = [];
+    head = new Map();
+    landedIn = new Map();
+    owners = new Map();
+    ownerCalls = [];
+    receiptCalls = [];
+    behind = new Set();
     vi.mocked(restCall).mockReset();
     const fake = (url?: string) => {
         const chainId = Number(new URL(url ?? 'https://invalid').searchParams.get('chainId'));
         return custom({
             request: async ({ method, params }: { method: string; params: unknown }) => {
+                if (method === 'eth_blockNumber') {
+                    const at = head.get(chainId) ?? HEAD;
+                    if (at === 'fails') throw Object.assign(new Error('header not found'), { code: -32000 });
+                    return numberToHex(at);
+                }
+                if (method === 'eth_getTransactionReceipt') {
+                    const [hash] = params as [Hex];
+                    receiptCalls.push({ chainId, hash });
+                    const key = `${chainId}:${hash.toLowerCase()}`;
+                    const block = landedIn.has(key) ? landedIn.get(key) : HEAD - 10n;
+                    return block === null || block === undefined ? null : receiptOf(hash, block);
+                }
                 if (method !== 'eth_call') throw new Error(`unexpected ${method}`);
-                const [{ to, data }] = params as [{ to: Address; data: Hex }];
+                const [{ to, data }, block = 'latest'] = params as [{ to: Address; data: Hex }, string | undefined];
+                if (block !== 'latest' && behind.has(chainId)) {
+                    throw Object.assign(new Error('header not found'), { code: -32000 });
+                }
                 if (!data.startsWith(AGGREGATE3)) {
                     sent.push({ chainId, batched: false });
-                    return managerAnswer(url, chainId, to, data);
+                    return callAnswer(url, chainId, to, data, block);
                 }
                 sent.push({ chainId, batched: true });
                 if (held.get(chainId) === 'fails') throw new Error('rpc down');
@@ -92,7 +173,10 @@ beforeEach(() => {
                 const folded = args?.[0] as ReadonlyArray<{ target: Address; callData: Hex }>;
                 const results = folded.map((call) => {
                     try {
-                        return { success: true, returnData: managerAnswer(url, chainId, call.target, call.callData) };
+                        return {
+                            success: true,
+                            returnData: callAnswer(url, chainId, call.target, call.callData, block),
+                        };
                     } catch {
                         return { success: false, returnData: '0x' as Hex };
                     }
@@ -158,6 +242,8 @@ describe('readRecoveryRequestNetworks', () => {
 
         const read = await readRecoveryRequestNetworks({
             requestId: REQUEST_ID,
+            account: ACCOUNT,
+            subject: `0x${'44'.repeat(64)}`,
             chains: [chain(10, 'EXECUTED'), chain(8453, 'FAILED'), chain(42_161, 'NOT_INCLUDED')],
         });
 
@@ -166,10 +252,8 @@ describe('readRecoveryRequestNetworks', () => {
             { chainId: 8453, pending: true, executeAt: '2026-11-02T00:00:00.000Z' },
             { chainId: 42_161, pending: null, executeAt: null },
         ]);
-        // A network that does not answer is asked again by the transport's own retries.
-        expect(new Set(calls.map(({ url }) => new URL(url ?? 'https://invalid').searchParams.get('chainId')))).toEqual(
-            new Set(['10', '8453', '42161'])
-        );
+        // Every network of the ceremony is asked, the one that does not answer included.
+        expect(new Set(sent.map(({ chainId }) => chainId))).toEqual(new Set([10, 8453, 42_161]));
     });
 });
 
@@ -604,4 +688,360 @@ describe('readRecoveryRequests', () => {
         expect(pending.map((request) => request.requestId)).toEqual([id(1)]);
         expect(listReads().pending).toHaveLength(MAX_CEREMONY_LIST_PAGES);
     });
+});
+
+describe('a network where the backend says the request landed and the manager holds none', () => {
+    const NOW = Date.now();
+    const VALID = new Date(NOW + 7 * 86_400_000).toISOString();
+    const SUBJECT = `0x${'44'.repeat(64)}` as Hex;
+    const LANDED_TX = `0x${'77'.repeat(32)}` as Hex;
+    const EXECUTE_AT_ISO = '2026-11-02T00:00:00.000Z';
+    const CHAIN = 8453;
+    const config = (chainId: number): RecoveryChainConfig => ({
+        chainId,
+        status: 'OK',
+        deployed: true,
+        enrolled: true,
+        threshold: 1,
+        recoveries: [],
+    });
+
+    /**
+     * The backend's word for the network: its status, and whether the request landed there by it
+     * (an execute time, which the backend sets only once the request landed).
+     */
+    const STATUSES = [
+        { name: 'REQUESTED', status: 'REQUESTED', landed: true },
+        { name: 'DISABLED after it landed', status: 'DISABLED', landed: true },
+        { name: 'CANCEL_NOT_DELIVERED after it landed', status: 'CANCEL_NOT_DELIVERED', landed: true },
+        { name: 'DISABLED before it landed', status: 'DISABLED', landed: false },
+        { name: 'CANCEL_NOT_DELIVERED before it landed', status: 'CANCEL_NOT_DELIVERED', landed: false },
+        { name: 'PENDING', status: 'PENDING', landed: false },
+        { name: 'QUEUE_BLOCKED', status: 'QUEUE_BLOCKED', landed: false },
+        { name: 'COLLECTING', status: 'COLLECTING', landed: false },
+    ] as const;
+    const MANAGER = ['holds', 'holds nothing', 'unread'] as const;
+    const NEW_KEY = ['is an owner', 'is not an owner', 'unread'] as const;
+    /**
+     * The transaction that landed the request, as the backend names it and the node knows it: in
+     * the block read or an earlier one, in a later block, not known to the node, or not named.
+     */
+    const EVIDENCE = ['at or before the read block', 'after the read block', 'unknown to the node', 'absent'] as const;
+
+    type Row = {
+        status: (typeof STATUSES)[number];
+        manager: (typeof MANAGER)[number];
+        newKey: (typeof NEW_KEY)[number];
+        evidence: (typeof EVIDENCE)[number];
+    };
+    const rows: Row[] = STATUSES.flatMap((status) =>
+        MANAGER.flatMap((manager) =>
+            NEW_KEY.flatMap((newKey) => EVIDENCE.map((evidence) => ({ status, manager, newKey, evidence })))
+        )
+    );
+
+    /** The request as the backend lists it, and the network as the node answers, for one row. */
+    function arrange(row: Row): CeremonyListEntry {
+        if (row.manager === 'holds') {
+            held.set(CHAIN, { account: ACCOUNT, executeAt: EXECUTE_AT, subject: SUBJECT });
+        } else if (row.manager === 'unread') {
+            heldById.set(`${CHAIN}:${REQUEST_ID}`, 'fails' as never);
+        }
+        if (row.manager === 'unread') held.set(CHAIN, 'no data');
+        if (row.newKey !== 'is not an owner') {
+            owners.set(`${CHAIN}:${SUBJECT}`, row.newKey === 'is an owner' ? true : 'fails');
+        }
+        const hash = row.evidence === 'absent' ? null : LANDED_TX;
+        if (hash) {
+            landedIn.set(
+                `${CHAIN}:${hash}`,
+                row.evidence === 'at or before the read block'
+                    ? HEAD - 3n
+                    : row.evidence === 'after the read block'
+                      ? HEAD + 2n
+                      : null
+            );
+        }
+        const entry: CeremonyListEntry = {
+            requestId: REQUEST_ID,
+            account: ACCOUNT,
+            subject: SUBJECT,
+            expiry: VALID,
+            createdAt: new Date(NOW - 86_400_000).toISOString(),
+            chains: [
+                {
+                    chainId: CHAIN,
+                    status: row.status.status,
+                    executeAt: row.status.landed ? EXECUTE_AT_ISO : null,
+                    requestTxHash: hash,
+                    executeTxHash: null,
+                    reason: null,
+                },
+            ],
+        };
+        vi.mocked(restCall).mockResolvedValue({ ceremonies: [entry], nextCursor: null } as never);
+        return entry;
+    }
+
+    /**
+     * What the rule says of a row, written from it rather than from the code:
+     * - `held`: the manager holds the request: open there.
+     * - `still to send`: the backend has yet to land it there: open whatever the manager holds.
+     * - `completed`: it landed, the manager holds none and the new key is an owner: executed there.
+     * - `closed`: it landed, the manager holds none, the new key is not an owner, and the transaction
+     *   that landed it is in the block read or an earlier one: closed there.
+     * - `could not check`: anything else where it landed: open, as a network it could not check.
+     */
+    function outcome(row: Row): 'held' | 'still to send' | 'completed' | 'closed' | 'could not check' {
+        if (row.manager === 'holds') return 'held';
+        if (!row.status.landed) return 'still to send';
+        if (row.manager === 'unread') return 'could not check';
+        if (row.newKey === 'is an owner') return 'completed';
+        if (row.newKey === 'unread') return 'could not check';
+        return row.evidence === 'at or before the read block' ? 'closed' : 'could not check';
+    }
+
+    it.each(rows.map((row) => [row.status.name, row.manager, row.newKey, row.evidence, row] as const))(
+        'backend %s, manager %s, new key %s, landing transaction %s',
+        async (_status, _manager, _newKey, _evidence, row) => {
+            const entry = arrange(row);
+
+            const [mark] = await readRecoveryRequestNetworks({ ...entry, chains: entry.chains });
+            const { pending, closedWithValidApprovals } = await readRecoveryRequests(ACCOUNT, [config(CHAIN)]);
+
+            const listed = pending.find((request) => request.requestId === REQUEST_ID);
+            switch (outcome(row)) {
+                case 'held':
+                    expect(mark).toEqual({ chainId: CHAIN, pending: true, executeAt: EXECUTE_AT_ISO });
+                    expect(listed?.uncheckedChainIds).toBeUndefined();
+                    break;
+                case 'still to send':
+                    expect(mark.executed).toBeUndefined();
+                    expect(listed).toBeDefined();
+                    break;
+                case 'completed':
+                    expect(mark).toEqual({ chainId: CHAIN, pending: false, executeAt: null, executed: true });
+                    expect(listed).toBeUndefined();
+                    expect(closedWithValidApprovals.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+                    break;
+                case 'closed':
+                    expect(mark).toEqual({ chainId: CHAIN, pending: false, executeAt: null });
+                    expect(listed).toBeUndefined();
+                    expect(closedWithValidApprovals.map((request) => request.requestId)).toEqual([REQUEST_ID]);
+                    break;
+                case 'could not check':
+                    expect(mark).toEqual({ chainId: CHAIN, pending: null, executeAt: null });
+                    expect(listed?.uncheckedChainIds).toEqual([CHAIN]);
+                    break;
+            }
+        }
+    );
+
+    it('reads the manager and the new key together, in one call at the block the node names, then the landing receipt', async () => {
+        arrange({
+            status: STATUSES[0],
+            manager: 'holds nothing',
+            newKey: 'is not an owner',
+            evidence: 'at or before the read block',
+        });
+
+        await readRecoveryRequests(ACCOUNT, [config(CHAIN)]);
+
+        expect(sent).toEqual([{ chainId: CHAIN, batched: true }]);
+        expect(calls).toHaveLength(1);
+        expect(ownerCalls).toEqual([{ chainId: CHAIN, ownerBytes: SUBJECT, block: numberToHex(HEAD) }]);
+        expect(receiptCalls).toEqual([{ chainId: CHAIN, hash: LANDED_TX }]);
+    });
+
+    it('reads no new key and no receipt where the manager holds the request', async () => {
+        arrange({
+            status: STATUSES[0],
+            manager: 'holds',
+            newKey: 'is not an owner',
+            evidence: 'at or before the read block',
+        });
+
+        await readRecoveryRequests(ACCOUNT, [config(CHAIN)]);
+
+        expect(receiptCalls).toEqual([]);
+    });
+
+    it.each([
+        ['holds the request', 'holds', { chainId: 8453, pending: true, executeAt: '2026-11-02T00:00:00.000Z' }],
+        ['holds nothing', 'holds nothing', { chainId: 8453, pending: null, executeAt: null }],
+    ] as const)(
+        'reads again at the latest block when the node fails the read pinned to the block it named, and the manager %s there',
+        async (_, manager, expected) => {
+            const entry = arrange({
+                status: STATUSES[0],
+                manager,
+                newKey: 'is not an owner',
+                evidence: 'at or before the read block',
+            });
+            behind.add(CHAIN);
+
+            expect(await readRecoveryRequestNetworks(entry)).toEqual([expected]);
+            expect(calls.length).toBeGreaterThan(0);
+        }
+    );
+
+    it('still says the recovery completed from the read at the latest block, when the pinned one fails', async () => {
+        const entry = arrange({
+            status: STATUSES[0],
+            manager: 'holds nothing',
+            newKey: 'is an owner',
+            evidence: 'absent',
+        });
+        behind.add(CHAIN);
+
+        expect(await readRecoveryRequestNetworks(entry)).toEqual([
+            { chainId: CHAIN, pending: false, executeAt: null, executed: true },
+        ]);
+        expect(ownerCalls.map(({ block }) => block)).toEqual(['latest']);
+    });
+
+    it('answers a network where the request has not landed from the read at the latest block, as before any pin, when the pinned one fails', async () => {
+        const entry = arrange({
+            status: STATUSES[5],
+            manager: 'holds nothing',
+            newKey: 'is not an owner',
+            evidence: 'absent',
+        });
+        behind.add(CHAIN);
+
+        expect(await readRecoveryRequestNetworks(entry)).toEqual([{ chainId: CHAIN, pending: false, executeAt: null }]);
+    });
+
+    it('says nothing is known, never closed, when the node does not name the block it is at', async () => {
+        const entry = arrange({
+            status: STATUSES[0],
+            manager: 'holds nothing',
+            newKey: 'is not an owner',
+            evidence: 'at or before the read block',
+        });
+        head.set(CHAIN, 'fails');
+
+        const [mark] = await readRecoveryRequestNetworks(entry);
+
+        expect(mark).toEqual({ chainId: CHAIN, pending: null, executeAt: null });
+    });
+
+    it('still says the recovery completed when the node does not name its block, from the new key read at the latest one', async () => {
+        const entry = arrange({
+            status: STATUSES[0],
+            manager: 'holds nothing',
+            newKey: 'is an owner',
+            evidence: 'absent',
+        });
+        head.set(CHAIN, 'fails');
+
+        expect(await readRecoveryRequestNetworks(entry)).toEqual([
+            { chainId: CHAIN, pending: false, executeAt: null, executed: true },
+        ]);
+    });
+
+    it.each(['SKIPPED', 'FAILED'] as const)(
+        'says the recovery completed where the backend reports %s after the request landed and the new key is an owner',
+        async (status) => {
+            const entry = arrange({
+                status: STATUSES[0],
+                manager: 'holds nothing',
+                newKey: 'is an owner',
+                evidence: 'absent',
+            });
+
+            expect(await readRecoveryRequestNetworks({ ...entry, chains: [{ ...entry.chains[0], status }] })).toEqual([
+                { chainId: CHAIN, pending: false, executeAt: null, executed: true },
+            ]);
+        }
+    );
+
+    it.each(['EXECUTED', 'CANCELLED'] as const)(
+        'reads no new key where the backend reports %s: its own word for how the request ended there',
+        async (status) => {
+            const entry = arrange({
+                status: STATUSES[0],
+                manager: 'holds nothing',
+                newKey: 'is an owner',
+                evidence: 'absent',
+            });
+
+            expect(await readRecoveryRequestNetworks({ ...entry, chains: [{ ...entry.chains[0], status }] })).toEqual([
+                { chainId: CHAIN, pending: false, executeAt: null },
+            ]);
+            expect(ownerCalls).toEqual([]);
+        }
+    );
+
+    /** Every status the backend can send for a network. */
+    const ALL_STATUSES = [
+        'COLLECTING',
+        'QUEUE_BLOCKED',
+        'NOT_INCLUDED',
+        'PENDING',
+        'REQUESTED',
+        'EXECUTED',
+        'CANCELLED',
+        'CANCEL_NOT_DELIVERED',
+        'EXPIRED',
+        'FAILED',
+        'SKIPPED',
+        'DISABLED',
+    ] as const satisfies readonly CeremonyChainStatus[];
+
+    it('never reports a network where the new key is an owner as closed, nor an unread or unproven one as closed', async () => {
+        await fc.assert(
+            fc.asyncProperty(
+                fc.constantFrom(...ALL_STATUSES),
+                fc.boolean(),
+                fc.constantFrom(...MANAGER),
+                fc.constantFrom(...NEW_KEY),
+                fc.constantFrom(...EVIDENCE),
+                fc.boolean(),
+                async (status, landed, manager, newKey, evidence, headAnswers) => {
+                    held = new Map();
+                    heldById = new Map();
+                    owners = new Map();
+                    landedIn = new Map();
+                    head = new Map();
+                    const entry = arrange({
+                        status: { name: status, status, landed } as never,
+                        manager,
+                        newKey,
+                        evidence,
+                    });
+                    if (!headAnswers) head.set(CHAIN, 'fails');
+                    const chain = { ...entry.chains[0], status };
+
+                    const [mark] = await readRecoveryRequestNetworks({ ...entry, chains: [chain] });
+                    const { pending } = await readRecoveryRequests(ACCOUNT, [config(CHAIN)]);
+                    const listed = pending.some((request) => request.requestId === REQUEST_ID);
+
+                    const landedNotEnded =
+                        status === 'REQUESTED' ||
+                        (chain.executeAt !== null && status !== 'EXECUTED' && status !== 'CANCELLED');
+                    const listedOpenThere =
+                        status === 'REQUESTED' ||
+                        ((status === 'DISABLED' || status === 'CANCEL_NOT_DELIVERED') && chain.executeAt !== null);
+                    // The new key an owner where the request landed and the manager holds none: completed, never closed.
+                    if (landedNotEnded && manager === 'holds nothing' && newKey === 'is an owner') {
+                        expect(mark).toEqual({ chainId: CHAIN, pending: false, executeAt: null, executed: true });
+                    }
+                    // A manager read that failed is never "holds none".
+                    if (manager === 'unread') expect(mark.pending).toBeNull();
+                    // Where the backend keeps a landed request open, "holds none" without proof is never closed.
+                    const proven =
+                        manager === 'holds nothing' &&
+                        newKey === 'is not an owner' &&
+                        evidence === 'at or before the read block' &&
+                        headAnswers;
+                    if (listedOpenThere && !proven && mark.executed !== true) {
+                        expect(mark.pending).not.toBe(false);
+                        expect(listed).toBe(true);
+                    }
+                }
+            ),
+            { numRuns: 300 }
+        );
+    }, 60_000);
 });

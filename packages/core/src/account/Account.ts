@@ -298,11 +298,11 @@ export class RecoveryPasskeyNotLinkedError extends Error {
 }
 
 /**
- * Thrown by `Account.removeOwner` when the removal was sent and did not
- * remove the owner: the operation failed inside the transaction it landed in,
- * or the network still lists the owner at that transaction's block. Carries
- * -32003 for JSON-RPC callers, and its name, the owner, the network and the
- * transaction as `data`.
+ * Thrown by `Account.removeOwner` when the removal was sent and is known not
+ * to have removed the owner: the operation failed inside the transaction it
+ * landed in, or the network still lists the owner at that transaction's block
+ * or a later one. Carries -32003 for JSON-RPC callers, and its name, the
+ * owner, the network and the transaction as `data`.
  */
 export class OwnerNotRemovedError extends Error {
     /** -32003, the transaction was rejected */
@@ -325,6 +325,69 @@ export class OwnerNotRemovedError extends Error {
         this.chainId = chainId;
         this.transactionHash = transactionHash;
         this.data = { name: 'OwnerNotRemovedError', ownerBytes, chainId, transactionHash };
+    }
+}
+
+/**
+ * Thrown by `Account.removeOwner` when the removal was sent and its operation
+ * succeeded, but no read of the owners afterwards answered, so whether the
+ * owner is gone is not known yet. Read the owners again (`listOwners`) before
+ * sending another removal: the transaction is already on the network. Carries
+ * -32603 for JSON-RPC callers, and its name, the owner, the network and the
+ * transaction as `data`; the last read's failure is the `cause`.
+ */
+export class OwnerRemovalUnconfirmedError extends Error {
+    /** -32603, the JSON-RPC internal error */
+    readonly code = standardErrorCodes.rpc.internal;
+    /** The owner the removal was for, as `listOwners` returns it */
+    readonly ownerBytes: Hex;
+    /** The network the removal was sent on */
+    readonly chainId: number;
+    /** The transaction the operation landed in */
+    readonly transactionHash: Hex;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: { name: 'OwnerRemovalUnconfirmedError'; ownerBytes: Hex; chainId: number; transactionHash: Hex };
+
+    constructor(
+        ownerBytes: Hex,
+        chainId: number,
+        transactionHash: Hex,
+        /** Why the last read of the owners failed */
+        public override readonly cause: unknown
+    ) {
+        super(
+            `The removal of owner ${ownerBytes} landed in ${transactionHash} on chain ${chainId}, but the owners could not be read afterwards to confirm it; read them again`
+        );
+        this.name = 'OwnerRemovalUnconfirmedError';
+        this.ownerBytes = ownerBytes;
+        this.chainId = chainId;
+        this.transactionHash = transactionHash;
+        this.data = { name: 'OwnerRemovalUnconfirmedError', ownerBytes, chainId, transactionHash };
+    }
+}
+
+/**
+ * Thrown by `Account.removeOwner` when the owner is not an owner of the
+ * account on the connected network: it was removed already, or never added
+ * there. Nothing is sent. Carries -32602 for JSON-RPC callers, and its name,
+ * the owner and the network as `data`.
+ */
+export class OwnerNotListedError extends Error {
+    /** -32602, the JSON-RPC invalid params error */
+    readonly code = standardErrorCodes.rpc.invalidParams;
+    /** The owner bytes the removal was asked for */
+    readonly ownerBytes: Hex;
+    /** The connected network */
+    readonly chainId: number;
+    /** What the error carries across the JSON-RPC boundary */
+    readonly data: { name: 'OwnerNotListedError'; ownerBytes: Hex; chainId: number };
+
+    constructor(ownerBytes: Hex, chainId: number) {
+        super(`${ownerBytes} is not an owner of this account on chain ${chainId}`);
+        this.name = 'OwnerNotListedError';
+        this.ownerBytes = ownerBytes;
+        this.chainId = chainId;
+        this.data = { name: 'OwnerNotListedError', ownerBytes, chainId };
     }
 }
 
@@ -366,22 +429,33 @@ function networkNameOf(chainId: number): string {
 }
 
 /**
- * Whether the bundler refused an operation for its account signature (AA24,
- * or the signature check code -32507), anywhere along the error's causes. A
- * paymaster's signature refusal (AA34) is not one.
+ * Whether the bundler refused an operation for the account's own signature,
+ * anywhere along the error's causes: the refusal names AA24, and nothing along
+ * the causes names a paymaster's signature refusal (AA34). The signature check
+ * code -32507 alone does not say whose signature failed, since bundlers answer
+ * a paymaster's refusal with the same code, so it is not enough.
  */
 function isSignatureRefusal(error: unknown): boolean {
     const seen = new Set<unknown>();
+    let account = false;
     for (let e: unknown = error; typeof e === 'object' && e !== null && !seen.has(e); ) {
         seen.add(e);
-        const { name, code, message } = e as { name?: unknown; code?: unknown; message?: unknown };
-        if (name === 'UserOperationSignatureError' || name === 'SignatureCheckFailedError') return true;
-        if (code === -32507) return true;
-        if (typeof message === 'string' && /\bAA24\b/i.test(message)) return true;
+        const { name, message } = e as { name?: unknown; message?: unknown };
+        if (name === 'UserOperationPaymasterSignatureError') return false;
+        if (typeof message === 'string' && /\bAA34\b/i.test(message)) return false;
+        if (name === 'UserOperationSignatureError') account = true;
+        if (typeof message === 'string' && /\bAA24\b/i.test(message)) account = true;
         e = (e as { cause?: unknown }).cause;
     }
-    return false;
+    return account;
 }
+
+/**
+ * How long a refused send waits for the read of whether its key is still an
+ * owner, in ms. The read is made once, with no retries: when it does not
+ * answer in time, the bundler's refusal reaches the caller as it was.
+ */
+const SIGNER_OWNER_READ_TIMEOUT_MS = 5_000;
 
 /**
  * The call gas a removal asks the bundler for on top of its estimate. Removing
@@ -393,6 +467,16 @@ function isSignatureRefusal(error: unknown): boolean {
  * of it.
  */
 const REMOVE_OWNER_CALL_GAS_HEADROOM = 40_000n;
+
+/**
+ * How many times a removal reads the owner at the block it landed in before it
+ * falls back to the latest block: a node one block behind answers that read
+ * with an error ("header not found") until it has the block.
+ */
+const REMOVAL_CONFIRM_READS = 4;
+
+/** How long a removal waits between those reads, in ms. */
+const REMOVAL_CONFIRM_WAIT_MS = 750;
 
 /**
  * Transaction call structure
@@ -2648,8 +2732,11 @@ export class Account {
      * Each request also carries `onChain`: the manager's own answer on every
      * network of the request and of the account's recovery config, folded
      * into one call per network where it has Multicall3, else one call per
-     * request. A network that could not be read says
-     * `pending: null`.
+     * request. A network that could not be read says `pending: null`, as
+     * does one where the backend says the request landed and the manager
+     * holds none while the read is not shown to be from after it landed; one
+     * where the request's new key is already an owner is marked `executed`
+     * (see `RecoveryRequestOnChain`).
      *
      * @throws {RecoveryBackendError} when the config or a page of the open requests cannot be read
      * @throws {RecoveryConfigMismatchError} when a guardian's id in the config does not hash from its own fields
@@ -2799,17 +2886,21 @@ export class Account {
      *
      * The method waits for the operation's own result, not only the
      * transaction it landed in: an operation that failed inside it is an
-     * `OwnerNotRemovedError`. Once it succeeded, the owners are read again at
-     * the block it landed in, and the method resolves only when the owner is
-     * gone there. The call is sent with more call gas than the bundler
+     * `OwnerNotRemovedError`. Once it succeeded, the owner is read again at
+     * the block it landed in, a few times about a second apart while the node
+     * does not answer for that block yet, then at the latest block once the
+     * node has reached it. The method resolves only when a read finds the
+     * owner gone. The call is sent with more call gas than the bundler
      * estimates, since clearing the owner's storage is refunded only after the
      * call.
      *
      * @param ownerBytes - The owner to remove: a 20-byte address, a 32-byte padded address or a 64-byte passkey public key, as `listOwners` returns it
      * @returns The transaction hash, once the owner is gone on this network
-     * @throws -32602 when the owner is the key this Account signs with, the permissions manager, the recovery manager, not an owner on this network, or the last owner; nothing is sent
-     * @throws -32603 when the owners cannot be read, before sending (nothing is sent) or after the operation succeeded (read them again)
-     * @throws {OwnerNotRemovedError} (-32003) when the operation failed, or the owner is still there at the block it landed in
+     * @throws {OwnerNotListedError} (-32602) when the owner is not an owner on this network: removed already, or never added; nothing is sent
+     * @throws -32602 when the owner is the key this Account signs with, the permissions manager, the recovery manager, or the last owner; nothing is sent
+     * @throws -32603 when the owners cannot be read before sending; nothing is sent
+     * @throws {OwnerRemovalUnconfirmedError} (-32603) when the operation succeeded but no read afterwards answered; read the owners again before sending another
+     * @throws {OwnerNotRemovedError} (-32003) when the operation failed, or the owner is still there at the block it landed in or a later one
      * @throws what `sendTransaction` throws when the transaction cannot be sent, or was sent and no result came back; read the owners again before trying again
      *
      * @example
@@ -2834,11 +2925,7 @@ export class Account {
 
         const owners = await this.listOwners();
         const owner = owners.find((candidate) => candidate.ownerBytes.toLowerCase() === target);
-        if (!owner) {
-            throw standardErrors.rpc.invalidParams({
-                message: `${ownerBytes} is not an owner of this account on chain ${this._chain.id}`,
-            });
-        }
+        if (!owner) throw new OwnerNotListedError(ownerBytes, this._chain.id);
         if (owners.length === 1) {
             throw standardErrors.rpc.invalidParams({ message: 'Cannot remove the last owner of this account' });
         }
@@ -2859,28 +2946,58 @@ export class Account {
         );
         if (!success) throw new OwnerNotRemovedError(owner.ownerBytes, chainId, transactionHash);
 
+        // Each read is made once: `ownerStillListed` is what reads again.
         const publicClient = createPublicClient({
             chain: { id: chainId } as Parameters<typeof createPublicClient>[0]['chain'],
-            transport: jawHttp(this._chain.rpcUrl),
+            transport: jawHttp(this._chain.rpcUrl, { retryCount: 0 }),
         });
-        let stillOwner: boolean;
-        try {
-            // At the receipt's block: a node behind it fails the read rather than answer the state before.
-            stillOwner = await publicClient.readContract({
+        // At a block the node names: a node behind it fails the read rather than answer the state before.
+        const isOwnerAt = (block: bigint) =>
+            publicClient.readContract({
                 address: this.address,
                 abi: justanAccountAbi,
                 functionName: 'isOwnerBytes',
                 args: [owner.ownerBytes],
-                blockNumber,
+                blockNumber: block,
             });
-        } catch (error) {
-            throw standardErrors.rpc.internal({
-                message: `The removal landed in ${transactionHash} on chain ${chainId}, but the owners could not be read afterwards; read them again`,
-                data: { transactionHash, cause: error instanceof Error ? error.message : String(error) },
-            });
+        if (await this.ownerStillListed(isOwnerAt, publicClient, blockNumber, owner.ownerBytes, transactionHash)) {
+            throw new OwnerNotRemovedError(owner.ownerBytes, chainId, transactionHash);
         }
-        if (stillOwner) throw new OwnerNotRemovedError(owner.ownerBytes, chainId, transactionHash);
         return transactionHash;
+    }
+
+    /**
+     * Whether the owner is still listed after its removal landed in
+     * `landedIn`: read at that block, `REMOVAL_CONFIRM_READS` times at most
+     * with `REMOVAL_CONFIRM_WAIT_MS` between them while the read fails, then at
+     * the latest block when the node has reached `landedIn`.
+     * @throws {OwnerRemovalUnconfirmedError} when no read answered
+     * @internal
+     */
+    private async ownerStillListed(
+        isOwnerAt: (block: bigint) => Promise<boolean>,
+        publicClient: { getBlockNumber: (args?: { cacheTime?: number }) => Promise<bigint> },
+        landedIn: bigint,
+        ownerBytes: Hex,
+        transactionHash: Hex
+    ): Promise<boolean> {
+        let failure: unknown;
+        for (let read = 0; read < REMOVAL_CONFIRM_READS; read++) {
+            if (read > 0) await new Promise((resolve) => setTimeout(resolve, REMOVAL_CONFIRM_WAIT_MS));
+            try {
+                return await isOwnerAt(landedIn);
+            } catch (error) {
+                failure = error;
+            }
+        }
+        try {
+            const latest = await publicClient.getBlockNumber({ cacheTime: 0 });
+            if (latest >= landedIn) return await isOwnerAt(latest);
+            failure = new Error(`The node is at block ${latest}, before block ${landedIn} the removal landed in`);
+        } catch (error) {
+            failure = error;
+        }
+        throw new OwnerRemovalUnconfirmedError(ownerBytes, this._chain.id, transactionHash, failure);
     }
 
     /** What an owner is to this Account, by its owner bytes. @internal */
@@ -3259,17 +3376,19 @@ export class Account {
     }
 
     /**
-     * The bundler refusing the operation for its signature while the network
-     * says the key this Account signs with is not an owner of `account`, as a
-     * SignerNotOwnerError. Any other error, a read that fails, a read that
-     * finds the key an owner, and an EIP-7702 account (whose key is the account
-     * itself) come back as they were.
+     * The bundler refusing the operation for the account's signature while the
+     * network says the key this Account signs with is not an owner of
+     * `account`, as a SignerNotOwnerError. The owner read is made once and
+     * waits at most `SIGNER_OWNER_READ_TIMEOUT_MS`. Any other error, a read
+     * that fails or does not answer in time, a read that finds the key an
+     * owner, and an EIP-7702 account (whose key is the account itself) come
+     * back as they were.
      */
     private async typedSignerRefusal(error: unknown, account: Address): Promise<unknown> {
         if (this._localAccount || !isSignatureRefusal(error)) return error;
         const publicClient = createPublicClient({
             chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
-            transport: jawHttp(this._chain.rpcUrl),
+            transport: jawHttp(this._chain.rpcUrl, { timeout: SIGNER_OWNER_READ_TIMEOUT_MS, retryCount: 0 }),
         });
         let owner: boolean;
         try {

@@ -1313,12 +1313,42 @@ export function normalizeSetupRecoveryParams(params: unknown): NormalizedSetupRe
 export function normalizeStartRecoveryParams(params: unknown): NormalizedStartRecoveryParams;
 
 // @public
+export class OwnerNotListedError extends Error {
+    constructor(ownerBytes: Hex, chainId: number);
+    readonly chainId: number;
+    readonly code: -32602;
+    readonly data: {
+        name: 'OwnerNotListedError';
+        ownerBytes: Hex;
+        chainId: number;
+    };
+    readonly ownerBytes: Hex;
+}
+
+// @public
 export class OwnerNotRemovedError extends Error {
     constructor(ownerBytes: Hex, chainId: number, transactionHash: Hex);
     readonly chainId: number;
     readonly code: -32003;
     readonly data: {
         name: 'OwnerNotRemovedError';
+        ownerBytes: Hex;
+        chainId: number;
+        transactionHash: Hex;
+    };
+    readonly ownerBytes: Hex;
+    readonly transactionHash: Hex;
+}
+
+// @public
+export class OwnerRemovalUnconfirmedError extends Error {
+    constructor(ownerBytes: Hex, chainId: number, transactionHash: Hex,
+    cause: unknown);
+    readonly cause: unknown;
+    readonly chainId: number;
+    readonly code: -32603;
+    readonly data: {
+        name: 'OwnerRemovalUnconfirmedError';
         ownerBytes: Hex;
         chainId: number;
         transactionHash: Hex;
@@ -1567,7 +1597,7 @@ export type ReachableRecoveryChainConfig = {
 export function readRecoveryRequest(requestId: Hex, chainId: number, apiKey?: string): Promise<RecoveryRequestOnChain>;
 
 // @public
-export function readRecoveryRequestNetworks(ceremony: Pick<Ceremony, 'requestId' | 'chains'>, apiKey?: string): Promise<RecoveryRequestOnChain[]>;
+export function readRecoveryRequestNetworks(ceremony: Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'chains'>, apiKey?: string): Promise<RecoveryRequestOnChain[]>;
 
 // @public
 export function readRecoveryRequests(account: Address_2, chains: readonly RecoveryChainConfig[], apiKey?: string, now?: number): Promise<RecoveryRequests>;
@@ -2647,6 +2677,7 @@ export type RecoveryRequestOnChain = {
     chainId: number;
     pending: boolean | null;
     executeAt: string | null;
+    executed?: true;
 };
 
 // @public

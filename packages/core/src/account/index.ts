@@ -8,6 +8,8 @@ export {
     AccountNotOnNetworkError,
     RecoveryPasskeyNotLinkedError,
     OwnerNotRemovedError,
+    OwnerRemovalUnconfirmedError,
+    OwnerNotListedError,
     SignerNotOwnerError,
     type TransactionCall,
     type SendCallsOptions,

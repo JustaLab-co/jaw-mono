@@ -486,17 +486,32 @@ export type RecoveryCancelResult = RecoverySetupResult & {
  * A recovery request as one network's manager holds it (`recoveryRequest`).
  * The manager deletes a request when it executes or is cancelled, so a request
  * that never landed there, executed or was cancelled all read as not pending.
+ *
+ * Read with the backend's word for the network (`readRecoveryRequestNetworks`,
+ * `readRecoveryRequests`), a network where the backend says the request landed
+ * and the manager holds none is told apart: the request's new key is an owner
+ * of the account there (`executed`), or the read is shown to be from after the
+ * request landed (`pending: false`), or neither is known (`pending: null`).
  */
 export type RecoveryRequestOnChain = {
     chainId: number;
     /**
      * true: the manager holds the request, and anyone can execute it from
      * `executeAt`, whatever the backend says; false: it holds none by this id;
-     * null: the read failed, so nothing is known.
+     * null: nothing is known, because the read failed, or because the manager
+     * holds none on a network where the backend says the request landed while
+     * nothing shows the read was made after it landed (a node behind).
      */
     pending: boolean | null;
     /** When the request becomes executable, ISO 8601; null unless pending */
     executeAt: string | null;
+    /**
+     * Set, with `pending: false`, where the backend says the request landed
+     * and has not seen it executed or cancelled, the manager holds none, and
+     * the request's new key (`subject`) is an owner of the account at the same
+     * block: the recovery completed there, whatever the backend reports yet.
+     */
+    executed?: true;
 };
 
 /** One request of the account that is open somewhere, as Account.getRecovery returns it. */
@@ -2483,11 +2498,21 @@ function recoveryBatchClient(chainId: number, apiKey?: string) {
     });
 }
 
-/** `recoveryRequest(requestId)` through `client`; a read that fails is `pending: null`, never false. */
+/** The client calls a network read makes. */
+type NetworkClient = Pick<
+    ReturnType<typeof createPublicClient>,
+    'readContract' | 'getBlockNumber' | 'getTransactionReceipt'
+>;
+
+/**
+ * `recoveryRequest(requestId)` through `client`, at `blockNumber` when given;
+ * a read that fails is `pending: null`, never false.
+ */
 async function readHeldRequest(
-    client: { readContract: ReturnType<typeof createPublicClient>['readContract'] },
+    client: Pick<NetworkClient, 'readContract'>,
     requestId: Hex,
-    chainId: number
+    chainId: number,
+    blockNumber?: bigint
 ): Promise<RecoveryRequestOnChain> {
     let request: { account: Address; executeAt: bigint };
     try {
@@ -2496,6 +2521,7 @@ async function readHeldRequest(
             abi: RECOVERY_MANAGER_ABI,
             functionName: 'recoveryRequest',
             args: [requestId],
+            ...(blockNumber === undefined ? {} : { blockNumber }),
         });
     } catch {
         return { chainId, pending: null, executeAt: null };
@@ -2509,37 +2535,162 @@ async function readHeldRequest(
 }
 
 /**
- * Each request as the manager on each of its networks holds it. The reads on
- * one network go out together, folded into one call where the network has
- * Multicall3, so the cost there is one call however many requests; on a
- * network without it, each request is its own call.
+ * Whether the backend's word for a network says the request landed there and
+ * has seen it neither execute nor be cancelled: waiting out its delay
+ * (`REQUESTED`), or paused, left with a cancel that did not land, skipped or
+ * failed after it landed. The backend sets a network's `executeAt` only once
+ * the request landed there.
+ */
+function backendSaysLanded(chain: CeremonyChain): boolean {
+    if (chain.status === 'REQUESTED') return true;
+    return chain.executeAt !== null && chain.status !== 'EXECUTED' && chain.status !== 'CANCELLED';
+}
+
+/**
+ * Whether the backend says the request landed on a network and keeps it open
+ * there: waiting out its delay, or paused or left with a cancel that did not
+ * land after it landed. A manager that holds no request there closes it only
+ * once the read is shown to be from after it landed.
+ */
+function backendKeepsLandedOpen(chain: CeremonyChain): boolean {
+    return (
+        chain.status === 'REQUESTED' ||
+        ((chain.status === 'DISABLED' || chain.status === 'CANCEL_NOT_DELIVERED') && chain.executeAt !== null)
+    );
+}
+
+/** One request read on one network: the request, and the backend's word for it there when it lists that network. */
+type NetworkRead = Pick<CeremonyListEntry, 'requestId' | 'account' | 'subject'> & { chain?: CeremonyChain };
+
+/** `isOwnerBytes(subject)` on the account through `client`; null when the read fails. */
+async function readSubjectIsOwner(
+    client: Pick<NetworkClient, 'readContract'>,
+    read: NetworkRead,
+    blockNumber: bigint | undefined
+): Promise<boolean | null> {
+    try {
+        return await client.readContract({
+            address: read.account,
+            abi: justanAccountAbi,
+            functionName: 'isOwnerBytes',
+            args: [read.subject],
+            ...(blockNumber === undefined ? {} : { blockNumber }),
+        });
+    } catch {
+        return null;
+    }
+}
+
+/** The block the transaction landed in, as the node knows it; null when it does not, or the read fails. */
+async function landingBlock(client: Pick<NetworkClient, 'getTransactionReceipt'>, hash: Hex): Promise<bigint | null> {
+    try {
+        return (await client.getTransactionReceipt({ hash })).blockNumber;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Each request as the manager on one network holds it. The reads are pinned
+ * to one block, the latest the node names, and go out together, folded into
+ * one call where the network has Multicall3. Where the backend says the
+ * request landed and has not seen it end (`backendSaysLanded`), the request's
+ * new key is read with it: an owner there and no request held means the
+ * recovery completed (`executed`). Where the backend keeps the landed request
+ * open (`backendKeepsLandedOpen`) and the manager holds none while the new key
+ * is not an owner, the request is closed there only when the transaction that
+ * landed it (`requestTxHash`) is in that block or an earlier one; otherwise,
+ * or when a read fails, nothing is known (`pending: null`).
+ *
+ * A node behind the block another node named fails a read pinned to it, so a
+ * request whose pinned read fails is read again at the latest block. That
+ * read is not pinned: it can show the manager holding the request, or the
+ * recovery completed, and elsewhere it answers as an unpinned read would, but
+ * it never closes a network where the backend keeps the landed request open.
+ *
+ * @returns The answers in the order of `reads`
+ */
+async function readNetworkRequests(
+    client: NetworkClient,
+    chainId: number,
+    reads: readonly NetworkRead[]
+): Promise<RecoveryRequestOnChain[]> {
+    let block: bigint | undefined;
+    try {
+        block = await client.getBlockNumber({ cacheTime: 0 });
+    } catch {
+        block = undefined;
+    }
+    const readAt = (read: NetworkRead, at: bigint | undefined) => {
+        const landed = !!read.chain && backendSaysLanded(read.chain);
+        return Promise.all([
+            readHeldRequest(client, read.requestId, chainId, at),
+            landed ? readSubjectIsOwner(client, read, at) : Promise.resolve(null),
+        ]).then(([held, subjectIsOwner]) => ({ held, subjectIsOwner, at }));
+    };
+    const pinned = await Promise.all(reads.map((read) => readAt(read, block)));
+    const answers =
+        block === undefined || pinned.every(({ held }) => held.pending !== null)
+            ? pinned
+            : await Promise.all(
+                  pinned.map((answer, i) => (answer.held.pending === null ? readAt(reads[i], undefined) : answer))
+              );
+    const unknown: RecoveryRequestOnChain = { chainId, pending: null, executeAt: null };
+    return await Promise.all(
+        reads.map(async (read, i) => {
+            const { held, subjectIsOwner, at } = answers[i];
+            if (!read.chain || !backendSaysLanded(read.chain) || held.pending !== false) return held;
+            if (subjectIsOwner === true) return { chainId, pending: false, executeAt: null, executed: true };
+            // Skipped or failed: the backend itself reports the request ended there.
+            if (!backendKeepsLandedOpen(read.chain)) return held;
+            if (subjectIsOwner === null || at === undefined || read.chain.requestTxHash === null) return unknown;
+            const landedIn = await landingBlock(client, read.chain.requestTxHash);
+            return landedIn !== null && landedIn <= at ? held : unknown;
+        })
+    );
+}
+
+/**
+ * Each request as the manager on each of its networks holds it, read with
+ * the backend's word for each of its own networks (`readNetworkRequests`).
+ * The reads on one network go out together, at one block, folded into one
+ * call where the network has Multicall3, so the cost there is one call however
+ * many requests, and a receipt read for each landed request whose manager
+ * holds none; on a network without Multicall3, each read is its own call.
  *
  * @returns By request id in lowercase, the answers in the order of its networks
  */
 async function readHeldRequests(
-    reads: ReadonlyArray<{ requestId: Hex; chainIds: readonly number[] }>,
+    reads: ReadonlyArray<{ entry: CeremonyListEntry; chainIds: readonly number[] }>,
     apiKey?: string
 ): Promise<Map<string, RecoveryRequestOnChain[]>> {
-    const byChain = new Map<number, Set<string>>();
-    for (const { requestId, chainIds } of reads) {
+    const byChain = new Map<number, Map<string, NetworkRead>>();
+    for (const { entry, chainIds } of reads) {
         for (const chainId of chainIds) {
-            const ids = byChain.get(chainId) ?? new Set<string>();
-            ids.add(requestId.toLowerCase());
-            byChain.set(chainId, ids);
+            const onNetwork = byChain.get(chainId) ?? new Map<string, NetworkRead>();
+            const chain = entry.chains.find((candidate) => candidate.chainId === chainId);
+            onNetwork.set(entry.requestId.toLowerCase(), {
+                requestId: entry.requestId,
+                account: entry.account,
+                subject: entry.subject,
+                ...(chain ? { chain } : {}),
+            });
+            byChain.set(chainId, onNetwork);
         }
     }
     const answers = new Map<string, RecoveryRequestOnChain>();
     await Promise.all(
-        [...byChain].map(async ([chainId, ids]) => {
-            const client = recoveryBatchClient(chainId, apiKey);
-            const requestIds = [...ids] as Hex[];
-            const read = await Promise.all(requestIds.map((id) => readHeldRequest(client, id, chainId)));
-            requestIds.forEach((id, i) => answers.set(`${chainId}:${id}`, read[i]));
+        [...byChain].map(async ([chainId, onNetwork]) => {
+            const ids = [...onNetwork.keys()];
+            const read = await readNetworkRequests(recoveryBatchClient(chainId, apiKey), chainId, [
+                ...onNetwork.values(),
+            ]);
+            ids.forEach((id, i) => answers.set(`${chainId}:${id}`, read[i]));
         })
     );
     return new Map(
-        reads.map(({ requestId, chainIds }) => {
-            const id = requestId.toLowerCase();
+        reads.map(({ entry, chainIds }) => {
+            const id = entry.requestId.toLowerCase();
             return [
                 id,
                 chainIds.map(
@@ -2552,18 +2703,28 @@ async function readHeldRequests(
 
 /**
  * The request as every network of the ceremony holds it on chain, whatever
- * the backend status there: one `readRecoveryRequest` per entry of `chains`,
- * in parallel and in the same order. The networks where it is live are those
- * with `pending: true`; `pending: null` is a network that could not be read.
+ * the backend status there, in the order of `chains`; the networks are read
+ * in parallel. The networks where it is live are those with `pending: true`;
+ * `pending: null` is a network where nothing is known. Each network is read
+ * with the backend's word for it (`readNetworkRequests`): where the backend
+ * says the request landed and the manager holds none, the request's new key
+ * is read with it at the same block, and the network reads `executed` when it
+ * is an owner, and `pending: false` only when the transaction that landed the
+ * request is shown to be in that block or an earlier one.
  *
  * @param apiKey - API key for JAW's RPC, if the caller has one
  */
 export async function readRecoveryRequestNetworks(
-    ceremony: Pick<Ceremony, 'requestId' | 'chains'>,
+    ceremony: Pick<Ceremony, 'requestId' | 'account' | 'subject' | 'chains'>,
     apiKey?: string
 ): Promise<RecoveryRequestOnChain[]> {
     return await Promise.all(
-        ceremony.chains.map((chain) => readRecoveryRequest(ceremony.requestId, chain.chainId, apiKey))
+        ceremony.chains.map(async (chain) => {
+            const [answer] = await readNetworkRequests(recoveryBatchClient(chain.chainId, apiKey), chain.chainId, [
+                { requestId: ceremony.requestId, account: ceremony.account, subject: ceremony.subject, chain },
+            ]);
+            return answer;
+        })
     );
 }
 
@@ -2590,20 +2751,6 @@ const QUEUED_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainS
     'NOT_INCLUDED',
 ]);
 
-/**
- * The statuses where the backend has yet to send the request to the network, or holds a cancel
- * there that did not land: still to be sent, so the request stays open there whatever the
- * manager holds at the moment. A pending status outside this set (`REQUESTED`) says the request
- * landed, and the manager's own answer there decides.
- */
-const STILL_TO_SEND_STATUSES: ReadonlySet<CeremonyChainStatus> = new Set<CeremonyChainStatus>([
-    'COLLECTING',
-    'QUEUE_BLOCKED',
-    'PENDING',
-    'DISABLED',
-    'CANCEL_NOT_DELIVERED',
-]);
-
 /** Whether the backend lists the request as pending: what its `pending` filter keeps. */
 function isBackendPending(entry: Pick<CeremonyListEntry, 'chains'>): boolean {
     return entry.chains.some((chain) => BACKEND_PENDING_STATUSES.has(chain.status));
@@ -2611,14 +2758,18 @@ function isBackendPending(entry: Pick<CeremonyListEntry, 'chains'>): boolean {
 
 /**
  * Whether the backend's status keeps the request open on one network, against the manager's own
- * answer there (`pending`): a status the backend lists as pending, unless the manager was read and
- * holds no request while nothing is still to be sent there. A cancel sent straight to the manager
- * leaves the backend reporting `REQUESTED` until the wait would have ended, and the manager's
- * answer is the one that holds.
+ * answer there (`readNetworkRequests`): a status the backend lists as pending, unless the request
+ * landed there (`backendKeepsLandedOpen`) and the manager's answer is that it holds none, which
+ * `pending: false` says only once the read is shown to be from after it landed, or with
+ * `executed` once the request's new key is an owner there. A request still to be sent (collecting
+ * approvals, queued, held by a daily limit, or paused or with a cancel that did not land before it
+ * landed) stays open whatever the manager holds. A cancel sent straight to the manager leaves the
+ * backend reporting `REQUESTED` until the wait would have ended, and the manager's answer is the
+ * one that holds.
  */
-function backendKeepsOpen(chain: CeremonyChain, pending: boolean | null | undefined): boolean {
+function backendKeepsOpen(chain: CeremonyChain, onChain: RecoveryRequestOnChain | undefined): boolean {
     if (!BACKEND_PENDING_STATUSES.has(chain.status)) return false;
-    return pending !== false || STILL_TO_SEND_STATUSES.has(chain.status);
+    return !backendKeepsLandedOpen(chain) || onChain?.pending !== false;
 }
 
 /**
@@ -2676,7 +2827,7 @@ function mayBeHeldOn(
 ): boolean {
     const chain = entry.chains.find((candidate) => candidate.chainId === chainId);
     if (chain && (chain.status === 'EXECUTED' || chain.status === 'CANCELLED')) return false;
-    if (chain && landedAndNotEnded(chain)) return true;
+    if (chain && (landedAndNotEnded(chain) || backendKeepsLandedOpen(chain))) return true;
     return approvalsValid !== false && thresholdReachedOf(entry) !== false;
 }
 
@@ -2706,11 +2857,14 @@ function requestNetworks(entry: Pick<CeremonyListEntry, 'chains'>, chains: reado
  * on a network where the manager's answer does not say otherwise, or a
  * network where a manager may hold it could not be read: unknown counts as
  * open (`uncheckedChainIds`). The backend's status keeps a network open
- * against a manager that holds no request there only while something is
- * still to be sent there (collecting approvals, queued, held by a daily
- * limit, paused, or a cancel that did not land): a request the backend
- * reports as waiting out its delay where the manager holds none was
- * cancelled or completed there. A manager may hold it where it landed and the
+ * against a manager that holds no request there while something is still
+ * to be sent there (collecting approvals, queued, held by a daily limit, or
+ * paused or with a cancel that did not land before it landed). Where the
+ * backend says it landed and keeps it open, the manager's answer that it
+ * holds none closes the network only as `readNetworkRequests` gives it: the
+ * request's new key is an owner there (it completed), or the read is shown
+ * to be from after it landed (it was cancelled there); else nothing is known
+ * there and the network is unchecked. A manager may hold it where it landed and the
  * backend has not seen it leave, and, while its approvals may be valid, where
  * it was never opened. A request whose expiry cannot be read counts as one
  * whose approvals may be valid. A request held nowhere whose approvals
@@ -2735,7 +2889,7 @@ export async function recoveryRequestsOf(
         return isBackendPending(entry) || recoveryApprovalsValid(entry, now) !== false || mayStillBeHeld(entry);
     });
     const held = await readHeldRequests(
-        read.map((entry) => ({ requestId: entry.requestId, chainIds: requestNetworks(entry, chains) })),
+        read.map((entry) => ({ entry, chainIds: requestNetworks(entry, chains) })),
         apiKey
     );
 
@@ -2750,7 +2904,10 @@ export async function recoveryRequestsOf(
             .sort((a, b) => a - b);
         const open =
             entry.chains.some((chain) =>
-                backendKeepsOpen(chain, onChain.find((network) => network.chainId === chain.chainId)?.pending)
+                backendKeepsOpen(
+                    chain,
+                    onChain.find((network) => network.chainId === chain.chainId)
+                )
             ) ||
             onChain.some((network) => network.pending === true) ||
             uncheckedChainIds.length > 0;

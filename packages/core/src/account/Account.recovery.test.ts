@@ -658,13 +658,30 @@ describe('setupRecovery', () => {
         expect(await signerOf(batch)).toBe(OWNER.address);
     });
 
+    /**
+     * The owner reads split by what they ask: whether the signing key is an owner, and whether the
+     * new key of a request the backend says landed is one (read with the manager's answer).
+     */
+    const ownerReadsOf = () => {
+        const signing = (read: { args: unknown }) =>
+            (read.args as readonly string[])[0]?.toLowerCase() === toOwnerBytes(OWNER.address).toLowerCase();
+        return {
+            signingKey: ownerReads.asked.filter(signing),
+            requestKey: ownerReads.asked.filter((read) => !signing(read)),
+        };
+    };
+
     it('asks each deployed network with the manager whether the signing key is an owner, and no other', async () => {
         await (await account()).setupRecovery(TWO_OF_TWO);
 
-        expect(ownerReads.asked).toEqual([
-            { chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] },
-            { chainId: 10, args: [toOwnerBytes(OWNER.address)] },
-        ]);
+        expect(ownerReadsOf()).toEqual({
+            signingKey: [
+                { chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] },
+                { chainId: 10, args: [toOwnerBytes(OWNER.address)] },
+            ],
+            // The request the backend reports as waiting out its delay there: its new key, read with the manager.
+            requestKey: [{ chainId: CONNECTED, args: [G2] }],
+        });
     });
 
     it('does not ask a network where the manager is not an owner whether the signing key is one', async () => {
@@ -672,7 +689,10 @@ describe('setupRecovery', () => {
 
         await (await account()).setupRecovery(TWO_OF_TWO);
 
-        expect(ownerReads.asked).toEqual([{ chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] }]);
+        expect(ownerReadsOf()).toEqual({
+            signingKey: [{ chainId: CONNECTED, args: [toOwnerBytes(OWNER.address)] }],
+            requestKey: [{ chainId: CONNECTED, args: [G2] }],
+        });
     });
 
     it('leaves out a network where the manager is not an owner', async () => {

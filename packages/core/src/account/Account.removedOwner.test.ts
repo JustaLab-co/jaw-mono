@@ -19,7 +19,13 @@ import {
 } from 'viem';
 import { entryPoint08Abi, entryPoint08Address } from 'viem/account-abstraction';
 import { baseSepolia } from 'viem/chains';
-import { Account, OwnerNotRemovedError, SignerNotOwnerError } from './Account.js';
+import {
+    Account,
+    OwnerNotListedError,
+    OwnerNotRemovedError,
+    OwnerRemovalUnconfirmedError,
+    SignerNotOwnerError,
+} from './Account.js';
 import { abi as justanAccountAbi } from './toJustanAccount.js';
 import { deriveAccountRecordV2 } from './accountRecord.js';
 import { createMemoryStorage } from '../storage-manager/index.js';
@@ -93,6 +99,12 @@ let network: {
     owners: Set<string>;
     /** `isOwnerBytes` fails with this when set */
     ownerReadError?: RpcError;
+    /** How the node answers `isOwnerBytes` at a block, when set: with this error, or as the account holds it (undefined) */
+    ownerReadAt?: (block: string) => RpcError | undefined;
+    /** The node never answers `isOwnerBytes`: the request ends only when its caller aborts it */
+    ownerReadHangs?: boolean;
+    /** The node's latest block (`eth_blockNumber`) */
+    latestBlock: bigint;
     /** The bundler refuses the send with this when set */
     sendError?: RpcError;
     /** Whether the operation succeeded inside its transaction, and what landing it does */
@@ -136,6 +148,8 @@ function answerCall(to: Address, data: Hex, block: string): Hex {
             const ownerBytes = args[0] as Hex;
             network.ownerReads.push({ ownerBytes, block });
             if (network.ownerReadError) throw network.ownerReadError;
+            const failure = network.ownerReadAt?.(block);
+            if (failure) throw failure;
             return encodeFunctionResult({
                 abi: justanAccountAbi,
                 functionName,
@@ -151,6 +165,8 @@ function answer(method: string, params: unknown[]): unknown {
     switch (method) {
         case 'eth_chainId':
             return numberToHex(CHAIN_ID);
+        case 'eth_blockNumber':
+            return numberToHex(network.latestBlock);
         case 'eth_getCode':
             return getAddress(params[0] as Address) === ACCOUNT ? '0x6080604052' : '0x';
         case 'eth_call': {
@@ -214,12 +230,25 @@ function answer(method: string, params: unknown[]): unknown {
 
 type RpcBody = { id: number; method: string; params?: unknown[] };
 
+/** Whether the node never answers this request: an owner read while `ownerReadHangs` is set. */
+function hangsOn(body: RpcBody | RpcBody[]): boolean {
+    return (Array.isArray(body) ? body : [body]).some(({ method, params }) => {
+        if (method !== 'eth_call' || !network.ownerReadHangs) return false;
+        const [{ to, data }] = params as [{ to: Address; data: Hex }];
+        return (
+            getAddress(to) === ACCOUNT &&
+            decodeFunctionData({ abi: justanAccountAbi, data }).functionName === 'isOwnerBytes'
+        );
+    });
+}
+
 beforeEach(() => {
     network = {
         // The signing passkey, the two managers, and the passkey a recovery replaced
         slots: [SIGNER.key, pad(PERMISSIONS_MANAGER_ADDRESS), pad(RECOVERY_MANAGER_ADDRESS), OTHER],
         owners: new Set([SIGNER.key.toLowerCase(), OTHER.toLowerCase()]),
         receipt: { success: true },
+        latestBlock: RECEIPT_BLOCK,
         sentOps: [],
         ownerReads: [],
     };
@@ -233,7 +262,14 @@ beforeEach(() => {
             }
         };
         const body = JSON.parse(init.body as string) as RpcBody | RpcBody[];
-        return new Response(JSON.stringify(Array.isArray(body) ? body.map(reply) : reply(body)), {
+        const replies = Array.isArray(body) ? body.map(reply) : reply(body);
+        if (hangsOn(body)) {
+            // A node that never answers: the request ends only when its caller aborts it.
+            await new Promise((_, reject) =>
+                init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            );
+        }
+        return new Response(JSON.stringify(replies), {
             headers: { 'content-type': 'application/json' },
         });
     });
@@ -303,6 +339,94 @@ describe('removing an owner, as the bundler and the network see it', () => {
 
         await expect((await signedIn()).removeOwner(OTHER)).rejects.toBeInstanceOf(OwnerNotRemovedError);
     });
+
+    /** A node one block behind: it does not have the block the removal landed in yet. */
+    const HEADER_NOT_FOUND = { code: -32000, message: 'header not found' };
+
+    it('reads the block the removal landed in again while the node does not have it, and resolves once a read finds the owner gone', async () => {
+        let behind = 2;
+        network.ownerReadAt = () => (behind-- > 0 ? HEADER_NOT_FOUND : undefined);
+
+        await expect((await signedIn()).removeOwner(OTHER)).resolves.toBe(TX_HASH);
+
+        expect(network.ownerReads.map(({ block }) => block)).toEqual(Array(3).fill(numberToHex(RECEIPT_BLOCK)));
+    });
+
+    it('reads the latest block once the node has reached the one the removal landed in, when no read at that block answers', async () => {
+        network.latestBlock = RECEIPT_BLOCK + 3n;
+        network.ownerReadAt = (block) => (block === numberToHex(RECEIPT_BLOCK) ? HEADER_NOT_FOUND : undefined);
+
+        await expect((await signedIn()).removeOwner(OTHER)).resolves.toBe(TX_HASH);
+
+        expect(network.ownerReads.at(-1)).toEqual({ ownerBytes: OTHER, block: numberToHex(RECEIPT_BLOCK + 3n) });
+    });
+
+    it('fails with OwnerNotRemovedError when the latest block, at or after the one the removal landed in, still lists the owner', async () => {
+        network.receipt = { success: true };
+        network.latestBlock = RECEIPT_BLOCK + 1n;
+        network.ownerReadAt = (block) => (block === numberToHex(RECEIPT_BLOCK) ? HEADER_NOT_FOUND : undefined);
+
+        await expect((await signedIn()).removeOwner(OTHER)).rejects.toBeInstanceOf(OwnerNotRemovedError);
+    });
+
+    it('says the removal was sent and could not be confirmed, never that it failed, when no read afterwards answers', async () => {
+        network.ownerReadAt = () => HEADER_NOT_FOUND;
+
+        const error = await (await signedIn()).removeOwner(OTHER).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(OwnerRemovalUnconfirmedError);
+        expect(error).not.toBeInstanceOf(OwnerNotRemovedError);
+        expect(error).toMatchObject({
+            code: -32603,
+            ownerBytes: OTHER,
+            chainId: CHAIN_ID,
+            transactionHash: TX_HASH,
+            data: {
+                name: 'OwnerRemovalUnconfirmedError',
+                ownerBytes: OTHER,
+                chainId: CHAIN_ID,
+                transactionHash: TX_HASH,
+            },
+        });
+        // One removal went out; nothing was sent again.
+        expect(network.sentOps).toHaveLength(1);
+    });
+
+    it('says the removal could not be confirmed, without reading a block before the removal, when the node is still behind it', async () => {
+        network.latestBlock = RECEIPT_BLOCK - 1n;
+        network.ownerReadAt = () => HEADER_NOT_FOUND;
+
+        await expect((await signedIn()).removeOwner(OTHER)).rejects.toBeInstanceOf(OwnerRemovalUnconfirmedError);
+        expect(network.ownerReads.every(({ block }) => block === numberToHex(RECEIPT_BLOCK))).toBe(true);
+    });
+
+    it('answers that the owner is not listed, and sends nothing, for an owner the account no longer has', async () => {
+        network.slots = [SIGNER.key, pad(PERMISSIONS_MANAGER_ADDRESS), pad(RECOVERY_MANAGER_ADDRESS), '0x'];
+        network.owners.delete(OTHER.toLowerCase());
+
+        const error = await (await signedIn()).removeOwner(OTHER).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(OwnerNotListedError);
+        expect(error).toMatchObject({
+            code: -32602,
+            ownerBytes: OTHER,
+            chainId: CHAIN_ID,
+            data: { name: 'OwnerNotListedError', ownerBytes: OTHER, chainId: CHAIN_ID },
+        });
+        expect(network.sentOps).toEqual([]);
+    });
+
+    it('answers that the owner is not listed when the same removal is asked again after it succeeded', async () => {
+        network.receipt.lands = () => {
+            network.owners.delete(OTHER.toLowerCase());
+            network.slots[3] = '0x';
+        };
+        const account = await signedIn();
+        await expect(account.removeOwner(OTHER)).resolves.toBe(TX_HASH);
+
+        await expect(account.removeOwner(OTHER)).rejects.toBeInstanceOf(OwnerNotListedError);
+        expect(network.sentOps).toHaveLength(1);
+    });
 });
 
 describe('a send signed by a passkey that no longer owns the account', () => {
@@ -358,6 +482,67 @@ describe('a send signed by a passkey that no longer owns the account', () => {
         expect(error).not.toBeInstanceOf(SignerNotOwnerError);
         expect(error).toMatchObject({ name: 'UserOperationExecutionError' });
     });
+
+    it.each([
+        ['for the paymaster’s signature (AA34) under the signature check code', -32507, 'AA34'],
+        ['for the paymaster’s signature (AA34) under another code', -32500, 'AA34'],
+    ])('leaves a refusal %s as it was, without reading the owners', async (_, code, reason) => {
+        network.sendError = {
+            code,
+            message: `UserOperation reverted during simulation with reason: ${reason} signature error`,
+        };
+
+        const error = await (await signedIn()).sendTransaction([{ to: TO, value: 1n }]).catch((e: unknown) => e);
+
+        expect(error).not.toBeInstanceOf(SignerNotOwnerError);
+        expect((error as Error).cause).toMatchObject({ name: 'UserOperationPaymasterSignatureError' });
+        expect(network.ownerReads).toEqual([]);
+    });
+
+    it('leaves the signature check code as it was, without reading the owners, when it does not name the account’s signature', async () => {
+        network.sendError = { code: -32507, message: 'Invalid UserOperation signature or paymaster signature' };
+
+        const error = await (await signedIn()).sendTransaction([{ to: TO, value: 1n }]).catch((e: unknown) => e);
+
+        expect(error).not.toBeInstanceOf(SignerNotOwnerError);
+        expect((error as Error).cause).toMatchObject({ name: 'SignatureCheckFailedError' });
+        expect(network.ownerReads).toEqual([]);
+    });
+
+    it('takes the account’s signature refusal (AA24) under another code as one', async () => {
+        network.sendError = {
+            code: -32500,
+            message: 'UserOperation reverted during simulation with reason: AA24 signature error',
+        };
+
+        await expect((await signedIn()).sendTransaction([{ to: TO, value: 1n }])).rejects.toBeInstanceOf(
+            SignerNotOwnerError
+        );
+    });
+
+    it('reads the owners once, with no retries, and rethrows the bundler’s refusal unchanged when that read fails', async () => {
+        network.ownerReadError = { code: -32603, message: 'internal error' };
+
+        const error = await (await signedIn()).sendTransaction([{ to: TO, value: 1n }]).catch((e: unknown) => e);
+
+        expect(error).toMatchObject({ name: 'UserOperationExecutionError' });
+        expect(network.ownerReads).toHaveLength(1);
+    });
+
+    it('rethrows the bundler’s refusal unchanged once the owner read has not answered for five seconds', async () => {
+        network.ownerReadHangs = true;
+        const started = Date.now();
+
+        const error = await (await signedIn()).sendTransaction([{ to: TO, value: 1n }]).catch((e: unknown) => e);
+        const waited = Date.now() - started;
+
+        expect(error).not.toBeInstanceOf(SignerNotOwnerError);
+        expect(error).toMatchObject({ name: 'UserOperationExecutionError' });
+        expect((error as Error).message).toContain('Signature provided for the User Operation is invalid');
+        expect(network.ownerReads).toHaveLength(1);
+        expect(waited).toBeGreaterThanOrEqual(4_900);
+        expect(waited).toBeLessThan(8_000);
+    }, 15_000);
 
     it('leaves a refusal for anything but the signature as it was, without reading the owners', async () => {
         network.sendError = { code: -32500, message: "AA21 didn't pay prefund" };
