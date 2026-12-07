@@ -1,3 +1,13 @@
+## 1.23.0 (2026-12-07)
+
+### 🚀 Features
+
+- **ui:** read lifi calls sent through the permit2proxy ([#738](https://github.com/JustaLab-co/jaw-mono/pull/738))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.22.6 (2026-12-07)
 
 ### 🧱 Updated Dependencies
