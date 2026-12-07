@@ -171,13 +171,13 @@ describe('given an order Across signed that pays out a token outside the table',
   const ACCOUNT = ACROSS_QUOTE_DEPOSITOR;
   // What the screen reads from the live Robinhood Chain quote once its signature checks out.
   const order: AcrossAttestedOrder = {
-    orderId: '0x11b6c567ecf89c9e72d5c9895687acd961d0c4ca7c5c0be1c8e28000eedd17a4',
+    orderId: '0x69166ecfcce3d271d44c470bff1d8330ea7ff3af2e468690984b03edbe41f35e',
     destinationChainId: 4663,
     token: BOUGHT.toLowerCase() as Address,
     recipient: ACCOUNT,
-    minAmount: 334_882_914_395_428_028n,
+    minAmount: 334_811_360_978_098_553n,
     refund: { recipient: ACCOUNT, tokens: [{ chainId: 8453, address: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' }] },
-    originValidUntil: 1_795_182_702,
+    originValidUntil: 1_796_399_242,
   };
   const batchFor = async (tokens: Record<string, Answer>) => {
     const first = readBridgeBatchWithUnread(contracts, calls, ACCOUNT, undefined, order);
