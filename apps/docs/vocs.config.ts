@@ -321,6 +321,10 @@ export default defineConfig({
         link: '/cli/mcp',
       },
       {
+        text: 'Writing Recipes',
+        link: '/cli/recipes',
+      },
+      {
         text: 'RPC Reference',
         link: '/cli/api-reference',
       },
