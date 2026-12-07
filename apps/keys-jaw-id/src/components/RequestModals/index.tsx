@@ -492,6 +492,18 @@ function RequestModal({
           }
           communicator.requestClose();
         }}
+        // No PRF on this passkey: the app gets 4200 now, and the screen stays up with
+        // the reason. Closing the window any way after this cannot turn it into a 4001.
+        onUnsupported={async (error) => {
+          try {
+            await pendingRequest.onReject(error.message, standardErrorCodes.provider.unsupportedMethod);
+          } catch (err) {
+            console.error('❌ Failed to reject:', err);
+          }
+        }}
+        // `scheduleClose`, as for add funds: onReject released the flow lock, and it is
+        // the close that also clears the screen.
+        onClose={() => scheduleClose(0)}
       />
     );
   }

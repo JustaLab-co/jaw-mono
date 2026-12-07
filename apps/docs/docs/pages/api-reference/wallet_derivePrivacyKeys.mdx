@@ -96,7 +96,7 @@ The key depends on exactly three things: the passkey, your origin and the `purpo
 | `-32602` | `purpose` is missing or outside the grammar                                                                                                                                                                                         |
 | `4001`   | The user declined on the consent screen or closed the passkey prompt                                                                                                                                                                |
 | `4100`   | Your origin has not connected yet: call `wallet_connect` first, then ask again. Or your origin cannot hold a key of its own (not `https`, or an opaque origin). The message says which, and only the first can be fixed by the user |
-| `4200`   | AppSpecific mode, or the passkey does not support PRF (the message says which). For PRF, keys.jaw.id first shows the user why and answers once they close the screen                                                                |
+| `4200`   | AppSpecific mode, or the passkey does not support PRF (the message says which). For PRF you get it as soon as the passkey answers, however the user then closes the window; keys.jaw.id keeps the reason on screen for them         |
 
 ## Related
 

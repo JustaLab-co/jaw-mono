@@ -26,6 +26,14 @@ export interface DerivePrivacyKeysModalProps {
   isSuccess?: boolean;
   onSuccess: (key: `0x${string}`) => void;
   onError: (error: Error, errorCode?: number) => void;
+  /**
+   * The passkey has no PRF. Answer the app with 4200 now, but leave this screen up
+   * so the user can read why: however the window then closes (Cancel, the window
+   * itself, Escape), the app already has the answer, not the 4001 a dismissal gives.
+   */
+  onUnsupported: (error: Error) => void;
+  /** Close after {@link onUnsupported} answered: nothing is left to send. */
+  onClose: () => void;
 }
 
 /**
@@ -44,6 +52,8 @@ export const DerivePrivacyKeysModal = ({
   isSuccess,
   onSuccess,
   onError,
+  onUnsupported,
+  onClose,
 }: DerivePrivacyKeysModalProps) => {
   const { credentialId, walletAddress, isLoading } = useAuth({ origin: sessionOrigin });
 
@@ -72,9 +82,9 @@ export const DerivePrivacyKeysModal = ({
   }, []);
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
-  // Set when this passkey cannot make keys at all. The screen stays open with the
-  // reason, and closing it sends the app 4200 instead of a plain decline.
-  const [unsupported, setUnsupported] = useState<Error | null>(null);
+  // Set when this passkey cannot make keys at all. The app has its 4200 already; the
+  // screen stays open with the reason until the user closes it.
+  const [unsupported, setUnsupported] = useState(false);
 
   const mainnetRpcUrl = useMemo(
     () => (apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`),
@@ -99,20 +109,23 @@ export const DerivePrivacyKeysModal = ({
         return;
       }
       if (error instanceof PrfUnavailableError) {
-        // Not sent yet: answering closes this window, and the user would never read why.
-        // Trying again with the same passkey cannot help, so Allow stays off.
-        setUnsupported(error);
+        // Answered now, so the app gets 4200 however the window closes; the screen
+        // stays for the user to read why. The same passkey cannot do better on a
+        // retry, so Allow stays off.
+        setUnsupported(true);
         setErrorMessage(PRF_UNAVAILABLE_MESSAGE);
+        onUnsupported(error);
         return;
       }
       setErrorMessage(error instanceof Error ? error.message : 'Could not create the key');
     }
-  }, [apiKey, credentialId, onError, onSuccess, request]);
+  }, [apiKey, credentialId, onError, onSuccess, onUnsupported, request]);
 
   const cancel = () => {
     if (isProcessing) return;
     if (unsupported) {
-      onError(unsupported, standardErrorCodes.provider.unsupportedMethod);
+      // Already answered with 4200: only the window is left to close.
+      onClose();
       return;
     }
     onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);

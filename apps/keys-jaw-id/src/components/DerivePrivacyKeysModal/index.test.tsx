@@ -59,6 +59,8 @@ let container: HTMLDivElement;
 async function render(props: { requestOrigin?: string; params?: unknown; apiKey?: string | null }) {
   const onSuccess = vi.fn();
   const onError = vi.fn();
+  const onUnsupported = vi.fn();
+  const onClose = vi.fn();
   await act(async () => {
     root.render(
       <DerivePrivacyKeysModal
@@ -67,10 +69,12 @@ async function render(props: { requestOrigin?: string; params?: unknown; apiKey?
         apiKey={props.apiKey === null ? undefined : (props.apiKey ?? 'test-key')}
         onSuccess={onSuccess}
         onError={onError}
+        onUnsupported={onUnsupported}
+        onClose={onClose}
       />
     );
   });
-  return { onSuccess, onError };
+  return { onSuccess, onError, onUnsupported, onClose };
 }
 
 beforeEach(() => {
@@ -145,26 +149,46 @@ describe('DerivePrivacyKeysModal', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it('keeps the screen open for a passkey without PRF, so the user can read why', async () => {
+  it('answers 4200 as soon as the passkey turns out to have no PRF, and keeps the screen open', async () => {
     derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
-    const { onError, onSuccess } = await render({});
+    const { onError, onSuccess, onUnsupported, onClose } = await render({});
     await act(async () => dialogProps?.onApprove?.());
-    // Answering would close the window before the reason could be read.
+    // Answered at once, so the app has its 4200 however the window closes next.
+    expect(onUnsupported).toHaveBeenCalledTimes(1);
+    expect(onUnsupported).toHaveBeenCalledWith(expect.any(PrfUnavailableError));
     expect(onError).not.toHaveBeenCalled();
     expect(onSuccess).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // Still on screen with the reason; the same passkey cannot do better on a retry.
     expect(dialogProps?.errorMessage).toBe(PRF_UNAVAILABLE_MESSAGE);
     expect(dialogProps?.isProcessing).toBe(false);
-    // The same passkey cannot do better on a retry.
     expect(dialogProps?.canApprove).toBe(false);
   });
 
-  it('answers 4200 for a passkey without PRF once the user closes the screen, so the app can explain it', async () => {
+  it('only closes when the user then presses Cancel or X: the app keeps its one 4200', async () => {
     derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
-    const { onError } = await render({});
+    const { onError, onUnsupported, onClose } = await render({});
     await act(async () => dialogProps?.onApprove?.());
     act(() => dialogProps?.onCancel?.());
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onError).toHaveBeenCalledWith(expect.any(PrfUnavailableError), 4200);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onUnsupported).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends nothing more when the window goes away without Cancel', async () => {
+    derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
+    const { onError, onUnsupported, onClose } = await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    // The window closing (or Escape in the iframe) unloads the screen without onCancel.
+    act(() => {
+      window.dispatchEvent(new Event('beforeunload'));
+      root.unmount();
+    });
+    root = createRoot(container);
+    expect(onUnsupported).toHaveBeenCalledTimes(1);
+    expect(onUnsupported).toHaveBeenCalledWith(expect.any(PrfUnavailableError));
+    expect(onError).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it('answers 4001 when the user cancels on the consent screen', async () => {

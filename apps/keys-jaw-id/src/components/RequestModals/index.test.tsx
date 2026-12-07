@@ -73,6 +73,8 @@ type DeriveModalProps = {
   params: unknown;
   onSuccess: (key: `0x${string}`) => Promise<void> | void;
   onError: (error: Error, code?: number) => Promise<void> | void;
+  onUnsupported: (error: Error) => Promise<void> | void;
+  onClose: () => void;
 };
 let deriveProps: DeriveModalProps | null = null;
 vi.mock('../DerivePrivacyKeysModal', () => ({
@@ -467,6 +469,7 @@ describe('RequestModals wallet_derivePrivacyKeys', () => {
     const finishDeliveredFlow = vi.fn();
     const setPhase = vi.fn();
     const setError = vi.fn();
+    const scheduleClose = vi.fn();
     await act(async () => {
       root.render(
         <RequestModals
@@ -477,7 +480,7 @@ describe('RequestModals wallet_derivePrivacyKeys', () => {
           txData={null}
           setPhase={setPhase}
           setError={setError}
-          scheduleClose={vi.fn()}
+          scheduleClose={scheduleClose}
           finishDeliveredFlow={finishDeliveredFlow}
           closeDelayMs={0}
           signDelivered={false}
@@ -485,7 +488,7 @@ describe('RequestModals wallet_derivePrivacyKeys', () => {
         />
       );
     });
-    return { pendingRequest, communicator, finishDeliveredFlow, setPhase, setError };
+    return { pendingRequest, communicator, finishDeliveredFlow, setPhase, setError, scheduleClose };
   }
 
   it('hands the modal the verified origin and the raw params, which it checks itself', async () => {
@@ -543,6 +546,37 @@ describe('RequestModals wallet_derivePrivacyKeys', () => {
     await act(async () => deriveProps?.onError(new Error('User rejected the request'), 4001));
     quiet.mockRestore();
     expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Sent before the user closes anything: a dismissal from the SDK side (the window
+  // closing, Escape or a backdrop click in the iframe) would otherwise reach the app
+  // as a plain 4001, and it could not tell its user the passkey lacks PRF.
+  it('answers 4200 for a passkey without PRF at once and leaves the screen up', async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onUnsupported(new Error('This passkey does not support deriving keys')));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('This passkey does not support deriving keys', 4200);
+    expect(opened.communicator.requestClose).not.toHaveBeenCalled();
+    expect(opened.scheduleClose).not.toHaveBeenCalled();
+  });
+
+  it("then closes on the user's word without answering again", async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onUnsupported(new Error('no PRF')));
+    act(() => deriveProps?.onClose());
+    expect(opened.scheduleClose).toHaveBeenCalledWith(0);
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the screen up when the 4200 cannot be delivered', async () => {
+    const opened = await openDerive();
+    opened.pendingRequest.onReject = vi.fn(async () => {
+      throw new Error('channel closed');
+    });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await act(async () => deriveProps?.onUnsupported(new Error('no PRF')));
+    quiet.mockRestore();
+    expect(opened.communicator.requestClose).not.toHaveBeenCalled();
   });
 
   it('rejects with the code the modal gives and closes', async () => {
