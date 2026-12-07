@@ -14,6 +14,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
+  computeRequestId,
   planRecoveryNetworks,
   planRecoverySetup,
   planRecoverySync,
@@ -23,14 +24,18 @@ import {
   type RecoveryOpenableRequest,
   type RecoverySetupResult,
   type RecoverySyncPlan,
+  recoveryRequestCode,
 } from '@jaw.id/core';
-import { formatRecoveryDateTime } from '../../utils/recoveryRequest';
+import { formatRecoveryDateTime, formatRecoveryOpenedAt } from '../../utils/recoveryRequest';
 import type { RecoveryDialogProps } from './types';
 
 const getAdminBatch = vi.fn();
+/** A request as the backend answers a read of it by its id. */
+const getCeremony = vi.fn();
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
   getAdminBatch: (...args: unknown[]) => getAdminBatch(...args),
+  getCeremony: (...args: unknown[]) => getCeremony(...args),
 }));
 vi.mock('../../hooks', () => ({ useChainIconURI: () => null, useFeeTokenPrice: () => null }));
 vi.mock('../../hooks/useChainIcons', () => ({ useChainIcons: () => ({}) }));
@@ -615,14 +620,36 @@ describe('the plan core signs, shown before anything is signed', () => {
   const EMPTY = config(84_532, []);
   const FIRST: RecoveryNetworksPlan = { base: EMPTY, networks: [network('ready', EMPTY)] };
   const SETUP = { recoveries: [{ commitment: ALICE, delay: 2 * DAY }], threshold: 1 };
+  const SUBJECT = `0x${'5e'.repeat(64)}` as const;
+  const SALT = `0x${'0a'.repeat(32)}` as const;
+  /** When the request was started, as the backend holds it. */
+  const STARTED = '2029-12-30T09:15:00.000Z';
   const OPENABLE: RecoveryOpenableRequest = {
-    requestId: `0x${'0a'.repeat(32)}`,
+    requestId: computeRequestId(ACCOUNT, SUBJECT, SALT),
     expiry: '2030-01-31T10:00:00.000Z',
     chainIds: [84_532],
   };
-  const sentence = `A recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
+  const sentence = `Request ${recoveryRequestCode(OPENABLE.requestId)}, started ${formatRecoveryOpenedAt(
+    STARTED
+  )}, still has valid approvals until ${formatRecoveryDateTime(
     OPENABLE.expiry
   )}. Adding the same guardians on Base Sepolia before then would let that request be opened there.`;
+
+  beforeEach(() => {
+    getCeremony.mockReset();
+    getCeremony.mockImplementation(async (requestId: string) => ({
+      requestId,
+      account: ACCOUNT,
+      subject: SUBJECT,
+      salt: SALT,
+      createdAt: STARTED,
+    }));
+  });
+
+  /** Lets the reads the prompt started land. */
+  const settle = async () => {
+    for (let tick = 0; tick < 5; tick++) await act(async () => undefined);
+  };
 
   it('keeps the signature off until the plan is read', async () => {
     await show({ plan: FIRST, setupPlan: null });
@@ -656,8 +683,11 @@ describe('the plan core signs, shown before anything is signed', () => {
       onConfirm,
     });
     await click('Set up recovery');
+    await settle();
 
+    expect(container.textContent).toContain('Before you add these guardians');
     expect(container.textContent).toContain(sentence);
+    expect(getCeremony).toHaveBeenCalledWith(OPENABLE.requestId, undefined);
     expect(container.textContent).not.toMatch(/cancel/i);
     expect(onConfirm).not.toHaveBeenCalled();
     expect(button('Wait')).toBeDefined();
@@ -739,6 +769,7 @@ describe('the plan core signs, shown before anything is signed', () => {
     await click('Set up recovery');
     // The plan is read again while the prompt is open, and now names one more request.
     await show({ plan: FIRST, setupPlan: { ...shownPlan, openableRequests: [OPENABLE, later] }, onConfirm });
+    await settle();
 
     expect(container.textContent).toContain(sentence);
     expect(container.textContent).not.toContain(formatRecoveryDateTime(later.expiry));
@@ -752,9 +783,12 @@ describe('the plan core signs, shown before anything is signed', () => {
       setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [{ ...OPENABLE, expiry: '' }] },
     });
     await click('Set up recovery');
+    await settle();
 
     expect(container.textContent).toContain(
-      'A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on Base Sepolia could let that request be opened there.'
+      `Request ${recoveryRequestCode(OPENABLE.requestId)}, started ${formatRecoveryOpenedAt(
+        STARTED
+      )}, may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on Base Sepolia could let that request be opened there.`
     );
     expect(container.textContent).not.toMatch(/expired|Invalid Date|until/i);
   });
@@ -785,6 +819,7 @@ describe('the plan core signs, shown before anything is signed', () => {
       onConfirm,
     });
     await click('Set up recovery');
+    await settle();
 
     expect(container.textContent).toContain(sentence);
     expect(container.textContent).toContain(UNREAD);
@@ -804,6 +839,93 @@ describe('the plan core signs, shown before anything is signed', () => {
     expect(container.textContent).not.toContain(UNREAD);
     await click('Add anyway');
     expect(onConfirm.mock.calls).toEqual([[{ acknowledgeOpenableRequests: [OPENABLE.requestId] }]]);
+  });
+
+  it('names the request by its code alone when it can’t be read', async () => {
+    getCeremony.mockRejectedValue(new Error('offline'));
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE] },
+    });
+    await click('Set up recovery');
+    await settle();
+
+    expect(container.textContent).toContain(
+      `Request ${recoveryRequestCode(OPENABLE.requestId)} still has valid approvals until ${formatRecoveryDateTime(
+        OPENABLE.expiry
+      )}.`
+    );
+    expect(container.textContent).not.toContain('started');
+  });
+
+  it('never says when a request was started from a read that is not that request', async () => {
+    getCeremony.mockImplementation(async (requestId: string) => ({
+      requestId,
+      account: ACCOUNT,
+      subject: SUBJECT,
+      salt: `0x${'0b'.repeat(32)}`,
+      createdAt: STARTED,
+    }));
+    await show({
+      plan: FIRST,
+      setupPlan: { ...planRecoverySetup(FIRST, SETUP, []), openableRequests: [OPENABLE] },
+    });
+    await click('Set up recovery');
+    await settle();
+
+    expect(container.textContent).toContain(`Request ${recoveryRequestCode(OPENABLE.requestId)} still has`);
+    expect(container.textContent).not.toContain('started');
+  });
+
+  describe('when the change lowers the approvals needed', () => {
+    const TWO = config(84_532, [method(ALICE), method(BOB)], 2);
+    const HELD: RecoveryNetworksPlan = { base: TWO, networks: [network('ready', TWO)] };
+
+    it('says so in the title and the line, not that guardians are added, when it only lowers them', async () => {
+      const lower = { recoveries: [{ commitment: ALICE, delay: 2 * DAY }], threshold: 1 };
+      await show({
+        plan: HELD,
+        config: lower,
+        setupPlan: { ...planRecoverySetup(HELD, lower, []), openableRequests: [OPENABLE] },
+      });
+      await click('Confirm changes');
+      await settle();
+
+      const text = container.textContent ?? '';
+      expect(text).toContain('Before you lower the approvals needed');
+      expect(text).toContain(
+        'Lowering the number of approvals needed on Base Sepolia before then would let that request be opened there.'
+      );
+      expect(text).not.toContain('Before you add these guardians');
+      expect(text).not.toContain('Adding the same guardians');
+      // The button that goes ahead says what going ahead does.
+      expect(button('Lower anyway')).toBeDefined();
+      expect(button('Add anyway')).toBeUndefined();
+    });
+
+    it('says both when it adds a guardian and lowers them', async () => {
+      const both = {
+        recoveries: [
+          { commitment: ALICE, delay: 2 * DAY },
+          { commitment: BOB, delay: 2 * DAY },
+          { commitment: MALLORY, delay: 2 * DAY },
+        ],
+        threshold: 1,
+      };
+      await show({
+        plan: HELD,
+        config: both,
+        setupPlan: { ...planRecoverySetup(HELD, both, []), openableRequests: [OPENABLE] },
+      });
+      await click('Confirm changes');
+      await settle();
+
+      const text = container.textContent ?? '';
+      expect(text).toContain('Before you add guardians and lower the approvals needed');
+      expect(text).toContain(
+        'Adding the same guardians and lowering the number of approvals needed on Base Sepolia before then would let that request be opened there.'
+      );
+    });
   });
 
   it('names the network the change is planned from, without "most", when no list is held by more networks', async () => {
@@ -883,10 +1005,14 @@ describe('the plan core signs, shown before anything is signed', () => {
       await show({ plan, onPlanRepair: async () => undefined, onSync, syncPlan });
       await click('Set up on Base');
       await click('Confirm');
+      await settle();
 
       expect(onSync).not.toHaveBeenCalled();
+      expect(container.textContent).toContain('Before you add these guardians');
       expect(container.textContent).toContain(
-        `A recovery request for this account still has valid approvals until ${formatRecoveryDateTime(
+        `Request ${recoveryRequestCode(OPENABLE.requestId)}, started ${formatRecoveryOpenedAt(
+          STARTED
+        )}, still has valid approvals until ${formatRecoveryDateTime(
           OPENABLE.expiry
         )}. Adding the same guardians on Base before then would let that request be opened there.`
       );

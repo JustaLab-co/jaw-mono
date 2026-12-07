@@ -1,6 +1,7 @@
 import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   planRecoverySync,
+  recoveryRequestCode,
   standardErrorCodes,
   type Account,
   type AdminBatchChain,
@@ -496,16 +497,72 @@ function approvalsEnd(request: RecoveryOpenableRequest): number {
 }
 
 /**
- * The lines that ask the user to wait before adding guardians: one per request whose approvals,
- * still valid, the change would let be opened, soonest end first. A request whose end can't be
- * read says its approvals may still be valid and that their end couldn't be checked, and comes
- * last. `names` turns network ids into a sentence's names, and `when` an ISO 8601 moment into the
- * words a row uses.
+ * What a change does on the networks it writes to that can let a request be opened there: it adds
+ * a guardian they don't hold, or lowers the number of approvals they need. A changed wait on a
+ * guardian they hold adds none.
+ */
+export type RecoveryOpeningChange = { addsGuardians: boolean; lowersApprovals: boolean };
+
+/**
+ * What `changes` does over `current`, the guardians and threshold of the networks it writes to
+ * (null where they hold none): the guardians it adds that they don't hold, and whether the
+ * threshold it ends on is lower than theirs. The same two things core checks before it lets a
+ * change go ahead while a request's approvals are valid.
+ */
+export function recoveryOpeningChange(
+  changes: readonly RecoveryChange[],
+  current: Pick<ReachableRecoveryChainConfig, 'recoveries' | 'threshold'> | null | undefined
+): RecoveryOpeningChange {
+  const { rows, threshold } = recoveryChangeRows(changes, current);
+  return {
+    addsGuardians: rows.some((row) => row.change === 'added'),
+    lowersApprovals: threshold !== null && !!current && threshold < current.threshold,
+  };
+}
+
+/** The title of the step before a change that would let a request be opened, as the change goes. */
+export function recoveryOpenableRequestsTitle({ addsGuardians, lowersApprovals }: RecoveryOpeningChange): string {
+  if (addsGuardians && lowersApprovals) return 'Before you add guardians and lower the approvals needed';
+  if (lowersApprovals) return 'Before you lower the approvals needed';
+  if (addsGuardians) return 'Before you add these guardians';
+  return 'Before you make this change';
+}
+
+/** The label of the one button that goes ahead from that step, as the change goes. */
+export function recoveryOpenableRequestsGoAhead({ addsGuardians, lowersApprovals }: RecoveryOpeningChange): string {
+  if (addsGuardians) return 'Add anyway';
+  if (lowersApprovals) return 'Lower anyway';
+  return 'Continue anyway';
+}
+
+/** What the change does, as the subject of a line's second sentence. */
+function openingChangeText({ addsGuardians, lowersApprovals }: RecoveryOpeningChange): string {
+  if (addsGuardians && lowersApprovals) return 'Adding the same guardians and lowering the number of approvals needed';
+  if (lowersApprovals) return 'Lowering the number of approvals needed';
+  if (addsGuardians) return 'Adding the same guardians';
+  return 'This change';
+}
+
+/**
+ * The lines that ask the user to wait before a change: one per request whose approvals, still
+ * valid, the change would let be opened, soonest end first. Each names its request as the other
+ * screens do, by its code (core's `recoveryRequestCode`) and when it was started, where `started`
+ * knows it, then says what the change does where the request could be opened. A request whose end
+ * can't be read says its approvals may still be valid and that their end couldn't be checked, and
+ * comes last. `names` turns network ids into a sentence's names, and `when` an ISO 8601 moment
+ * into the words a row uses.
+ *
+ * @param words.change - What the change does on the networks a request could be opened on
+ * @param words.started - When a request was started, in the words that follow "started"; null when not known
  */
 export function recoveryOpenableRequestLines(
   requests: readonly RecoveryOpenableRequest[],
   names: (chainIds: number[]) => string,
-  when: (iso: string) => string
+  when: (iso: string) => string,
+  words: {
+    change: (chainIds: number[]) => RecoveryOpeningChange;
+    started?: (requestId: Hex) => string | null;
+  }
 ): string[] {
   return [...requests]
     .sort((a, b) => {
@@ -513,11 +570,27 @@ export function recoveryOpenableRequestLines(
       return left === right ? 0 : left < right ? -1 : 1;
     })
     .map((request) => {
-      const where = names([...request.chainIds].sort((a, b) => a - b));
+      const chainIds = [...request.chainIds].sort((a, b) => a - b);
+      const where = names(chainIds);
+      const doing = openingChangeText(words.change(chainIds));
+      const code = requestCodeOf(request.requestId);
+      const started = words.started?.(request.requestId) ?? null;
+      const which = `${code ? `Request ${code}` : 'A recovery request for this account'}${
+        started ? `, started ${started},` : ''
+      }`;
       return Number.isFinite(Date.parse(request.expiry))
-        ? `A recovery request for this account still has valid approvals until ${when(request.expiry)}. Adding the same guardians on ${where} before then would let that request be opened there.`
-        : `A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on ${where} could let that request be opened there.`;
+        ? `${which} still has valid approvals until ${when(request.expiry)}. ${doing} on ${where} before then would let that request be opened there.`
+        : `${which} may still have valid approvals, and when they end couldn’t be checked. ${doing} on ${where} could let that request be opened there.`;
     });
+}
+
+/** A request's short code, as every screen derives it; null for an id that is not 32 bytes of hex. */
+function requestCodeOf(requestId: Hex): string | null {
+  try {
+    return recoveryRequestCode(requestId);
+  } catch {
+    return null;
+  }
 }
 
 /**

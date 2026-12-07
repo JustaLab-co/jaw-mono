@@ -3,6 +3,7 @@ import {
   SIGNATURE_RECOVERY_PROVIDER_ADDRESS,
   computeRecoveryId,
   planRecoveryChanges,
+  recoveryRequestCode,
   standardErrors,
   toOwnerBytes,
   type AdminBatchStatus,
@@ -25,6 +26,9 @@ import {
   recoveryDelayWarning,
   recoveryFewerApprovalsText,
   recoveryOpenableRequestLines,
+  recoveryOpenableRequestsGoAhead,
+  recoveryOpenableRequestsTitle,
+  recoveryOpeningChange,
   recoveryMethodAddress,
   recoveryMethodLabel,
   recoveryNetworkNote,
@@ -511,28 +515,90 @@ describe('a plan core refused because it is not the one shown', () => {
 
 describe('the requests a change would let be opened', () => {
   const names = (chainIds: number[]) => chainIds.map((chainId) => `#${chainId}`).join(' and ');
+  const FIRST = `0x${'01'.repeat(32)}` as const;
+  const SECOND = `0x${'02'.repeat(32)}` as const;
+  const THIRD = `0x${'03'.repeat(32)}` as const;
+  const ADDS = { addsGuardians: true, lowersApprovals: false };
+  const LOWERS = { addsGuardians: false, lowersApprovals: true };
 
-  it('asks to wait, one line per request, soonest first, naming when and where', () => {
+  it('asks to wait, one line per request by its code, soonest first, naming when and where', () => {
     const lines = recoveryOpenableRequestLines(
       [
-        { requestId: `0x${'02'.repeat(32)}`, expiry: '2026-12-20T10:00:00.000Z', chainIds: [8453] },
-        { requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453, 10] },
+        { requestId: SECOND, expiry: '2026-12-20T10:00:00.000Z', chainIds: [8453] },
+        { requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453, 10] },
       ],
       names,
-      (iso) => iso.slice(0, 10)
+      (iso) => iso.slice(0, 10),
+      { change: () => ADDS }
     );
 
     expect(lines).toEqual([
-      'A recovery request for this account still has valid approvals until 2026-12-10. Adding the same guardians on #10 and #8453 before then would let that request be opened there.',
-      'A recovery request for this account still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.',
+      `Request ${recoveryRequestCode(FIRST)} still has valid approvals until 2026-12-10. Adding the same guardians on #10 and #8453 before then would let that request be opened there.`,
+      `Request ${recoveryRequestCode(SECOND)} still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.`,
     ]);
+  });
+
+  it('says when each request was started, where that is known', () => {
+    const lines = recoveryOpenableRequestLines(
+      [
+        { requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] },
+        { requestId: SECOND, expiry: '2026-12-20T10:00:00.000Z', chainIds: [8453] },
+      ],
+      names,
+      (iso) => iso.slice(0, 10),
+      { change: () => ADDS, started: (requestId) => (requestId === FIRST ? 'on Nov 10 at 9:00 AM' : null) }
+    );
+
+    expect(lines).toEqual([
+      `Request ${recoveryRequestCode(FIRST)}, started on Nov 10 at 9:00 AM, still has valid approvals until 2026-12-10. Adding the same guardians on #8453 before then would let that request be opened there.`,
+      `Request ${recoveryRequestCode(SECOND)} still has valid approvals until 2026-12-20. Adding the same guardians on #8453 before then would let that request be opened there.`,
+    ]);
+  });
+
+  it('says what the change does where the request could be opened: lowering the approvals needed, adding guardians, or both', () => {
+    const line = (change: { addsGuardians: boolean; lowersApprovals: boolean }) =>
+      recoveryOpenableRequestLines(
+        [{ requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] }],
+        names,
+        (iso) => iso.slice(0, 10),
+        { change: () => change }
+      )[0];
+
+    expect(line(LOWERS)).toContain(
+      'Lowering the number of approvals needed on #8453 before then would let that request be opened there.'
+    );
+    expect(line(LOWERS)).not.toMatch(/adding/i);
+    expect(line({ addsGuardians: true, lowersApprovals: true })).toContain(
+      'Adding the same guardians and lowering the number of approvals needed on #8453 before then would let that request be opened there.'
+    );
+    expect(line({ addsGuardians: false, lowersApprovals: false })).toContain(
+      'This change on #8453 before then would let that request be opened there.'
+    );
+  });
+
+  it('asks what the change does on the networks the request lists', () => {
+    const asked: number[][] = [];
+    recoveryOpenableRequestLines(
+      [{ requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453, 10] }],
+      names,
+      (iso) => iso.slice(0, 10),
+      {
+        change: (chainIds) => {
+          asked.push(chainIds);
+          return LOWERS;
+        },
+      }
+    );
+
+    expect(asked).toEqual([[10, 8453]]);
   });
 
   it('never calls a request cancelled, since it may still be open', () => {
     const [line] = recoveryOpenableRequestLines(
-      [{ requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] }],
+      [{ requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] }],
       names,
-      (iso) => iso.slice(0, 10)
+      (iso) => iso.slice(0, 10),
+      { change: () => ADDS }
     );
 
     expect(line).not.toMatch(/cancel/i);
@@ -542,16 +608,17 @@ describe('the requests a change would let be opened', () => {
     const when = (iso: string) => `on ${iso}`;
     const lines = recoveryOpenableRequestLines(
       [
-        { requestId: `0x${'03'.repeat(32)}`, expiry: 'not a date', chainIds: [10] },
-        { requestId: `0x${'01'.repeat(32)}`, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] },
+        { requestId: THIRD, expiry: 'not a date', chainIds: [10] },
+        { requestId: FIRST, expiry: '2026-12-10T10:00:00.000Z', chainIds: [8453] },
       ],
       names,
-      when
+      when,
+      { change: () => ADDS, started: (requestId) => (requestId === THIRD ? 'today at 9:00 AM' : null) }
     );
 
     expect(lines).toEqual([
-      'A recovery request for this account still has valid approvals until on 2026-12-10T10:00:00.000Z. Adding the same guardians on #8453 before then would let that request be opened there.',
-      'A recovery request for this account may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on #10 could let that request be opened there.',
+      `Request ${recoveryRequestCode(FIRST)} still has valid approvals until on 2026-12-10T10:00:00.000Z. Adding the same guardians on #8453 before then would let that request be opened there.`,
+      `Request ${recoveryRequestCode(THIRD)}, started today at 9:00 AM, may still have valid approvals, and when they end couldn’t be checked. Adding the same guardians on #10 could let that request be opened there.`,
     ]);
     expect(lines[1]).not.toMatch(/expired|not a date|until/i);
   });
@@ -560,6 +627,91 @@ describe('the requests a change would let be opened', () => {
     expect(RECOVERY_UNREAD_REQUESTS_TEXT).toBe(
       'Some recent recovery requests for this account couldn’t be checked. Adding guardians or lowering the number of approvals needed could let one of them be opened.'
     );
+  });
+});
+
+describe('what a change does that can let a request be opened', () => {
+  const current = { recoveries: [registered(ALICE), registered(BOB)], threshold: 2 };
+
+  it('adds a guardian when it adds one the networks don’t hold', () => {
+    const changes = planRecoveryChanges(current as ReachableRecoveryChainConfig, {
+      recoveries: [
+        { commitment: ALICE, delay: 48 * HOUR },
+        { commitment: BOB, delay: 48 * HOUR },
+        { commitment: CAROL, delay: 48 * HOUR },
+      ],
+      threshold: 2,
+    });
+
+    expect(recoveryOpeningChange(changes, current)).toEqual({ addsGuardians: true, lowersApprovals: false });
+  });
+
+  it('lowers the approvals needed when it only removes a guardian and lowers the threshold', () => {
+    const changes = planRecoveryChanges(current as ReachableRecoveryChainConfig, {
+      recoveries: [{ commitment: ALICE, delay: 48 * HOUR }],
+      threshold: 1,
+    });
+
+    expect(recoveryOpeningChange(changes, current)).toEqual({ addsGuardians: false, lowersApprovals: true });
+  });
+
+  it('does both when it adds a guardian and lowers the threshold', () => {
+    const changes = planRecoveryChanges(current as ReachableRecoveryChainConfig, {
+      recoveries: [
+        { commitment: ALICE, delay: 48 * HOUR },
+        { commitment: BOB, delay: 48 * HOUR },
+        { commitment: CAROL, delay: 48 * HOUR },
+      ],
+      threshold: 1,
+    });
+
+    expect(recoveryOpeningChange(changes, current)).toEqual({ addsGuardians: true, lowersApprovals: true });
+  });
+
+  it('adds no guardian when it only changes the wait of one the networks hold', () => {
+    const changes = planRecoveryChanges(current as ReachableRecoveryChainConfig, {
+      recoveries: [
+        { commitment: ALICE, delay: 72 * HOUR },
+        { commitment: BOB, delay: 48 * HOUR },
+      ],
+      threshold: 2,
+    });
+
+    expect(recoveryOpeningChange(changes, current)).toEqual({ addsGuardians: false, lowersApprovals: false });
+  });
+
+  it('adds every guardian on networks that hold none yet', () => {
+    const changes = planRecoveryChanges(
+      { ...current, recoveries: [], threshold: 0 } as unknown as ReachableRecoveryChainConfig,
+      {
+        recoveries: [{ commitment: ALICE, delay: 48 * HOUR }],
+        threshold: 1,
+      }
+    );
+
+    expect(recoveryOpeningChange(changes, null)).toEqual({ addsGuardians: true, lowersApprovals: false });
+  });
+
+  it('is titled by what it does', () => {
+    expect(recoveryOpenableRequestsTitle({ addsGuardians: true, lowersApprovals: false })).toBe(
+      'Before you add these guardians'
+    );
+    expect(recoveryOpenableRequestsTitle({ addsGuardians: false, lowersApprovals: true })).toBe(
+      'Before you lower the approvals needed'
+    );
+    expect(recoveryOpenableRequestsTitle({ addsGuardians: true, lowersApprovals: true })).toBe(
+      'Before you add guardians and lower the approvals needed'
+    );
+    expect(recoveryOpenableRequestsTitle({ addsGuardians: false, lowersApprovals: false })).toBe(
+      'Before you make this change'
+    );
+  });
+
+  it('names its go-ahead button by what going ahead does', () => {
+    expect(recoveryOpenableRequestsGoAhead({ addsGuardians: true, lowersApprovals: false })).toBe('Add anyway');
+    expect(recoveryOpenableRequestsGoAhead({ addsGuardians: true, lowersApprovals: true })).toBe('Add anyway');
+    expect(recoveryOpenableRequestsGoAhead({ addsGuardians: false, lowersApprovals: true })).toBe('Lower anyway');
+    expect(recoveryOpenableRequestsGoAhead({ addsGuardians: false, lowersApprovals: false })).toBe('Continue anyway');
   });
 });
 

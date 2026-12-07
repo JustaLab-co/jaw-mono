@@ -6,6 +6,7 @@ import {
   minimumRecoveryDelay,
   planRecoveryChanges,
   type RecoveryBaseOption,
+  type RecoveryChange,
   type RecoveryNetworksPlan,
   type RecoveryOpenableRequest,
   type RecoverySetupResult,
@@ -39,6 +40,9 @@ import {
   recoveryGuardianRows,
   recoveryNetworkNote,
   recoveryOpenableRequestLines,
+  recoveryOpenableRequestsGoAhead,
+  recoveryOpenableRequestsTitle,
+  recoveryOpeningChange,
   recoveryRelayState,
   recoverySetupOutcome,
   recoverySetupOutcomeTitle,
@@ -48,9 +52,11 @@ import {
   recoveryUnavailable,
   recoveryUnreachableNetworkIds,
   unrecognizedRecoveryMethods,
+  type RecoveryOpeningChange,
 } from '../../utils/recoverySetup';
-import { formatRecoveryDateTime } from '../../utils/recoveryRequest';
+import { formatRecoveryDateTime, formatRecoveryOpenedAt } from '../../utils/recoveryRequest';
 import type { RecoveryDialogProps, RecoverySyncOutcome } from './types';
+import { useRequestsStarted } from './useRequestsStarted';
 import {
   Badge,
   GuardianIdentity,
@@ -140,13 +146,14 @@ export const RecoveryDialog = ({
   const [repair, setRepair] = useState<{ chainIds?: number[]; baseChainId?: number } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   // What a change would let be opened, shown in place of the confirm step, as the plan on screen
-  // named it when the step opened: the requests, and whether some couldn't be checked. For the
-  // setup, or for the repair of `chainIds`. Only "Add anyway" goes ahead from it, acknowledging
-  // exactly what it shows.
+  // named it when the step opened: the requests, whether some couldn't be checked, and what the
+  // change does on the networks it writes to. For the setup, or for the repair of `chainIds`. Only
+  // "Add anyway" goes ahead from it, acknowledging exactly what it shows.
   const [prompt, setPrompt] = useState<{
     kind: 'setup' | 'repair';
     requests: RecoveryOpenableRequest[];
     unread: boolean;
+    writes: OpeningWrite[];
     chainIds?: number[];
   } | null>(null);
 
@@ -263,8 +270,13 @@ export const RecoveryDialog = ({
   const confirm = () => {
     const requests = setupPlan?.openableRequests ?? [];
     const unread = setupPlan?.unreadRequests === true;
-    if (requests.length > 0 || unread) setPrompt({ kind: 'setup', requests, unread });
-    else onConfirm();
+    if (setupPlan && (requests.length > 0 || unread)) {
+      // One change, planned from the base, which every network it goes to holds.
+      const writes = [
+        { chainIds: setupPlan.chainIds, change: recoveryOpeningChange(setupPlan.changes, setupPlan.base) },
+      ];
+      setPrompt({ kind: 'setup', requests, unread, writes });
+    } else onConfirm();
   };
 
   const hasError = !!status && status.includes('Error');
@@ -546,6 +558,8 @@ export const RecoveryDialog = ({
         <OpenableRequestsPrompt
           requests={prompt.requests}
           unread={prompt.unread}
+          writes={prompt.writes}
+          apiKey={apiKey}
           canEditGuardians={canEditGuardians}
           header={header}
           onWait={() => {
@@ -592,7 +606,8 @@ export const RecoveryDialog = ({
             const requests = repairOffer.openableRequests ?? [];
             const unread = repairOffer.unreadRequests === true;
             if (requests.length > 0 || unread) {
-              setPrompt({ kind: 'repair', requests, unread, chainIds: repair.chainIds });
+              const writes = repairWrites(repairOffer.groups, syncNetworks ?? ready);
+              setPrompt({ kind: 'repair', requests, unread, writes, chainIds: repair.chainIds });
             } else onSync?.(repair.chainIds);
           }}
           disabled={busy}
@@ -1018,17 +1033,52 @@ function RepairReview({
   );
 }
 
+/** What a change does on some of the networks it writes to: see `recoveryOpeningChange`. */
+type OpeningWrite = { chainIds: number[]; change: RecoveryOpeningChange };
+
+/**
+ * What a repair does on each network it writes to: each group's changes over the guardians that
+ * network holds now, as `networks` read them.
+ */
+function repairWrites(
+  groups: ReadonlyArray<{ chainIds: number[]; changes: RecoveryChange[] }>,
+  networks: RecoveryNetworksPlan | null
+): OpeningWrite[] {
+  return groups.flatMap((group) =>
+    group.chainIds.map((chainId) => {
+      const held = networks?.networks.find((network) => network.chainId === chainId)?.config;
+      return {
+        chainIds: [chainId],
+        change: recoveryOpeningChange(group.changes, held?.status === 'OK' ? held : null),
+      };
+    })
+  );
+}
+
+/** What the writes on any of `chainIds` do, together; on none given, what every write does. */
+function openingChangeOn(writes: readonly OpeningWrite[], chainIds?: readonly number[]): RecoveryOpeningChange {
+  const on = chainIds ? writes.filter((write) => write.chainIds.some((id) => chainIds.includes(id))) : writes;
+  return {
+    addsGuardians: on.some((write) => write.change.addsGuardians),
+    lowersApprovals: on.some((write) => write.change.lowersApprovals),
+  };
+}
+
 /**
  * In place of the confirm step, for a change that would let a request be opened: a request whose
  * guardian approvals may still be valid could be opened on a network where the change adds the
- * same guardians, and when some requests couldn't be checked, adding guardians or lowering the
- * approvals needed could let one of them be opened. "Wait" closes the screen; "Change guardians
- * first" goes back to the list where the person can edit it, else "Go back" returns to the step
- * before; only "Add anyway" goes ahead.
+ * same guardians or lowers the approvals needed, and when some requests couldn't be checked,
+ * either could let one of them be opened. The title and each line say what the change does; each
+ * request is named by its code and when it was started, read from the request itself. "Wait"
+ * closes the screen; "Change guardians first" goes back to the list where the person can edit it,
+ * else "Go back" returns to the step before; only the last button goes ahead ("Add anyway", or
+ * "Lower anyway" for a change that only lowers the approvals needed).
  */
 function OpenableRequestsPrompt({
   requests,
   unread,
+  writes,
+  apiKey,
   canEditGuardians,
   header,
   onWait,
@@ -1038,16 +1088,29 @@ function OpenableRequestsPrompt({
   requests: readonly RecoveryOpenableRequest[];
   /** Some requests couldn't be checked: says so in its own notice */
   unread: boolean;
+  /** What the change does on the networks it writes to */
+  writes: readonly OpeningWrite[];
+  apiKey?: string;
   canEditGuardians: boolean;
   header: (title: string) => ReactNode;
   onWait: () => void;
   onBack: () => void;
   onAddAnyway: () => void;
 }) {
-  const lines = recoveryOpenableRequestLines(requests, chainNames, formatRecoveryDateTime);
+  const started = useRequestsStarted(
+    requests.map((request) => request.requestId),
+    apiKey
+  );
+  const lines = recoveryOpenableRequestLines(requests, chainNames, formatRecoveryDateTime, {
+    change: (chainIds) => openingChangeOn(writes, chainIds),
+    started: (requestId) => {
+      const at = started[requestId.toLowerCase()];
+      return at ? formatRecoveryOpenedAt(at) : null;
+    },
+  });
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {header('Before you add these guardians')}
+      {header(recoveryOpenableRequestsTitle(openingChangeOn(writes)))}
 
       <div className="jaw-scroll min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pb-3 pt-6">
         {lines.map((line) => (
@@ -1080,7 +1143,7 @@ function OpenableRequestsPrompt({
           onClick={onAddAnyway}
           className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
         >
-          Add anyway
+          {recoveryOpenableRequestsGoAhead(openingChangeOn(writes))}
         </Button>
       </div>
     </div>
