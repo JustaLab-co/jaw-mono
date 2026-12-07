@@ -16,9 +16,9 @@ for f in "$probe" "$keys_probe"; do
 done
 
 rm -f "$root/packages/core/src/sdk-info.ts"
-if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  5 passed (5)" <<<"$out" \
+if out="$(CI=true FORCE_COLOR=1 "$script" 2>&1)" && grep -q "Test Files  6 passed (6)" <<<"$out" \
   && grep -q "Test Files  3 passed (3)" <<<"$out"; then
-  echo "ok        passes without sdk-info.ts, all 5 ui test files and the 3 keys ones run"
+  echo "ok        passes without sdk-info.ts, all 6 ui test files and the 3 keys ones run"
 else
   echo "FAIL      fails without sdk-info.ts:"; echo "$out"; fail=1
 fi

@@ -53,10 +53,8 @@ export const TransactionDialog = ({
   assetsOut,
   assetsIn,
   assetPreviewError,
-  assetPreviewLoading,
   assetPreviewSimulated,
   assetPreviewWillRevert,
-  assetPreviewRevertCause,
   onBehalfOf,
   onBehalfOfLoading,
   permissionProblem,
@@ -133,16 +131,12 @@ export const TransactionDialog = ({
   const isPermissioned = !!onBehalfOf || !!onBehalfOfLoading || !!permissionProblem;
 
   const feePending = !!gasFeeLoading || !!estimatingTokenCosts;
-  // Under a permission the preview simulates the raw calls from the granter, but the fee estimation
-  // runs them through the permissions manager, which can reject what the granter alone would not.
   const { blockReason, hasSelectablePaymentOption } = resolveFeeBlock({
     feeTokens,
     gasEstimationError,
     sponsored,
     isPayingWithErc20: !!isPayingWithErc20,
     pending: feePending,
-    revertCause: assetPreviewRevertCause,
-    callsSimulated: !!assetPreviewSimulated && !isPermissioned,
   });
 
   // A failed lookup is uncertainty about the lookup, not a certain revert — it warns below but
@@ -153,10 +147,6 @@ export const TransactionDialog = ({
   // the banner already explains precisely. Name the cause once, at the top.
   const feeBlockReason = permissionBlocks ? null : blockReason;
 
-  // A reverted estimation waits for the preview's verdict on the calls, so the row doesn't read
-  // "will fail" and then turn into a retry when the preview lands.
-  const verdictPending = !isPermissioned && !!assetPreviewLoading && !!feeTokens?.some((t) => t.estimationReverted);
-
   const { contracts: bridgeContracts, settled: bridgeSettled } = useBridgeContracts(apiKey);
 
   // An ERC-20 fee can't be confirmed until its worst-case ceiling has settled, nor when the
@@ -165,10 +155,7 @@ export const TransactionDialog = ({
   const erc20CannotPay =
     isPayingWithErc20 && (!selectedFeeToken?.gasCostMaxFormatted || !selectedFeeToken?.isSelectable);
 
-  // Until the preview has run, the ERC-20 estimate counts no outflow, so it can offer a token the
-  // batch itself spends. Under a permission the preview reads the granter, not the payer.
-  const outflowPending = !!isPayingWithErc20 && !isPermissioned && !!assetPreviewLoading;
-  const erc20Estimating = !!isPayingWithErc20 && (!!estimatingTokenCosts || outflowPending);
+  const erc20Estimating = !!isPayingWithErc20 && !!estimatingTokenCosts;
 
   // Reverts, but gas estimated fine, so it stays submittable: warn rather than block.
   const softRevertWarning = !blockReason && !permissionBlocks && !!assetPreviewWillRevert;
@@ -200,10 +187,8 @@ export const TransactionDialog = ({
   const canConfirm =
     !isProcessing &&
     !feePending &&
-    !verdictPending &&
     !blockReason &&
     !erc20CannotPay &&
-    !outflowPending &&
     !permissionBlocks &&
     bridgeSettled &&
     tokensAndQuoteChecked &&
@@ -474,14 +459,9 @@ export const TransactionDialog = ({
           {/* Pinned fee row + actions */}
           <div className="border-border/40 flex-none space-y-2 border-t px-6 pb-5 pt-3">
             <NetworkFeeRow
-              blockReason={verdictPending ? null : feeBlockReason}
-              fundsShortfallDetail={
-                assetPreviewRevertCause === 'balance'
-                  ? "This account doesn't hold enough of the asset this transaction spends."
-                  : undefined
-              }
+              blockReason={feeBlockReason}
               gasFee={gasFee}
-              gasFeeLoading={gasFeeLoading || verdictPending}
+              gasFeeLoading={gasFeeLoading}
               sponsored={sponsored}
               nativeSymbol={nativeSymbol}
               nativeTokenPrice={nativeTokenPrice}
@@ -496,7 +476,7 @@ export const TransactionDialog = ({
               isPayingWithErc20={isPayingWithErc20}
               hasSelectablePaymentOption={hasSelectablePaymentOption}
               onRetryEstimation={onRetryEstimation}
-              estimatingTokenCosts={estimatingTokenCosts || outflowPending}
+              estimatingTokenCosts={estimatingTokenCosts}
               disabled={isProcessing}
             />
 
