@@ -995,6 +995,18 @@ describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
       expect(blockNow()).toBe('funds');
     });
 
+    // The paymaster taking the fee token is what ran short, not the calls.
+    it('does not blame the calls for a balance message under an EntryPoint code', async () => {
+      await rejectWith(
+        new Erc20EstimationError(
+          'userOp',
+          bundlerError(-32521, 'execution reverted: AA33 reverted: ERC20: transfer amount exceeds balance')
+        )
+      );
+
+      expect(usdcNow().balanceReverted).toBe(false);
+    });
+
     it('reads a call revert on a balance shortfall as insufficient funds', async () => {
       await rejectWith(
         new Erc20EstimationError(

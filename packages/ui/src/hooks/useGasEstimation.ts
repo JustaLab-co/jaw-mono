@@ -193,15 +193,15 @@ const REVERTED_FAILURE = "The bundler's estimate of this transaction reverted.";
 /**
  * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error reads
  * as a balance shortfall, which keeps reading as one, along with whether the calls reverted. A
- * shortfall only blames the calls when they reverted: one in the fee path, such as the paymaster
- * failing to take the fee token, is the fee token's.
+ * shortfall only blames the calls when `spendsMoreThanHeld`: one in the fee path, such as the
+ * paymaster failing to take the fee token, is the fee token's.
  */
 function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeTokenOption[] {
   const balance = classifyRevert(error) === 'balance';
   // A round that throws before estimating has no Erc20EstimationError to read.
   const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
   const estimationReverted = !balance && reverted;
-  const balanceReverted = balance && reverted;
+  const balanceReverted = spendsMoreThanHeld(error);
   const estimationFailure = balance ? undefined : estimationReverted ? REVERTED_FAILURE : describeFailure(error);
   return tokens.map((token) => {
     if (token.isNative) return token;
