@@ -1,3 +1,13 @@
+## 1.18.1 (2026-12-07)
+
+### 🩹 Fixes
+
+- **ui:** keep permission screens open on a fee refusal ([#725](https://github.com/JustaLab-co/jaw-mono/pull/725))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.18.0 (2026-12-03)
 
 ### 🚀 Features
