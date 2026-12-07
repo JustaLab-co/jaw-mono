@@ -686,6 +686,52 @@ describe('wallet_startRecovery', () => {
     act(() => offer.unmount());
     host.remove();
   });
+
+  it('says a removal it could not confirm was sent, and checks again without sending another', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const OLD = `0x4f1a${'44'.repeat(60)}9c2e` as Hex;
+    const TX = `0x${'ef'.repeat(32)}` as Hex;
+    let owners = [
+      { index: 0, ownerBytes: SUBJECT, kind: 'signer' },
+      { index: 1, ownerBytes: OLD, kind: 'other' },
+    ];
+    const removeOwner = vi.fn().mockRejectedValue(
+      Object.assign(new Error('the owners could not be read afterwards'), {
+        name: 'OwnerRemovalUnconfirmedError',
+        code: -32603,
+        transactionHash: TX,
+      })
+    );
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({ ...CREATED, credentialId: 'cred-new', publicKey: SUBJECT });
+    passkeyLogin.mockResolvedValue({ address: ACCOUNT, credentialId: 'cred-new' });
+    refetchAccounts.mockResolvedValue({ data: [{ credentialId: 'cred-new', publicKey: SUBJECT }] });
+    restoreAccount.mockResolvedValue({ address: ACCOUNT, listOwners: async () => owners, removeOwner });
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    await act(async () => (dialogs.start?.onStart as (a: Address, u: string) => Promise<void>)(ACCOUNT, 'alice.eth'));
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const offer = createRoot(host);
+    await act(async () => offer.render(<>{dialogs.start?.oldPasskey}</>));
+    const press = async (label: string) =>
+      act(async () =>
+        [...host.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)?.click()
+      );
+    await press('Remove old passkey');
+    await press('Remove passkey');
+
+    expect(host.textContent).toContain('The removal was sent, but we couldn’t confirm it yet. Check again.');
+    expect(host.textContent).not.toContain('couldn’t be removed');
+
+    owners = owners.filter((owner) => owner.ownerBytes !== OLD);
+    await press('Check again');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Old passkey removed on Base Sepolia');
+    act(() => offer.unmount());
+    host.remove();
+  });
 });
 
 describe('answering a recovery request', () => {

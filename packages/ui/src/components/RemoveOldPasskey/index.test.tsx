@@ -206,7 +206,7 @@ describe('the offer to remove the old passkey', () => {
     expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLDER]);
   });
 
-  it('removes the same passkey again on Try again after a failed removal, and shows it removed once that succeeds', async () => {
+  it('goes back to the confirm step on Try again after a failed removal, sending nothing until it is confirmed again', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     removeOwner.mockRejectedValueOnce(new Error('bundler down')).mockResolvedValue(TX);
     await show();
@@ -216,7 +216,58 @@ describe('the offer to remove the old passkey', () => {
 
     await click('Try again');
 
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Remove an old passkey?');
+    expect(container.textContent).toContain('This is a transaction on Base with a network fee.');
+    expect(container.querySelector('[role="radio"]')?.getAttribute('aria-checked')).toBe('true');
+
+    await click('Remove passkey');
+
     expect(removeOwner.mock.calls.map(([ownerBytes]) => ownerBytes)).toEqual([OLD, OLD]);
+    expect(container.textContent).toContain('Old passkey removed on Base');
+  });
+
+  it('closes a failed removal back to the offer, with the owners read again', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValue(new Error('bundler down'));
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+
+    await click('Close');
+
+    expect(listOwners).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Your old passkey still works. If someone else may have it, remove it.');
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the passkey removed when a retry finds it already gone', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValueOnce(new Error('bundler down')).mockRejectedValueOnce(
+      Object.assign(new Error(`${OLD} is not an owner of this account on chain 8453`), {
+        name: 'OwnerNotListedError',
+        code: -32602,
+      })
+    );
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+    await click('Try again');
+    await click('Remove passkey');
+
+    expect(container.textContent).toContain('Old passkey removed on Base');
+    expect(container.textContent).toContain('0x4f1a…9c2e can no longer sign for this account on Base.');
+    expect(container.textContent).not.toContain('couldn’t be removed');
+    // No transaction of this screen removed it, so none is linked.
+    expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('shows the passkey removed when core, across the provider, says it is not an owner any more', async () => {
+    removeOwner.mockRejectedValue({ code: -32602, message: 'not an owner', data: { name: 'OwnerNotListedError' } });
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+
     expect(container.textContent).toContain('Old passkey removed on Base');
   });
 
@@ -230,6 +281,87 @@ describe('the offer to remove the old passkey', () => {
 
     await click('Back');
     expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  });
+});
+
+describe('a removal that was sent but could not be confirmed', () => {
+  /** What core throws when the removal landed and no read of the owners afterwards answered. */
+  const unconfirmed = () =>
+    Object.assign(
+      new Error(`The removal of owner ${OLD} landed in ${TX} on chain 8453, but the owners could not be read`),
+      {
+        name: 'OwnerRemovalUnconfirmedError',
+        code: -32603,
+        transactionHash: TX,
+        data: { name: 'OwnerRemovalUnconfirmedError', ownerBytes: OLD, chainId: 8453, transactionHash: TX },
+      }
+    );
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    removeOwner.mockRejectedValue(unconfirmed());
+  });
+
+  async function removeUnconfirmed() {
+    await show();
+    await click('Remove old passkey');
+    await click('Remove passkey');
+  }
+
+  it('says the removal was sent and could not be confirmed yet, never that the passkey wasn’t removed', async () => {
+    await removeUnconfirmed();
+    const text = container.textContent ?? '';
+
+    expect(text).toContain('The removal was sent, but we couldn’t confirm it yet. Check again.');
+    expect(text).not.toContain('couldn’t be removed');
+    expect(text).not.toContain('The passkey wasn’t removed');
+    expect(text).not.toContain('Old passkey removed on Base');
+    expect(button('Check again')).toBeDefined();
+    expect(button('Try again')).toBeUndefined();
+  });
+
+  it('reads the owners again on Check again, sends nothing, and shows the passkey removed once it is gone', async () => {
+    await removeUnconfirmed();
+    listOwners.mockResolvedValue(owners());
+
+    await click('Check again');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(listOwners).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain('Old passkey removed on Base');
+    expect(container.querySelector('a[href$="/tx/' + TX + '"]')?.textContent).toContain('View transaction');
+  });
+
+  it('stays on could not confirm, sending nothing, while the owners still list the passkey or can’t be read', async () => {
+    await removeUnconfirmed();
+
+    await click('Check again');
+    expect(container.textContent).toContain('The removal was sent, but we couldn’t confirm it yet. Check again.');
+
+    listOwners.mockRejectedValueOnce(new Error('rpc down'));
+    await click('Check again');
+    expect(container.textContent).toContain('The removal was sent, but we couldn’t confirm it yet. Check again.');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(listOwners).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the error’s name from its data when it crossed the provider', async () => {
+    removeOwner.mockRejectedValue({ code: -32603, message: 'not confirmed', data: unconfirmed().data });
+    await removeUnconfirmed();
+
+    expect(container.textContent).toContain('The removal was sent, but we couldn’t confirm it yet. Check again.');
+  });
+
+  it('closes back to the offer, with the owners read again, and offers nothing once the passkey is gone', async () => {
+    await removeUnconfirmed();
+    listOwners.mockResolvedValue(owners());
+
+    await click('Close');
+
+    expect(removeOwner).toHaveBeenCalledTimes(1);
+    expect(listOwners).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toBe('');
   });
 });
 

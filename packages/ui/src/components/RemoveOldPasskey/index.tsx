@@ -49,16 +49,38 @@ type Step =
   /** `ownerBytes` is null until the user picks one: nothing is chosen for them among several. */
   | { kind: 'confirm'; ownerBytes: Hex | null; note?: string }
   | { kind: 'removing'; ownerBytes: Hex }
-  | { kind: 'removed'; ownerBytes: Hex; txHash: Hex }
-  | { kind: 'failed'; ownerBytes: Hex; message: string };
+  /** `txHash` is null when the passkey was found already gone: no transaction of this screen removed it. */
+  | { kind: 'removed'; ownerBytes: Hex; txHash: Hex | null }
+  | { kind: 'failed'; ownerBytes: Hex }
+  /** The removal was sent and succeeded, but no read afterwards answered. `checking` while it is read again. */
+  | { kind: 'unconfirmed'; ownerBytes: Hex; txHash: Hex | null; checking: boolean };
+
+/** The name core gives an error, from this copy of core or another, on the error or in its `data`. */
+function coreErrorName(error: unknown): unknown {
+  const fields = error as { name?: unknown; data?: { name?: unknown } } | null;
+  return fields?.data?.name ?? fields?.name;
+}
+
+/** The transaction core's `OwnerRemovalUnconfirmedError` carries, when it carries one. */
+function sentTransaction(error: unknown): Hex | null {
+  const fields = error as { transactionHash?: unknown; data?: { transactionHash?: unknown } } | null;
+  const hash = fields?.transactionHash ?? fields?.data?.transactionHash;
+  return typeof hash === 'string' && hash.startsWith('0x') ? (hash as Hex) : null;
+}
 
 /**
  * After a recovery, the lost passkey is still an owner of the account. This offers to remove it,
  * and nothing more: it reads the account's owners on the network, offers the other passkeys, and
  * removes one only after a confirm step that names it by fingerprint and says what the removal
- * is. Nothing is ever removed without that confirm. The removal reads as done only once core says
- * the owner is gone (`removeOwner` resolves only then); any failure says the old passkey still
- * works, with a retry for the same passkey.
+ * is. Nothing is ever removed without that confirm. The removal reads as done once core says the
+ * owner is gone (`removeOwner` resolves only then), or that it is no longer an owner
+ * (`OwnerNotListedError`).
+ *
+ * A removal that ends any other way has one of two outcomes. Core says it was sent but couldn't
+ * confirm it (`OwnerRemovalUnconfirmedError`): the screen says so, and "Check again" reads the
+ * owners again and never sends anything; once the passkey is gone it reads as done. Any other
+ * failure says the old passkey still works, and "Try again" goes back to the confirm step, since
+ * it sends a new transaction. Each of these has a way to close it.
  *
  * Renders nothing while the owners are read, or when the account has no passkey but the one in
  * use. When the owners could not be read it says so, with a retry.
@@ -114,16 +136,48 @@ export function RemoveOldPasskey({
           setStep({ kind: 'confirm', ownerBytes, note: 'Nothing was removed.' });
           return;
         }
+        const name = coreErrorName(error);
+        if (name === 'OwnerNotListedError') {
+          setStep({ kind: 'removed', ownerBytes, txHash: null });
+          return;
+        }
+        if (name === 'OwnerRemovalUnconfirmedError') {
+          console.error('The old passkey’s removal was sent but could not be confirmed:', error);
+          setStep({ kind: 'unconfirmed', ownerBytes, txHash: sentTransaction(error), checking: false });
+          return;
+        }
         console.error('Removing the old passkey failed:', error);
-        setStep({
-          kind: 'failed',
-          ownerBytes,
-          message: `The old passkey couldn’t be removed. It still works on ${networkName}. Try again.`,
-        });
+        setStep({ kind: 'failed', ownerBytes });
       }
     },
-    [account, networkName]
+    [account]
   );
+
+  // Reads the owners again, and nothing else: the removal is already on the network.
+  const checkAgain = useCallback(
+    async (unconfirmed: Extract<Step, { kind: 'unconfirmed' }>) => {
+      setStep({ ...unconfirmed, checking: true });
+      let gone = false;
+      try {
+        const owners = await account.listOwners();
+        gone = !owners.some((owner) => owner.ownerBytes.toLowerCase() === unconfirmed.ownerBytes.toLowerCase());
+      } catch (error) {
+        console.error('Could not read the account’s owners:', error);
+      }
+      setStep(
+        gone
+          ? { kind: 'removed', ownerBytes: unconfirmed.ownerBytes, txHash: unconfirmed.txHash }
+          : { ...unconfirmed, checking: false }
+      );
+    },
+    [account]
+  );
+
+  // Back to the offer, with the owners read again: what it offers is what the network holds now.
+  const close = useCallback(() => {
+    setStep({ kind: 'offer' });
+    setRound((value) => value + 1);
+  }, []);
 
   if (unread) {
     return (
@@ -182,7 +236,7 @@ export function RemoveOldPasskey({
   }
 
   if (step.kind === 'removed') {
-    const txUrl = explorerTxUrl(chainId, step.txHash);
+    const txUrl = step.txHash ? explorerTxUrl(chainId, step.txHash) : null;
     return (
       <RecoveryNotice
         tone="info"
@@ -190,10 +244,7 @@ export function RemoveOldPasskey({
         action={
           <Button
             variant="secondary"
-            onClick={() => {
-              setStep({ kind: 'offer' });
-              setRound((value) => value + 1);
-            }}
+            onClick={close}
             className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
           >
             Done
@@ -222,16 +273,58 @@ export function RemoveOldPasskey({
         tone="destructive"
         title="The passkey wasn’t removed"
         action={
-          <Button
-            variant="secondary"
-            onClick={() => void remove(step.ownerBytes)}
-            className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
-          >
-            Try again
-          </Button>
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              // A new removal is a new transaction with its own fee: it goes through the confirm step.
+              onClick={() => setStep({ kind: 'confirm', ownerBytes: step.ownerBytes })}
+              className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+            >
+              Try again
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={close}
+              className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+            >
+              Close
+            </Button>
+          </div>
         }
       >
-        {step.message}
+        {`The old passkey couldn’t be removed. It still works on ${networkName}. Try again.`}
+      </RecoveryNotice>
+    );
+  }
+
+  if (step.kind === 'unconfirmed') {
+    return (
+      <RecoveryNotice
+        tone="warning"
+        title="Removal sent"
+        action={
+          <div className="flex gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => void checkAgain(step)}
+              disabled={step.checking}
+              className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+            >
+              {step.checking && <Spinner className="size-4" />}
+              Check again
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={close}
+              disabled={step.checking}
+              className="rounded-box text-button h-11 px-4 font-semibold focus-visible:ring-1"
+            >
+              Close
+            </Button>
+          </div>
+        }
+      >
+        The removal was sent, but we couldn’t confirm it yet. Check again.
       </RecoveryNotice>
     );
   }

@@ -29,6 +29,7 @@ import {
   formatRecoveryOpenUntil,
   formatRecoveryTimeLeft,
   recoveryApproveLink,
+  recoveryChainsAsOnChain,
   recoveryClosedOnChainIds,
   recoveryClosedOnText,
   recoveryCodeOf,
@@ -100,9 +101,11 @@ export interface RecoveryStatusProps {
  * stage it is at. Collecting, or on hold after enough approvals: the guardians, the link to send
  * them and when it closes. Waiting: the approvals and each network's time left. Paused: the
  * networks where recovery is switched off. Executed: the networks and the way in. Cancelled,
- * expired or failed: a plain ending. A network shows its own status whatever the others do. A
- * network the backend still reports as waiting whose manager holds no request reads as closed, and
- * an ending names it ("Closed on Base.").
+ * expired or failed: a plain ending. A network shows its own status whatever the others do, as the
+ * backend reports it once it catches up with the chain (`recoveryChainsAsOnChain`): a network where
+ * the request's new passkey is already an owner reads as recovered, and one where the request is
+ * closed on chain reads as closed, which an ending names ("Closed on Base."). A network that could
+ * not be checked keeps the backend's status.
  * Guardians that could not be read are never shown as an empty list.
  */
 export function RecoveryStatus({
@@ -151,6 +154,8 @@ export function RecoveryStatus({
   );
 
   const stage = ceremony ? recoveryRequestStage(ceremony, onChain) : 'unknown';
+  // Each network as the backend reports it once it catches up with the chain.
+  const chains = ceremony ? recoveryChainsAsOnChain(ceremony, onChain) : [];
   if (!ceremony || problem || stage === 'unknown') {
     return (
       <RecoveryScreen footer={doneButton('Done')}>
@@ -283,9 +288,7 @@ export function RecoveryStatus({
 
   if (stage === 'waiting') {
     // Where an owner's cancel did not land, the relayer never finishes the request on its own.
-    const undelivered = ceremony.chains
-      .filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED')
-      .map((chain) => chain.chainId);
+    const undelivered = chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED').map((chain) => chain.chainId);
     return (
       <RecoveryScreen
         footer={
@@ -320,7 +323,7 @@ export function RecoveryStatus({
 
         <div className="flex flex-col gap-2">
           <SectionHeading label="Networks" />
-          <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
+          <CeremonyNetworks chains={chains} onChain={onChain} apiKey={apiKey} />
         </div>
 
         <RecoveryNotice tone="info" icon={Clock}>
@@ -333,13 +336,13 @@ export function RecoveryStatus({
 
   if (stage === 'paused') {
     // A request already on a network waits for no expiry there: only one still to go out does.
-    const landed = ceremony.chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null);
+    const landed = chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null);
     return (
       <RecoveryScreen footer={doneButton('Done')}>
         <div>
           <AccountPill>{`${name} · recovery paused`}</AccountPill>
           <RecoveryScreenTitle title="Paused.">
-            {`Recovery is paused on ${chainNames(recoveryPausedChainIds(ceremony))}. It picks up again there once it’s switched back on.${
+            {`Recovery is paused on ${chainNames(recoveryPausedChainIds({ chains }))}. It picks up again there once it’s switched back on.${
               landed
                 ? ''
                 : recoveryExpiryKnown(ceremony.expiry)
@@ -351,14 +354,14 @@ export function RecoveryStatus({
 
         <div className="flex flex-col gap-2">
           <SectionHeading label="Networks" />
-          <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
+          <CeremonyNetworks chains={chains} onChain={onChain} apiKey={apiKey} />
         </div>
         {errorLine}
       </RecoveryScreen>
     );
   }
 
-  const executed = ceremony.chains.filter((chain) => chain.status === 'EXECUTED').map((chain) => chain.chainId);
+  const executed = chains.filter((chain) => chain.status === 'EXECUTED').map((chain) => chain.chainId);
   const worksOn = (
     <RecoveryNotice tone="warning" title="Works on these networks only">
       {`Your new passkey works where the recovery went through: ${chainNames(executed)}.`}
@@ -370,7 +373,7 @@ export function RecoveryStatus({
         <RecoveryScreenTitle title="Recovered on other networks.">
           Your new passkey now controls {name} on {chainNames(executed)}. This app uses {chainName(chainId)}.
         </RecoveryScreenTitle>
-        <CeremonyNetworks chains={ceremony.chains.filter((chain) => chain.status === 'EXECUTED')} apiKey={apiKey} />
+        <CeremonyNetworks chains={chains.filter((chain) => chain.status === 'EXECUTED')} apiKey={apiKey} />
         {worksOn}
         {errorLine}
       </RecoveryScreen>
@@ -406,7 +409,7 @@ export function RecoveryStatus({
           Your new passkey now controls {name}. Nothing in the account moved.
           {!oldPasskey && ' Your old passkey still works too. If someone else may have it, remove it.'}
         </RecoveryScreenTitle>
-        <CeremonyNetworks chains={ceremony.chains} onChain={onChain} apiKey={apiKey} />
+        <CeremonyNetworks chains={chains} onChain={onChain} apiKey={apiKey} />
         {worksOn}
         {oldPasskey}
         {errorLine}
@@ -415,7 +418,7 @@ export function RecoveryStatus({
   }
 
   const ending = recoveryRequestEndingText(stage, onChain, chainNames);
-  // A network the backend still reports as waiting whose manager holds no request: closed there.
+  // A network where the request landed and is closed on chain, while the backend still reports it open.
   const closedOn = recoveryClosedOnChainIds(ceremony, onChain);
   return (
     <RecoveryScreen
@@ -504,7 +507,7 @@ function GuardianRows({
   );
 }
 
-/** Each network the request reaches, with its own status. */
+/** Each network the request reaches, with its own status (`recoveryChainsAsOnChain`). */
 function CeremonyNetworks({
   chains,
   onChain,
@@ -535,10 +538,9 @@ function CeremonyNetworks({
 }
 
 function CeremonyNetworkState({ chain, onChain }: { chain: CeremonyChain; onChain?: RecoveryRequestOnChain }) {
-  // The backend reports it waiting while the manager holds no request: closed there, with no time left.
-  const closed = chain.status === 'REQUESTED' && onChain?.pending === false;
-  const left =
-    chain.status === 'REQUESTED' && !closed && chain.executeAt ? formatRecoveryTimeLeft(chain.executeAt) : null;
+  // A network closed or completed on chain comes as SKIPPED or EXECUTED (`recoveryChainsAsOnChain`),
+  // with no time left.
+  const left = chain.status === 'REQUESTED' && chain.executeAt ? formatRecoveryTimeLeft(chain.executeAt) : null;
   if (left && chain.executeAt) {
     return (
       <span className="flex flex-none flex-col items-end gap-0.5">
@@ -549,7 +551,7 @@ function CeremonyNetworkState({ chain, onChain }: { chain: CeremonyChain; onChai
   }
 
   const text = recoveryNetworkText(chain, onChain);
-  const moving = chain.status === 'PENDING' || (chain.status === 'REQUESTED' && !closed);
+  const moving = chain.status === 'PENDING' || chain.status === 'REQUESTED';
   const stillOpen = onChain?.pending === true;
   const ended = !stillOpen && (chain.status === 'CANCELLED' || chain.status === 'EXPIRED' || chain.status === 'FAILED');
   return (

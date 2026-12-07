@@ -105,9 +105,10 @@ export function recoveryCodeOf(requestId: Hex): string | null {
  * endings: `cancelled` once an owner's cancel landed; `closed` when every network found nothing
  * left to do (`SKIPPED`), which the backend says of any request no longer pending there, whether
  * it was cancelled straight on the network or completed by someone else; then `expired`, then
- * `failed`. Given the request as each network's manager holds it (`onChain`), a network the
- * backend still reports as waiting out the delay whose manager holds no request counts as closed
- * (`recoveryClosedOnChainIds`), as the backend reports it once that wait would have ended.
+ * `failed`. Given the request as each network's manager holds it (`onChain`, as core reads it), a
+ * network reads as the backend reports it once it catches up with the chain
+ * (`recoveryChainsAsOnChain`): executed where core found the request's new key an owner, closed
+ * where the request landed and core showed the manager holds none since.
  */
 export type RecoveryRequestStage =
   | 'unknown'
@@ -125,12 +126,7 @@ export function recoveryRequestStage(
   ceremony: Pick<Ceremony, 'chains'>,
   onChain?: readonly RecoveryRequestOnChain[] | null
 ): RecoveryRequestStage {
-  // A network closed on chain (`recoveryClosedOnChainIds`) reads as the backend reports it once the
-  // wait would have ended there: closed.
-  const closed = recoveryClosedOnChainIds(ceremony, onChain);
-  const deciding = ceremony.chains
-    .filter((chain) => chain.status !== 'NOT_INCLUDED')
-    .map((chain) => (closed.includes(chain.chainId) ? { ...chain, status: 'SKIPPED' as const } : chain));
+  const deciding = recoveryChainsAsOnChain(ceremony, onChain).filter((chain) => chain.status !== 'NOT_INCLUDED');
   const has = (...statuses: CeremonyChainStatus[]) => deciding.some((chain) => statuses.includes(chain.status));
   if (deciding.length === 0) return 'unknown';
   if (has('EXECUTED')) return 'recovered';
@@ -158,10 +154,56 @@ const LIVE_STATUSES: readonly CeremonyChainStatus[] = [
 ];
 
 /**
- * The networks the backend still reports as waiting out the delay (`REQUESTED`) where the manager
- * was read and holds no request: it was cancelled straight on the network, or completed there. The
- * backend keeps reporting `REQUESTED` until the wait would have ended there, then `SKIPPED`; the
- * manager's answer is the one that holds. A network that could not be read is never one of them.
+ * Whether the backend says the request landed on a network and keeps it open there: waiting out its
+ * delay (`REQUESTED`), or paused or left with a cancel that did not land after it landed (the
+ * backend sets `executeAt` only once the request landed). Core's rule for the same networks.
+ */
+function landedAndListedOpen(chain: CeremonyChain): boolean {
+  return (
+    chain.status === 'REQUESTED' ||
+    ((chain.status === 'DISABLED' || chain.status === 'CANCEL_NOT_DELIVERED') && chain.executeAt !== null)
+  );
+}
+
+/**
+ * Where the chain is ahead of the backend on one network, from the request as core read it there:
+ * - `executed`: the manager holds no request and the request's new key is an owner of the account
+ *   (core's `executed`): the recovery completed there, whatever the backend reports yet.
+ * - `closed`: the backend says the request landed and keeps it open, and core showed the manager
+ *   holds none from after it landed (`pending: false`, which core gives only then): it was
+ *   cancelled straight on the network. The backend keeps reporting it open until the wait would
+ *   have ended there, then `SKIPPED`.
+ * - null: the backend's own status stands. A network core could not read or could not prove
+ *   (`pending: null`) is never closed.
+ */
+export function recoveryNetworkOnChainState(
+  chain: CeremonyChain,
+  onChain: RecoveryRequestOnChain | undefined
+): 'executed' | 'closed' | null {
+  if (chain.status === 'EXECUTED') return null;
+  if (onChain?.executed === true) return 'executed';
+  if (landedAndListedOpen(chain) && onChain?.pending === false) return 'closed';
+  return null;
+}
+
+/** Each network's state on chain (`recoveryNetworkOnChainState`), by network. */
+function onChainStates(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[] | null | undefined
+): Array<{ chain: CeremonyChain; state: 'executed' | 'closed' | null }> {
+  return ceremony.chains.map((chain) => ({
+    chain,
+    state: recoveryNetworkOnChainState(
+      chain,
+      (onChain ?? []).find((entry) => entry.chainId === chain.chainId)
+    ),
+  }));
+}
+
+/**
+ * The networks where the request is closed on chain although the backend still reports it open
+ * there (`recoveryNetworkOnChainState` says `closed`). A network that could not be read, or whose
+ * read could not be shown to be from after the request landed, is never one of them.
  *
  * @param onChain - The request as each network's manager holds it, when it was read
  */
@@ -169,13 +211,44 @@ export function recoveryClosedOnChainIds(
   ceremony: Pick<Ceremony, 'chains'>,
   onChain: readonly RecoveryRequestOnChain[] | null | undefined
 ): number[] {
-  return ceremony.chains
-    .filter(
-      (chain) =>
-        chain.status === 'REQUESTED' &&
-        (onChain ?? []).find((entry) => entry.chainId === chain.chainId)?.pending === false
-    )
-    .map((chain) => chain.chainId);
+  return onChainStates(ceremony, onChain)
+    .filter(({ state }) => state === 'closed')
+    .map(({ chain }) => chain.chainId);
+}
+
+/**
+ * The networks where the recovery completed on chain although the backend does not report it
+ * executed there yet (`recoveryNetworkOnChainState` says `executed`).
+ *
+ * @param onChain - The request as each network's manager holds it, when it was read
+ */
+export function recoveryExecutedOnChainIds(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[] | null | undefined
+): number[] {
+  return onChainStates(ceremony, onChain)
+    .filter(({ state }) => state === 'executed')
+    .map(({ chain }) => chain.chainId);
+}
+
+/**
+ * The request's networks as the backend reports them once it catches up with the chain: `EXECUTED`
+ * where the recovery completed on chain (`recoveryExecutedOnChainIds`), `SKIPPED` where the request
+ * is closed on chain (`recoveryClosedOnChainIds`), and every other network as the backend reports it.
+ *
+ * @param onChain - The request as each network's manager holds it, when it was read
+ */
+export function recoveryChainsAsOnChain(
+  ceremony: Pick<Ceremony, 'chains'>,
+  onChain: readonly RecoveryRequestOnChain[] | null | undefined
+): CeremonyChain[] {
+  return onChainStates(ceremony, onChain).map(({ chain, state }) =>
+    state === 'executed'
+      ? { ...chain, status: 'EXECUTED' as const }
+      : state === 'closed'
+        ? { ...chain, status: 'SKIPPED' as const }
+        : chain
+  );
 }
 
 /** What a screen says of the networks `recoveryClosedOnChainIds` finds: "Closed on Base." */
@@ -267,13 +340,16 @@ export const RECOVERY_REQUEST_NETWORK_TEXT: Record<CeremonyChainStatus, string> 
 
 /**
  * One network's row: its status, unless the backend reports an ending there while the manager
- * still holds the request, which reads as still open, or reports it waiting out the delay while
- * the manager holds none, which reads as closed (`recoveryClosedOnChainIds`).
+ * still holds the request, which reads as still open, or the chain is ahead of the backend there
+ * (`recoveryNetworkOnChainState`): recovered where the recovery completed on chain, closed where
+ * the request was closed on chain.
  */
 export function recoveryNetworkText(chain: CeremonyChain, onChain?: RecoveryRequestOnChain): string {
   const ended = chain.status === 'FAILED' || chain.status === 'EXPIRED' || chain.status === 'SKIPPED';
+  const state = recoveryNetworkOnChainState(chain, onChain);
+  if (state === 'executed') return RECOVERY_REQUEST_NETWORK_TEXT.EXECUTED;
   if (ended && onChain?.pending === true) return 'Still open';
-  if (chain.status === 'REQUESTED' && onChain?.pending === false) return RECOVERY_REQUEST_NETWORK_TEXT.SKIPPED;
+  if (state === 'closed') return RECOVERY_REQUEST_NETWORK_TEXT.SKIPPED;
   return RECOVERY_REQUEST_NETWORK_TEXT[chain.status];
 }
 
@@ -455,11 +531,17 @@ export function guardianApprovalRefusal(error: unknown): GuardianApprovalBlock |
 }
 
 /**
- * The backend's statuses where the request may still be sent to a network, or where a cancel there
- * did not land: what core's cancel looks at before the chain's own answer. Not `REQUESTED`: the
- * request landed there, and the manager's own answer decides.
+ * Whether the request may still be sent to a network: its job is queued or in flight, or it is
+ * paused or left with a cancel that did not land before it landed there. What core's cancel looks
+ * at before the chain's own answer (`recoveryCancelSkip`). Where it landed, the manager's own
+ * answer decides.
  */
-const CANCEL_PENDING_STATUSES: readonly CeremonyChainStatus[] = ['PENDING', 'CANCEL_NOT_DELIVERED', 'DISABLED'];
+function mayStillLand(chain: CeremonyChain): boolean {
+  return (
+    chain.status === 'PENDING' ||
+    ((chain.status === 'CANCEL_NOT_DELIVERED' || chain.status === 'DISABLED') && chain.executeAt === null)
+  );
+}
 
 /**
  * Whether the request can still complete on a network, and from when when that is known: the
@@ -483,10 +565,10 @@ export function recoveryCanComplete(
 
 /**
  * Whether there is nothing to cancel: the manager holds the request on no network, and no network
- * has it in a state where the backend may still send it (pending, a cancel that did not land, or
- * paused where it may still land). A network the backend reports as waiting out its delay whose
- * manager holds no request has nothing left to cancel. A network whose chain could not be read is
- * never taken as nothing to cancel.
+ * has it in a state where the backend may still send it (`mayStillLand`). A network where the
+ * request landed and core showed the manager holds none since, or where the recovery completed,
+ * has nothing left to cancel. A network whose chain could not be read, or whose read could not be
+ * shown to be from after the request landed (`pending: null`), is never taken as nothing to cancel.
  */
 export function recoveryNothingToCancel(
   ceremony: Pick<Ceremony, 'chains'>,
@@ -495,7 +577,7 @@ export function recoveryNothingToCancel(
   if (!onChain) return false;
   return ceremony.chains.every((chain) => {
     const read = onChain.find((entry) => entry.chainId === chain.chainId);
-    return read?.pending === false && !CANCEL_PENDING_STATUSES.includes(chain.status);
+    return read?.pending === false && !mayStillLand(chain);
   });
 }
 
@@ -765,9 +847,8 @@ export function formatRecoveryCouldFinish(
   onChain?: readonly RecoveryRequestOnChain[] | null
 ): string {
   const held = (onChain ?? []).filter((entry) => entry.pending === true);
-  // A network closed on chain is waiting out nothing, whatever the backend still reports there.
-  const closed = recoveryClosedOnChainIds(ceremony, onChain);
-  const open = ceremony.chains.filter((chain) => !closed.includes(chain.chainId));
+  // A network closed or completed on chain is waiting out nothing, whatever the backend still reports there.
+  const open = recoveryChainsAsOnChain(ceremony, onChain);
   const due = earliest([
     ...held.map((entry) => entry.executeAt),
     ...open
@@ -813,14 +894,16 @@ export type PendingRecovery = CeremonyListEntry & {
 };
 
 /**
- * What the owner's warning says about one request, most pressing first:
+ * What the owner's warning says about one request, most pressing first. Each network reads as the
+ * backend reports it once it catches up with the chain (`recoveryChainsAsOnChain`): one where the
+ * recovery completed on chain reads as executed, which the warning says nothing of, as for any
+ * executed network, and one where the request is closed on chain reads as closed.
  * - `cancel-failed`: an owner's cancel ended on a network without landing; the request is open there.
  * - `reported-closed`: the manager on a network holds the request while the backend reports it
  *   closed there (failed, cancelled, skipped, not included, expired) or does not list it there:
  *   anyone can complete it once its wait ends.
  * - `waiting`: enough guardians approved and the request waits out its delay on a network, or the
- *   manager holds it there whatever the backend says. A network the backend reports as waiting
- *   whose manager holds no request is closed there (`recoveryClosedOnChainIds`), not waiting.
+ *   manager holds it there whatever the backend says.
  * - `held`: enough guardians approved, but a daily limit held it back.
  * - `collecting`: guardians are still approving.
  * - `paused`: recovery is switched off where the request would move.
@@ -852,19 +935,22 @@ export function recoveryReportedClosedChainIds(request: Pick<PendingRecovery, 'c
 export function recoveryWarningStage(
   request: Pick<PendingRecovery, 'chains' | 'onChain' | 'uncheckedChainIds'>
 ): RecoveryWarningStage {
-  const has = (status: CeremonyChainStatus) => request.chains.some((chain) => chain.status === status);
+  const chains = recoveryChainsAsOnChain(request, request.onChain);
+  const has = (status: CeremonyChainStatus) => chains.some((chain) => chain.status === status);
   if (has('CANCEL_NOT_DELIVERED')) return 'cancel-failed';
   if (recoveryReportedClosedChainIds(request).length > 0) return 'reported-closed';
-  const closed = recoveryClosedOnChainIds(request, request.onChain);
   const approved =
     has('PENDING') ||
-    request.chains.some((chain) => chain.status === 'REQUESTED' && !closed.includes(chain.chainId)) ||
-    request.chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null) ||
+    has('REQUESTED') ||
+    chains.some((chain) => chain.status === 'DISABLED' && chain.executeAt !== null) ||
     recoveryLiveOnChain(request.onChain).length > 0;
   if (approved) return 'waiting';
   if (has('QUEUE_BLOCKED')) return 'held';
-  // A network closed on chain was reached, so the approvals were enough: none are asked for.
-  if (has('COLLECTING') && closed.length === 0) return 'collecting';
+  // A network closed or completed on chain was reached, so the approvals were enough: none are asked for.
+  const reached =
+    recoveryClosedOnChainIds(request, request.onChain).length > 0 ||
+    recoveryExecutedOnChainIds(request, request.onChain).length > 0;
+  if (has('COLLECTING') && !reached) return 'collecting';
   if (has('DISABLED')) return 'paused';
   if ((request.uncheckedChainIds ?? []).length > 0) return 'unchecked';
   return 'open';
@@ -872,14 +958,10 @@ export function recoveryWarningStage(
 
 /** The soonest the request can complete on any network, when that is known. */
 export function recoveryWarningDueAt(request: Pick<PendingRecovery, 'chains' | 'onChain'>): string | undefined {
-  const closed = recoveryClosedOnChainIds(request, request.onChain);
   return earliest([
     ...request.onChain.filter((entry) => entry.pending === true).map((entry) => entry.executeAt),
-    ...request.chains
-      .filter(
-        (chain) =>
-          ['REQUESTED', 'CANCEL_NOT_DELIVERED', 'DISABLED'].includes(chain.status) && !closed.includes(chain.chainId)
-      )
+    ...recoveryChainsAsOnChain(request, request.onChain)
+      .filter((chain) => ['REQUESTED', 'CANCEL_NOT_DELIVERED', 'DISABLED'].includes(chain.status))
       .map((chain) => chain.executeAt),
   ]);
 }
@@ -943,7 +1025,9 @@ export function recoveryWarningText(
   const stage = recoveryWarningStage(request);
   switch (stage) {
     case 'cancel-failed': {
-      const undelivered = request.chains.filter((chain) => chain.status === 'CANCEL_NOT_DELIVERED');
+      const undelivered = recoveryChainsAsOnChain(request, request.onChain).filter(
+        (chain) => chain.status === 'CANCEL_NOT_DELIVERED'
+      );
       return `A cancel didn’t go through on ${names(undelivered.map((chain) => chain.chainId))}. The request is still open there.${uncheckedLine}`;
     }
     case 'reported-closed': {
@@ -972,7 +1056,7 @@ export function recoveryWarningText(
     }
     case 'paused':
       return `Someone asked to add a new passkey to this account. Recovery is paused on ${names(
-        recoveryPausedChainIds(request)
+        recoveryPausedChainIds({ chains: recoveryChainsAsOnChain(request, request.onChain) })
       )}, so the request can’t move there until recovery is back on.${uncheckedLine}`;
     case 'unchecked':
     case 'open':

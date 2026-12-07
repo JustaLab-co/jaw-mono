@@ -279,13 +279,29 @@ describe('the account’s pending requests', () => {
 
   // A cancel sent straight to the manager leaves the backend reporting the network as waiting out
   // the delay until that wait would have ended.
-  it('says nothing is pending when the backend reports a request waiting out its delay that no manager holds', async () => {
-    history = [entry(['REQUESTED'])];
+  /** The backend's word for a request that landed on network 1: waiting out its delay, with the transaction that landed it. */
+  const landed = (): CeremonyListEntry => ({
+    ...entry(['REQUESTED']),
+    chains: [
+      { ...chain(1, 'REQUESTED'), executeAt: '2030-01-03T00:00:00.000Z', requestTxHash: `0x${'77'.repeat(32)}` },
+    ],
+  });
+
+  it('says nothing is pending when the backend reports a request waiting out its delay that no manager holds since it landed', async () => {
+    history = [landed()];
     await render();
     await settleReads();
 
     expect(chainReads).toContainEqual({ chainId: 1, requestId: REQUEST_ID });
     expect(latest?.status).toBe('none');
+  });
+
+  it('keeps such a request, as one it could not check there, when the backend names no transaction that landed it', async () => {
+    history = [entry(['REQUESTED'])];
+    await render();
+    await settleReads();
+
+    expect(latest?.status === 'pending' && latest.requests.map((request) => request.uncheckedChainIds)).toEqual([[1]]);
   });
 
   it('reads no approvals for a request past collecting them', async () => {
@@ -437,6 +453,8 @@ describe('a recent request the backend lists as failed', () => {
   it('shows the request, naming the network it could not check, never that nothing is pending, when the network that may hold it did not answer', async () => {
     held = () => 'fails';
     await render();
+    // The read pinned to the node's block fails, and so does the read again at the latest block.
+    await settleReads();
 
     expect(latest?.status).toBe('pending');
     expect(latest?.status === 'pending' && latest.requests.map((request) => request.requestId)).toEqual([REQUEST_ID]);
