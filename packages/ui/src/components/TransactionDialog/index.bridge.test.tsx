@@ -430,9 +430,9 @@ describe('TransactionDialog with a bridge deposit', () => {
     expect(column(root, 'You send')).not.toContain('on Base');
   });
 
-  it('keeps the bridge view when the simulation fails, under the simulation notice', () => {
+  it('keeps the bridge view with no simulation notice when the simulation fails', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.prod], { assetPreviewError: true });
-    expect(yellow(root)[0]).toContain('Could not simulate this transaction');
+    expect(root.textContent).not.toContain('Could not simulate');
     expect(column(root, 'You get via Across')).toContain('≥ 9.9609');
   });
 });
@@ -519,8 +519,7 @@ describe('TransactionDialog notices around a bridge deposit', () => {
   it('leaves a transaction that is not a bridge call without bridge notices', () => {
     const root = render([approve(OTHER)], { assetPreviewError: true });
     expect(root.querySelector('[role="alert"] > p')).toBeNull();
-    expect(yellow(root)).toHaveLength(1);
-    expect(yellow(root)[0]).toContain('Could not simulate this transaction');
+    expect(yellow(root)).toEqual([]);
   });
 });
 
@@ -677,7 +676,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     expect(root.textContent).not.toContain('You get');
   });
 
-  it('leaves the failed simulation notice alone to say nothing is known', () => {
+  it('says nothing about what arrives when the simulation failed', () => {
     const root = render([approve(PROXY), payOut], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
@@ -685,7 +684,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetPreviewSimulated: true,
       assetPreviewError: true,
     });
-    expect(root.textContent).toContain('Could not simulate this transaction');
+    expect(root.textContent).not.toContain('Could not simulate');
     expect(root.textContent).not.toContain('You get');
   });
 
