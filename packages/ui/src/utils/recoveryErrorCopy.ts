@@ -8,6 +8,7 @@ import {
   isRecoveryApprovalRecorded,
   isRecoveryBackendError,
   standardErrorCodes,
+  standardErrors,
   type Ceremony,
   type CeremonyApproval,
   type RecoveryErrorDescription,
@@ -680,4 +681,21 @@ export function recoveryAppError(error: unknown): Error {
   const message =
     error instanceof Error ? error.message : typeof error === 'string' ? error : 'The recovery request failed';
   return new UIError(standardErrorCodes.rpc.internal as UIErrorCode, message);
+}
+
+/**
+ * Core's own refusal of a cancel for another account's request (`Account.cancelRecovery`), for a
+ * cancel screen that shows that refusal instead of signing: closing it answers the app with the
+ * same -32602 core gives.
+ */
+export function recoveryNotForAccountError(requestId: Hex): Error {
+  return standardErrors.rpc.invalidParams({ message: `Recovery request ${requestId} is not for this account` });
+}
+
+/**
+ * Core's own refusal of a start for an account with no recovery set up (`Account.startRecovery`),
+ * for a start screen closed while it says so: the app gets the same -32602 core gives.
+ */
+export function recoveryNotSetUpError(): Error {
+  return standardErrors.rpc.invalidParams({ message: 'Recovery is not set up for this account' });
 }

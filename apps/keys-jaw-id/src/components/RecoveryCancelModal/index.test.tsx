@@ -269,6 +269,30 @@ describe('the cancel review in keys', () => {
     expect(button('Cancel recovery')?.disabled).toBe(true);
   });
 
+  it('says a request for another account is only that account’s owner’s to cancel, and answers core’s -32602 once on close', async () => {
+    const other: Address = '0x8313000000000000000000000000000000031fF0';
+    const otherId = computeRequestId(other, SUBJECT, SALT);
+    getCeremony.mockResolvedValue({ ...REQUEST, account: other, requestId: otherId });
+    const text = await open([{ requestId: otherId }]);
+
+    expect(text).toContain('This request is for another account');
+    expect(text).toContain('Only that account’s owner can cancel it.');
+    expect(text).not.toContain('If it wasn’t you');
+    expect(button('Cancel recovery')).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => button('Close')?.click());
+    await act(async () => button('Close')?.click());
+
+    expect(cancelRecovery).not.toHaveBeenCalled();
+    expect(onCancelled).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(recoveryAnswer(onError.mock.calls[0][0])).toEqual({
+      code: standardErrorCodes.rpc.invalidParams,
+      message: `Recovery request ${otherId} is not for this account`,
+    });
+  });
+
   it('refuses a request id that is not 32 bytes with -32602, once, before anything shows', async () => {
     const text = await open([{ requestId: '0x1234' }]);
 

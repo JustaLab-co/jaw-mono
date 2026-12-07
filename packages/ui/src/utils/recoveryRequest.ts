@@ -564,6 +564,18 @@ export function recoveryCanComplete(
 }
 
 /**
+ * Whether a request is for another account than `account`, the one a cancel is signed for. Core
+ * refuses such a cancel before it signs (-32602), so a cancel screen says so instead of offering
+ * one. False while either is not known.
+ */
+export function recoveryRequestForAnotherAccount(
+  ceremony: Pick<Ceremony, 'account'> | null | undefined,
+  account: string | null | undefined
+): boolean {
+  return !!ceremony && !!account && ceremony.account.toLowerCase() !== account.toLowerCase();
+}
+
+/**
  * Whether there is nothing to cancel: the manager holds the request on no network, and no network
  * has it in a state where the backend may still send it (`mayStillLand`). A network where the
  * request landed and core showed the manager holds none since, or where the recovery completed,

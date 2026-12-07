@@ -182,6 +182,7 @@ export const RecoveryStartDialog = ({
   oldPasskey,
   onContinue,
   chainId,
+  onRefusalChange,
 }: RecoveryStartDialogProps) => {
   const inputId = useId();
   const [step, setStep] = useState<'find' | 'review'>(account ? 'review' : 'find');
@@ -238,6 +239,12 @@ export const RecoveryStartDialog = ({
   // A network that didn't answer may hold the account's recovery: not set up is said only when
   // every network answered. An address the user typed may be a typo of theirs, so it says so.
   const typedAddress = !account && step === 'find' && !!found && found.name === null;
+  // Said on the find and review screens alike, and the host told while it is: a close then is that
+  // refusal, not the user's no. Typing another account, or a request on screen, ends it.
+  const refusesNotSetUp = !requestId && !isStarting && !!found && !recoveryOn && found.unreachable.length === 0;
+  useEffect(() => {
+    onRefusalChange?.(refusesNotSetUp ? 'not-set-up' : null);
+  }, [refusesNotSetUp, onRefusalChange]);
   const notSetUp =
     found &&
     !recoveryOn &&
@@ -401,10 +408,13 @@ export const RecoveryStartDialog = ({
           </>
         )}
 
-        <RecoveryNotice tone="info">
-          Nothing changes until your guardians approve and the wait passes. If you find your old passkey, it can cancel
-          this.
-        </RecoveryNotice>
+        {/* An account with no recovery has no guardians to approve anything. */}
+        {!refusesNotSetUp && (
+          <RecoveryNotice tone="info">
+            Nothing changes until your guardians approve and the wait passes. If you find your old passkey, it can
+            cancel this.
+          </RecoveryNotice>
+        )}
 
         {failure && <RecoveryErrorNotice failure={{ ...failure, onRetry: failure.onRetry ?? start }} />}
         {error && !failure && (

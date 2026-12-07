@@ -138,6 +138,7 @@ async function show(
     networkCancel?: RecoveryNetworkCancel | null;
     estimateCancelOnNetwork?: (chainId: number) => Promise<string>;
     sponsoredOn?: (chainId: number) => boolean;
+    account?: Address;
   } = {}
 ) {
   await act(async () =>
@@ -166,6 +167,7 @@ async function show(
         networkCancel={props.networkCancel}
         estimateCancelOnNetwork={props.estimateCancelOnNetwork}
         sponsoredOn={props.sponsoredOn}
+        account={props.account}
       />
     )
   );
@@ -598,6 +600,39 @@ describe('before the request is on screen', () => {
     expect(text).toContain('No network is listed for it.');
     expect(button('Cancel recovery')?.disabled).toBe(true);
     expect(button('Try again')).toBeDefined();
+  });
+});
+
+describe('a request for another account than the one the cancel is signed for', () => {
+  const OTHER: Address = '0x8313000000000000000000000000000000031fF0';
+
+  it('says the request is for another account that only its owner can cancel, and offers no cancel', async () => {
+    const text = await show({ ceremony: ceremony({ account: OTHER }), account: ACCOUNT });
+
+    expect(text).toContain('This request is for another account');
+    expect(text).toContain('It asks to add a new passkey to 0x8313...1fF0. Only that account’s owner can cancel it.');
+    // Never spoken to as the request's owner, nor asked whether to cancel it.
+    expect(text).toContain('Recovery request');
+    expect(text).not.toContain('Cancel this recovery?');
+    expect(text).not.toContain('If it wasn’t you');
+    expect(button('Cancel recovery')).toBeUndefined();
+    expect(button('Cancel again')).toBeUndefined();
+    expect(button('Not now')).toBeUndefined();
+    // Nothing is read for a cancel that can't be signed here.
+    expect(getRecoveryConfig).not.toHaveBeenCalled();
+    expect(ownershipReads).toEqual([]);
+
+    await act(async () => button('Close')?.click());
+    expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
+    expect(callbacks.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('reviews the request as before when it is for the account the cancel is signed for, in any case', async () => {
+    const text = await show({ account: ACCOUNT.toLowerCase() as Address });
+
+    expect(text).toContain('Someone asked to add a new passkey to angelo.justan.id. If it wasn’t you, cancel it.');
+    expect(text).not.toContain('This request is for another account');
+    expect(button('Cancel recovery')?.disabled).toBe(false);
   });
 });
 

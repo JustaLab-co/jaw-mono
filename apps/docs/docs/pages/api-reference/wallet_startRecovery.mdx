@@ -77,7 +77,7 @@ Returns the request as it was opened. It does not include the new passkey's cred
 ## Behavior
 
 - Needs no connected account and leaves any connected session as it is. In CrossPlatform mode the keys.jaw.id dialog opens straight on the recovery screen, keyed for this one request
-- The screen takes the account your app named, or asks for one. It refuses an account that has no recovery set up on any network before any passkey prompt
+- The screen takes the account your app named, or asks for one. It refuses an account that has no recovery set up on any network before any passkey prompt: the screen says so, and closing it then answers `-32602`
 - A refusal made before the passkey prompt creates no passkey: no recovery set up for the account, AppSpecific mode without `recoveryApproveUrl`, or malformed params. A refusal by the recovery service after the prompt, such as its daily limit, comes once the new passkey exists: that passkey is not attached to any account
 - The user names the new passkey (1 to 100 characters) and creates it: on keys.jaw.id in CrossPlatform mode, for your app's domain in AppSpecific mode
 - The request answers as soon as the request is open. The screen stays up with the link for the guardians, the request code to compare with them, and the request's progress

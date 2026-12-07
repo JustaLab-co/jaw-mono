@@ -77,7 +77,7 @@ import { toDialogCalls } from '../components/PermissionDialog/calls';
 import { RecoveryDialog, type RecoverySyncOutcome } from '../components/RecoveryDialog';
 import { useRecoverySetupPlan } from '../components/RecoveryDialog/useRecoverySetupPlan';
 import { RemoveOldPasskey } from '../components/RemoveOldPasskey';
-import { RecoveryStartDialog } from '../components/RecoveryStartDialog';
+import { RecoveryStartDialog, type RecoveryStartRefusal } from '../components/RecoveryStartDialog';
 import { GuardianApproveDialog } from '../components/GuardianApproveDialog';
 import { useRecoveryName } from '../components/GuardianApproveDialog/GuardianApproval';
 import { useRecoveryReadFailure } from '../components/RecoveryErrorNotice';
@@ -105,6 +105,8 @@ import {
   recoveryApprovalFrom,
   recoveryFailure,
   recoveryApprovalUnknownCopy,
+  recoveryNotForAccountError,
+  recoveryNotSetUpError,
   recoveryNotThereCopy,
   RECOVERY_CANCEL_FOUND_COPY,
   type RecoveryFailure,
@@ -126,6 +128,7 @@ import {
   recoveryNetworkCancelOutcome,
   recoveryNetworkCancelResult,
   recoveryNewPasskeyIsOwner,
+  recoveryRequestForAnotherAccount,
   type RecoveryNetworkCancelOutcome,
 } from '../utils/recoveryRequest';
 import {
@@ -4859,6 +4862,7 @@ function activationFailure(
 // The user recovering has no session and no account on this device. The screen takes the account
 // the app named or asks for one, creates a new passkey on this site and opens the request for the
 // guardians. The app gets the request the moment it exists; the status stays on screen until Done.
+// Closed while the screen says recovery isn't set up for the account, it answers core's own -32602.
 function RecoveryStartDialogWrapper({
   request,
   onApprove,
@@ -4893,6 +4897,8 @@ function RecoveryStartDialogWrapper({
   const [signInFailure, setSignInFailure] = useState<RecoveryFailure | null>(null);
   // The recovered account, signed in here with the new passkey: it can remove the old one.
   const [opened, setOpened] = useState<Account | null>(null);
+  // The refusal the screen shows, while it shows one: closing then answers with it.
+  const [refusal, setRefusal] = useState<RecoveryStartRefusal | null>(null);
   // Synchronous re-entry guard: one tap, one passkey and one request.
   const submittingRef = useRef(false);
 
@@ -4941,6 +4947,8 @@ function RecoveryStartDialogWrapper({
     if (submittingRef.current) return;
     if (created) return handleDone();
     setOpen(false);
+    // The screen says recovery isn't set up for the account: core's own refusal, not the user's no.
+    if (refusal) return onReject(recoveryNotSetUpError());
     // The last start failed and nothing went through since: the app gets that failure.
     onReject(failure ? recoveryAppError(failure.error) : UIError.userRejected());
   };
@@ -5002,6 +5010,7 @@ function RecoveryStartDialogWrapper({
       }
       onContinue={opened ? handleDone : undefined}
       chainId={request.data.chainId}
+      onRefusalChange={setRefusal}
     />
   );
 }
@@ -5022,6 +5031,7 @@ function RecoveryCancelFlow({
   connectedChainId,
   sponsoredOn,
   ownerKey,
+  account,
   apiKey,
   appName,
   appLogoUrl,
@@ -5045,6 +5055,11 @@ function RecoveryCancelFlow({
   sponsoredOn?: (chainId: number) => boolean;
   /** The key `openAccount` signs with, whose ownership per network the review reads. */
   ownerKey: Hex | undefined;
+  /**
+   * The account the cancel is signed for. A request for another account is shown as that, with no
+   * cancel, and closing answers with core's own refusal of it (-32602).
+   */
+  account?: Address;
   apiKey?: string;
   appName?: string;
   appLogoUrl?: string | null;
@@ -5210,6 +5225,8 @@ function RecoveryCancelFlow({
     }
     // A cancel sent as a transaction already answered the app.
     if (networkAnswer) return onDone(networkAnswer, { cancelledEverywhere: false });
+    // Another account's request, which the screen showed as such: core's own refusal of it.
+    if (recoveryRequestForAnotherAccount(ceremony, account)) return onClose(recoveryNotForAccountError(requestId));
     onClose(failure?.error);
   };
 
@@ -5230,6 +5247,7 @@ function RecoveryCancelFlow({
       readFailure={readFailure}
       problem={problem}
       ownerKey={ownerKey}
+      account={account}
       onConfirm={handleConfirm}
       isCancelling={isCancelling}
       result={result}
@@ -5346,6 +5364,7 @@ function RecoveryCancelDialogWrapper({
       connectedChainId={chainId}
       sponsoredOn={(target) => !!paymasters?.[target]?.url}
       ownerKey={ownerKey}
+      account={request.data.address}
       apiKey={apiKey}
       appName={appName}
       appLogoUrl={appLogoUrl}

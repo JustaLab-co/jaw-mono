@@ -5,7 +5,9 @@ import {
   RemoveOldPasskey,
   isPasskeyCancel,
   recoveryFailure,
+  recoveryNotSetUpError,
   type RecoveryFailure,
+  type RecoveryStartRefusal,
 } from '@jaw.id/ui';
 import {
   Account,
@@ -70,8 +72,8 @@ export interface RecoveryStartFlowProps {
    * screen (`onRequestOpen`).
    */
   onFailed?: (error: unknown) => void;
-  /** A start failed after its request opened: the screen follows that request. */
-  onRequestOpen: (requestId: Hex) => void;
+  /** A start failed after its request opened: the screen follows that request, for `account`. */
+  onRequestOpen: (requestId: Hex, account: Address) => void;
   /**
    * True when a start goes ahead (the passkey prompt is about to open, and a request may open after
    * it), false when it ends having opened nothing: the passkey prompt was dismissed, or the start
@@ -96,6 +98,8 @@ export interface RecoveryStartFlowProps {
   oldPasskey?: ReactNode;
   /** "Continue" on the completion screen once the new passkey signed in here. */
   onContinue?: () => void;
+  /** The refusal the screen shows, and null once it shows none: see `RecoveryStartDialogProps.onRefusalChange`. */
+  onRefusalChange?: (refusal: RecoveryStartRefusal | null) => void;
 }
 
 /**
@@ -131,6 +135,7 @@ export function RecoveryStartFlow({
   openAccountFailure,
   oldPasskey,
   onContinue,
+  onRefusalChange,
 }: RecoveryStartFlowProps) {
   const [isStarting, setIsStarting] = useState(false);
   // Why the last start failed, until the next one.
@@ -178,7 +183,8 @@ export function RecoveryStartFlow({
           return;
         }
         setFailure(recoveryFailure(startError, { viewer: 'recovering', step: 'start' }));
-        if (startError instanceof RecoveryPasskeyNotLinkedError) onRequestOpen(startError.requestId);
+        if (startError instanceof RecoveryPasskeyNotLinkedError)
+          onRequestOpen(startError.requestId, startError.account);
         onFailed?.(startError);
       } finally {
         submittingRef.current = false;
@@ -229,6 +235,7 @@ export function RecoveryStartFlow({
       oldPasskey={oldPasskey}
       onContinue={onContinue}
       chainId={chainId}
+      onRefusalChange={onRefusalChange}
     />
   );
 }
@@ -262,7 +269,8 @@ export interface RecoveryStartModalProps {
  * never sends this request to onboarding). The dApp gets the request the moment it exists; the
  * status stays on screen until Done. A start that fails stays on screen with why, and closing it
  * answers with that failure; a dismissed passkey prompt leaves the screen as it was, and closing
- * then is the user's no.
+ * then is the user's no. Closed while the screen says recovery isn't set up for the account, it
+ * answers with core's own -32602 for that.
  */
 export const RecoveryStartModal = ({
   params,
@@ -287,6 +295,8 @@ export const RecoveryStartModal = ({
   const [opened, setOpened] = useState<Account | null>(null);
   const [isOpening, setIsOpening] = useState(false);
   const [openAccountFailure, setOpenAccountFailure] = useState<RecoveryFailure | null>(null);
+  // The refusal the screen shows, while it shows one: closing then answers with it.
+  const [refusal, setRefusal] = useState<RecoveryStartRefusal | null>(null);
   // The request is answered once: the status screen stays up after the answer.
   const settledRef = useRef(false);
 
@@ -341,11 +351,13 @@ export const RecoveryStartModal = ({
     if (created) return onDone();
     if (settledRef.current) return;
     settledRef.current = true;
+    // The screen says recovery isn't set up for the account: core's own refusal, not the user's no.
+    if (refusal) return onError(recoveryNotSetUpError());
     // The last start failed and nothing went through since: say so, not that the user declined.
     if (failure) return onError(failure.error);
     // User rejected request (EIP-1193 code 4001)
     onError(UIError.userRejected());
-  }, [created, failure, onDone, onError]);
+  }, [created, refusal, failure, onDone, onError]);
 
   // The recovery executed while the screen was open: sign in with the new passkey here, so the
   // app's next connect finds the account on this device. Signed in to the recovered account, the
@@ -398,7 +410,7 @@ export const RecoveryStartModal = ({
       appLogoUrl={appLogoUrl}
       onStarted={handleStarted}
       onFailed={handleFailed}
-      onRequestOpen={setFollowing}
+      onRequestOpen={(requestId) => setFollowing(requestId)}
       onStartActive={onStartActive}
       onClose={handleClose}
       onDone={handleClose}
@@ -416,6 +428,7 @@ export const RecoveryStartModal = ({
         ) : undefined
       }
       onContinue={opened ? handleClose : undefined}
+      onRefusalChange={setRefusal}
     />
   );
 };

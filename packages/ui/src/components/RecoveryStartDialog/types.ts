@@ -2,6 +2,9 @@ import type { ReactNode } from 'react';
 import type { Address, Hex } from 'viem';
 import type { RecoveryFailureView } from '../RecoveryErrorNotice';
 
+/** A refusal the start screen shows before anything is started: recovery isn't set up for the account. */
+export type RecoveryStartRefusal = 'not-set-up';
+
 export interface RecoveryStartDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -68,6 +71,13 @@ export interface RecoveryStartDialogProps {
   oldPasskey?: ReactNode;
   /** "Continue" on the completion screen once the new passkey signed in here. */
   onContinue?: () => void;
+  /**
+   * Called with the refusal the screen shows, and with null once it shows none: `'not-set-up'`
+   * while it says recovery isn't set up for the account found or named. A host that answers a
+   * request answers a close in that time with core's own refusal (`recoveryNotSetUpError`), not
+   * with the user's no.
+   */
+  onRefusalChange?: (refusal: RecoveryStartRefusal | null) => void;
   /**
    * The network "Open my account" signs in on. A request that executed only on other networks
    * shows those networks instead of a way in.

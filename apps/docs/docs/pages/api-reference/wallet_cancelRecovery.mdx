@@ -68,7 +68,7 @@ Each entry of `networks` is `{ chainId, status: 'cancel-requested' }` or `{ chai
 
 ## Behavior
 
-- Opens the cancel screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the request and every network it is on. It acts for the connected account: a request for another account is refused with `-32602`
+- Opens the cancel screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the request and every network it is on. It acts for the connected account: a request for another account is shown as that, with no cancel, and refused with `-32602` when the screen closes
 - A network needs the cancel when its recovery manager holds the request, whatever the recovery service reports, or when the service reports the request queued there or held with an earlier cancel that did not land, so it may still land. It is sent there when recovery is switched on there and the passkey is an owner there; otherwise the network is listed as skipped, with why
 - While the guardians are still approving, nothing is on any network yet, so there is nothing to cancel
 - A failed read never counts as nothing to cancel. When a network's recovery manager cannot be read, the network still needs the cancel if the service reports the request pending there, and is `unreachable` otherwise

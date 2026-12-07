@@ -102,7 +102,7 @@ const GUARDIAN_ADDRESS = '0x1111111111111111111111111111111111111111' as Address
 let signedInKey: Hex | null = null;
 /** The passkey this app connected with, restored once: one object across renders, as the hook keeps it. */
 const sessionAccount = {
-  address: GUARDIAN_ADDRESS,
+  address: GUARDIAN_ADDRESS as Address,
   approveRecovery,
   cancelRecovery,
   getRecoveryNetworks,
@@ -226,7 +226,7 @@ async function open(
         finishDeliveredFlow={vi.fn()}
         closeDelayMs={300}
         signDelivered={false}
-        connectedAccount={{ address: GUARDIAN_ADDRESS, name: null }}
+        connectedAccount={{ address: sessionAccount.address, name: null }}
       />
     );
   });
@@ -246,6 +246,7 @@ beforeEach(() => {
   ceremony = COLLECTING;
   problem = null;
   signedInKey = GUARDIAN_KEY;
+  sessionAccount.address = GUARDIAN_ADDRESS;
   approveRecovery.mockReset();
   cancelRecovery.mockReset();
   onApprove = vi.fn(async () => undefined);
@@ -549,6 +550,38 @@ describe('wallet_startRecovery', () => {
     ]);
 
     expect(dialogs.start?.approveUrl).toBe('http://localhost:3000/guardians');
+  });
+
+  it('answers core’s -32602 once when closed while the screen says recovery isn’t set up for the account', async () => {
+    const start = vi.spyOn(Account, 'startRecovery');
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    await act(async () =>
+      (dialogs.start?.onRefusalChange as ((refusal: 'not-set-up' | null) => void) | undefined)?.('not-set-up')
+    );
+    expect(onReject).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onClose as () => void)());
+    await act(async () => (dialogs.start?.onClose as () => void)());
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0]).toEqual([
+      'Recovery is not set up for this account',
+      standardErrorCodes.rpc.invalidParams,
+    ]);
+    expect(start).not.toHaveBeenCalled();
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('answers a 4001 when closed once the screen no longer says recovery isn’t set up', async () => {
+    await open(SDKRequestType.START_RECOVERY, 'wallet_startRecovery', PARAMS);
+    const refusal = dialogs.start?.onRefusalChange as ((refusal: 'not-set-up' | null) => void) | undefined;
+    await act(async () => refusal?.('not-set-up'));
+    await act(async () => refusal?.(null));
+
+    await act(async () => (dialogs.start?.onClose as () => void)());
+
+    expect(onReject).toHaveBeenCalledTimes(1);
+    expect(onReject.mock.calls[0][1]).toBe(standardErrorCodes.provider.userRejectedRequest);
   });
 
   it('closing before anything started is a 4001', async () => {
@@ -1077,6 +1110,10 @@ describe('wallet_approveRecovery', () => {
 });
 
 describe('wallet_cancelRecovery', () => {
+  // The account's owner is signed in: the request on screen is for the account it cancels for.
+  beforeEach(() => {
+    sessionAccount.address = ACCOUNT;
+  });
   const PARAMS = [{ requestId: REQUEST_ID }];
   const RESULT: RecoveryCancelResult = {
     door: 'relay',
@@ -1389,6 +1426,10 @@ describe('wallet_setupRecovery', () => {
 });
 
 describe('wallet_cancelRecovery closed before anything is signed', () => {
+  beforeEach(() => {
+    sessionAccount.address = ACCOUNT;
+  });
+
   it('answers as a rejection, once', async () => {
     await open(SDKRequestType.CANCEL_RECOVERY, 'wallet_cancelRecovery', [{ requestId: REQUEST_ID }]);
 

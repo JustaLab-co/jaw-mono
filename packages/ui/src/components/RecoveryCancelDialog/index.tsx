@@ -56,6 +56,7 @@ import {
   recoveryNetworkCancelRetryable,
   recoveryNetworkCancelText,
   recoveryNothingToCancel,
+  recoveryRequestForAnotherAccount,
   recoveryRequestStage,
   type RecoveryCancelNetworkOutcome,
   type RecoveryCancelOutcome,
@@ -167,7 +168,8 @@ function NetworkCancelFee({
  * manager there no longer holds the request; otherwise the screen says what happened and offers to
  * send it again, unless the recovery already completed there.
  *
- * What is signed is the cancel of the request this screen shows, by its id.
+ * What is signed is the cancel of the request this screen shows, by its id. A request for another
+ * account than the one the cancel is signed for (`account`) is shown as that, with no cancel.
  */
 export const RecoveryCancelDialog = ({
   open,
@@ -182,6 +184,7 @@ export const RecoveryCancelDialog = ({
   readFailure,
   problem,
   ownerKey,
+  account,
   onConfirm,
   isCancelling,
   result,
@@ -199,8 +202,10 @@ export const RecoveryCancelDialog = ({
 }: RecoveryCancelDialogProps) => {
   const { name: owner, avatar } = useRecoveryName(ceremony?.account, mainnetRpcUrl);
   const icons = useChainIcons(apiKey);
+  // Another account's request: nothing here can cancel it, so nothing is read for a cancel.
+  const foreign = recoveryRequestForAnotherAccount(ceremony, account);
   // Read only while the review is on screen: once a cancel was relayed, the outcome follows it.
-  const review = useCancelReview(problem || result ? null : ceremony, ownerKey, apiKey);
+  const review = useCancelReview(problem || result || foreign ? null : ceremony, ownerKey, apiKey);
   const relay = useRecoveryRelayStatus(result?.batchId, result?.chains ?? [], apiKey);
 
   // The review lists the request's networks when the backend names one, or when a manager holds
@@ -672,33 +677,47 @@ export const RecoveryCancelDialog = ({
 
   const renderReview = () => (
     <div className="flex min-h-0 flex-1 flex-col">
-      {header('Cancel this recovery?')}
+      {header(foreign ? 'Recovery request' : 'Cancel this recovery?')}
 
       <RecoveryScreen
         className="pt-4"
         footer={
-          <div className="flex gap-2">
+          foreign ? (
             <Button
               variant="secondary"
               onClick={onCancel}
-              disabled={isCancelling}
-              className="rounded-box text-button h-11 flex-[44] font-semibold focus-visible:ring-1"
+              className="rounded-box text-button h-11 w-full font-semibold focus-visible:ring-1"
             >
-              Not now
+              Close
             </Button>
-            <Button
-              variant="destructive"
-              onClick={onConfirm}
-              disabled={!canConfirm}
-              className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
-            >
-              {undelivered.length > 0 ? 'Cancel again' : 'Cancel recovery'}
-            </Button>
-          </div>
+          ) : (
+            <div className="flex gap-2">
+              <Button
+                variant="secondary"
+                onClick={onCancel}
+                disabled={isCancelling}
+                className="rounded-box text-button h-11 flex-[44] font-semibold focus-visible:ring-1"
+              >
+                Not now
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={onConfirm}
+                disabled={!canConfirm}
+                className="rounded-box text-button h-11 flex-[56] font-semibold focus-visible:ring-1"
+              >
+                {undelivered.length > 0 ? 'Cancel again' : 'Cancel recovery'}
+              </Button>
+            </div>
+          )
         }
       >
         {!ceremony || problem ? (
           renderLoad()
+        ) : foreign ? (
+          <RecoveryNotice tone="destructive" title="This request is for another account">
+            It asks to add a new passkey to {owner}. Only that account’s owner can cancel it.
+          </RecoveryNotice>
         ) : !listsNetworks ? (
           <RecoveryNotice
             tone="destructive"

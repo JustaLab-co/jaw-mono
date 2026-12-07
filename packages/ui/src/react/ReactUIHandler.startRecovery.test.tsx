@@ -58,6 +58,7 @@ type StartDialogProps = {
   oldPasskey?: ReactElement<{ account?: unknown; networkName?: string }>;
   onContinue?: () => void;
   onStartAgain?: () => void;
+  onRefusalChange?: (refusal: 'not-set-up' | null) => void;
 };
 /** Props the wrapper hands the start dialog on the last render; null while it is not shown. */
 let startDialog: StartDialogProps | null = null;
@@ -212,6 +213,39 @@ describe('ReactUIHandler starts a recovery for wallet_startRecovery', () => {
 
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
     expect(startRecovery).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReactUIHandler when the start screen says recovery isn’t set up for the account', () => {
+  it('answers core’s -32602 for it when the screen is closed while it says so, with nothing started', async () => {
+    const { answer, isSettled } = await openStart();
+    await act(async () => startDialog?.onRefusalChange?.('not-set-up'));
+
+    expect(isSettled()).toBe(false);
+    await act(async () => startDialog?.onClose?.());
+    await expect(answer).resolves.toMatchObject({
+      approved: false,
+      error: { code: -32602, message: 'Recovery is not set up for this account' },
+    });
+    expect(startRecovery).not.toHaveBeenCalled();
+  });
+
+  it('answers 4001 when the screen is closed once it no longer says so', async () => {
+    const { answer } = await openStart();
+    await act(async () => startDialog?.onRefusalChange?.('not-set-up'));
+    await act(async () => startDialog?.onRefusalChange?.(null));
+    await act(async () => startDialog?.onClose?.());
+
+    await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
+  });
+
+  it('answers with the request when the user goes on to recover an account that has recovery', async () => {
+    const { answer } = await openStart();
+    await act(async () => startDialog?.onRefusalChange?.('not-set-up'));
+    await act(async () => startDialog?.onRefusalChange?.(null));
+    await act(async () => startDialog?.onStart?.(ACCOUNT, 'alice.justan.id'));
+
+    await expect(answer).resolves.toMatchObject({ approved: true, data: { requestId: REQUEST_ID, account: ACCOUNT } });
   });
 });
 

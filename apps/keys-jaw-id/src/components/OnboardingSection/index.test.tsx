@@ -552,6 +552,76 @@ describe('the recovered passkey signing in from the completion screen', () => {
     });
   });
 
+  it('offers to remove the old passkey after a recovery started from "Lost your passkey?", then goes on with Continue', async () => {
+    vi.spyOn(Account, 'startRecovery').mockResolvedValue({
+      requestId: REQUEST_ID,
+      account: ACCOUNT,
+      subject: NEW_KEY,
+      salt: `0x${'22'.repeat(32)}`,
+      expiry: '2030-01-01T00:00:00.000Z',
+      credentialId: NEW_PASSKEY.credentialId,
+      publicKey: NEW_KEY,
+    });
+    await render();
+    // Nothing named: the account is found on the start flow's own first screen.
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+    restoreAccount.mockResolvedValue({
+      address: ACCOUNT,
+      listOwners: vi.fn().mockResolvedValue([]),
+      removeOwner: vi.fn(),
+    });
+    passkeyLogin.mockResolvedValue({ address: ACCOUNT, credentialId: NEW_PASSKEY.credentialId });
+    storedAfterImport = [STORED, NEW_PASSKEY];
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(restoreAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 84532 }),
+      NEW_PASSKEY.credentialId,
+      NEW_PASSKEY.publicKey,
+      'test-key'
+    );
+    expect(dialogs.start?.oldPasskey).toBeTruthy();
+    expect(onComplete).not.toHaveBeenCalled();
+
+    await act(async () => (dialogs.start?.onContinue as () => void)());
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(onComplete.mock.calls[0][0]).toMatchObject({ address: ACCOUNT, credentialId: NEW_PASSKEY.credentialId });
+    vi.restoreAllMocks();
+  });
+
+  it('offers it for the account of a request that opened although its passkey could not be linked', async () => {
+    vi.spyOn(Account, 'startRecovery').mockRejectedValue(
+      new RecoveryPasskeyNotLinkedError(
+        { requestId: REQUEST_ID, account: ACCOUNT, credentialId: NEW_PASSKEY.credentialId, publicKey: NEW_KEY },
+        new Error('link refused')
+      )
+    );
+    await render();
+    await act(async () => (dialogs.onboarding?.onLostPasskey as () => void)());
+    await act(async () =>
+      (dialogs.start?.onStart as (account: Address, username: string) => Promise<void>)(ACCOUNT, 'alice')
+    );
+    expect(dialogs.start?.requestId).toBe(REQUEST_ID);
+    restoreAccount.mockResolvedValue({
+      address: ACCOUNT,
+      listOwners: vi.fn().mockResolvedValue([]),
+      removeOwner: vi.fn(),
+    });
+    passkeyLogin.mockResolvedValue({ address: ACCOUNT, credentialId: NEW_PASSKEY.credentialId });
+    storedAfterImport = [STORED, NEW_PASSKEY];
+
+    await act(async () => (dialogs.start?.onOpenAccount as () => Promise<void>)());
+
+    expect(dialogs.start?.oldPasskey).toBeTruthy();
+    expect(onComplete).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
   it('goes on at once when the passkey that signed in is for another account', async () => {
     await openRecovered();
     const OTHER = '0x3333333333333333333333333333333333333333';

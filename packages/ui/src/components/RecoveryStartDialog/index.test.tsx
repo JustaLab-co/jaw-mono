@@ -79,7 +79,7 @@ type DialogProps = Parameters<typeof RecoveryStartDialog>[0];
 
 async function open(
   props: { account?: Address; withSignIn?: boolean; origin?: string } & Partial<
-    Pick<DialogProps, 'isStarting' | 'failure' | 'requestId' | 'onBack' | 'onClose'>
+    Pick<DialogProps, 'isStarting' | 'failure' | 'requestId' | 'onBack' | 'onClose' | 'onRefusalChange'>
   > = {}
 ) {
   const { withSignIn, ...rest } = props;
@@ -350,6 +350,61 @@ describe('creating the new passkey', () => {
     expect(button('Create new passkey')?.disabled).toBe(true);
     await act(async () => button('Create new passkey')?.click());
     expect(onStart).not.toHaveBeenCalled();
+  });
+});
+
+describe('an account with no recovery set up', () => {
+  const OTHER: Address = getAddress('0x8313000000000000000000000000000000031ff0');
+
+  it('tells the host while it says recovery isn’t set up for a typed address, and stops once another is found', async () => {
+    const onRefusalChange = vi.fn();
+    getRecoveryConfig.mockImplementation(async (address: Address) =>
+      address === ACCOUNT ? RECOVERY_OFF : RECOVERY_ON
+    );
+    await open({ onRefusalChange });
+    await type(ACCOUNT.toLowerCase());
+
+    expect(container.textContent).toContain('No recovery is set up for this address');
+    expect(onRefusalChange).toHaveBeenLastCalledWith('not-set-up');
+
+    await type(OTHER.toLowerCase());
+    expect(container.textContent).toContain('Recovery on');
+    expect(onRefusalChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('tells the host while the review of an account the app named says recovery isn’t set up there', async () => {
+    const onRefusalChange = vi.fn();
+    getRecoveryConfig.mockResolvedValue(RECOVERY_OFF);
+    await open({ account: ACCOUNT, onRefusalChange });
+
+    expect(container.textContent).toContain('Recovery isn’t set up for this account');
+    expect(onRefusalChange).toHaveBeenLastCalledWith('not-set-up');
+  });
+
+  it('refuses nothing while a network did not answer, or while the account is being looked up', async () => {
+    const onRefusalChange = vi.fn();
+    getRecoveryConfig.mockResolvedValue({ chains: [config(1, { deployed: false }), unreachable(8453)] });
+    await open({ onRefusalChange });
+    await type(ACCOUNT.toLowerCase(), 300);
+    expect(onRefusalChange).not.toHaveBeenCalledWith('not-set-up');
+    await type(ACCOUNT.toLowerCase());
+
+    expect(container.textContent).toContain('This account couldn’t be checked everywhere');
+    expect(onRefusalChange).not.toHaveBeenCalledWith('not-set-up');
+  });
+
+  it('says nothing of guardians approving for an account that has none', async () => {
+    getRecoveryConfig.mockResolvedValue(RECOVERY_OFF);
+    await open({ account: ACCOUNT });
+
+    expect(container.textContent).toContain('Recovery isn’t set up for this account');
+    expect(container.textContent).not.toContain('guardians approve');
+  });
+
+  it('says nothing changes until the guardians approve for an account that has them', async () => {
+    await open({ account: ACCOUNT });
+
+    expect(container.textContent).toContain('Nothing changes until your guardians approve and the wait passes.');
   });
 });
 

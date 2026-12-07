@@ -10,7 +10,9 @@ import {
   recoveryNetworkCancelOutcome,
   recoveryNetworkCancelResult,
   recoveryNewPasskeyIsOwner,
+  recoveryNotForAccountError,
   recoveryNotThereCopy,
+  recoveryRequestForAnotherAccount,
   useRecoveryReadFailure,
   useRecoveryRequest,
   type RecoveryFailure,
@@ -30,7 +32,7 @@ import {
   type RecoveryCancelResult,
 } from '@jaw.id/core';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 import { useAuth, useSessionAccount } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -52,6 +54,11 @@ export interface RecoveryCancelFlowProps {
    * network, whether it owns the account there, as core does before it signs.
    */
   ownerKey: Hex | undefined;
+  /**
+   * The account `openAccount` signs for. A request for another account is shown as that, with no
+   * cancel, and closing answers with core's own refusal of it (-32602).
+   */
+  account?: Address;
   apiKey?: string;
   /** Requesting dApp origin, for the dialog header. */
   origin: string;
@@ -90,6 +97,7 @@ export function RecoveryCancelFlow({
   connectedChainId,
   sponsoredOn,
   ownerKey,
+  account,
   apiKey,
   origin,
   appName,
@@ -260,8 +268,10 @@ export function RecoveryCancelFlow({
     }
     // A cancel sent as a transaction already answered the app.
     if (networkAnswer) return onDone(networkAnswer, { cancelledEverywhere: false });
+    // Another account's request, which the screen showed as such: core's own refusal of it.
+    if (recoveryRequestForAnotherAccount(ceremony, account)) return onClose(recoveryNotForAccountError(requestId));
     onClose(failure?.error);
-  }, [result, found, networkAnswer, failure, onDone, onClose, onCancelled]);
+  }, [result, found, networkAnswer, ceremony, account, requestId, failure, onDone, onClose, onCancelled]);
 
   const canSendOn = useCallback(
     (chainId: number) => !!openAccountOn || chainId === connectedChainId,
@@ -284,6 +294,7 @@ export function RecoveryCancelFlow({
       readFailure={readFailure}
       problem={problem}
       ownerKey={ownerKey}
+      account={account}
       onConfirm={handleConfirm}
       isCancelling={isCancelling}
       result={result}
@@ -338,7 +349,8 @@ export interface RecoveryCancelModalProps {
  * keys' conventions. The signed-in owner cancels the request the app names: one signature, relayed
  * by JAW to every network where the request can still complete. The review reads ownership with
  * the signed-in key, the one the cancel is signed with. Where the relay cannot reach the request,
- * the same passkey's account on that network cancels it with a transaction.
+ * the same passkey's account on that network cancels it with a transaction. A request for another
+ * account is shown as that, with no cancel, and closing answers with core's own -32602 for it.
  */
 export const RecoveryCancelModal = ({
   params,
@@ -354,7 +366,7 @@ export const RecoveryCancelModal = ({
   // Single hook handles session lookup + account restoration
   const { account } = useSessionAccount({ origin, chain, apiKey });
   // The key the session's account signs with: the one whose ownership the review reads.
-  const { publicKey, credentialId } = useAuth({ origin });
+  const { publicKey, credentialId, walletAddress } = useAuth({ origin });
   // The request is answered once: the outcome screen stays up after the answer.
   const settledRef = useRef(false);
 
@@ -409,6 +421,8 @@ export const RecoveryCancelModal = ({
       // Only the session's network has the app's paymaster: a transaction elsewhere pays its own fee.
       sponsoredOn={(chainId) => chainId === chain?.id && !!chain?.paymaster?.url}
       ownerKey={publicKey ?? undefined}
+      // The session's account: the one core cancels for, and refuses another account's request as.
+      account={(account?.address ?? walletAddress ?? undefined) as Address | undefined}
       apiKey={extractedApiKey}
       origin={origin || ''}
       appName={appName}

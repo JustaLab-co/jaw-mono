@@ -120,7 +120,9 @@ export function SignInScreen({
   // The recovery flow, opened from "Lost your passkey?" or by a passkey a recovery added signing in
   // before it finished (then with its account and request). The pending request stays open
   // throughout: only signing in with the recovered passkey answers it, and Done declines it.
-  const [recovery, setRecovery] = useState<{ account?: Address; requestId?: Hex } | null>(null);
+  // `requestFor` is the account of the request the flow follows, when the flow found that account
+  // on its own first screen: `account` stays unset then, so Start again asks for one again.
+  const [recovery, setRecovery] = useState<{ account?: Address; requestId?: Hex; requestFor?: Address } | null>(null);
   // The recovered account, signed in with the new passkey from the completion screen: it can
   // remove the old passkey before the request goes on (`onComplete` on Continue).
   const [recovered, setRecovered] = useState<{ account: Account; signedIn: AuthenticatedAccount } | null>(null);
@@ -352,7 +354,8 @@ export function SignInScreen({
       );
       return;
     }
-    if (recovery?.account?.toLowerCase() === authenticatedAccount.address.toLowerCase()) {
+    const recovering = recovery?.requestFor ?? recovery?.account;
+    if (recovering?.toLowerCase() === authenticatedAccount.address.toLowerCase()) {
       try {
         const account = await restoreAccount(
           resolveTargetChain(),
@@ -418,8 +421,10 @@ export function SignInScreen({
         origin={origin}
         appName={appName}
         appLogoUrl={appLogoUrl}
-        onStarted={(ceremony) => setRecovery((current) => ({ ...current, requestId: ceremony.requestId }))}
-        onRequestOpen={(requestId) => setRecovery((current) => ({ ...current, requestId }))}
+        onStarted={(ceremony) =>
+          setRecovery((current) => ({ ...current, requestId: ceremony.requestId, requestFor: ceremony.account }))
+        }
+        onRequestOpen={(requestId, requestFor) => setRecovery((current) => ({ ...current, requestId, requestFor }))}
         onBack={() => {
           setRecovery(null);
           setRecoveryFailed(null);

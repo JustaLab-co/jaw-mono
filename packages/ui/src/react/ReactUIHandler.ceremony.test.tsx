@@ -100,6 +100,7 @@ vi.mock('../components/GuardianApproveDialog', () => ({
 type CancelProps = {
   ceremony?: Ceremony | null;
   ownerKey?: Hex;
+  account?: Address;
   result?: RecoveryCancelResult | null;
   error?: string;
   failure?: RecoveryFailureView | null;
@@ -1069,6 +1070,29 @@ describe('ReactUIHandler cancels a recovery for wallet_cancelRecovery', () => {
     await act(async () => cancelDialog?.onCancel?.());
 
     await expect(answer).resolves.toMatchObject({ approved: false, error: { code: 4001 } });
+    expect(cancelRecovery).not.toHaveBeenCalled();
+  });
+
+  it('shows a request for another account as that, and answers core’s -32602 for it on close, signing nothing', async () => {
+    const other = getAddress('0x8313000000000000000000000000000000031ff0');
+    const otherId = computeRequestId(other, SUBJECT, SALT);
+    getCeremony.mockResolvedValue({ ...ceremony(otherId, [chain(84_532, 'REQUESTED')]), account: other });
+    const { answer, isSettled } = await send('wallet_cancelRecovery', {
+      address: ACCOUNT,
+      chainId: 84_532,
+      requestId: otherId,
+    });
+
+    expect(cancelDialog?.ceremony?.account).toBe(other);
+    // The screen is told which account the cancel is signed for, so it can say the request is not for it.
+    expect(cancelDialog?.account).toBe(ACCOUNT);
+    expect(isSettled()).toBe(false);
+    await act(async () => cancelDialog?.onCancel?.());
+
+    await expect(answer).resolves.toMatchObject({
+      approved: false,
+      error: { code: -32602, message: `Recovery request ${otherId} is not for this account` },
+    });
     expect(cancelRecovery).not.toHaveBeenCalled();
   });
 

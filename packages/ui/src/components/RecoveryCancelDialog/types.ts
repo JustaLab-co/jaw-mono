@@ -1,5 +1,5 @@
 import type { Ceremony, RecoveryCancelNetwork, RecoveryCancelResult } from '@jaw.id/core';
-import type { Hex } from 'viem';
+import type { Address, Hex } from 'viem';
 import type { RecoveryRequestProblem } from '../../hooks/useRecoveryRequest';
 import type { RecoveryNetworkCancelOutcome } from '../../utils/recoveryRequest';
 import type { RecoveryFailureView } from '../RecoveryErrorNotice';
@@ -45,6 +45,12 @@ export interface RecoveryCancelDialogProps {
    * Undefined when this device doesn't know it: then no network counts as owned.
    */
   ownerKey: Hex | undefined;
+  /**
+   * The account the cancel is signed for. A request for another account is shown as that, with no
+   * cancel: only that account's owner can cancel it, and core refuses it (-32602). Absent, the
+   * request is reviewed as this account's.
+   */
+  account?: Address;
 
   // The flow: review → sign → outcome per network
   /** Cancel the request on screen (`Account.cancelRecovery`); also "Cancel again" on the outcome. */
