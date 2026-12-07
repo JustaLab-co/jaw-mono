@@ -15,7 +15,9 @@ const DEFAULT_CHAIN_ID_NUM = process.env.NEXT_PUBLIC_DEFAULT_CHAIN_ID
  * The page a guardian opens from the link of a recovery started in App-Specific mode:
  * `<recoveryApproveUrl>/<requestId>`. The guardian's passkey belongs to the playground's domain, so
  * the approval runs here: wallet_approveRecovery through an App-Specific provider, which signs the
- * guardian in and shows the SDK's approve screen.
+ * guardian in and shows the SDK's approve screen. A guardian that is a wallet address approves
+ * with the browser wallet holding it instead, through core's `approveRecovery` under the
+ * playground's API key.
  */
 export default function GuardianApprovePage() {
   const { requestId } = useParams<{ requestId: string }>();
@@ -34,5 +36,11 @@ export default function GuardianApprovePage() {
     })
   );
 
-  return <GuardianApprove segment={requestId} provider={sdk.provider} />;
+  return (
+    <GuardianApprove
+      segment={requestId}
+      provider={sdk.provider}
+      apiKey={process.env.NEXT_PUBLIC_API_KEY || undefined}
+    />
+  );
 }

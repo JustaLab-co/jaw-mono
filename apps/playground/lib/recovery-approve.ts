@@ -45,6 +45,20 @@ export function approveFailureMessage(error: unknown): string {
 }
 
 /**
+ * What an approval came to, in words: "You approved: 1 of 2." Null for an answer that does not
+ * carry both counts.
+ */
+export function approvalSummary(approval: unknown): string | null {
+  const { collected, threshold } = (typeof approval === 'object' && approval !== null ? approval : {}) as {
+    collected?: unknown;
+    threshold?: unknown;
+  };
+  return typeof collected === 'number' && typeof threshold === 'number'
+    ? `You approved: ${collected} of ${threshold}.`
+    : null;
+}
+
+/**
  * Asks the wallet to approve `requestId` as a guardian: wallet_approveRecovery, which signs the
  * guardian in and shows the approve screen. Resolves with the wallet's answer or the reason it
  * failed; never rejects.

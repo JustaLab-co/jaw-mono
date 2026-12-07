@@ -541,7 +541,7 @@ test.describe('App-Specific guardian page', () => {
       const guardian = await guardianContext.newPage();
       await guardian.goto(link);
       await expect(guardian.getByText(requestId, { exact: true })).toBeVisible({ timeout: SETTLES });
-      await guardian.getByRole('button', { name: 'Review and approve' }).click();
+      await guardian.getByRole('button', { name: 'Approve with a passkey' }).click();
       await keys.account(guardian).click();
 
       await expect(guardian.getByRole('heading', { name: /^Approve a new passkey for/ })).toBeVisible({

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeRecoveryRequestParams } from '@jaw.id/core';
 import {
   RECOVERY_APPROVE_PATH,
+  approvalSummary,
   approveFailureMessage,
   approveRecoveryRequest,
   parseRecoveryRequestId,
@@ -136,5 +137,21 @@ describe('approveFailureMessage', () => {
     expect(message).toBe('The wallet refused the approval without saying why.');
     expect(message).not.toContain('[object Object]');
     expect(message).not.toContain('nested');
+  });
+});
+
+describe('approvalSummary', () => {
+  it('says how many approvals the request has of the ones it needs', () => {
+    expect(approvalSummary({ collected: 1, threshold: 2, queued: false })).toBe('You approved: 1 of 2.');
+    expect(approvalSummary({ collected: 2, threshold: 2, queued: true })).toBe('You approved: 2 of 2.');
+  });
+
+  it.each([
+    ['an answer without the counts', { queued: true }],
+    ['counts that are not numbers', { collected: '1', threshold: '2' }],
+    ['no answer', undefined],
+    ['null', null],
+  ])('says nothing for %s', (_, approval) => {
+    expect(approvalSummary(approval)).toBeNull();
   });
 });
