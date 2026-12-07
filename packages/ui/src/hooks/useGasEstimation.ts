@@ -4,7 +4,13 @@ import type { Account, TokenEstimate, TransactionCall } from '@jaw.id/core';
 import { Erc20EstimationError, estimateErc20PaymasterCosts, jawPaymasterUrl } from '@jaw.id/core';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
 import { preselectFeeToken, provenErc20 } from '../utils/feePreselect';
-import { classifyRevert, INSUFFICIENT_FUNDS_ERROR, isRevert, messageOf } from '../utils/transactionFailure';
+import {
+  classifyRevert,
+  INSUFFICIENT_FUNDS_ERROR,
+  isRevert,
+  messageOf,
+  SPEND_SHORT_ERROR,
+} from '../utils/transactionFailure';
 
 // ============================================================================
 // Types
@@ -199,6 +205,19 @@ function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeToke
     if (token.balance === 0n) return unpriced(token);
     return { ...unpriced(token), gasCostFormatted: 'Estimation failed', estimationFailure, estimationReverted };
   });
+}
+
+/** An EntryPoint error code (AA1x to AA5x): account or paymaster validation, the prefund, postOp. */
+const ENTRY_POINT_CODE = /\bAA[1-5]\d\b/;
+
+/**
+ * The calls reverted because the account lacks an asset they spend, not the fee. An error that
+ * names the prefund or an EntryPoint code is about the fee, whatever its reason says.
+ */
+function spendsMoreThanHeld(error: unknown): boolean {
+  if (isPrefundError(error) || ENTRY_POINT_CODE.test(messageOf(error))) return false;
+  const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
+  return reverted && classifyRevert(error) === 'balance';
 }
 
 /** The paymaster refusing a fee token, and the balance it refused. */
@@ -571,7 +590,10 @@ export function useGasEstimation({
         // Defensive: this branch only runs when the ETH leg was actually measured, so the key is
         // already stale — but a fallback fee must never become reusable if that ever changes.
         ethEstimatedForRef.current = '';
-        handleEthInsufficientFunds(updatedFeeTokens);
+        handleEthInsufficientFunds(
+          updatedFeeTokens,
+          erc20Result.status === 'rejected' && spendsMoreThanHeld(erc20Result.reason)
+        );
       } else {
         ethEstimatedForRef.current = '';
         handleEstimationError(ethResult.status === 'rejected' ? ethResult.reason : null, updatedFeeTokens);
@@ -656,7 +678,7 @@ export function useGasEstimation({
   /**
    * Handle ETH insufficient funds - try to fallback to ERC-20
    */
-  const handleEthInsufficientFunds = useCallback((updatedFeeTokens: FeeTokenOption[]) => {
+  const handleEthInsufficientFunds = useCallback((updatedFeeTokens: FeeTokenOption[], spendShort: boolean) => {
     const selectableErc20 = updatedFeeTokens.find((t) => !t.isNative && t.isSelectable);
 
     if (selectableErc20) {
@@ -679,7 +701,7 @@ export function useGasEstimation({
     } else {
       // No selectable payment options (neither ETH nor ERC-20 have sufficient balance)
       setGasFee('');
-      setGasEstimationError(INSUFFICIENT_FUNDS_ERROR);
+      setGasEstimationError(spendShort ? SPEND_SHORT_ERROR : INSUFFICIENT_FUNDS_ERROR);
     }
   }, []);
 
@@ -701,7 +723,7 @@ export function useGasEstimation({
     console.error('[useGasEstimation] Error:', error);
     if (classifyRevert(error) === 'balance') {
       setGasFee('');
-      setGasEstimationError(INSUFFICIENT_FUNDS_ERROR);
+      setGasEstimationError(spendsMoreThanHeld(error) ? SPEND_SHORT_ERROR : INSUFFICIENT_FUNDS_ERROR);
       return;
     }
     const selectableErc20 = updatedFeeTokens.find(provenErc20);
