@@ -24,6 +24,7 @@ import { correlationIds, store } from '../store/index.js';
 
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
+import { refuseDerivePrivacyKeysInAppSpecificMode } from '../rpc/derivePrivacyKeysParams.js';
 import {
     handleGetPermissionsRequest,
     handleGetCapabilitiesRequest,
@@ -213,6 +214,12 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                     case 'wallet_revokePermissions':
                     case 'wallet_addFunds':
                     case 'wallet_derivePrivacyKeys': {
+                        // Cross-platform only. Refused here, before the silent connect
+                        // below, which in AppSpecific mode can put up Sign in or Create
+                        // Account: the user would act on a dialog only to be refused.
+                        if (args.method === 'wallet_derivePrivacyKeys' && signerType === 'appSpecific') {
+                            refuseDerivePrivacyKeysInAppSpecificMode(args.params);
+                        }
                         const ephemeralSigner = this.initSigner(signerType);
                         // AppSpecific authenticates silently so the signing UI is the
                         // only dialog. CrossPlatform exchanges Diffie-Hellman session keys.

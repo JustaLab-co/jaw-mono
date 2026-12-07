@@ -9,6 +9,10 @@ import { useAuth } from '../../hooks';
 import { PasskeyService } from '../../lib/passkey-service';
 import { privacyKeysLabel } from '../../lib/privacy-keys';
 
+/** What the user reads when their passkey has no PRF. The app gets the error itself, with 4200. */
+export const PRF_UNAVAILABLE_MESSAGE =
+  "This passkey can't make keys: the password manager it is saved in doesn't support it. Nothing was shared. Close this window to go back to the app.";
+
 export interface DerivePrivacyKeysModalProps {
   /** Origin for the session lookup, as the other modals pass it. */
   sessionOrigin?: string;
@@ -68,6 +72,9 @@ export const DerivePrivacyKeysModal = ({
   }, []);
   const [isProcessing, setIsProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  // Set when this passkey cannot make keys at all. The screen stays open with the
+  // reason, and closing it sends the app 4200 instead of a plain decline.
+  const [unsupported, setUnsupported] = useState<Error | null>(null);
 
   const mainnetRpcUrl = useMemo(
     () => (apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`),
@@ -92,9 +99,10 @@ export const DerivePrivacyKeysModal = ({
         return;
       }
       if (error instanceof PrfUnavailableError) {
-        // Shown here and sent to the app, which can tell its user what to do.
-        setErrorMessage(error.message);
-        onError(error, standardErrorCodes.provider.unsupportedMethod);
+        // Not sent yet: answering closes this window, and the user would never read why.
+        // Trying again with the same passkey cannot help, so Allow stays off.
+        setUnsupported(error);
+        setErrorMessage(PRF_UNAVAILABLE_MESSAGE);
         return;
       }
       setErrorMessage(error instanceof Error ? error.message : 'Could not create the key');
@@ -102,7 +110,12 @@ export const DerivePrivacyKeysModal = ({
   }, [apiKey, credentialId, onError, onSuccess, request]);
 
   const cancel = () => {
-    if (!isProcessing) onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+    if (isProcessing) return;
+    if (unsupported) {
+      onError(unsupported, standardErrorCodes.provider.unsupportedMethod);
+      return;
+    }
+    onError(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
   };
 
   if (!request.ok) return null;
@@ -122,7 +135,7 @@ export const DerivePrivacyKeysModal = ({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       errorMessage={errorMessage}
-      canApprove={!isProcessing && !isLoading && !!credentialId}
+      canApprove={!isProcessing && !isLoading && !!credentialId && !unsupported}
     />
   );
 };

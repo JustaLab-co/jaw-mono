@@ -30,6 +30,7 @@ import {
 import { store, SDKChain } from '../../store/index.js';
 import { ensureIntNumber } from '../../utils/index.js';
 import { resolveDestination } from '../../addFunds/destination.js';
+import { refuseDerivePrivacyKeysInAppSpecificMode } from '../../rpc/derivePrivacyKeysParams.js';
 import { standardErrors } from '../../errors/index.js';
 import type { JawTheme } from '../../ui/theme.js';
 
@@ -496,9 +497,7 @@ export class AppSpecificSigner extends JAWSigner {
             // so the method is offered in cross-platform mode only, where keys.jaw.id
             // runs it and hands back a key bound to the requesting origin.
             case 'wallet_derivePrivacyKeys':
-                throw standardErrors.provider.unsupportedMethod(
-                    'wallet_derivePrivacyKeys is only available in cross-platform mode'
-                );
+                return refuseDerivePrivacyKeysInAppSpecificMode(request.params);
 
             default:
                 // For any other signing methods, delegate to base class behavior

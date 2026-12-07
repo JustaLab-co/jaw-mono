@@ -46,7 +46,7 @@ vi.mock('../../lib/passkey-service', () => ({
   },
 }));
 
-const { DerivePrivacyKeysModal } = await import('./index');
+const { DerivePrivacyKeysModal, PRF_UNAVAILABLE_MESSAGE } = await import('./index');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -145,10 +145,25 @@ describe('DerivePrivacyKeysModal', () => {
     expect(onSuccess).not.toHaveBeenCalled();
   });
 
-  it('answers 4200 for a passkey without PRF, so the app can explain it', async () => {
+  it('keeps the screen open for a passkey without PRF, so the user can read why', async () => {
+    derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
+    const { onError, onSuccess } = await render({});
+    await act(async () => dialogProps?.onApprove?.());
+    // Answering would close the window before the reason could be read.
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(dialogProps?.errorMessage).toBe(PRF_UNAVAILABLE_MESSAGE);
+    expect(dialogProps?.isProcessing).toBe(false);
+    // The same passkey cannot do better on a retry.
+    expect(dialogProps?.canApprove).toBe(false);
+  });
+
+  it('answers 4200 for a passkey without PRF once the user closes the screen, so the app can explain it', async () => {
     derivePrfKeys.mockRejectedValue(new PrfUnavailableError());
     const { onError } = await render({});
     await act(async () => dialogProps?.onApprove?.());
+    act(() => dialogProps?.onCancel?.());
+    expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(expect.any(PrfUnavailableError), 4200);
   });
 

@@ -37,3 +37,16 @@ export function normalizeDerivePrivacyKeysParams(params: unknown): NormalizedDer
     }
     return { purpose };
 }
+
+/**
+ * The AppSpecific refusal: the passkey there belongs to the dapp's own domain and
+ * PRF would run in the dapp's page, so the method is cross-platform only.
+ * Malformed params are still reported as such first, the same answer the
+ * cross-platform path gives. Used by the provider before anything is shown (a
+ * silent connect would put up Sign in or Create Account first) and by the signer.
+ * @throws -32602 for malformed params, otherwise 4200
+ */
+export function refuseDerivePrivacyKeysInAppSpecificMode(params: unknown): never {
+    normalizeDerivePrivacyKeysParams(params);
+    throw standardErrors.provider.unsupportedMethod(`${METHOD} is only available in cross-platform mode`);
+}

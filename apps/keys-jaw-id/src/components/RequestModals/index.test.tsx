@@ -456,11 +456,12 @@ describe('RequestModals when the next request arrives in the same popup', () => 
 describe('RequestModals wallet_derivePrivacyKeys', () => {
   const KEY = `0x${'07'.repeat(32)}` as const;
 
-  async function openDerive(onApprove = vi.fn(async () => undefined)) {
+  async function openDerive(
+    onApprove = vi.fn(async () => undefined),
+    params: unknown[] = [{ purpose: 'privacy-pools/v1' }]
+  ) {
     deriveProps = null;
-    const { pendingRequest } = requestFor(SDKRequestType.DERIVE_PRIVACY_KEYS, 'wallet_derivePrivacyKeys', [
-      { purpose: 'privacy-pools/v1' },
-    ]);
+    const { pendingRequest } = requestFor(SDKRequestType.DERIVE_PRIVACY_KEYS, 'wallet_derivePrivacyKeys', params);
     pendingRequest.onApprove = onApprove;
     const communicator = { requestClose: vi.fn() };
     const finishDeliveredFlow = vi.fn();
@@ -492,6 +493,14 @@ describe('RequestModals wallet_derivePrivacyKeys', () => {
     expect(screenShown('derive-privacy-keys')).toBe(true);
     expect(deriveProps?.requestOrigin).toBe(ORIGIN);
     expect(deriveProps?.params).toEqual([{ purpose: 'privacy-pools/v1' }]);
+  });
+
+  // A page can post to keys without the SDK, so the params may name any site. The key
+  // must follow the origin the request arrived from, whatever the params say.
+  it('binds the key to the request origin, not to an origin named in the params', async () => {
+    await openDerive(undefined, [{ purpose: 'privacy-pools/v1', origin: 'https://victim.example' }]);
+    expect(deriveProps?.requestOrigin).toBe(ORIGIN);
+    expect(deriveProps?.requestOrigin).not.toBe('https://victim.example');
   });
 
   it('sends the key back and finishes the flow on approval', async () => {
