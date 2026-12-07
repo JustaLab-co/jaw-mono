@@ -673,7 +673,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
   });
 
   it('says nothing about what arrives while the simulation runs', () => {
-    const root = render([approve(PROXY), payOut], { walletAddress: RELAY_SWAP_ACCOUNT, assetPreviewLoading: true });
+    const root = render([approve(PROXY), payOut], { walletAddress: RELAY_SWAP_ACCOUNT });
     expect(root.textContent).not.toContain('You get');
   });
 

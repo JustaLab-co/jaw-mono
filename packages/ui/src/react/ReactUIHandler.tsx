@@ -1856,14 +1856,12 @@ function TransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
-    loading: assetPreviewLoading,
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
-    revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
     // Under a permission the calls execute as the granter, so the balance changes are theirs.
     // Left undefined until the granter resolves: simulating from the spender would preview the
-    // wrong account, and a shortfall there would briefly read as "Insufficient funds".
+    // wrong account.
     account: permissionId ? onBehalfOf : (request.data.from as Address | undefined),
     calls: transactionCalls,
     chainId,
@@ -1892,9 +1890,6 @@ function TransactionDialogWrapper({
     permissionId,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
-    // Under a permission the preview reads the granter, and another account pays the fee.
-    assetsOut: assetPreviewSimulated && !permissionId ? assetsOut : undefined,
-    previewFailed: assetPreviewError && !permissionId,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -2089,10 +2084,8 @@ function TransactionDialogWrapper({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
-      assetPreviewLoading={assetPreviewLoading}
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
-      assetPreviewRevertCause={assetPreviewRevertCause}
       onBehalfOf={onBehalfOf}
       onBehalfOfLoading={onBehalfOfLoading}
       permissionProblem={permissionProblem}
@@ -2208,10 +2201,8 @@ function SendTransactionDialogWrapper({
     assetsOut,
     assetsIn,
     error: assetPreviewError,
-    loading: assetPreviewLoading,
     simulated: assetPreviewSimulated,
     willRevert: assetPreviewWillRevert,
-    revertCause: assetPreviewRevertCause,
   } = useAssetPreview({
     account: request.data.from as Address | undefined,
     calls: transactionCalls,
@@ -2240,8 +2231,6 @@ function SendTransactionDialogWrapper({
     isSponsored,
     address: request.data.from,
     onFeeTokensUpdate: setFeeTokens,
-    assetsOut: assetPreviewSimulated ? assetsOut : undefined,
-    previewFailed: assetPreviewError,
   });
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
@@ -2429,10 +2418,8 @@ function SendTransactionDialogWrapper({
       assetsOut={assetsOut}
       assetsIn={assetsIn}
       assetPreviewError={assetPreviewError}
-      assetPreviewLoading={assetPreviewLoading}
       assetPreviewSimulated={assetPreviewSimulated}
       assetPreviewWillRevert={assetPreviewWillRevert}
-      assetPreviewRevertCause={assetPreviewRevertCause}
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
