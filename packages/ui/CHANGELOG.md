@@ -1,3 +1,13 @@
+## 1.22.4 (2026-12-07)
+
+### 🩹 Fixes
+
+- **ui:** show nothing when the asset preview fails ([#735](https://github.com/JustaLab-co/jaw-mono/pull/735))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.22.3 (2026-12-03)
 
 ### 🩹 Fixes
