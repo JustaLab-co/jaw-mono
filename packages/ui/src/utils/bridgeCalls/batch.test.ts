@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { getAddress, maxUint256 } from 'viem';
+import { encodeFunctionData, getAddress, maxUint256, parseAbi, type Address, type Hex } from 'viem';
+import { PERMIT2_ADDRESS } from '../allowances';
 import { readBridgeBatch, readBridgeBatchWithUnread } from './batch';
 import {
   ACROSS_CALLS,
@@ -829,5 +830,134 @@ describe('given the bridge the MCP server builds through LI.FI from Base to Arbi
       notThisAccount('The recipient', account),
       notThisAccount('The refund address', account),
     ]);
+  });
+});
+
+describe('given a batch that calls the pinned LI.FI Permit2Proxy on Base', () => {
+  const f = baseUsdcWethMcp;
+  const account = getAddress(f.receiver);
+  const PROXY: Address = '0x8eEd5E28216C0Bc6F817df40Ae6CA11C2294CC1c';
+  const PROXY_ABI = parseAbi([
+    'struct TokenPermissions { address token; uint256 amount; }',
+    'struct PermitTransferFrom { TokenPermissions permitted; uint256 nonce; uint256 deadline; }',
+    'function callDiamondWithEIP2612Signature(address tokenAddress, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s, bytes diamondCalldata)',
+    'function callDiamondWithPermit2(bytes _diamondCalldata, PermitTransferFrom _permit, bytes _signature)',
+  ]);
+  const word = `0x${'cd'.repeat(32)}` as Hex;
+  const approveTo = (spender: string, amount: bigint): BridgeCall => ({
+    chainId: 8453,
+    to: f.fromToken,
+    data: '0x095ea7b3' + spender.slice(2).toLowerCase().padStart(64, '0') + amount.toString(16).padStart(64, '0'),
+    value: '0',
+  });
+  const viaEip2612 = (amount = f.fromAmount): BridgeCall => ({
+    chainId: 8453,
+    to: PROXY,
+    value: '0',
+    data: encodeFunctionData({
+      abi: PROXY_ABI,
+      functionName: 'callDiamondWithEIP2612Signature',
+      args: [f.fromToken, amount, 1_900_000_000n, 27, word, word, f.data],
+    }),
+  });
+  const viaPermit2: BridgeCall = {
+    chainId: 8453,
+    to: PROXY,
+    value: '0',
+    data: encodeFunctionData({
+      abi: PROXY_ABI,
+      functionName: 'callDiamondWithPermit2',
+      args: [
+        f.data,
+        { permitted: { token: f.fromToken, amount: f.fromAmount }, nonce: 7n, deadline: 1_900_000_000n },
+        `0x${'ab'.repeat(65)}`,
+      ],
+    }),
+  };
+  const directSwap: BridgeCall = { chainId: f.chainId, to: f.to, data: f.data, value: f.value };
+  const NOTICE = 'Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.';
+
+  it('when the account approves the proxy what the swap pulls, then it reads as a swap through LI.FI with no alert or notice', () => {
+    const batch = readBridgeBatch(contracts, [approveTo(PROXY, f.fromAmount), viaEip2612()], account);
+
+    expect(batch).toMatchObject({
+      transfer: {
+        provider: 'lifi',
+        title: 'Swap through LI.FI',
+        send: usdc(8453, BASE_USDC, f.fromAmount),
+        receive: { kind: 'minimum', amount: { amount: f.toAmountMin, token: { symbol: 'WETH' } } },
+        details: [{ label: 'Recipient', value: 'This account', copy: account }],
+      },
+      alerts: [],
+      notices: [],
+    });
+  });
+
+  it('when the approve to the proxy covers more than the swap pulls, then a notice names the step', () => {
+    expect(readBridgeBatch(contracts, [approveTo(PROXY, maxUint256), viaEip2612()], account)?.notices).toEqual([
+      NOTICE,
+    ]);
+  });
+
+  it('when the account approves the diamond but the swap goes through the proxy, then the approve is left for later', () => {
+    expect(readBridgeBatch(contracts, [approveTo(f.to, f.fromAmount), viaEip2612()], account)?.notices).toEqual([
+      NOTICE,
+    ]);
+  });
+
+  it('when the account approves the proxy but the swap goes to the diamond, then the approve is left for later', () => {
+    expect(readBridgeBatch(contracts, [approveTo(PROXY, f.fromAmount), directSwap], account)?.notices).toEqual([
+      NOTICE,
+    ]);
+  });
+
+  it('when the swap goes through Permit2, then an approve to the proxy is left for later', () => {
+    expect(readBridgeBatch(contracts, [approveTo(PROXY, f.fromAmount), viaPermit2], account)?.notices).toEqual([
+      NOTICE,
+    ]);
+  });
+
+  it('when the swap goes through Permit2 after an approve to Permit2, then it reads, and the approve is named as outside', () => {
+    const batch = readBridgeBatch(contracts, [approveTo(PERMIT2_ADDRESS, f.fromAmount), viaPermit2], account);
+
+    expect(batch).toMatchObject({ transfer: { provider: 'lifi', title: 'Swap through LI.FI' }, alerts: [] });
+    expect(batch?.notices).toEqual([`Step 1 approves ${PERMIT2_ADDRESS} to spend USDC. Check it before you confirm.`]);
+  });
+
+  it('when a bridge goes through the proxy after an approve of what it pulls, then it reads as the bridge with no alert or notice', () => {
+    const p = baseArbitrumPolymerMcp;
+    const bridge: BridgeCall = {
+      chainId: 8453,
+      to: PROXY,
+      value: '0',
+      data: encodeFunctionData({
+        abi: PROXY_ABI,
+        functionName: 'callDiamondWithEIP2612Signature',
+        args: [p.fromToken, p.fromAmount, 1_900_000_000n, 27, word, word, p.data],
+      }),
+    };
+    const batch = readBridgeBatch(
+      contracts,
+      [{ ...approveTo(PROXY, p.fromAmount), to: p.fromToken }, bridge],
+      getAddress(p.receiver)
+    );
+
+    expect(batch).toMatchObject({
+      transfer: { provider: 'lifi', send: usdc(8453, BASE_USDC, p.fromAmount) },
+      alerts: [],
+      notices: [],
+    });
+    expect(batch?.transfer?.details).toContainEqual({ label: 'Bridge', value: 'Polymer CCTP' });
+  });
+
+  it('when the proxy pulls more than the swap takes, then the step cannot be read', () => {
+    const batch = readBridgeBatch(
+      contracts,
+      [approveTo(PROXY, f.fromAmount + 1n), viaEip2612(f.fromAmount + 1n)],
+      account
+    );
+
+    expect(batch?.transfer).toBeUndefined();
+    expect(batch?.alerts).toEqual(['This screen cannot read the LI.FI call in step 2, so it cannot be confirmed.']);
   });
 });

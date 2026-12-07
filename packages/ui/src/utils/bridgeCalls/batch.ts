@@ -2,7 +2,7 @@ import { decodeFunctionData, erc20Abi, getAddress, isAddress, type Address, type
 import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
-import { lifiCannotRead, readLifiCall, type LifiBridge, type LifiSwap } from './lifi';
+import { lifiCannotRead, lifiSpender, readLifiCall, type LifiBridge, type LifiSwap } from './lifi';
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
@@ -50,8 +50,8 @@ function unreadableAlerts(reads: BridgeRead[]): string[] {
   return [...stepsBy].map(([what, steps]) => cannotRead(what, steps, reads.length));
 }
 
-/** One call on its own, before the rest of the batch is read. The build's LI.FI diamond goes first, so a live
- * table that gives its address another role cannot change how it reads. */
+/** One call on its own, before the rest of the batch is read. The build's LI.FI diamond and Permit2Proxy go first, so
+ * a live table that gives their addresses another role cannot change how they read. */
 export function readBridgeCall(contracts: BridgeContracts, call: BridgeCall, account: Address): BridgeRead {
   return (
     readLifiCall(contracts, call) ??
@@ -114,16 +114,23 @@ export function readBridgeBatchWithUnread(
   };
 }
 
-// What the diamond may still spend after the batch: each approve sets the allowance, and each LI.FI call after it
-// spends from it. Anything left is for a later call to take.
+// What LI.FI's diamond or Permit2Proxy may still spend after the batch: each approve sets the allowance of its
+// spender, and each LI.FI call after it spends from the allowance of the contract that pulls the token. Anything
+// left is for a later call to take.
 function lifiAllowanceLeft(reads: BridgeRead[], calls: BridgeCall[]): string[] {
   const left = new Map<string, { step: number; amount: bigint; token: Token }>();
-  const key = (chainId: number, token: Token) => `${chainId}:${token.address.toLowerCase()}`;
+  const key = (chainId: number, token: Token, spender: string) =>
+    `${chainId}:${token.address.toLowerCase()}:${spender.toLowerCase()}`;
   reads.forEach((read, at) => {
     if (read?.kind === 'approve' && read.provider === 'lifi') {
-      left.set(key(calls[at].chainId, read.token), { step: at + 1, amount: read.amount, token: read.token });
+      left.set(key(calls[at].chainId, read.token, read.spender), {
+        step: at + 1,
+        amount: read.amount,
+        token: read.token,
+      });
     } else if ((read?.kind === 'swap' || read?.kind === 'deposit') && read.provider === 'lifi') {
-      const allowance = left.get(key(read.send.chainId, read.send.token));
+      const spender = lifiSpender(calls[at]);
+      const allowance = spender && left.get(key(read.send.chainId, read.send.token, spender));
       if (allowance) allowance.amount -= read.send.amount;
     }
   });

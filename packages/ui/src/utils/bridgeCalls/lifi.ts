@@ -9,6 +9,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
+import { PERMIT2_ADDRESS } from '../allowances';
 import { isPinnedHandler, leavesFillWindow } from './across';
 import type { BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
@@ -24,6 +25,15 @@ const LIFI_ABI = parseAbi([
   'function swapTokensMultipleV3ERC20ToERC20(bytes32 transactionId, string integrator, string referrer, address receiver, uint256 minAmountOut, SwapData[] swapData)',
   'function swapAndStartBridgeTokensViaAcrossV4(BridgeData bridgeData, SwapData[] swapData, AcrossV4Data acrossData)',
   'function swapAndStartBridgeTokensViaPolymerCCTP(BridgeData bridgeData, SwapData[] swapData, PolymerCCTPData polymerData)',
+]);
+
+// Permit2Proxy's calls that pull the token from the caller, the account sending the batch, and forward a diamond call.
+// callDiamondWithPermit2Witness pulls from a signer the call names, which may be another address, so it is not read.
+const PROXY_ABI = parseAbi([
+  'struct TokenPermissions { address token; uint256 amount; }',
+  'struct PermitTransferFrom { TokenPermissions permitted; uint256 nonce; uint256 deadline; }',
+  'function callDiamondWithEIP2612Signature(address tokenAddress, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s, bytes diamondCalldata)',
+  'function callDiamondWithPermit2(bytes _diamondCalldata, PermitTransferFrom _permit, bytes _signature)',
 ]);
 
 /** Circle's USDC on the chains a Polymer bridge pays on: CCTP mints it, whatever the call names. */
@@ -58,14 +68,32 @@ export type LifiBridge = {
 
 const UNREADABLE: Unreadable = { kind: 'unreadable', what: 'LI.FI call' };
 
-/** Undefined when the call does not go to the chain's pinned diamond; unreadable for any diamond call not read here. */
+/**
+ * Undefined when the call goes to neither the chain's pinned diamond nor its pinned Permit2Proxy; unreadable for any
+ * call to them not read here.
+ */
 export function readLifiCall(
   contracts: BridgeContracts,
   call: BridgeCall
 ): LifiSwap | LifiBridge | Unreadable | undefined {
-  const diamond = contracts.chain(call.chainId)?.lifi?.diamond;
-  if (!diamond || !isAddress(call.to, { strict: false }) || !isAddressEqual(call.to, diamond)) return undefined;
-  return readDiamondCall(contracts, call) ?? UNREADABLE;
+  const lifi = contracts.chain(call.chainId)?.lifi;
+  if (!lifi || !isAddress(call.to, { strict: false })) return undefined;
+  if (isAddressEqual(call.to, lifi.diamond)) return readDiamondCall(contracts, call) ?? UNREADABLE;
+  if (lifi.permit2Proxy && isAddressEqual(call.to, lifi.permit2Proxy)) {
+    return readProxyCall(contracts, call) ?? UNREADABLE;
+  }
+  return undefined;
+}
+
+/**
+ * What a LI.FI call the screen reads spends the account's allowance on: the diamond or the Permit2Proxy it calls, or
+ * Permit2, which callDiamondWithPermit2 pulls through.
+ */
+export function lifiSpender(call: BridgeCall): Address | undefined {
+  if (!isAddress(call.to, { strict: false })) return undefined;
+  return decodeExact(PROXY_ABI, call.data)?.functionName === 'callDiamondWithPermit2'
+    ? PERMIT2_ADDRESS
+    : getAddress(call.to);
 }
 
 export const lifiCannotRead = (subject: string) => `This screen cannot read ${subject}, so it cannot be confirmed.`;
@@ -95,8 +123,29 @@ function pulledFrom(steps: readonly Step[], all: boolean): { token: Address; amo
   return { token, amount: pulled.reduce((sum, s) => sum + s.fromAmount, 0n) };
 }
 
+/**
+ * The proxy pulls the token from the account, approves the diamond and calls it with the forwarded calldata and the
+ * call's value. The calldata does not name the diamond: each proxy calls the one fixed in its code, which the table
+ * pins next to it. The diamond then pulls from the proxy, not the account, so the call reads only when the proxy pulls
+ * exactly the token and amount the forwarded call takes: anything over would stay in the proxy.
+ */
+function readProxyCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap | LifiBridge | undefined {
+  const decoded = decodeExact(PROXY_ABI, call.data);
+  if (!decoded) return undefined;
+  const [pulled, forwarded] =
+    decoded.functionName === 'callDiamondWithEIP2612Signature'
+      ? [{ token: decoded.args[0], amount: decoded.args[1] }, decoded.args[6]]
+      : [decoded.args[1].permitted, decoded.args[0]];
+  const read = readDiamondCall(contracts, { ...call, data: forwarded });
+  if (!read) return undefined;
+  // AcrossV4 pays what its swap leaves over to its caller, the proxy here, which only LI.FI can withdraw from.
+  if (read.kind === 'deposit' && read.via === 'Across V4') return undefined;
+  if (!isAddressEqual(read.send.token.address, pulled.token) || read.send.amount !== pulled.amount) return undefined;
+  return read;
+}
+
 function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap | LifiBridge | undefined {
-  const decoded = decodeExact(call.data);
+  const decoded = decodeExact(LIFI_ABI, call.data);
   if (!decoded || callValue(call.value) !== 0n) return undefined;
   const { chainId } = call;
 
@@ -193,12 +242,13 @@ function addressIn(word: Hex): Address | undefined {
   return address === zeroAddress ? undefined : address;
 }
 
-function decodeExact(data: string | undefined) {
+// The call as the ABI encodes it, or undefined when its bytes say anything more: trailing data, dirty padding.
+function decodeExact<const abi extends typeof LIFI_ABI | typeof PROXY_ABI>(abi: abi, data: string | undefined) {
   if (!data) return undefined;
   const hex = data.toLowerCase() as Hex;
   try {
-    const call = decodeFunctionData({ abi: LIFI_ABI, data: hex });
-    return encodeFunctionData({ abi: LIFI_ABI, ...call }) === hex ? call : undefined;
+    const call = decodeFunctionData({ abi, data: hex });
+    return encodeFunctionData({ abi, ...call } as Parameters<typeof encodeFunctionData>[0]) === hex ? call : undefined;
   } catch {
     return undefined;
   }
