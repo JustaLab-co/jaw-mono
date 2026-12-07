@@ -133,21 +133,21 @@ type PendingRecoveryRequest = {
     executeTxHash: Hex | null;
     reason: string | null;
   }>;
-  /** The request as each network's chain holds it; pending: null where the read failed */
-  onChain?: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  /** The request as each network's chain holds it; pending: null where the read failed or could not be checked; executed where it completed */
+  onChain?: Array<{ chainId: number; pending: boolean | null; executeAt: string | null; executed?: true }>;
   /** Present when not empty: the networks where the manager may hold the request and could not be read */
   uncheckedChainIds?: number[];
 };
 
 /** The same fields, closed on every network, while its approvals stay valid until `expiry` */
 type ClosedRecoveryRequest = Omit<PendingRecoveryRequest, 'onChain' | 'uncheckedChainIds'> & {
-  onChain: Array<{ chainId: number; pending: boolean | null; executeAt: string | null }>;
+  onChain: Array<{ chainId: number; pending: boolean | null; executeAt: string | null; executed?: true }>;
   /** Whether the approvals reached the threshold, as the recovery service's statuses show it; null when they do not say */
   thresholdReached: boolean | null;
 };
 ```
 
-A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). A network the service still reports as waiting out the delay, whose manager was read and holds no request, does not keep a request open: it was cancelled straight on that network, or completed there. `pending` is read from the requests the service lists as pending, for at most 20 pages, with `pendingIncomplete: true` when that list was cut there, and from the account's recent requests, those opened in the last 30 days. A request the service lists as closed is read only while it is that recent. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
+A request in `pending` is open somewhere: the recovery service lists it as pending on a network, a network's recovery manager holds it whatever the service reports, or a network where the manager may hold it could not be read (`uncheckedChainIds`). A network where the service says the request landed and still reports it open there (waiting out the delay, or on a network where recovery is switched off or with a cancel that did not land, after it landed), and whose manager holds no request, keeps the request open only while that cannot be checked. When the request's new passkey is an owner of the account there, the recovery completed there, and `onChain` marks that network `executed`. Otherwise the request counts as closed there, cancelled straight on that network, only when the read is shown to be from after the request landed: the transaction that landed it is in the block the manager was read at, or an earlier one. Without that, as on a node that has not seen the request land yet, the network says `pending: null` and is listed in `uncheckedChainIds`. `pending` is read from the requests the service lists as pending, for at most 20 pages, with `pendingIncomplete: true` when that list was cut there, and from the account's recent requests, those opened in the last 30 days. A request the service lists as closed is read only while it is that recent. A request in `closedWithValidApprovals` is closed everywhere, but the approvals collected for it stay valid until its `expiry`. It is read from the account's recent requests, and `recentIncomplete` is `true` when those could not be read in full. Both groups are described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response). See [useRecoveryStatus](/wagmi/useRecoveryStatus) for `CeremonyChainStatus`.
 
 ## Query Key
 

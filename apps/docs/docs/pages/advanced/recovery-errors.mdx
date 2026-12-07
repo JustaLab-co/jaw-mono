@@ -77,7 +77,7 @@ function describeRecoveryError(error: unknown): RecoveryErrorDescription;
 - any of these after it crossed the provider as a JSON-RPC error, read from its `data`;
 - any of these wrapped as the `cause` of another error.
 
-Anything else, [`RecoveryNetworkCancelError`](#recoverynetworkcancelerror), [`OwnerNotRemovedError`](#ownernotremovederror) and [`SignerNotOwnerError`](#signernotownererror) included, is `{ kind: 'unknown', retry: { kind: 'no' }, stored: null }`. It is pure and never throws, so the keys.jaw.id screens and your app describe the same failure the same way.
+Anything else, [`RecoveryNetworkCancelError`](#recoverynetworkcancelerror), [`OwnerNotRemovedError`](#ownernotremovederror), [`OwnerRemovalUnconfirmedError`](#ownerremovalunconfirmederror), [`OwnerNotListedError`](#ownernotlistederror) and [`SignerNotOwnerError`](#signernotownererror) included, is `{ kind: 'unknown', retry: { kind: 'no' }, stored: null }`. It is pure and never throws, so the keys.jaw.id screens and your app describe the same failure the same way.
 
 Every description has `kind`, `retry` and `stored`. These kinds carry more fields:
 
@@ -322,7 +322,7 @@ Thrown by [`account.cancelRecoveryOnNetwork()`](/account/cancelRecoveryOnNetwork
 
 ### OwnerNotRemovedError
 
-Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation landed and did not remove the owner: the operation failed inside its transaction, or the network still lists the owner at the block the transaction landed in. The owner can still sign for the account on that network.
+Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation landed and is known not to have removed the owner: the operation failed inside its transaction, or the network still lists the owner at the block the transaction landed in or a later one. The owner can still sign for the account on that network.
 
 | Field             | Type     | Description                                                              |
 | ----------------- | -------- | ------------------------------------------------------------------------ |
@@ -334,9 +334,37 @@ Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation lan
 
 `describeRecoveryError` gives `unknown` for it. Check it with `instanceof OwnerNotRemovedError`, and read the owners again with [`account.listOwners()`](/account/listOwners) before trying again.
 
+### OwnerRemovalUnconfirmedError
+
+Thrown by [`account.removeOwner()`](/account/removeOwner) when its operation landed and succeeded, but no read of the owners afterwards answered, so whether the owner is gone is not known yet. The transaction is on the network: read the owners again with [`account.listOwners()`](/account/listOwners) before sending another removal, which would be a second paid transaction.
+
+| Field             | Type      | Description                                                                      |
+| ----------------- | --------- | -------------------------------------------------------------------------------- |
+| `code`            | `-32603`  | The JSON-RPC internal error                                                      |
+| `ownerBytes`      | `Hex`     | The owner the removal was for                                                    |
+| `chainId`         | `number`  | The network the removal was sent on                                              |
+| `transactionHash` | `Hex`     | The transaction the operation landed in                                          |
+| `cause`           | `unknown` | Why the last read of the owners failed                                           |
+| `data`            | `object`  | `{ name: 'OwnerRemovalUnconfirmedError', ownerBytes, chainId, transactionHash }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof OwnerRemovalUnconfirmedError`.
+
+### OwnerNotListedError
+
+Thrown by [`account.removeOwner()`](/account/removeOwner) when the owner is not an owner of the account on the connected network: it was removed already, or never added there. Nothing is sent. After a removal whose answer did not arrive, this is how a second call says the owner is gone.
+
+| Field        | Type     | Description                                            |
+| ------------ | -------- | ------------------------------------------------------ |
+| `code`       | `-32602` | The JSON-RPC invalid params error                      |
+| `ownerBytes` | `Hex`    | The owner bytes the removal was asked for              |
+| `chainId`    | `number` | The connected network                                  |
+| `data`       | `object` | `{ name: 'OwnerNotListedError', ownerBytes, chainId }` |
+
+`describeRecoveryError` gives `unknown` for it. Check it with `instanceof OwnerNotListedError`.
+
 ### SignerNotOwnerError
 
-Thrown by a send ([`account.sendTransaction()`](/account/sendTransaction), [`account.sendCalls()`](/account/sendCalls), and the methods that send through them) when the bundler refuses the operation for its signature and the network says the key the `Account` signs with is not an owner of the account there. That is a passkey another owner removed, for example the old passkey after a recovery: it can still open the account's screens on a device that has it stored, but can no longer sign for the account. Its message is "This passkey no longer controls this account on" the network's name. When the owners cannot be read, or the key is still an owner, the send throws the bundler's own error instead.
+Thrown by a send ([`account.sendTransaction()`](/account/sendTransaction), [`account.sendCalls()`](/account/sendCalls), and the methods that send through them) when the bundler refuses the operation for the account's own signature (AA24) and the network says the key the `Account` signs with is not an owner of the account there. That is a passkey another owner removed, for example the old passkey after a recovery: it can still open the account's screens on a device that has it stored, but can no longer sign for the account. Its message is "This passkey no longer controls this account on" the network's name. A refusal of the paymaster's signature (AA34) is not one, whatever code the bundler sends it with. The owners are read once, waiting at most five seconds: when they cannot be read in that time, or the key is still an owner, the send throws the bundler's own error instead.
 
 | Field     | Type      | Description                                         |
 | --------- | --------- | --------------------------------------------------- |
