@@ -7,7 +7,7 @@
  * answer it hands back, the refusal it passes through untouched, when it reads at all, the cache
  * entry it fills and the reads it refreshes after a change.
  */
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -25,7 +25,9 @@ import type { Address, EIP1193Parameters, Hex } from 'viem';
 import {
   type Ceremony,
   type CeremonyApproval,
+  type CeremonyChainStatus,
   type CreatedCeremony,
+  type PendingRecoveryRequest,
   type RecoveryCancelResult,
   type RecoverySetupResult,
   type RecoveryState,
@@ -116,6 +118,9 @@ const REFUSAL = {
 /** What a wallet refuses the methods in its `refused` set with: REFUSAL unless a test says otherwise. */
 let refusal: unknown = REFUSAL;
 
+/** Answers a test gives in place of ANSWERS, worked out each time the method is asked. */
+let answering: Partial<Record<string, () => unknown>> = {};
+
 /** A refusal whose data says whether the change was kept: true, or null when it cannot be told. */
 const refusalKept = (stored: boolean | null) => ({
   code: -32603,
@@ -141,6 +146,8 @@ function walletConnector(id: string, address: Address) {
           request: async (args: EIP1193Parameters) => {
             requests.push(args);
             if (refused.has(args.method)) throw refusal;
+            const answer = answering[args.method];
+            if (answer) return answer();
             if (!(args.method in ANSWERS)) throw new Error(`unexpected ${args.method}`);
             return ANSWERS[args.method];
           },
@@ -235,6 +242,7 @@ const sent = (wallet: Wallet, method: string) => wallet.requests.filter((request
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   refusal = REFUSAL;
+  answering = {};
   makeConfig();
   // Queries fail on the first refusal, as an app that handles its own retries sets them.
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -953,5 +961,279 @@ describe('useCancelRecovery and the request’s status', () => {
     await settle();
 
     expect(statusReads(OTHER_REQUEST_ID)).toHaveLength(1);
+  });
+});
+
+describe('a recovery change that lands after the wallet answers', () => {
+  /** How long a relayed cancel took to land after the wallet answered, in a run against the real backend. */
+  const LANDS_AFTER_MS = 3_800;
+  /** How long an app that does nothing itself waits, at most, to see a landed change. */
+  const SHOWN_WITHIN_MS = 10_000;
+  const EXECUTE_AT = '2030-01-03T00:00:00.000Z';
+
+  /** CEREMONY with its one network in `status`. */
+  const ceremonyAt = (status: CeremonyChainStatus, executeAt: string | null = null): Ceremony => ({
+    ...CEREMONY,
+    collected: 2,
+    chains: [{ ...CEREMONY.chains[0], status, executeAt }],
+  });
+  /** The request as wallet_getRecovery lists it in `pending`, its one network in `status`. */
+  const openAt = (status: CeremonyChainStatus, executeAt: string | null = null): PendingRecoveryRequest => ({
+    requestId: REQUEST_ID,
+    account: ACCOUNT,
+    subject: SUBJECT,
+    expiry: STARTED.expiry,
+    createdAt: CEREMONY.createdAt,
+    chains: [{ ...CEREMONY.chains[0], status, executeAt }],
+    onChain: [{ chainId: 84_532, pending: executeAt !== null, executeAt }],
+  });
+  const OPEN = openAt('REQUESTED', EXECUTE_AT);
+  const UPDATED: RecoveryState = {
+    chains: [{ chainId: 84_532, status: 'OK', deployed: true, enrolled: true, threshold: 2, recoveries: [] }],
+    pending: [],
+  };
+
+  /** When the change the wallet answered lands: unset until the wallet answers it. */
+  let landsAt: number | undefined;
+  /** Before the wallet answers, after it answered, and once the change landed. */
+  const stage = <T>(before: T, answered: T, landed: T): T =>
+    landsAt === undefined ? before : Date.now() < landsAt ? answered : landed;
+  /** The wallet's answer to a change, which lands LANDS_AFTER_MS after it. */
+  const answerThenLand = (answer: unknown) => () => {
+    landsAt = Date.now() + LANDS_AFTER_MS;
+    return answer;
+  };
+
+  /** Moves the clock on by `ms`, letting the hooks run on the way. */
+  async function advance(ms: number) {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  /** Lets the hooks run on the clock until `check` holds. */
+  async function advanceUntil(check: () => boolean, what: string) {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await advance(5);
+    }
+    throw new Error(`timed out waiting for ${what}`);
+  }
+
+  /** Renders `use` in a tree of its own, as a dialog an app closes, under the same providers. */
+  async function renderApart<T>(use: () => T) {
+    const seen: { result?: T } = {};
+    function Probe() {
+      seen.result = use();
+      return null;
+    }
+    const element = document.createElement('div');
+    document.body.appendChild(element);
+    const apart = createRoot(element);
+    const tree = createElement(
+      WagmiProvider,
+      { config, reconnectOnMount: false },
+      createElement(QueryClientProvider, { client: queryClient }, createElement(Probe))
+    );
+    await act(async () => apart.render(tree as never));
+    return {
+      read: () => {
+        if (!seen.result) throw new Error('the hook never rendered');
+        return seen.result;
+      },
+      unmount: () => {
+        act(() => apart.unmount());
+        element.remove();
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    landsAt = undefined;
+  });
+
+  afterEach(() => {
+    // Unmounted while the clock is still fake, so what the hooks set on it is cleared there.
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it('takes a cancelled request out of pending and shows it cancelled once the cancel lands, with nothing done by the app', async () => {
+    connect(jaw, ACCOUNT);
+    answering = {
+      wallet_cancelRecovery: answerThenLand(CANCEL),
+      wallet_getRecovery: () => stage({ ...STATE, pending: [OPEN] }, { ...STATE, pending: [OPEN] }, STATE),
+      wallet_getRecoveryStatus: () =>
+        stage(ceremonyAt('REQUESTED', EXECUTE_AT), ceremonyAt('REQUESTED', EXECUTE_AT), ceremonyAt('CANCELLED')),
+    };
+    const hook = await render(() => ({
+      recovery: useRecovery(),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      cancel: useCancelRecovery(),
+    }));
+    await advanceUntil(() => hook().recovery.isSuccess && hook().status.isSuccess, 'the first reads');
+    // Read before the change, as a screen that shows it does: a hook's result renders again only
+    // for what was read from it.
+    expect(hook().recovery.data?.pending).toEqual([OPEN]);
+    expect(hook().status.data?.chains.map((chain) => chain.status)).toEqual(['REQUESTED']);
+
+    act(() => hook().cancel.mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => hook().cancel.isSuccess, 'the cancel to be sent');
+    await advance(SHOWN_WITHIN_MS);
+
+    expect(hook().recovery.data?.pending).toEqual([]);
+    expect(hook().status.data?.chains.map((chain) => chain.status)).toEqual(['CANCELLED']);
+  });
+
+  it('takes a cancelled request out of pending once it lands after a failure that cannot tell whether the cancel was kept', async () => {
+    connect(jaw, ACCOUNT);
+    answering = {
+      wallet_cancelRecovery: () => {
+        landsAt = Date.now() + LANDS_AFTER_MS;
+        throw refusalKept(null);
+      },
+      wallet_getRecovery: () => stage({ ...STATE, pending: [OPEN] }, { ...STATE, pending: [OPEN] }, STATE),
+    };
+    const hook = await render(() => ({ recovery: useRecovery(), cancel: useCancelRecovery() }));
+    await advanceUntil(() => hook().recovery.isSuccess, 'the first read');
+    expect(hook().recovery.data?.pending).toEqual([OPEN]);
+
+    act(() => hook().cancel.mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => hook().cancel.isError, 'the failure');
+    await advance(SHOWN_WITHIN_MS);
+
+    expect(hook().recovery.data?.pending).toEqual([]);
+  });
+
+  it('stops reading again within minutes when the cancel never lands', async () => {
+    connect(jaw, ACCOUNT);
+    answering = { wallet_getRecovery: () => ({ ...STATE, pending: [OPEN] }) };
+    const hook = await render(() => ({
+      recovery: useRecovery(),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      cancel: useCancelRecovery(),
+    }));
+    await advanceUntil(() => hook().recovery.isSuccess && hook().status.isSuccess, 'the first reads');
+
+    act(() => hook().cancel.mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => hook().cancel.isSuccess, 'the cancel to be sent');
+    await advance(5 * 60_000);
+    const reads = jaw.requests.length;
+    await advance(60 * 60_000);
+
+    expect(jaw.requests).toHaveLength(reads);
+    expect(hook().recovery.data?.pending).toEqual([OPEN]);
+  });
+
+  it('reads nothing more once the component that cancelled unmounts, though the state is still on screen', async () => {
+    connect(jaw, ACCOUNT);
+    answering = { wallet_getRecovery: () => ({ ...STATE, pending: [OPEN] }) };
+    const shown = await render(() => ({
+      recovery: useRecovery(),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+    }));
+    const dialog = await renderApart(() => useCancelRecovery());
+    await advanceUntil(() => shown().recovery.isSuccess && shown().status.isSuccess, 'the first reads');
+
+    act(() => dialog.read().mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => dialog.read().isSuccess, 'the cancel to be sent');
+    await advanceUntil(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read at the answer');
+    dialog.unmount();
+    const reads = jaw.requests.length;
+    await advance(5 * 60_000);
+
+    expect(jaw.requests).toHaveLength(reads);
+  });
+
+  it('reads nothing later for a cancel answered once the component that sent it unmounted', async () => {
+    connect(jaw, ACCOUNT);
+    let answer: () => void = () => undefined;
+    answering = {
+      wallet_getRecovery: () => ({ ...STATE, pending: [OPEN] }),
+      wallet_cancelRecovery: () => new Promise((resolve) => (answer = () => resolve(CANCEL))),
+    };
+    const shown = await render(() => useRecovery());
+    const dialog = await renderApart(() => useCancelRecovery());
+    await advanceUntil(() => shown().isSuccess, 'the first read');
+
+    act(() => dialog.read().mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => sent(jaw, 'wallet_cancelRecovery').length === 1, 'the cancel to reach the wallet');
+    dialog.unmount();
+    answer();
+    await advanceUntil(() => sent(jaw, 'wallet_getRecovery').length === 2, 'the read at the answer');
+    await advance(5 * 60_000);
+
+    expect(sent(jaw, 'wallet_getRecovery')).toHaveLength(2);
+  });
+
+  it('shows the request an approval queued as waiting on its network once it lands, with nothing done by the app', async () => {
+    answering = {
+      wallet_approveRecovery: answerThenLand(APPROVAL),
+      wallet_getRecovery: () =>
+        stage(
+          { ...STATE, pending: [openAt('COLLECTING')] },
+          { ...STATE, pending: [openAt('PENDING')] },
+          { ...STATE, pending: [OPEN] }
+        ),
+      wallet_getRecoveryStatus: () =>
+        stage(ceremonyAt('COLLECTING'), ceremonyAt('PENDING'), ceremonyAt('REQUESTED', EXECUTE_AT)),
+    };
+    const hook = await render(() => ({
+      recovery: useRecovery({ address: ACCOUNT }),
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      approve: useApproveRecovery(),
+    }));
+    await advanceUntil(() => hook().recovery.isSuccess && hook().status.isSuccess, 'the first reads');
+    expect(hook().status.data?.chains.map((chain) => chain.status)).toEqual(['COLLECTING']);
+    expect(hook().recovery.data?.pending).toEqual([openAt('COLLECTING')]);
+
+    act(() => hook().approve.mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => hook().approve.isSuccess, 'the approval');
+    await advance(SHOWN_WITHIN_MS);
+
+    expect(hook().approve.data).toEqual({ collected: 2, threshold: 2, queued: true });
+    expect(hook().status.data?.chains).toEqual([{ ...CEREMONY.chains[0], status: 'REQUESTED', executeAt: EXECUTE_AT }]);
+    expect(hook().recovery.data?.pending).toEqual([OPEN]);
+  });
+
+  it('reads the request once, at the answer, after an approval that queues nothing', async () => {
+    answering = { wallet_approveRecovery: () => ({ collected: 1, threshold: 2, queued: false }) };
+    const hook = await render(() => ({
+      status: useRecoveryStatus({ requestId: REQUEST_ID }),
+      approve: useApproveRecovery(),
+    }));
+    await advanceUntil(() => hook().status.isSuccess, 'the first read');
+
+    act(() => hook().approve.mutate({ requestId: REQUEST_ID }));
+    await advanceUntil(() => hook().approve.isSuccess, 'the approval');
+    await advance(5 * 60_000);
+
+    expect(sent(jaw, 'wallet_getRecoveryStatus')).toHaveLength(2);
+  });
+
+  it('shows the new config once the setup lands, with nothing done by the app', async () => {
+    connect(jaw, ACCOUNT);
+    answering = {
+      wallet_setupRecovery: answerThenLand(SETUP),
+      wallet_getRecovery: () => stage(STATE, STATE, UPDATED),
+    };
+    const hook = await render(() => ({ recovery: useRecovery(), setup: useSetupRecovery() }));
+    await advanceUntil(() => hook().recovery.isSuccess, 'the first read');
+    expect(hook().recovery.data).toEqual(STATE);
+
+    act(() =>
+      hook().setup.mutate({
+        recoveries: [
+          { commitment: COMMITMENT, delay: 60 },
+          { commitment: `0x${'55'.repeat(64)}`, delay: 60 },
+        ],
+        threshold: 2,
+      })
+    );
+    await advanceUntil(() => hook().setup.isSuccess, 'the setup to be sent');
+    await advance(SHOWN_WITHIN_MS);
+
+    expect(hook().recovery.data).toEqual(UPDATED);
   });
 });

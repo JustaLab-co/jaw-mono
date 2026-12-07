@@ -3,7 +3,14 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { type Config, type ResolvedRegister, useAccount, useChainId, useConfig, useConnectors } from 'wagmi';
 import { type UseMutationParameters, type UseQueryParameters, type UseQueryReturnType } from 'wagmi/query';
-import { type UseMutationResult, useMutation, useQuery, useQueryClient, skipToken } from '@tanstack/react-query';
+import {
+  type QueryKey,
+  type UseMutationResult,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  skipToken,
+} from '@tanstack/react-query';
 import type { EIP1193Provider } from 'viem';
 import { describeRecoveryError } from '@jaw.id/core';
 import {
@@ -68,6 +75,48 @@ function storedOf(error: unknown, depth = 0): boolean | null | undefined {
 function mayHaveLanded(error: unknown): boolean {
   if (describeRecoveryError(error).stored === true) return true;
   return storedOf(error) === null;
+}
+
+/**
+ * When the reads a recovery change touches are read again after the one made
+ * at the wallet's answer, in ms from that answer. A relayed setup or cancel,
+ * and a request an approval queued, land on their networks seconds after the
+ * answer, so the read made at it can still show the state before them.
+ */
+const LANDING_READS_MS = [2_000, 4_000, 8_000, 16_000, 32_000, 64_000];
+
+/**
+ * Reads the given queries again over the minute after a recovery change was
+ * answered, so the change shows once it lands. The reads stop after the last
+ * of LANDING_READS_MS, or when the component that made the change unmounts;
+ * a change answered once it unmounted schedules none.
+ */
+function useLandingReads(): (queryKeys: readonly QueryKey[]) => void {
+  const queryClient = useQueryClient();
+  const mounted = useRef(false);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+
+  useEffect(() => {
+    mounted.current = true;
+    const scheduled = timers.current;
+    return () => {
+      mounted.current = false;
+      for (const timer of scheduled) clearTimeout(timer);
+      scheduled.clear();
+    };
+  }, []);
+
+  return (queryKeys) => {
+    if (!mounted.current) return;
+    for (const delay of LANDING_READS_MS) {
+      const timer = setTimeout(() => {
+        timers.current.delete(timer);
+        // A read still on its way is left to finish: the next one comes soon enough.
+        for (const queryKey of queryKeys) void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+      }, delay);
+      timers.current.add(timer);
+    }
+  };
 }
 
 // ============================================================================
@@ -400,8 +449,10 @@ export namespace useSetupRecovery {
  * Hook to set up or edit recovery for the connected account. The app passes
  * the whole end state, every method and the threshold; the wallet shows the
  * account's current config and the changes, and the user approves or declines.
- * Nothing on that screen is editable. On success every `useRecovery` query is
- * invalidated, so the new config shows without the app doing anything.
+ * Nothing on that screen is editable. The wallet answers once the change is
+ * relayed, before it lands: every `useRecovery` query is invalidated then, and
+ * again over the next minute while this hook stays mounted, so the new config
+ * shows once it lands without the app doing anything.
  *
  * @example
  * ```tsx
@@ -423,6 +474,7 @@ export function useSetupRecovery<config extends Config = ResolvedRegister['confi
   const { mutation } = parameters;
   const config = useConfig(parameters as { config?: Config });
   const queryClient = useQueryClient();
+  const readUntilLanded = useLandingReads();
 
   return useMutation({
     ...mutation,
@@ -434,11 +486,15 @@ export function useSetupRecovery<config extends Config = ResolvedRegister['confi
     // emits. Invalidating here is what that listener was for.
     onSuccess: (...args) => {
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      readUntilLanded([['recovery']]);
       return mutation?.onSuccess?.(...args);
     },
     // A change whose failure says it was kept, or cannot tell, is read again too.
     onError: (...args) => {
-      if (mayHaveLanded(args[0])) void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+      if (mayHaveLanded(args[0])) {
+        void queryClient.invalidateQueries({ queryKey: ['recovery'] });
+        readUntilLanded([['recovery']]);
+      }
       return mutation?.onError?.(...args);
     },
   }) as useSetupRecovery.ReturnType<config, context>;
@@ -472,9 +528,12 @@ export namespace useCancelRecovery {
 /**
  * Hook to veto a pending recovery request on every chain it reached. Its data
  * is the relayed batch and `networks`: every network of the request, with
- * whether the cancel was sent there or why it was skipped. On success, or a
+ * whether the cancel was sent there or why it was skipped. The wallet answers
+ * once the cancel is relayed, seconds before it lands. On success, or a
  * failure that says the cancel was kept or cannot tell, every `useRecovery`
- * query and the `useRecoveryStatus` query of that request are invalidated.
+ * query and the `useRecoveryStatus` query of that request are invalidated
+ * then, and again over the next minute while this hook stays mounted, so the
+ * request leaves `pending` once the cancel lands.
  *
  * @example
  * ```tsx
@@ -489,6 +548,7 @@ export function useCancelRecovery<config extends Config = ResolvedRegister['conf
   const { mutation } = parameters;
   const config = useConfig(parameters as { config?: Config });
   const queryClient = useQueryClient();
+  const readUntilLanded = useLandingReads();
 
   return useMutation({
     ...mutation,
@@ -498,15 +558,19 @@ export function useCancelRecovery<config extends Config = ResolvedRegister['conf
     mutationKey: ['cancelRecovery'],
     onSuccess: (...args) => {
       const [, variables] = args;
+      const status = getRecoveryStatusQueryKey({ requestId: variables.requestId });
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
-      void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+      void queryClient.invalidateQueries({ queryKey: status });
+      readUntilLanded([['recovery'], status]);
       return mutation?.onSuccess?.(...args);
     },
     onError: (...args) => {
       const [error, variables] = args;
       if (mayHaveLanded(error)) {
+        const status = getRecoveryStatusQueryKey({ requestId: variables.requestId });
         void queryClient.invalidateQueries({ queryKey: ['recovery'] });
-        void queryClient.invalidateQueries({ queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }) });
+        void queryClient.invalidateQueries({ queryKey: status });
+        readUntilLanded([['recovery'], status]);
       }
       return mutation?.onError?.(...args);
     },
@@ -549,11 +613,13 @@ export namespace useRecovery {
  * connector and none given it stays off, and a forced read fails saying so.
  * Read again after `useSetupRecovery`, `useCancelRecovery`, `useStartRecovery`
  * and `useApproveRecovery` succeed, or fail in a way that says the change was
- * kept or cannot tell. A read counts as fresh for 30 seconds: within them, a
- * window focus or another component mounting the same query does not read
- * again, and after them either one does. Set `query.refetchInterval` to follow
- * a request someone else starts as it happens. `query.enabled` may be a
- * boolean or a function of the query.
+ * kept or cannot tell, and over the next minute after a setup, a cancel or an
+ * approval that queued the request, which land after the wallet answers them.
+ * A read counts as fresh for 30 seconds: within them, a window focus or
+ * another component mounting the same query does not read again, and after
+ * them either one does. Set `query.refetchInterval` to follow a request
+ * someone else starts as it happens. `query.enabled` may be a boolean or a
+ * function of the query.
  *
  * @example
  * ```tsx
@@ -714,9 +780,11 @@ export namespace useRecoveryStatus {
 /**
  * Hook to follow a recovery request: the approvals collected so far and its
  * state on every chain. Needs no connection. Read again after
- * `useApproveRecovery` succeeds for that request. A read counts as fresh for
- * 30 seconds: within them, a window focus or another component mounting the
- * same query does not read again, and after them either one does. Set
+ * `useApproveRecovery` or `useCancelRecovery` succeeds for that request, and
+ * over the next minute after a cancel or an approval that queued it, which
+ * land after the wallet answers them. A read counts as fresh for 30 seconds:
+ * within them, a window focus or another component mounting the same query
+ * does not read again, and after them either one does. Set
  * `query.refetchInterval` to follow it live.
  *
  * @example
@@ -779,7 +847,10 @@ export namespace useApproveRecovery {
 /**
  * Hook to approve a recovery request as one of its guardians, with the JAW
  * wallet or any connected wallet. On success every `useRecovery` query and the
- * `useRecoveryStatus` query of that request are invalidated.
+ * `useRecoveryStatus` query of that request are invalidated. An approval that
+ * queued the request (`queued` true) is answered before the request lands on
+ * its networks: those queries are invalidated again over the next minute
+ * while this hook stays mounted, so the request shows once it landed.
  *
  * @example
  * ```tsx
@@ -798,6 +869,7 @@ export function useApproveRecovery<config extends Config = ResolvedRegister['con
   const { mutation } = parameters;
   const config = useConfig(parameters as { config?: Config });
   const queryClient = useQueryClient();
+  const readUntilLanded = useLandingReads();
 
   return useMutation({
     ...mutation,
@@ -806,11 +878,12 @@ export function useApproveRecovery<config extends Config = ResolvedRegister['con
     },
     mutationKey: ['approveRecovery'],
     onSuccess: (...args) => {
-      const [, variables] = args;
+      const [approval, variables] = args;
+      const status = getRecoveryStatusQueryKey({ requestId: variables.requestId });
       void queryClient.invalidateQueries({ queryKey: ['recovery'] });
-      void queryClient.invalidateQueries({
-        queryKey: getRecoveryStatusQueryKey({ requestId: variables.requestId }),
-      });
+      void queryClient.invalidateQueries({ queryKey: status });
+      // Short of the threshold nothing lands later: the approval is counted at the answer.
+      if (isRecord(approval) && approval.queued === true) readUntilLanded([['recovery'], status]);
       return mutation?.onSuccess?.(...args);
     },
     onError: (...args) => {
