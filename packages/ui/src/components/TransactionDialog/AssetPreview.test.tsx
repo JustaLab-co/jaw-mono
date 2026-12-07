@@ -48,10 +48,12 @@ const render = (props: { assetsOut?: AssetDelta[]; assetsIn?: AssetDelta[]; erro
   );
 
 describe('AssetPreview', () => {
-  it('warns that balance changes are unknown when the simulation failed', () => {
-    const html = render({ error: true });
-    expect(html).toContain(WARNING);
-    expect(html).toContain('review each call before you approve');
+  it('renders nothing when the simulation failed', () => {
+    expect(render({ error: true })).toBe('');
+  });
+
+  it('renders none of the rows of a simulation it could not read in full', () => {
+    expect(render({ assetsOut: [usdcOut], assetsIn: [ethIn], error: true })).toBe('');
   });
 
   it('renders nothing when the simulation succeeded with no balance changes', () => {
@@ -165,10 +167,6 @@ describe('AssetPreview rows, prices and tooltips', () => {
     const out = html({ assetsOut: [usdc], chainId: 8453 });
     expect(out).toContain('/tokens/8453/');
     expect(html({ assetsOut: [usdc] })).not.toContain('<img');
-  });
-
-  it('the failure notice is an alert', () => {
-    expect(html({ error: true })).toContain('role="alert"');
   });
 
   it('two rows show, the third collapses behind +1 and expands and collapses again', async () => {
