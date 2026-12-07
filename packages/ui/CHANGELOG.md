@@ -1,3 +1,9 @@
+## 1.22.6 (2026-12-07)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.18.2
+
 ## 1.22.5 (2026-12-07)
 
 ### 🩹 Fixes

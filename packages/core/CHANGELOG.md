@@ -1,3 +1,13 @@
+## 1.18.2 (2026-12-07)
+
+### 🩹 Fixes
+
+- **core:** refuse a field type with a malformed array suffix that reaches a struct ([#742](https://github.com/JustaLab-co/jaw-mono/pull/742))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.18.1 (2026-12-07)
 
 ### 🩹 Fixes
