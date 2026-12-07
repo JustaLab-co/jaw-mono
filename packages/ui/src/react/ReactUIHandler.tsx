@@ -2572,6 +2572,7 @@ function PermissionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -2862,6 +2863,11 @@ function PermissionDialogWrapper({
       onApprove(result);
     } catch (error) {
       console.error('Permission grant failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        setStatus('');
+        return;
+      }
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
       if (isPasskeyCancel(error)) {
@@ -3245,6 +3251,7 @@ function RevokePermissionDialogWrapper({
     setSelectedFeeToken,
     isPayingWithErc20,
     refetch: retryEstimation,
+    markFeeRefused,
     estimatingTokenCosts,
   } = useGasEstimation({
     account,
@@ -3526,6 +3533,11 @@ function RevokePermissionDialogWrapper({
       onApprove(result.pending ? { success: true, pending: true } : { success: true });
     } catch (error) {
       console.error('Permission revoke failed:', error);
+      // The paymaster refused the fee token: the dialog stays open on another token to pay with.
+      if (markFeeRefused(error)) {
+        setStatus('');
+        return;
+      }
       const errorObj = error instanceof Error ? error : new Error(String(error));
       setStatus(`Error: ${errorObj.message}`);
       if (isPasskeyCancel(error)) {
