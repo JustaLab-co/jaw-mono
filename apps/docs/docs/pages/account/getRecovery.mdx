@@ -1,0 +1,189 @@
+# account.getRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Get the account's recovery setup on every network that supports recovery, and its recovery requests in two groups: those open somewhere, and those closed everywhere whose guardian approvals have not expired yet. A read: nothing is signed.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async getRecovery(): Promise<RecoveryState>
+```
+
+## Parameters
+
+None. It reads this account's own address.
+
+## Returns
+
+`Promise<RecoveryState>` - The setup per network and the requests in their two groups.
+
+```typescript
+type RecoveryState = {
+  /** The recovery config on every recovery-supported chain */
+  chains: RecoveryChainConfig[];
+  /** The requests open somewhere, newest first */
+  pending: PendingRecoveryRequest[];
+  /** The requests closed everywhere whose approvals have not expired, newest first */
+  closedWithValidApprovals?: ClosedRecoveryRequest[];
+  /** True when the requests the service lists as pending could not all be read: pending holds the ones read */
+  pendingIncomplete?: boolean;
+  /** True when the account's recent requests could not be read in full */
+  recentIncomplete?: boolean;
+};
+
+/** Narrow on `status` before reading the other fields */
+type RecoveryChainConfig =
+  | {
+      chainId: number;
+      status: 'OK';
+      /** Whether the account has code on this chain */
+      deployed: boolean;
+      /** Whether the recovery manager is an owner of the account */
+      enrolled: boolean;
+      /** The approvals a recovery request needs: 1 when never set */
+      threshold: number;
+      /** The guardians the manager holds for the account */
+      recoveries: RecoveryMethod[];
+    }
+  | {
+      chainId: number;
+      /** The chain did not answer: nothing about the account there is known */
+      status: 'UNREACHABLE';
+      deployed: null;
+      enrolled: null;
+      threshold: null;
+      recoveries: null;
+    };
+
+type RecoveryMethod = {
+  recoveryId: Hex;
+  /** The contract that checks this guardian's approvals */
+  provider: Address;
+  /** A 32-byte padded address or a 64-byte passkey public key */
+  commitment: Hex;
+  /** Seconds between a recovery request and its execution */
+  delay: number;
+  /** Whether provider is SIGNATURE_RECOVERY_PROVIDER_ADDRESS */
+  recognized: boolean;
+};
+
+type PendingRecoveryRequest = {
+  requestId: Hex;
+  account: Address;
+  /** The new owner: 32 bytes (padded address) or 64 bytes (passkey x, y) */
+  subject: Hex;
+  /** ISO 8601 */
+  expiry: string;
+  /** ISO 8601 */
+  createdAt: string;
+  /** The request on each network, as the recovery service tracks it */
+  chains: CeremonyChain[];
+  /** The request as each network's recovery manager holds it: its own networks, then the account's other recovery networks */
+  onChain?: RecoveryRequestOnChain[];
+  /** Present when not empty: the networks where the manager may hold the request and could not be read, ascending */
+  uncheckedChainIds?: number[];
+};
+
+type ClosedRecoveryRequest = {
+  requestId: Hex;
+  account: Address;
+  subject: Hex;
+  /** ISO 8601: until then the approvals collected for it stay valid */
+  expiry: string;
+  /** ISO 8601 */
+  createdAt: string;
+  chains: CeremonyChain[];
+  onChain: RecoveryRequestOnChain[];
+  /** Whether the approvals reached the threshold, as the service's statuses show it; null when they do not say */
+  thresholdReached: boolean | null;
+};
+
+type RecoveryRequestOnChain = {
+  chainId: number;
+  /** true: held, and can complete from executeAt; false: none by this id; null: nothing is known (the read failed, or could not be checked) */
+  pending: boolean | null;
+  /** ISO 8601; null unless pending */
+  executeAt: string | null;
+  /** Set where the request landed, the manager holds none and its new passkey is an owner: the recovery completed there */
+  executed?: true;
+};
+```
+
+Every field and every status is described under [wallet_getRecovery](/api-reference/wallet_getRecovery#response), and the request statuses under [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus#request-statuses).
+
+## Behavior
+
+1. Reads the recovery setup on every network that supports recovery, and the account's requests in two reads that go out side by side:
+   - **Open requests**: the requests the recovery service lists as pending, whatever their age, 50 to a page for at most 20 pages (`MAX_CEREMONY_LIST_PAGES`). The service looks through at most 500 of the account's requests for each page. A page that cannot be read throws `RecoveryBackendError`. A list still paging after 20 pages is cut there: the requests read are kept and `pendingIncomplete` is `true`
+   - **Recent requests**: the requests opened within the last 30 days (`RECOVERY_APPROVAL_LIFETIME_SECONDS`, the time their guardian approvals stay valid), whatever status the recovery service gives each one, newest first, 50 to a page for at most 4 pages (`MAX_RECENT_REQUEST_PAGES`). The read stops at the first request whose approvals have expired. It never throws: when a page cannot be read, or the list is still paging after 4 pages, it keeps what it read and sets `recentIncomplete: true`
+2. Reads each request from the recovery manager on each of its networks and on every other network of the account's recovery setup, into `onChain`. The reads on one network go out together, at the latest block the network names, as one Multicall3 call where the network has Multicall3, else as one call per request. Where the service says a request landed, whether its new passkey is an owner of the account is read in the same call, and, when the manager holds none and it is not, the block of the transaction that landed it. A network that could not be read, or could not be checked, says `pending: null`
+3. Sorts the requests read into `pending` and `closedWithValidApprovals`, each newest first. A request is in `pending` when the service lists it as pending, a network's manager holds it whatever the service reports, or a network where the manager may hold it could not be read; those networks are listed in its `uncheckedChainIds`. A network where the service says the request landed and still reports it open there (waiting out the delay, or on a network where recovery is switched off or with a cancel that did not land, after it landed), and whose manager holds no request, keeps the request open only while that cannot be checked. When the request's new passkey is an owner of the account there, the recovery completed there, and `onChain` marks that network `executed`. Otherwise the request counts as closed there, cancelled straight on that network, only when the read is shown to be from after the request landed: the transaction that landed it is in the block the manager was read at, or an earlier one. Without that, as on a node that has not seen the request land yet, the network says `pending: null` and is listed in `uncheckedChainIds`. A request no network holds is in `closedWithValidApprovals` while its approvals have not expired, or when its `expiry` cannot be read
+
+So `pending` holds the requests the service lists as pending, and the recent requests a network's manager holds or may hold. A request the service lists as closed (executed, cancelled, failed, skipped, expired or not included on each of its networks) is read only while it is recent, so one a manager still holds after its 30 days is not in the result.
+
+- `pendingIncomplete: true`: the service's list of pending requests was cut after 20 pages. `pending` holds the ones read, and there may be more.
+- `recentIncomplete: true`: the recent requests could not be read in full. `closedWithValidApprovals` may be missing requests whose approvals are still valid, and `pending` may be missing a recent request the service lists as closed that a manager holds.
+
+Throws `RecoveryBackendError` when the setup or a page of the open requests cannot be read, and `RecoveryConfigMismatchError` when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment. See [Recovery errors](/advanced/recovery-errors).
+
+A request in `closedWithValidApprovals` is closed on every network, but its approvals stay valid until its `expiry`. In that time, [setupRecovery()](/account/setupRecovery) and [syncRecovery()](/account/syncRecovery) refuse a change that would let it be opened on another network, unless the caller passes its `requestId` in `acknowledgeOpenableRequests`. They apply the same rule to a request in `pending` whose approvals have not expired.
+
+Nothing tells the owner about an open request on its own: JAW sends no email, push message or other alert. The wallet's connect screen shows a warning, and your app can show one from this read.
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const {
+  chains,
+  pending,
+  closedWithValidApprovals = [],
+  pendingIncomplete,
+  recentIncomplete,
+} = await account.getRecovery();
+
+for (const chain of chains) {
+  if (chain.status === 'OK') {
+    console.log(chain.chainId, `${chain.threshold} of ${chain.recoveries.length} guardians`);
+  } else {
+    console.log(chain.chainId, 'did not answer');
+  }
+}
+
+for (const request of pending) {
+  const held = request.onChain?.filter((network) => network.pending === true) ?? [];
+  console.log(
+    request.requestId,
+    'can complete on',
+    held.map((network) => network.chainId)
+  );
+}
+
+for (const request of closedWithValidApprovals) {
+  console.log(request.requestId, 'closed, approvals valid until', request.expiry);
+}
+if (pendingIncomplete) {
+  console.log('There may be more open requests than were read');
+}
+if (recentIncomplete) {
+  console.log('Not every recent request could be read');
+}
+```
+
+## Related
+
+- [account.setupRecovery()](/account/setupRecovery) - Set up or change the guardians
+- [account.cancelRecovery()](/account/cancelRecovery) - Cancel an open request
+- [account.getRecoveryNetworks()](/account/getRecoveryNetworks) - Where a change would go
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - The same read through the provider, for any address

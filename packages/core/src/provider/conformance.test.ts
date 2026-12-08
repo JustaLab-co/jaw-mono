@@ -33,6 +33,8 @@ import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import {
     handleGetPermissionsRequest,
+    handleGetRecoveryRequest,
+    handleGetRecoveryStatusRequest,
     handleGetCapabilitiesRequest,
     handleGetCallsHistoryRequest,
 } from '../rpc/index.js';
@@ -53,6 +55,8 @@ vi.mock('../rpc/wallet_getAssets.js', () => ({ handleGetAssetsRequest: vi.fn() }
 vi.mock('../rpc/index.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../rpc/index.js')>()),
     handleGetPermissionsRequest: vi.fn(),
+    handleGetRecoveryRequest: vi.fn(),
+    handleGetRecoveryStatusRequest: vi.fn(),
     handleGetCapabilitiesRequest: vi.fn(),
     handleGetCallsHistoryRequest: vi.fn(),
 }));
@@ -66,23 +70,39 @@ function options(mode: ModeType): ConstructorOptions {
 }
 
 // The provider branches on mode in the no-session paths: which signer type it
-// persists and restores, and how the throwaway signer authenticates.
+// persists and restores, and how the throwaway signer authenticates. A method
+// with no account behind it runs no handshake first in either mode: AppSpecific
+// sends it to the UI handler, and CrossPlatform sends it as a handshake of its
+// own, keyed for that request alone.
 const MODES = [
-    { mode: Mode.CrossPlatform, signerType: 'crossPlatform', ephemeralHandshake: { method: 'handshake' } },
+    {
+        mode: Mode.CrossPlatform,
+        signerType: 'crossPlatform',
+        ephemeralHandshake: { method: 'handshake' },
+        accountlessHandshake: null,
+    },
     {
         mode: Mode.AppSpecific,
         signerType: 'appSpecific',
         ephemeralHandshake: { method: 'wallet_connect', params: [{ silent: true }] },
+        accountlessHandshake: null,
     },
 ] as const;
 
-/** What a method does when the provider has no session yet. */
+/**
+ * What a method does when the provider has no session yet. A recovery method's
+ * params are validated before the provider routes it, so its case carries a
+ * well-formed request in `params`.
+ */
 type NoSessionOutcome =
     | { kind: 'rejects'; code: number }
     | { kind: 'answers'; expect: (result: unknown) => void }
     | { kind: 'connects' }
-    | { kind: 'ephemeral' }
-    | { kind: 'delegates'; handler: () => Mock };
+    | { kind: 'ephemeral'; withoutAccount?: true; params?: unknown[] }
+    | { kind: 'delegates'; handler: () => Mock; params?: unknown[] };
+
+/** One recovery request, named by its id. */
+const RECOVERY_REQUEST = [{ requestId: `0x${'ab'.repeat(32)}` }];
 
 const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // Silent reads answered from local state. A wallet library probes these on
@@ -105,6 +125,12 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     wallet_getCallsStatus: { kind: 'delegates', handler: () => handleGetCallsStatusRequest as Mock },
     wallet_getCallsHistory: { kind: 'delegates', handler: () => handleGetCallsHistoryRequest as Mock },
     wallet_getPermissions: { kind: 'delegates', handler: () => handleGetPermissionsRequest as Mock },
+    wallet_getRecovery: { kind: 'delegates', handler: () => handleGetRecoveryRequest as Mock },
+    wallet_getRecoveryStatus: {
+        kind: 'delegates',
+        handler: () => handleGetRecoveryStatusRequest as Mock,
+        params: RECOVERY_REQUEST,
+    },
     wallet_getCapabilities: { kind: 'delegates', handler: () => handleGetCapabilitiesRequest as Mock },
 
     // Establish the session.
@@ -116,6 +142,22 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     wallet_sign: { kind: 'ephemeral' },
     wallet_grantPermissions: { kind: 'ephemeral' },
     wallet_revokePermissions: { kind: 'ephemeral' },
+    wallet_setupRecovery: {
+        kind: 'ephemeral',
+        params: [
+            {
+                recoveries: [{ commitment: '0x1234567890123456789012345678901234567890', delay: 172_800 }],
+                threshold: 1,
+            },
+        ],
+    },
+    wallet_cancelRecovery: { kind: 'ephemeral', params: RECOVERY_REQUEST },
+    // A guardian approves as an account, so it signs in first like the rest.
+    wallet_approveRecovery: { kind: 'ephemeral', params: RECOVERY_REQUEST },
+    // The user recovering has no account on this device, so nothing signs in
+    // first: the request goes to keys as its own handshake, or straight to the
+    // UI handler.
+    wallet_startRecovery: { kind: 'ephemeral', withoutAccount: true },
     // Signs nothing, but the receive screen has no address to show without an
     // account, so it resolves one through the same throwaway signer.
     wallet_addFunds: { kind: 'ephemeral' },
@@ -147,6 +189,21 @@ function casesOf<K extends NoSessionOutcome['kind']>(kind: K) {
 
 let signer: Signer;
 
+/**
+ * What the throwaway signer let go of once its request settled: a signer that signed in clears the
+ * session it made; one with no account behind it made none, so it releases only what its request
+ * left and never clears the stored session, which another tab of the app may be using.
+ */
+function expectReleased(outcome: { withoutAccount?: true }) {
+    if (outcome.withoutAccount) {
+        expect(signer.releaseSessionless).toHaveBeenCalledTimes(1);
+        expect(signer.cleanup).not.toHaveBeenCalled();
+    } else {
+        expect(signer.cleanup).toHaveBeenCalled();
+        expect(signer.releaseSessionless).not.toHaveBeenCalled();
+    }
+}
+
 const ACCOUNT = '0x1234567890123456789012345678901234567890';
 
 function newProvider(mode: ModeType = Mode.CrossPlatform): JAWProvider {
@@ -165,7 +222,12 @@ function connectedProvider(
 
 beforeEach(() => {
     vi.clearAllMocks();
-    signer = { request: vi.fn(), handshake: vi.fn(), cleanup: vi.fn() } as unknown as Signer;
+    signer = {
+        request: vi.fn(),
+        handshake: vi.fn(),
+        cleanup: vi.fn(),
+        releaseSessionless: vi.fn(),
+    } as unknown as Signer;
     (createSigner as Mock).mockReturnValue(signer);
     (loadSignerType as Mock).mockReturnValue(null);
     store.account.clear();
@@ -180,7 +242,7 @@ describe('EIP-1193 conformance', () => {
         });
     });
 
-    describe.each(MODES)('in $mode mode', ({ mode, signerType, ephemeralHandshake }) => {
+    describe.each(MODES)('in $mode mode', ({ mode, signerType, ephemeralHandshake, accountlessHandshake }) => {
         describe('without a session', () => {
             it.each(casesOf('rejects'))('%s rejects with its documented code', async (method, outcome) => {
                 await expect(newProvider(mode).request({ method })).rejects.toMatchObject({ code: outcome.code });
@@ -196,7 +258,7 @@ describe('EIP-1193 conformance', () => {
                 const handler = outcome.handler();
                 handler.mockResolvedValue('ok');
 
-                await expect(newProvider(mode).request({ method })).resolves.toBe('ok');
+                await expect(newProvider(mode).request({ method, params: outcome.params })).resolves.toBe('ok');
                 expect(handler).toHaveBeenCalled();
                 expect(createSigner).not.toHaveBeenCalled();
             });
@@ -222,13 +284,17 @@ describe('EIP-1193 conformance', () => {
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual(['0xabc']);
             });
 
-            it.each(casesOf('ephemeral'))('%s signs through a throwaway signer', async (method) => {
+            it.each(casesOf('ephemeral'))('%s signs through a throwaway signer', async (method, outcome) => {
                 (signer.request as Mock).mockResolvedValue('signed');
                 const provider = newProvider(mode);
 
-                await expect(provider.request({ method })).resolves.toBe('signed');
-                expect(signer.handshake).toHaveBeenCalledWith(ephemeralHandshake);
-                expect(signer.cleanup).toHaveBeenCalled();
+                await expect(provider.request({ method, params: outcome.params })).resolves.toBe('signed');
+                // Exactly this handshake and no other: a method with no account
+                // behind it must not run the AppSpecific silent connect, which
+                // would show onboarding to a user who has nothing to sign in to.
+                const handshake = outcome.withoutAccount ? accountlessHandshake : ephemeralHandshake;
+                expect((signer.handshake as Mock).mock.calls).toEqual(handshake ? [[handshake]] : []);
+                expectReleased(outcome);
 
                 // Throwaway means throwaway: signing this way must not leave the
                 // ephemeral signer installed, or every later read would route
@@ -238,19 +304,39 @@ describe('EIP-1193 conformance', () => {
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
             });
 
+            // A recovery request that is refused makes no signer, so nothing signs in or opens.
+            it.each([
+                ['wallet_setupRecovery', [{ recoveries: [], threshold: 1 }]],
+                ['wallet_cancelRecovery', [{ requestId: '0xab' }]],
+                ['wallet_startRecovery', [{ account: '0xabc' }]],
+                ['wallet_approveRecovery', [{ requestId: '0xab' }]],
+                ['wallet_getRecovery', [{ address: '0xabc' }]],
+                ['wallet_getRecoveryStatus', [{ requestId: '0xab' }]],
+            ])('%s refuses malformed params with -32602 before any signer is made', async (method, params) => {
+                await expect(newProvider(mode).request({ method, params })).rejects.toMatchObject({
+                    code: standardErrorCodes.rpc.invalidParams,
+                });
+                expect(createSigner).not.toHaveBeenCalled();
+                expect(handleGetRecoveryRequest).not.toHaveBeenCalled();
+                expect(handleGetRecoveryStatusRequest).not.toHaveBeenCalled();
+            });
+
             // Declining is the common way out of a signing dialog, and the
             // handshake left state behind: session keys in CrossPlatform, the
             // persisted account in AppSpecific. It must not outlive the request.
-            it.each(casesOf('ephemeral'))('%s cleans up the throwaway signer when the user rejects', async (method) => {
-                (signer.request as Mock).mockRejectedValue(standardErrors.provider.userRejectedRequest());
-                const provider = newProvider(mode);
+            it.each(casesOf('ephemeral'))(
+                '%s cleans up the throwaway signer when the user rejects',
+                async (method, outcome) => {
+                    (signer.request as Mock).mockRejectedValue(standardErrors.provider.userRejectedRequest());
+                    const provider = newProvider(mode);
 
-                await expect(provider.request({ method })).rejects.toMatchObject({
-                    code: standardErrorCodes.provider.userRejectedRequest,
-                });
-                expect(signer.cleanup).toHaveBeenCalled();
-                await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
-            });
+                    await expect(provider.request({ method, params: outcome.params })).rejects.toMatchObject({
+                        code: standardErrorCodes.provider.userRejectedRequest,
+                    });
+                    expectReleased(outcome);
+                    await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
+                }
+            );
 
             // Cleanup rotates the CrossPlatform session keys, so running it
             // before the request would leave the request nothing to encrypt with.

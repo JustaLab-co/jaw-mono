@@ -5,6 +5,14 @@ import { Account, type UIRequest } from '@jaw.id/core';
 
 import { ReactUIHandler } from './ReactUIHandler';
 
+// The connect screen reads the offered account's recovery requests from the backend, over axios
+// outside the fetch stubbed below. The backend is offline as well.
+vi.mock('../../../core/src/api/rest', () => ({
+  restCall: async () => {
+    throw new Error('offline');
+  },
+}));
+
 const ADZ = '0x00000000000000000000000000000000000000a1';
 const JAWEGG = '0x00000000000000000000000000000000000000b2';
 const CONNECT = { id: 'req-1', type: 'wallet_connect', data: { chainId: 1 } } as unknown as UIRequest;

@@ -1,0 +1,158 @@
+# account.getRecoveryNetworks()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Get where a recovery change would be relayed, and why each other network would not take it: what a recovery screen shows before the owner signs. A read: nothing is signed.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async getRecoveryNetworks(options?: { baseChainId?: number }): Promise<RecoveryNetworksPlan>
+```
+
+## Parameters
+
+### options.baseChainId (optional)
+
+Type: `number`
+
+The network to plan from instead of the one most networks share. It must be a network that can take a change and holds guardians: any network listed in `baseOptions` is one. Any other is refused with `-32602`. The other networks are then marked against its guardians and threshold.
+
+## Returns
+
+`Promise<RecoveryNetworksPlan>` - Every network that supports recovery, and the base network a change is planned from.
+
+```typescript
+type RecoveryNetworksPlan = {
+  /** The config a change is planned from; absent when no network is ready */
+  base?: ReachableRecoveryChainConfig;
+  networks: RecoveryNetwork[];
+  /** Set when there is a base: whether it is the connected network */
+  connectedIsBase?: boolean;
+  /** Set when there is a base: how it was picked */
+  baseChoice?: RecoveryBaseChoice;
+  /** Set when there is a base: every setup with guardians the base can be, held by the most networks first */
+  baseOptions?: RecoveryBaseOption[];
+};
+
+/**
+ * Among the networks that can take a change and hold guardians:
+ * majority: more than half of them hold its setup
+ * plurality: more of them hold its setup than any other, but not more than half
+ * tie: another setup is held by as many of them
+ * chosen: the caller named it with baseChainId
+ */
+type RecoveryBaseChoice = 'majority' | 'plurality' | 'tie' | 'chosen';
+
+type RecoveryBaseOption = {
+  /** The networks that can take a change and hold this setup, ascending */
+  chainIds: number[];
+  /** The setup of the lowest of them */
+  config: ReachableRecoveryChainConfig;
+};
+
+type RecoveryNetwork = {
+  chainId: number;
+  status: RecoveryNetworkStatus;
+  /** The network's recovery config, as account.getRecovery() returns it */
+  config: RecoveryChainConfig;
+  /** One ordinary transaction from the account on this network would give it what a change needs */
+  enabledByTransaction?: boolean;
+};
+
+type RecoveryNetworkStatus =
+  | 'ready'
+  | 'not-deployed'
+  | 'not-available'
+  | 'not-owner'
+  | 'behind'
+  | 'out-of-sync'
+  | 'unreachable';
+```
+
+`ReachableRecoveryChainConfig` is the `status: 'OK'` form of `RecoveryChainConfig`, described under [account.getRecovery()](/account/getRecovery#returns).
+
+### Network statuses
+
+| Status          | Meaning                                                                                                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ready`         | A change is relayed here                                                                                                                                                                                     |
+| `not-deployed`  | The account has no code here                                                                                                                                                                                 |
+| `not-available` | The account is deployed, but the recovery manager is not one of its owners (a passkey account created with the earlier account recipe, or an EIP-7702 or local-key account before its next transaction here) |
+| `not-owner`     | This account's key is not an owner here                                                                                                                                                                      |
+| `behind`        | The network holds no guardians while the base network holds some, as a network the account started using after setup does                                                                                    |
+| `out-of-sync`   | Its guardians or threshold differ from the base network's, so the same change would not apply here                                                                                                           |
+| `unreachable`   | The network did not answer the setup read, or whether this key is an owner here could not be read, so a change is not relayed here                                                                           |
+
+`behind` and `out-of-sync` networks are what [syncRecovery()](/account/syncRecovery) repairs.
+
+## Behavior
+
+1. Reads the account's recovery setup on every network that supports recovery, and whether this account's key is an owner on each network where the account is deployed and the recovery manager is an owner
+2. Marks a network `ready` only when a relayed change would pass there: the account is deployed, the recovery manager and this key are owners, and the guardians match the base network. A network that did not answer the setup read, or whose owner read failed, is `unreachable`, never assumed to be undeployed or not owned; the other networks are still read and planned
+3. Picks the base among the networks that could take a change. A network with no guardians is never the base while another holds some. Among those with guardians (or among all of them when none has any), the base is the setup the most of them share. The connected network wins only a tie, then the lowest chain id. A repair then copies the setup most networks hold, never the one the connected network happens to hold. With `options.baseChainId`, the base is that network instead
+4. Sets `baseChoice`, counting the networks that can take a change and hold guardians (all that can take a change when none holds any): `majority` when more than half of them hold the base's setup, `plurality` when more of them hold it than any other setup but not more than half, `tie` when another setup is held by as many, and `chosen` with `options.baseChainId`. A screen asks the owner which setup to keep unless it is a `majority`. Sets `baseOptions` to every distinct setup with guardians among those networks, held by the most networks first, then by the lowest chain id; it is empty when none holds guardians. Every chain id in it is one `baseChainId` takes
+5. Sets `connectedIsBase`, so a screen can say when the change is planned from another network than the connected one, and why the connected one is then listed as `behind`, `out-of-sync` or unable to take it
+6. Marks `enabledByTransaction` on the networks one ordinary transaction from the account would fix. Which ones depends on how the account gets its owners: for an account from `fromLocalAccount()` with `eip7702: true`, `not-deployed`, `not-available` and `not-owner`; for one from `fromLocalAccount()` without it, `not-deployed` and `not-available`; for a passkey account, `not-deployed`, when the account's starting owners include the recovery manager
+
+Throws `-32602` when `options.baseChainId` names a network that cannot take a change or holds no guardians, `RecoveryBackendError` when the setup cannot be read, and `RecoveryConfigMismatchError` (`-32603`) when a guardian's `recoveryId` in the setup does not hash from the account, its provider and its commitment.
+
+`planRecoveryNetworks(chains, signerIsOwner, connectedChainId, baseChainId?)` from `@jaw.id/core` makes the same plan from a setup read and the ownership per network, offline. In `signerIsOwner`, `null` marks a network whose owner read failed.
+
+:::info
+To show what a change or a repair would do before anything is signed, use [getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) and [getRecoverySyncPlan()](/account/syncRecovery#plan-without-signing).
+:::
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const { base, networks, connectedIsBase } = await account.getRecoveryNetworks();
+
+if (!base) {
+  const fixable = networks.filter((network) => network.enabledByTransaction);
+  console.log(
+    'No network can take a change yet. One transaction fixes:',
+    fixable.map((n) => n.chainId)
+  );
+} else {
+  console.log('Planned from', base.chainId, connectedIsBase ? '(the connected network)' : '(another network)');
+  console.log(
+    'Goes to',
+    networks.filter((network) => network.status === 'ready').map((n) => n.chainId)
+  );
+}
+```
+
+When `baseChoice` is not `majority`, let the owner pick which setup to keep, then plan from a network that holds it:
+
+```typescript
+const plan = await account.getRecoveryNetworks();
+
+if (plan.baseChoice !== 'majority' && plan.baseOptions && plan.baseOptions.length > 1) {
+  for (const option of plan.baseOptions) {
+    console.log(option.chainIds, `${option.config.threshold} of ${option.config.recoveries.length} guardians`);
+  }
+
+  // The owner picked the second setup listed
+  const baseChainId = plan.baseOptions[1].chainIds[0];
+  const repair = await account.getRecoverySyncPlan({ baseChainId });
+  console.log(repair.groups);
+}
+```
+
+## Related
+
+- [account.setupRecovery()](/account/setupRecovery) - Send a change to the `ready` networks
+- [account.syncRecovery()](/account/syncRecovery) - Repair `behind` and `out-of-sync` networks
+- [account.getRecovery()](/account/getRecovery) - The setup and the open requests

@@ -1,0 +1,195 @@
+# wallet_getRecoveryStatus
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Read the progress of one recovery request: its guardians, the approvals collected, and its state on every network. It is silent: no screen opens and nothing is signed.
+
+**Authentication Required:** No
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_getRecoveryStatus',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+});
+```
+
+### Parameters
+
+| Name        | Type          | Required | Description                                            |
+| ----------- | ------------- | -------- | ------------------------------------------------------ |
+| `requestId` | `0x${string}` | Yes      | The request's id (32 bytes), the same on every network |
+
+A missing `requestId`, or one that is not 32 bytes of hex, is refused with `-32602` before anything is read.
+
+### Example
+
+```json
+[{ "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938" }]
+```
+
+## Response
+
+Returns the request as the recovery service holds it.
+
+### Example
+
+```json
+{
+  "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938",
+  "account": "0x1234567890123456789012345678901234567890",
+  "subject": "0x8f3a...",
+  "salt": "0x51c0...",
+  "expiry": "2027-01-02T10:00:00.000Z",
+  "createdAt": "2026-12-03T10:00:00.000Z",
+  "configChainId": 84532,
+  "threshold": 2,
+  "collected": 1,
+  "guardians": [
+    {
+      "recoveryId": "0x4f1a...",
+      "provider": "0x20e4...",
+      "commitment": "0x0000000000000000000000001111111111111111111111111111111111111111",
+      "delay": 172800,
+      "recognized": true,
+      "approvedAt": "2026-12-03T10:20:00.000Z"
+    },
+    {
+      "recoveryId": "0x9b07...",
+      "provider": "0x20e4...",
+      "commitment": "0x0000000000000000000000002222222222222222222222222222222222222222",
+      "delay": 172800,
+      "recognized": true,
+      "approvedAt": null
+    }
+  ],
+  "chains": [
+    {
+      "chainId": 84532,
+      "status": "COLLECTING",
+      "executeAt": null,
+      "requestTxHash": null,
+      "executeTxHash": null,
+      "reason": null
+    }
+  ]
+}
+```
+
+### Response Fields
+
+| Field           | Type             | Description                                                                                                                                                                                                                            |
+| --------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `requestId`     | `0x${string}`    | The request's id: the hash of `account`, `subject` and `salt`                                                                                                                                                                          |
+| `account`       | `0x${string}`    | The account being recovered                                                                                                                                                                                                            |
+| `subject`       | `0x${string}`    | The new owner the guardians approve: a 64-byte passkey public key, or a 32-byte padded address                                                                                                                                         |
+| `salt`          | `0x${string}`    | The request's salt                                                                                                                                                                                                                     |
+| `expiry`        | `string`         | The expiry each guardian's approval is signed over (ISO 8601)                                                                                                                                                                          |
+| `createdAt`     | `string`         | When the request was opened (ISO 8601)                                                                                                                                                                                                 |
+| `configChainId` | `number`         | The network the guardians and threshold are read from: the lowest network where the recovery manager was an owner of the account when the request was opened                                                                           |
+| `threshold`     | `number \| null` | Approvals the request needs; `null` when `configChainId` did not answer                                                                                                                                                                |
+| `collected`     | `number \| null` | Approvals verified from guardians still registered on `configChainId`; `null` when it did not answer                                                                                                                                   |
+| `guardians`     | `array \| null`  | The guardians registered on `configChainId`, each as in [wallet_getRecovery](/api-reference/wallet_getRecovery#chains) plus `approvedAt`: when its approval verified (ISO 8601), or `null`. `null` when `configChainId` did not answer |
+| `chains`        | `array`          | The request on every network where the recovery manager is an owner of the account (see below). While networks do not answer, only those with work under way and `configChainId`                                                       |
+
+Each entry of `chains`:
+
+| Field           | Type                  | Description                                                                                                                                   |
+| --------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chainId`       | `number`              | The network                                                                                                                                   |
+| `status`        | `string`              | See [request statuses](#request-statuses)                                                                                                     |
+| `executeAt`     | `string \| null`      | When the request can complete there (ISO 8601), once it landed; else `null`                                                                   |
+| `requestTxHash` | `0x${string} \| null` | The transaction that placed the request there                                                                                                 |
+| `executeTxHash` | `0x${string} \| null` | The transaction that completed it there                                                                                                       |
+| `reason`        | `string \| null`      | For `QUEUE_BLOCKED`, the limit that held it (`quota_exceeded: account`, `quota_exceeded: source` or `quota_exceeded: workspace`); else `null` |
+
+### Request statuses
+
+| Status                 | Meaning                                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `COLLECTING`           | Approvals are still short of the threshold; nothing is queued                                                                                                     |
+| `QUEUE_BLOCKED`        | The threshold was reached, but a daily limit held the request back. Sending any approval again queues it once the limit allows                                    |
+| `NOT_INCLUDED`         | The recovery manager became an owner here after the request was queued on the others; this request never reaches it                                               |
+| `PENDING`              | The request is queued or on its way to the network                                                                                                                |
+| `REQUESTED`            | The request landed and is waiting out its delay                                                                                                                   |
+| `EXECUTED`             | The new owner is registered on this network                                                                                                                       |
+| `CANCELLED`            | The owner's cancel landed here                                                                                                                                    |
+| `CANCEL_NOT_DELIVERED` | The owner's cancel ended here without landing. The request is pending here, or still may be, and can complete once its delay passes; the owner signs a new cancel |
+| `EXPIRED`              | The approvals or the request expired before the request landed                                                                                                    |
+| `FAILED`               | The work for this request failed on this network                                                                                                                  |
+| `SKIPPED`              | There was nothing to do on this network                                                                                                                           |
+| `DISABLED`             | Recovery is switched off on this network; nothing moves here until it is on again                                                                                 |
+
+These statuses are the recovery service's records. To know whether a network's recovery manager holds the request, read `onChain` from [wallet_getRecovery](/api-reference/wallet_getRecovery#pending) or call `readRecoveryRequestNetworks(ceremony, apiKey)` from `@jaw.id/core`.
+
+## Behavior
+
+- Silent: never opens a screen or prompts
+- Needs no connected account and no address: the request id names the request. The person recovering and a guardian with the shared link can both follow it
+- One request is placed on several networks and can complete on some and not on others. The new passkey works only on the networks where the request reached `EXECUTED`
+- `getCeremony(requestId, apiKey)` from `@jaw.id/core` returns the same object without a provider
+
+:::info
+Before you show a request to a guardian, check that what came back is the request its id names with `assertCeremonyForRequest(ceremony, requestId)`, and show `recoveryRequestCode(requestId)` so the guardian and the person recovering can compare codes. See [account.approveRecovery()](/account/approveRecovery#build-your-own-guardian-page).
+:::
+
+## Errors
+
+| Code   | Description                                                                                                                |
+| ------ | -------------------------------------------------------------------------------------------------------------------------- |
+| -32602 | Invalid params (`requestId` missing or not 32 bytes of hex)                                                                |
+| Other  | No request by this id, or the recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors) |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, recoveryRequestCode, type Ceremony } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+const requestId = '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938';
+
+const request = (await jaw.provider.request({
+  method: 'wallet_getRecoveryStatus',
+  params: [{ requestId }],
+})) as Ceremony;
+
+console.log(`Request ${recoveryRequestCode(requestId)}: ${request.collected} of ${request.threshold} approvals`);
+for (const chain of request.chains) {
+  console.log(chain.chainId, chain.status, chain.executeAt);
+}
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type Ceremony } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+  },
+});
+
+const request = (await jaw.provider.request({
+  method: 'wallet_getRecoveryStatus',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+})) as Ceremony;
+
+const done = request.chains.filter((chain) => chain.status === 'EXECUTED').map((chain) => chain.chainId);
+console.log('The new passkey works on', done);
+```
+
+:::
+
+## Related Methods
+
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - Open a request
+- [wallet_approveRecovery](/api-reference/wallet_approveRecovery) - Approve as a guardian
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - Cancel a request
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - An account's pending requests

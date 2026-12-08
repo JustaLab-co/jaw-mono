@@ -1,0 +1,174 @@
+# useStartRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Hook to open a recovery request for an account whose passkey is lost. The wallet creates a new passkey and opens the request the account's guardians approve. Needs no connection: the user has lost the passkey they would connect with.
+
+**Type:** `hook`
+
+## Import
+
+```typescript
+import { useStartRecovery } from '@jaw.id/wagmi';
+```
+
+## Signature
+
+```typescript
+function useStartRecovery(parameters?: { config?: Config; mutation?: UseMutationParameters }): UseMutationResult;
+```
+
+## Parameters
+
+### config
+
+Type: `Config` (optional)
+
+Wagmi config. If not provided, uses the config from `WagmiProvider`.
+
+### mutation
+
+Type: `UseMutationParameters` (optional)
+
+TanStack React Query mutation options.
+
+## Returns
+
+Returns a TanStack React Query mutation result:
+
+| Property      | Type              | Description                      |
+| ------------- | ----------------- | -------------------------------- |
+| `mutate`      | `function`        | Function to start a recovery     |
+| `mutateAsync` | `function`        | Async version of mutate          |
+| `data`        | `CreatedCeremony` | The request that was opened      |
+| `isPending`   | `boolean`         | Whether the start is in progress |
+| `isSuccess`   | `boolean`         | Whether the request was opened   |
+| `isError`     | `boolean`         | Whether the start failed         |
+| `error`       | `Error`           | Error if the start failed        |
+
+### data
+
+When successful, `data` contains:
+
+```typescript
+type CreatedCeremony = {
+  /** The request id, the same on every network */
+  requestId: Hex;
+  /** The account being recovered */
+  account: Address;
+  /** The new passkey's public key: the owner the guardians approve */
+  subject: Hex;
+  salt: Hex;
+  /** The expiry every guardian signs over, ISO 8601 */
+  expiry: string;
+};
+```
+
+Keep `requestId`: it names the request in the guardian link, in [useRecoveryStatus](/wagmi/useRecoveryStatus) and in the request code (`recoveryRequestCode` from `@jaw.id/core`).
+
+## Mutation Variables
+
+When calling `mutate()`, pass an object with the following properties:
+
+### account (optional)
+
+Type: `Address`
+
+The account to recover, when your app knows it. Left out, the screen asks for the account's name or address.
+
+### connector (optional)
+
+Type: `Connector`
+
+The JAW connector to use. Defaults to the connected connector when it is JAW, else the JAW connector in the config.
+
+## Behavior
+
+1. **No connection needed**: the request goes to the JAW connector even when nothing is connected. It throws when the config has no JAW connector
+2. **The wallet's screens**: find the account, review it, create the new passkey, then the status with the link for the guardians and the request code. The screens stay up after the hook resolves, so the user can copy the link
+3. **Refused before any passkey is created** when recovery is not set up for the account on any network. A refusal by the recovery service after the passkey prompt, such as its daily limit, comes once the new passkey exists: that passkey is not attached to any account
+4. **App-Specific mode needs `recoveryApproveUrl`**: without it, the start fails with `-32602` before the screen opens
+5. **Refreshes the state**: on success it invalidates every `useRecovery` query (query key `['recovery']`), and also when it fails in a way that says the change was kept or cannot tell whether it was (`stored` true or `null`)
+
+## Guardian Link
+
+The link guardians open is the `recoveryApproveUrl` preference with the request id appended as a path segment. In Cross-Platform mode the default is `https://keys.jaw.id/recover/approve`. Build it with `buildRecoveryApproveLink` from `@jaw.id/core`, which adds the id as the last path segment and refuses with `-32602` a page URL that `isRecoveryApproveUrl` refuses or whose path already ends with a request id, a request id that is not 32 bytes of hex, and a link longer than 2,048 characters:
+
+```typescript
+import { buildRecoveryApproveLink } from '@jaw.id/core';
+
+const link = buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', data.requestId);
+```
+
+## Action (Non-React)
+
+```typescript
+import { startRecovery } from '@jaw.id/wagmi';
+
+const { requestId } = await startRecovery(config, { account: '0x1111111111111111111111111111111111111111' });
+```
+
+Takes the same variables as `mutate()` and returns a `CreatedCeremony`.
+
+## Examples
+
+### Basic Usage
+
+```tsx
+import { useStartRecovery } from '@jaw.id/wagmi';
+import { buildRecoveryApproveLink, recoveryRequestCode } from '@jaw.id/core';
+
+function LostPasskey() {
+  const { mutate: startRecovery, data, isPending } = useStartRecovery();
+
+  if (data) {
+    return (
+      <div>
+        <p>
+          Send this link to your guardians:{' '}
+          {buildRecoveryApproveLink('https://keys.jaw.id/recover/approve', data.requestId)}
+        </p>
+        <p>Your request code: {recoveryRequestCode(data.requestId)}</p>
+      </div>
+    );
+  }
+
+  return (
+    <button onClick={() => startRecovery({})} disabled={isPending}>
+      {isPending ? 'Starting...' : 'Lost your passkey?'}
+    </button>
+  );
+}
+```
+
+### For a Known Account
+
+```tsx
+import { useStartRecovery } from '@jaw.id/wagmi';
+
+function RecoverAccount({ account }: { account: `0x${string}` }) {
+  const { mutate: startRecovery, isPending } = useStartRecovery({
+    mutation: {
+      onSuccess: (data) => {
+        // Store the request id to follow it later
+        localStorage.setItem('recoveryRequestId', data.requestId);
+      },
+    },
+  });
+
+  return (
+    <button onClick={() => startRecovery({ account })} disabled={isPending}>
+      Recover this account
+    </button>
+  );
+}
+```
+
+## Related
+
+- [useRecoveryStatus](/wagmi/useRecoveryStatus) - Follow the request
+- [useApproveRecovery](/wagmi/useApproveRecovery) - Approve as a guardian
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - RPC method reference
+- [Account recovery guide](/guides/account-recovery) - End-to-end integration

@@ -53,6 +53,9 @@ export default defineConfig({
       ignoreHTTPSErrors: HTTPS,
       reuseExistingServer: !CI,
       timeout: 300_000,
+      // The key the guardian page approves under. Every call is mocked, so any value does; without
+      // one the page says recovery approval is unavailable.
+      env: { NEXT_PUBLIC_RECOVERY_API_KEY: 'e2e-recovery-key' },
     },
     {
       command: serve('@jaw-mono/playground', 'playground', 3002),
@@ -61,7 +64,8 @@ export default defineConfig({
       ignoreHTTPSErrors: HTTPS,
       reuseExistingServer: !CI,
       timeout: 300_000,
-      env: { NEXT_PUBLIC_KEYS_URL: KEYS_URL },
+      // App-Specific mode refuses to start without an API key. Every call is mocked, so any value does.
+      env: { NEXT_PUBLIC_KEYS_URL: KEYS_URL, NEXT_PUBLIC_API_KEY: 'e2e-api-key' },
     },
   ],
 });

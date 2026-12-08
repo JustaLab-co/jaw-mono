@@ -9,7 +9,8 @@ export default [
         'error',
         {
           ignoredFiles: ['{projectRoot}/eslint.config.{js,cjs,mjs,ts,cts,mts}'],
-          ignoredDependencies: ['vitest', '@wagmi/core', 'viem', '@tanstack/react-query', 'react'],
+          // axios: only the tests use it, to fake core's backend calls.
+          ignoredDependencies: ['vitest', 'axios', '@wagmi/core', 'viem', '@tanstack/react-query', 'react'],
         },
       ],
     },

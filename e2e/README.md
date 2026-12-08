@@ -37,8 +37,8 @@ and any registry override in it are never read.
 
 ## Playwright suites (real browser, SDK and keys together)
 
-`connect-flows.spec.ts` and `iframe-transport.spec.ts` run the SDK and the keys
-app together through the playground, with Playwright Test. The config starts
+`connect-flows.spec.ts`, `recovery.spec.ts` and `iframe-transport.spec.ts` run
+the SDK and the keys app together through the playground, with Playwright Test. The config starts
 both apps (or reuses them if they are already up) and mocks everything they
 call on `api.justaname.id`, so no API key and no network are needed.
 
@@ -63,6 +63,38 @@ since neither side times out, so each test bounds that wait.
   unreachable keys app each end with an error in the dApp, not a hang.
 - A request sent while the last dialog is still closing reuses it and shows its
   screen.
+
+### recovery
+
+Account recovery through the playground and the keys app, with the recovery
+backend, the wallet routes and the chain reads answered by a small model of them
+in `recovery-backend.ts`: the account's recovery config per network, its
+requests, the admin batches it was sent, and what each network's manager and the
+account answer on chain. The contract addresses, selectors and typed data are
+written out there, not taken from the SDK.
+
+- Setting up guardians in the App-Specific dialog and in the keys popup: the
+  outcome reads "Recovery is on" once the relayed batch lands, and the batch the
+  backend received is checked against the passkey that signed it.
+- "Lost your passkey?" on the account screen: the account is found, a new
+  passkey is made, and the status screen shows the request code and the guardian
+  link. A recovery start from an app that never connected opens the start screen.
+- The guardian page: a browser wallet (a `window.ethereum` holding a fixed test
+  key) approves, and the approval the backend received recovers to the guardian
+  over the `Recover` typed data that names the manager. A request that is not the
+  one its link names, a request the backend does not have, and an approval stored
+  and then held by a daily limit each say so.
+- The owner's warning on the account screen: the review lists the networks, and
+  the outcome moves from "Cancel on its way" to "Recovery cancelled" as the batch
+  lands.
+
+The flows run through the popup, so the suite runs over http only. The playground
+gets an API key for the run (App-Specific mode needs one) and keys gets one for
+the guardian page; both are dummies, since every call is mocked.
+
+```bash
+bunx playwright test --config playwright.config.ts --project=chromium recovery.spec.ts
+```
 
 ### iframe-transport
 
@@ -115,8 +147,11 @@ after changing one. A dev server that was running during a rebuild can keep
 serving stale chunks; stop it and delete the app's `.next` if a suite fails in
 a way the code does not explain.
 
-The trusted host run asserts the see-through iframe on every engine. It needs
-the keys app started with the host allow-listed:
+The trusted host run asserts the see-through iframe on every engine, and that a
+recovery start still opens the popup on WebKit, where Safari cannot create a
+passkey in the iframe. An untrusted host gets the popup for every request on
+WebKit, so only this run tells the two apart. It needs the keys app started with
+the host allow-listed:
 
 ```bash
 JAW_TRUSTED_HOSTS=localhost JAW_E2E_HTTPS=1 JAW_E2E_TRUSTED=1 bunx playwright test --config playwright.config.ts iframe-transport
@@ -124,9 +159,10 @@ JAW_TRUSTED_HOSTS=localhost JAW_E2E_HTTPS=1 JAW_E2E_TRUSTED=1 bunx playwright te
 
 ### CI
 
-`.github/workflows/e2e.yml` runs `connect-flows` on Chromium over http, against
-production builds, on every PR that touches the keys app, the SDK packages or
-`e2e/`, and uploads the report and traces when it fails. It is skipped while the
+`.github/workflows/e2e.yml` runs `connect-flows` and `recovery` on Chromium over
+http, against production builds, on every PR that touches the keys app, the
+playground, the SDK packages or `e2e/`, and uploads the report and traces when it
+fails. It is skipped while the
 PR is a draft and runs when the PR is marked ready for review.
 
 `.github/workflows/e2e-iframe.yml` runs every suite over https on chromium,

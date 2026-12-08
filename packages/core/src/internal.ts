@@ -15,6 +15,12 @@ export { setDappOrigin, dappOriginHeader } from './dappOrigin.js';
 // adds nothing: only keys sets the origin it reads.
 export { jawHttp } from './utils/jawHttp.js';
 
+// The address a device entry signs for, resolved as Account sign-in resolves it and never by
+// assuming a recipe, before the chain check sign-in makes for a record that is not the key's own.
+// For the connect screens of keys and @jaw.id/ui, which show an entry stored without its address
+// or record before `Account.backfillStoredAccountAddresses` or a sign-in stores it.
+export { resolveStoredAccountAddress, type StoredAccountEntry } from './account/storedAccountRecord.js';
+
 // Passkey PRF key derivation, cross-platform mode only: in keys the PRF output is
 // the same for every app and never leaves keys. Not on the public entry point, so
 // app-specific mode (where it would run in the dApp's page) does not offer it.

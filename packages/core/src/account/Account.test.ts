@@ -12,6 +12,7 @@ import { Erc20EstimationError } from './erc20Paymaster.js';
 import { spenderPrefundCall } from './spenderPrefund.js';
 import { serializeError } from '../errors/index.js';
 import { ERC20_PAYMASTER_ADDRESS, jawPaymasterUrl } from '../constants.js';
+import { deriveAccountRecordV1, deriveAccountRecordV2 } from './accountRecord.js';
 
 // Mock dependencies
 vi.mock('../passkey-manager/index.js', async (importOriginal) => {
@@ -682,7 +683,9 @@ describe('Account', () => {
                 'test-api-key',
                 undefined,
                 undefined,
-                undefined,
+                // A factory account owned by a local key: its sends add the
+                // recovery manager when it lacks it.
+                { kind: 'localKey' },
                 undefined,
                 // The permission-manager call, built up here so the paymaster
                 // approval is sized over the shape that actually goes out.
@@ -917,7 +920,9 @@ describe('Account', () => {
                 storePasskeyAccount: vi.fn(),
                 storePasskeyAccountForLogin: vi.fn(),
                 setAccountAddresses: vi.fn(),
-                fetchAccountRecord: vi.fn().mockRejectedValue(new Error('no record endpoint in tests')),
+                // The stored entry carries no record and no address, so sign-in asks the passkey
+                // service which account its key signs for.
+                fetchAccountRecord: vi.fn(async () => deriveAccountRecordV2('0x04abc')),
                 storeAuthState: vi.fn(),
             };
             vi.mocked(PasskeyManager).mockImplementation(() => mockManagerInstance as never);
@@ -974,7 +979,7 @@ describe('Account', () => {
                 storePasskeyAccount: vi.fn(),
                 storePasskeyAccountForLogin: vi.fn(),
                 setAccountAddresses: vi.fn(),
-                fetchAccountRecord: vi.fn().mockRejectedValue(new Error('no record endpoint in tests')),
+                fetchAccountRecord: vi.fn().mockResolvedValue(deriveAccountRecordV1('0x04imported')),
                 storeAuthState: vi.fn(),
             };
             vi.mocked(PasskeyManager).mockImplementation(() => mockManagerInstance as never);
@@ -1027,7 +1032,7 @@ describe('Account', () => {
                         }),
                         importPasskeyAccount,
                         storePasskeyAccountForLogin: vi.fn(),
-                        fetchAccountRecord: vi.fn().mockRejectedValue(new Error('no record endpoint in tests')),
+                        fetchAccountRecord: vi.fn().mockResolvedValue(deriveAccountRecordV1('0x04imported')),
                         recordAuthenticatorInfo,
                     }) as never
             );
@@ -1045,6 +1050,22 @@ describe('Account', () => {
     });
 
     describe('restore', () => {
+        /**
+         * The backend answers with the record of `publicKey`: a credential with
+         * no entry on this device is looked up there.
+         */
+        async function backendHasRecordOf(publicKey: `0x${string}`) {
+            const { PasskeyManager } = await import('../passkey-manager/index.js');
+            const current = vi.mocked(PasskeyManager).getMockImplementation() as (...args: unknown[]) => object;
+            vi.mocked(PasskeyManager).mockImplementation(
+                (...args: unknown[]) =>
+                    ({
+                        ...current(...args),
+                        fetchAccountRecord: vi.fn().mockResolvedValue(deriveAccountRecordV1(publicKey)),
+                    }) as never
+            );
+        }
+
         it('should have restore static method', () => {
             expect(typeof Account.restore).toBe('function');
         });
@@ -1062,6 +1083,7 @@ describe('Account', () => {
         });
 
         it('should restore account with rpId option', async () => {
+            await backendHasRecordOf('0x04abc123');
             const { toWebAuthnAccount } = await import('viem/account-abstraction');
             const { createSmartAccount } = await import('./smartAccount.js');
             const mockSmartAccount = {
@@ -1090,6 +1112,7 @@ describe('Account', () => {
         });
 
         it('should restore without rpId (passes undefined through for deferred signing)', async () => {
+            await backendHasRecordOf('0x04abc123');
             const { toWebAuthnAccount } = await import('viem/account-abstraction');
             const { createSmartAccount } = await import('./smartAccount.js');
             const mockSmartAccount = {
@@ -1114,6 +1137,7 @@ describe('Account', () => {
         });
 
         it('should forward nativeGetFn (wrapped) and rpId options to toWebAuthnAccount', async () => {
+            await backendHasRecordOf('0x04def789');
             const { toWebAuthnAccount } = await import('viem/account-abstraction');
             const { createSmartAccount } = await import('./smartAccount.js');
             const mockSmartAccount = {
@@ -1148,6 +1172,7 @@ describe('Account', () => {
         });
 
         it('should forward only rpId when nativeGetFn is not provided', async () => {
+            await backendHasRecordOf('0x04jkl345');
             const { toWebAuthnAccount } = await import('viem/account-abstraction');
             const { createSmartAccount } = await import('./smartAccount.js');
             const mockSmartAccount = {

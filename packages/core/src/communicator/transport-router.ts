@@ -13,7 +13,18 @@ import { isTrustedHost } from '../trusted-hosts.js';
 import type { JawTheme } from '../ui/theme.js';
 
 /** Methods that may create a passkey — unsupported in Safari cross-origin iframes. */
-export const CREDENTIAL_CREATING_METHODS: readonly string[] = ['eth_requestAccounts', 'wallet_connect'];
+export const CREDENTIAL_CREATING_METHODS: readonly string[] = [
+    'eth_requestAccounts',
+    'wallet_connect',
+    'wallet_startRecovery',
+];
+
+/**
+ * The connects among them: for a known account they sign in with a passkey
+ * get(), which Safari allows in an iframe. A recovery start always creates a
+ * new passkey, whoever signed in last.
+ */
+const CONNECT_METHODS: readonly string[] = ['eth_requestAccounts', 'wallet_connect'];
 
 type RouteReason =
     | 'mode-popup' // transportMode unset or 'popup'
@@ -223,9 +234,10 @@ export class TransportRouter implements TransportRouterContract {
             // creating/selecting an account already works in the original click's
             // gesture. Keying off lastAccount (not the live account list) means
             // this survives disconnect and the Brave/Safari storage wipe between
-            // visits.
-            const knownAccount = !!this.options.getLastAccount?.();
-            if (!knownAccount) {
+            // visits. A recovery start creates a passkey even for a known
+            // account, so it keeps the popup either way.
+            const signsInWithGet = CONNECT_METHODS.includes(ctx.method) && !!this.options.getLastAccount?.();
+            if (!signsInWithGet) {
                 return { kind: 'popup', reason: 'safari-credential-method' };
             }
         }

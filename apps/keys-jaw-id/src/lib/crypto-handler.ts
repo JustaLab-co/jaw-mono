@@ -445,13 +445,15 @@ export class CryptoHandler {
    * @param correlationId - The correlation ID for tracking
    * @param errorCode - The error code (EIP-1193 standard codes)
    * @param errorMessage - The error message
+   * @param errorData - What the error carries as `data` (a recovery failure's `{ code, status, detail, retry, stored }`); left out when undefined
    * @returns The encrypted error response message
    */
   async createEncryptedErrorResponse(
     requestId: MessageID,
     correlationId: string,
     errorCode: number,
-    errorMessage: string
+    errorMessage: string,
+    errorData?: unknown
   ): Promise<RPCResponseMessage> {
     const sharedSecret = await this.getSharedSecret();
     if (!sharedSecret) {
@@ -473,6 +475,7 @@ export class CryptoHandler {
         error: {
           code: errorCode,
           message: errorMessage,
+          ...(errorData === undefined ? {} : { data: errorData }),
         },
       },
     };

@@ -1,5 +1,7 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { accountsEndpoint, fetchAccountRecordFromBackend } from './utils.js';
+import { RecoveryBackendError } from '../errors/recoveryBackendError.js';
+import { accountsEndpoint, addPasskeyToAccountInBackend, fetchAccountRecordFromBackend } from './utils.js';
 import type { AccountRecord } from '../account/accountRecord.js';
 
 const request = vi.fn();
@@ -73,5 +75,76 @@ describe('fetchAccountRecordFromBackend with a custom passkey server', () => {
         expect(request).toHaveBeenCalledWith(
             expect.objectContaining({ url: '/accounts', method: 'GET', params: { credentialId: 'cred-1' } })
         );
+    });
+});
+
+describe('addPasskeyToAccountInBackend', () => {
+    const PASSKEY = { credentialId: 'cred-2', publicKey: '0xabc', displayName: 'alice' } as const;
+
+    afterEach(() => {
+        request.mockReset();
+        backendInstance.mockClear();
+    });
+
+    it('posts the passkey to the account it is linked to, with the api key', async () => {
+        request.mockResolvedValue({ data: { statusCode: 201, result: { data: {}, error: null } } });
+
+        await addPasskeyToAccountInBackend(RECORD.address, PASSKEY, 'k1');
+
+        expect(request).toHaveBeenCalledWith(
+            expect.objectContaining({
+                url: `/wallet/v2/accounts/${RECORD.address}/passkeys`,
+                method: 'POST',
+                data: PASSKEY,
+                headers: { 'x-api-key': 'k1' },
+            })
+        );
+    });
+
+    it('posts to the accounts endpoint next to a configured passkeys url', async () => {
+        request.mockResolvedValue({ data: { statusCode: 201, result: { data: {}, error: null } } });
+
+        await addPasskeyToAccountInBackend(
+            RECORD.address,
+            PASSKEY,
+            'k1',
+            false,
+            'https://passkeys.example.com/passkeys'
+        );
+
+        expect(backendInstance).toHaveBeenCalledWith(false, 'https://passkeys.example.com');
+        expect(request).toHaveBeenCalledWith(
+            expect.objectContaining({ url: `/accounts/${RECORD.address}/passkeys`, method: 'POST', data: PASSKEY })
+        );
+    });
+
+    it('fails with a typed backend error when the backend refuses, as it does for an address it has no account at', async () => {
+        // The wallet API's 404 for an address it holds no record at.
+        const body = {
+            statusCode: 404,
+            result: { data: null, error: `AccountNotFoundException: no account record for ${RECORD.address}` },
+        };
+        const config = { headers: new AxiosHeaders() };
+        request.mockRejectedValue(
+            new AxiosError(
+                'Request failed with status code 404',
+                'ERR_BAD_REQUEST',
+                config,
+                {},
+                {
+                    status: 404,
+                    statusText: 'Not Found',
+                    headers: {},
+                    config,
+                    data: body,
+                }
+            )
+        );
+
+        const error = await addPasskeyToAccountInBackend(RECORD.address, PASSKEY).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(RecoveryBackendError);
+        expect(error).toMatchObject({ code: 'account_not_found', status: 404, retry: { kind: 'no' }, stored: false });
+        expect(request).toHaveBeenCalledTimes(1);
     });
 });

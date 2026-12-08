@@ -20,6 +20,13 @@ import { stringToHex } from 'viem';
 
 import { ReactUIHandler } from './ReactUIHandler';
 
+// The backend goes over axios, outside the fetch stubbed below, and is offline as well.
+vi.mock('../../../core/src/api/rest', () => ({
+  restCall: async () => {
+    throw new Error('offline');
+  },
+}));
+
 const ALICE = '0x00000000000000000000000000000000000A11cE';
 const TOKEN = '0xdead000000000000000000000000000000c0ffee';
 
@@ -42,8 +49,8 @@ function siwe(domain: string) {
  * The person signs in, the real handler renders everything else. Onboarding
  * needs a passkey ceremony, which is not what this file is about, so connecting
  * leaves the signed-in passkey stored the way onboarding does. Restoring it
- * still needs the chain, which is offline here, so the dialogs open as they do
- * when that fails.
+ * still needs the passkey service and the chain, which are offline here, so
+ * the dialogs open as they do when that fails.
  */
 const handlers: ReactUIHandler[] = [];
 

@@ -5,6 +5,7 @@ import type { JawProviderPreference } from '../provider/index.js';
 import {
     registerPasskeyInBackend,
     updatePasskeyInBackend,
+    addPasskeyToAccountInBackend,
     lookupPasskeyFromBackend,
     fetchAccountRecordFromBackend,
     WebAuthnAuthenticationResult,
@@ -164,12 +165,14 @@ export class PasskeyManager {
 
     /**
      * Persist addresses, and account records when given, for several stored
-     * accounts in a single read-modify-write. Only fills what an entry lacks.
+     * accounts in a single read-modify-write. Only fills what an entry lacks,
+     * unless an entry is marked `replace`: then its address, and its record
+     * when one is given, take the place of the stored ones.
      * Callers that derive addresses concurrently must batch through here: issuing
      * one `setAccountAddress` per result races the reads and loses writes.
      */
     setAccountAddresses(
-        entries: Array<{ credentialId: string; address: `0x${string}`; account?: AccountRecord }>
+        entries: Array<{ credentialId: string; address: `0x${string}`; account?: AccountRecord; replace?: boolean }>
     ): void {
         if (entries.length === 0) return;
         const byCredential = new Map(entries.map((entry) => [entry.credentialId, entry]));
@@ -179,8 +182,8 @@ export class PasskeyManager {
             const entry = byCredential.get(account.credentialId);
             if (!entry) return account;
             const patch: Partial<PasskeyAccount> = {};
-            if (!account.address) patch.address = entry.address;
-            if (entry.account && !account.account) patch.account = entry.account;
+            if (!account.address || (entry.replace && account.address !== entry.address)) patch.address = entry.address;
+            if (entry.account && (!account.account || entry.replace)) patch.account = entry.account;
             if (Object.keys(patch).length === 0) return account;
             changed = true;
             return { ...account, ...patch };
@@ -446,6 +449,7 @@ export class PasskeyManager {
                 publicKey,
                 displayName: name.trim(),
                 ...authenticator,
+                ...(account ? { accountVersion: account.version } : {}),
             },
             this.apiKey,
             dev,
@@ -469,6 +473,34 @@ export class PasskeyManager {
 
         // Add to accounts list
         this.addAccountToList(newAccount);
+    }
+
+    /**
+     * Link a passkey to an account that already exists, such as the one a
+     * recovery adds it to as an owner. Registers the link with the backend
+     * only: the stored accounts and the auth state are left as they are.
+     * @param address - The account the passkey is linked to
+     * @param credentialId - The passkey credential ID
+     * @param publicKey - The public key associated with the passkey
+     * @param name - Username or display name
+     * @throws {RecoveryBackendError} If the backend refuses the link or cannot be reached
+     */
+    async addPasskeyToAccount(
+        address: Address,
+        credentialId: string,
+        publicKey: `0x${string}`,
+        name: string
+    ): Promise<void> {
+        this.validateDisplayName(name);
+        this.validateCredentialId(credentialId);
+
+        await addPasskeyToAccountInBackend(
+            address,
+            { credentialId, publicKey, displayName: name.trim() },
+            this.apiKey,
+            false,
+            this.preference.serverUrl
+        );
     }
 
     /**

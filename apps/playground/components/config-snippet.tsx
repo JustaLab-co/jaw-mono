@@ -64,6 +64,10 @@ function getCoreCode(mode: ModeType, pm?: PaymasterApplyConfig): string {
     mode === Mode.AppSpecific ? `  preference: {` : null,
     mode === Mode.AppSpecific ? `    mode: Mode.AppSpecific,` : null,
     mode === Mode.AppSpecific ? `    uiHandler: new ReactUIHandler(),` : null,
+    mode === Mode.AppSpecific
+      ? `    // The page of your app where guardians approve a recovery; the request id is appended`
+      : null,
+    mode === Mode.AppSpecific ? `    recoveryApproveUrl: 'https://example.com/recover/approve',` : null,
     mode === Mode.AppSpecific ? `  },` : null,
     pmBlock,
     `});`,
@@ -96,6 +100,10 @@ function getWagmiCode(mode: ModeType, pm?: PaymasterApplyConfig): string {
     mode === Mode.AppSpecific ? `      preference: {` : null,
     mode === Mode.AppSpecific ? `        mode: Mode.AppSpecific,` : null,
     mode === Mode.AppSpecific ? `        uiHandler: new ReactUIHandler(),` : null,
+    mode === Mode.AppSpecific
+      ? `        // The page of your app where guardians approve a recovery; the request id is appended`
+      : null,
+    mode === Mode.AppSpecific ? `        recoveryApproveUrl: 'https://example.com/recover/approve',` : null,
     mode === Mode.AppSpecific ? `      },` : null,
     pmBlock,
     `    }),`,

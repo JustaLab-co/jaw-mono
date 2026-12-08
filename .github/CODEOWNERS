@@ -39,7 +39,7 @@
 /apps/keys-jaw-id/src/app/cli-bridge/bridge.tsx       @Ghadi8 @mariano-aguero
 /apps/keys-jaw-id/src/lib/handshake-route.ts          @Ghadi8 @mariano-aguero
 
-# Mirrors .github/risky-paths: the bridge calls an owner signs
+# Mirrors .github/risky-paths: the bridge calls an owner signs, and the recovery screens that sign
 /packages/ui/src/utils/bridgeCalls/parse.ts          @Ghadi8 @mariano-aguero
 /packages/ui/src/utils/bridgeCalls/load.ts           @Ghadi8 @mariano-aguero
 /packages/ui/src/hooks/useBridgeContracts.ts         @Ghadi8 @mariano-aguero
@@ -49,3 +49,9 @@
 /apps/keys-jaw-id/src/app/api/a/**                   @Ghadi8 @mariano-aguero
 /apps/keys-jaw-id/src/lib/short-link.ts              @Ghadi8 @mariano-aguero
 /apps/keys-jaw-id/src/lib/bridge-channel.ts          @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/components/RecoveryModal/**        @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/components/RecoveryStartModal/**   @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/components/GuardianApproveModal/** @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/components/RecoveryCancelModal/**  @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/components/GuardianPage/**         @Ghadi8 @mariano-aguero
+/apps/keys-jaw-id/src/app/recover/**                     @Ghadi8 @mariano-aguero

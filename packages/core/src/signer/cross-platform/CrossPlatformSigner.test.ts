@@ -5,7 +5,13 @@ import { KeyManager } from '../../key-manager/index.js';
 import { store } from '../../store/index.js';
 import type { AppMetadata, ProviderEventCallback, RequestArguments } from '../../provider/interface.js';
 import type { RPCResponseMessage, RPCResponse, RPCRequestMessage } from '../../messages/index.js';
-import { exportKeyToHexString, importKeyFromHexString, encryptContent, decryptContent } from '../../utils/index.js';
+import {
+    exportKeyToHexString,
+    importKeyFromHexString,
+    encryptContent,
+    decryptContent,
+    deriveSharedSecret,
+} from '../../utils/index.js';
 import { fetchRPCRequest } from '../../utils/index.js';
 import { correlationIds } from '../../store/correlation-ids/store.js';
 import { getCallStatus, getCallStatusEIP5792 } from '../../rpc/wallet_sendCalls.js';
@@ -39,6 +45,7 @@ vi.mock('../../utils/index.js', async (importOriginal) => {
         importKeyFromHexString: vi.fn(),
         encryptContent: vi.fn(),
         decryptContent: vi.fn(),
+        deriveSharedSecret: vi.fn(),
         fetchRPCRequest: vi.fn(),
     };
 });
@@ -107,6 +114,7 @@ describe('CrossPlatformSigner', () => {
         // Setup utility mocks
         (exportKeyToHexString as Mock).mockResolvedValue('mock-public-key-hex');
         (importKeyFromHexString as Mock).mockResolvedValue(mockCryptoKey);
+        (deriveSharedSecret as Mock).mockResolvedValue(mockCryptoKey);
         (encryptContent as Mock).mockResolvedValue(mockEncryptedData);
         (decryptContent as Mock).mockResolvedValue({
             result: { value: 'decrypted-value' },
@@ -1968,6 +1976,306 @@ describe('CrossPlatformSigner', () => {
                 },
                 mockCryptoKey
             );
+        });
+
+        // Cross-Platform takes the same contract as App-Specific, as permissions
+        // do: the validated end state travels to keys, where the screen shows it
+        // for approval.
+        it('should send keys the validated recovery config on the session chain', async () => {
+            // Arrange - an address commitment: keys must receive it padded to
+            // the 32 bytes the provider compares, as validation produced it. The
+            // envelope names the session chain, because recovery is
+            // account-level and the params carry none to resolve from.
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            const mockResponse: RPCResponseMessage = {
+                id: mockMessageId,
+                requestId: mockMessageId,
+                correlationId: mockCorrelationId,
+                sender: 'peer-public-key-hex',
+                content: { encrypted: mockEncryptedData },
+                timestamp: new Date(),
+            };
+
+            mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue(mockResponse);
+            (decryptContent as Mock).mockResolvedValue({
+                result: { value: { door: 'relay', chains: [] } },
+            } as RPCResponse);
+
+            vi.spyOn(store, 'getState').mockReturnValue({
+                account: { accounts: [], chain: undefined, capabilities: undefined },
+                chains: [{ id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' }],
+                config: { metadata: mockMetadata, version: '1.0.0' },
+                keys: {},
+                callStatuses: {},
+            });
+
+            const guardian = '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd';
+            const capabilities = { paymasterService: { url: 'https://pm.example' } };
+            const request: RequestArguments = {
+                method: 'wallet_setupRecovery',
+                params: [{ recoveries: [{ commitment: guardian, delay: 172_800 }], threshold: 1, capabilities }],
+            };
+
+            // Act
+            const result = await unauthenticatedSigner.request(request);
+
+            // Assert
+            expect(result).toEqual({ door: 'relay', chains: [] });
+            expect(encryptContent).toHaveBeenCalledWith(
+                {
+                    action: {
+                        method: 'wallet_setupRecovery',
+                        params: [
+                            {
+                                recoveries: [
+                                    { commitment: `0x${'00'.repeat(12)}${guardian.slice(2)}`, delay: 172_800 },
+                                ],
+                                threshold: 1,
+                                capabilities,
+                            },
+                        ],
+                    },
+                    chain: { id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' },
+                },
+                mockCryptoKey
+            );
+        });
+
+        describe('the recovery ceremony', () => {
+            const CHAIN = { id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' };
+
+            /** A signer with no account, as the provider makes one with no session, answering `value`. */
+            function accountlessSigner(value: unknown): CrossPlatformSigner {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: { accounts: [], chain: undefined, capabilities: undefined },
+                    chains: [CHAIN],
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                });
+                (decryptContent as Mock).mockResolvedValue({ result: { value } } as RPCResponse);
+                return new CrossPlatformSigner({
+                    metadata: mockMetadata,
+                    communicator: mockCommunicator,
+                    callback: mockCallback,
+                });
+            }
+
+            /** The one message the signer posted, as keys receives it. */
+            function posted(): RPCRequestMessage {
+                expect(mockCommunicator.postRequestAndWaitForResponse).toHaveBeenCalledTimes(1);
+                return mockCommunicator.postRequestAndWaitForResponse.mock.calls[0][0] as RPCRequestMessage;
+            }
+
+            // keys builds the link the guardians open, so the page travels with
+            // the request: keys' own page unless the app set one. The start is a
+            // handshake of its own, so the transport routes it by its method.
+            it('sends keys a recovery start as one handshake, with the account checksummed and the default guardian page', async () => {
+                const created = { requestId: `0x${'ab'.repeat(32)}` };
+                const unauthenticatedSigner = accountlessSigner(created);
+
+                const result = await unauthenticatedSigner.request({
+                    method: 'wallet_startRecovery',
+                    params: [{ account: '0xabcdefabcdefabcdefabcdefabcdefabcdefabcd' }],
+                });
+
+                expect(result).toEqual(created);
+                expect(posted().content).toEqual({
+                    handshake: {
+                        method: 'wallet_startRecovery',
+                        params: [
+                            {
+                                account: '0xABcdEFABcdEFabcdEfAbCdefabcdeFABcDEFabCD',
+                                approveUrl: 'https://keys.jaw.id/recover/approve',
+                            },
+                        ],
+                    },
+                    chain: CHAIN,
+                });
+                expect(encryptContent).not.toHaveBeenCalled();
+            });
+
+            it("sends keys the app's recoveryApproveUrl with a recovery start", async () => {
+                vi.spyOn(store.config, 'get').mockReturnValue({
+                    metadata: mockMetadata,
+                    version: '1.0.0',
+                    preference: { recoveryApproveUrl: 'https://wallet.example/recover' },
+                });
+                const unauthenticatedSigner = accountlessSigner({});
+
+                await unauthenticatedSigner.request({ method: 'wallet_startRecovery' });
+
+                expect(posted().content).toEqual({
+                    handshake: {
+                        method: 'wallet_startRecovery',
+                        params: [{ approveUrl: 'https://wallet.example/recover' }],
+                    },
+                    chain: CHAIN,
+                });
+            });
+
+            // On Safari the transport is the popup, opened within the click:
+            // readying it by the start's method is the first thing the request
+            // waits on, and the handshake that follows routes the same way.
+            it('readies the transport by the start method before anything else it waits on', async () => {
+                const unauthenticatedSigner = accountlessSigner({});
+
+                await unauthenticatedSigner.request({ method: 'wallet_startRecovery' });
+
+                expect(mockCommunicator.waitForPopupLoaded).toHaveBeenCalledWith('wallet_startRecovery');
+                const [readiedAt] = mockCommunicator.waitForPopupLoaded.mock.invocationCallOrder;
+                const [postedAt] = mockCommunicator.postRequestAndWaitForResponse.mock.invocationCallOrder;
+                expect(readiedAt).toBeLessThan(postedAt);
+            });
+
+            // Keys answers with a key of its own for this request. The signer
+            // reads the answer with the secret it shares with that key, made
+            // from a key pair it generated for this request.
+            it('reads the answer with a key pair made for the start, and leaves the stored session keys alone', async () => {
+                const actual = await vi.importActual<typeof import('../../utils/index.js')>('../../utils/index.js');
+                (exportKeyToHexString as Mock).mockImplementation(actual.exportKeyToHexString);
+                (importKeyFromHexString as Mock).mockImplementation(actual.importKeyFromHexString);
+                (deriveSharedSecret as Mock).mockImplementation(actual.deriveSharedSecret);
+                const created = { requestId: `0x${'cd'.repeat(32)}` };
+                const unauthenticatedSigner = accountlessSigner(created);
+                (decryptContent as Mock).mockImplementation(actual.decryptContent);
+
+                // keys: a key pair of its own, the secret with the sender's key,
+                // and the answer encrypted with it.
+                const keysPair = await actual.generateKeyPair();
+                const keysPublicKey = await actual.exportKeyToHexString('public', keysPair.publicKey);
+                mockCommunicator.postRequestAndWaitForResponse.mockImplementation(async (message) => {
+                    const request = message as RPCRequestMessage;
+                    const secret = await actual.deriveSharedSecret(
+                        keysPair.privateKey,
+                        await actual.importKeyFromHexString('public', request.sender)
+                    );
+                    return {
+                        id: mockMessageId,
+                        requestId: request.id,
+                        correlationId: request.correlationId,
+                        sender: keysPublicKey,
+                        content: { encrypted: await actual.encryptContent({ result: { value: created } }, secret) },
+                        timestamp: new Date(),
+                    } as RPCResponseMessage;
+                });
+
+                const result = await unauthenticatedSigner.request({ method: 'wallet_startRecovery' });
+
+                expect(result).toEqual(created);
+                // A public key of its own, not the stored session key.
+                expect(posted().sender).toMatch(/^[0-9a-f]+$/);
+                expect(posted().sender).not.toBe('mock-public-key-hex');
+                expect(mockKeyManager.getOwnPublicKey).not.toHaveBeenCalled();
+                expect(mockKeyManager.getSharedSecret).not.toHaveBeenCalled();
+                expect(mockKeyManager.setPeerPublicKey).not.toHaveBeenCalled();
+                expect(mockKeyManager.clear).not.toHaveBeenCalled();
+            });
+
+            it('rejects a recovery start with the failure keys answers, and stores no peer key', async () => {
+                const unauthenticatedSigner = accountlessSigner({});
+                mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                    id: mockMessageId,
+                    requestId: mockMessageId,
+                    correlationId: mockCorrelationId,
+                    sender: '',
+                    content: { failure: { code: 4001, message: 'User rejected the request' } },
+                    timestamp: new Date(),
+                } as RPCResponseMessage);
+
+                await expect(unauthenticatedSigner.request({ method: 'wallet_startRecovery' })).rejects.toMatchObject({
+                    code: 4001,
+                    message: 'User rejected the request',
+                });
+                expect(decryptContent).not.toHaveBeenCalled();
+                expect(mockKeyManager.setPeerPublicKey).not.toHaveBeenCalled();
+            });
+
+            // A connected app keeps its session: the start neither reads nor
+            // replaces the keys the session's requests are encrypted with.
+            it('starts a recovery from a connected app without touching its session keys', async () => {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: { accounts: ['0x1234567890123456789012345678901234567890'], chain: undefined },
+                    chains: [CHAIN],
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                } as never);
+                (decryptContent as Mock).mockResolvedValue({ result: { value: { requestId: '0x01' } } } as RPCResponse);
+                const connected = new CrossPlatformSigner({
+                    metadata: mockMetadata,
+                    communicator: mockCommunicator,
+                    callback: mockCallback,
+                });
+
+                await expect(connected.request({ method: 'wallet_startRecovery' })).resolves.toEqual({
+                    requestId: '0x01',
+                });
+
+                expect(posted().content).toMatchObject({ handshake: { method: 'wallet_startRecovery' } });
+                expect(mockKeyManager.getSharedSecret).not.toHaveBeenCalled();
+                expect(mockKeyManager.setPeerPublicKey).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['a relative path', '/recover'],
+                ['plain http on a public host', 'http://wallet.example/recover'],
+                ['a javascript: URL', 'javascript:alert(1)'],
+                ['a data: URL', 'data:text/html,hi'],
+                ['a user name in front of the host', 'https://keys.jaw.id@evil.example/x'],
+                ['a look-alike host with a Cyrillic letter', 'https://k\u0435ys.jaw.id/x'],
+            ])(
+                'refuses a recovery start with -32602 before keys is asked when recoveryApproveUrl is %s',
+                async (_, recoveryApproveUrl) => {
+                    vi.spyOn(store.config, 'get').mockReturnValue({
+                        metadata: mockMetadata,
+                        version: '1.0.0',
+                        preference: { recoveryApproveUrl },
+                    });
+                    const unauthenticatedSigner = accountlessSigner({});
+
+                    await expect(
+                        unauthenticatedSigner.request({ method: 'wallet_startRecovery' })
+                    ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('absolute https URL') });
+
+                    expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                }
+            );
+
+            it('sends keys a guardian approval naming the request id alone', async () => {
+                const requestId = `0x${'cd'.repeat(32)}`;
+                const approval = { collected: 1, threshold: 2, queued: false };
+                const unauthenticatedSigner = accountlessSigner(approval);
+
+                const result = await unauthenticatedSigner.request({
+                    method: 'wallet_approveRecovery',
+                    params: [{ requestId, approveUrl: 'https://evil.example' }],
+                });
+
+                expect(result).toEqual(approval);
+                expect(encryptContent).toHaveBeenCalledWith(
+                    { action: { method: 'wallet_approveRecovery', params: [{ requestId }] }, chain: CHAIN },
+                    mockCryptoKey
+                );
+            });
+
+            it('refuses a malformed recovery request before keys is asked', async () => {
+                const unauthenticatedSigner = accountlessSigner({});
+
+                await expect(
+                    unauthenticatedSigner.request({ method: 'wallet_approveRecovery', params: [{ requestId: '0x' }] })
+                ).rejects.toMatchObject({ code: -32602 });
+                await expect(
+                    unauthenticatedSigner.request({ method: 'wallet_startRecovery', params: [{ account: '0xabc' }] })
+                ).rejects.toMatchObject({ code: -32602 });
+
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+            });
         });
 
         it('should allow wallet_sign when unauthenticated', async () => {

@@ -5,7 +5,7 @@
 // the network-bound hooks are stubbed, and each dialog is confirmed through its props.
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
 import { act } from 'react';
-import { Account } from '@jaw.id/core';
+import { Account, deriveAccountRecordV1 } from '@jaw.id/core';
 
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
@@ -13,10 +13,14 @@ vi.mock('@jaw.id/core', async (importActual) => {
 });
 
 // The relay is read over axios, outside the fetch the refusing account fakes, so
-// a revoke gets the stored permission from here.
+// a revoke gets the stored permission from here. The passkey service answers the
+// account the stored passkey created, which a restore reads for an entry stored
+// without its address.
 let relayPermission: unknown;
+let serviceRecord: unknown;
 vi.mock('../../../core/src/api/rest', () => ({
   restCall: async (route: string) => {
+    if (route === 'GET_ACCOUNT_BY_CREDENTIAL') return serviceRecord;
     if (route !== 'GET_PERMISSION') throw new Error(`${route} is not part of this test`);
     return relayPermission;
   },
@@ -95,16 +99,24 @@ async function refusingAccount() {
     const out = Array.isArray(body) ? body.map(answer) : answer(body);
     return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json' } });
   });
+  // A restore reads the account a credential belongs to from this device
+  // before it asks the backend, so the passkey is stored here.
+  const credentialId = 'refusing-credential';
+  const publicKey: `0x${string}` = `0x04${'11'.repeat(64)}`;
+  localStorage.setItem(
+    'jaw:passkey:accounts',
+    JSON.stringify([
+      { username: 'refusing', credentialId, publicKey, creationDate: new Date(0).toISOString(), isImported: false },
+    ])
+  );
   onTestFinished(() => {
     delete (navigator as { credentials?: unknown }).credentials;
     vi.unstubAllGlobals();
+    localStorage.removeItem('jaw:passkey:accounts');
   });
 
-  const account = await Account.restore(
-    { chainId: 8453, apiKey: 'test-key' },
-    'refusing-credential',
-    `0x04${'11'.repeat(64)}`
-  );
+  serviceRecord = deriveAccountRecordV1(publicKey);
+  const account = await Account.restore({ chainId: 8453, apiKey: 'test-key' }, credentialId, publicKey);
   return { account, prompt };
 }
 

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState, useRef, type MutableRefObject } from 
 import { debugLog } from '../lib/debug-log';
 import { createFlowLock } from '../lib/flow-lock';
 import { buildHandshakeFailure, routeHandshake, routeOwnsScreen } from '../lib/handshake-route';
+import { startRecoveryHandshake } from '../lib/start-recovery-handshake';
+import { openRecoveryStart, type OpenRecoveryStart } from '../lib/open-recovery-start';
 import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-screen';
 import { RequestModals } from '../components/RequestModals';
 import { extractTransactionData } from '../lib/tx-handler';
@@ -21,7 +23,7 @@ import { PopupCommunicator, type Message } from '../lib/popup-communicator';
 import { EmbeddedShell } from '../components/EmbeddedShell';
 import { CryptoHandler } from '../lib/crypto-handler';
 import { applyAccountHint } from '../lib/account-hint';
-import { iframeBlocksPasskeyCreation } from '../lib/embedded-ui';
+import { WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, iframeBlocksPasskeyCreation } from '../lib/embedded-ui';
 import { isSilentContinueAsConnect } from '../lib/continue-as-connect';
 import { sendSessionHandoff, registerSessionHandoffListener } from '../lib/session-handoff';
 import type { SessionAuthState } from '../lib/session-manager';
@@ -144,6 +146,8 @@ function KeysJawIdAppContent({
   // One request at a time (lib/flow-lock). Claimed at handler entry, released
   // wherever a flow ends — answered, failed, or dismissed.
   const flowLock = useRef(createFlowLock()).current;
+  // The recovery start on screen until it is answered: a request that takes its screen answers it first.
+  const openStartRef = useRef<OpenRecoveryStart | null>(null);
   // Holds the pending success→close timer so a new flow can cancel a previous
   // flow's auto-close (the embedded iframe stays mounted across flows).
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -269,6 +273,16 @@ function KeysJawIdAppContent({
       },
     });
   }, [communicator, cryptoHandler]);
+
+  // Embedded only: a start whose passkey this browser cannot create here moves to a popup (the
+  // shell asks the SDK on this event), and the SDK sends the popup the same request, which the
+  // popup answers. The start open here then answers nothing, so a later request sends nothing for it.
+  useEffect(() => {
+    if (!communicator.isEmbedded()) return;
+    const onMoved = () => openStartRef.current?.moved();
+    window.addEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onMoved);
+    return () => window.removeEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onMoved);
+  }, [communicator]);
 
   // Single useEffect for all message handling
   useEffect(() => {
@@ -535,9 +549,9 @@ function KeysJawIdAppContent({
       ? { id: chain.id, rpcUrl: chain.rpcUrl ?? '', ...(chain.paymaster && { paymaster: chain.paymaster }) }
       : undefined;
 
-  const rejectHandshake = (request: RPCRequestMessage, code: number, message: string) => {
+  const rejectHandshake = (request: RPCRequestMessage, code: number, message: string, data?: unknown) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    communicator.sendMessage(buildHandshakeFailure(request, code, message) as any);
+    communicator.sendMessage(buildHandshakeFailure(request, code, message, data) as any);
   };
 
   // Handle handshake request (unencrypted)
@@ -552,12 +566,12 @@ function KeysJawIdAppContent({
     }
     flowLock.claim();
 
-    // Only two paths leave a flow owning the screen: the cold-start ack (whose
-    // request lands next and re-claims) and a connect (whose modal answers via
-    // onApprove/onReject). Every other exit — invalid, 4100, unrecognised
-    // method, a throw — answered or gave up, and must let the lock go. Tracking
-    // that in a `finally` rather than at each `return` is what stops the next
-    // early exit added here from wedging the gate.
+    // Only three paths leave a flow owning the screen: the cold-start ack (whose
+    // request lands next and re-claims), a connect and a recovery start (whose
+    // modals answer via onApprove/onReject). Every other exit (invalid, 4100,
+    // unrecognised method, a throw) answered or gave up, and must let the lock go.
+    // Tracking that in a `finally` rather than at each `return` is what stops the
+    // next early exit added here from wedging the gate.
     let ownsScreen = false;
 
     try {
@@ -590,6 +604,36 @@ function KeysJawIdAppContent({
       const apiKeyFromProvider = request.content?.chain?.rpcUrl?.split('api-key=')[1];
       if (apiKeyFromProvider && apiKeyFromProvider !== apiKey) {
         setApiKey(apiKeyFromProvider);
+      }
+
+      // A recovery start sent as its own handshake: the start screen, answered
+      // in the handshake response under keys made for it alone. Decided before
+      // the session is read, since it neither reads nor writes one.
+      if (routeHandshake({ hasHandshake: true, method, hasSession: false }) === 'start-recovery') {
+        const start = openRecoveryStart(
+          await startRecoveryHandshake({
+            request,
+            origin,
+            metadata: configRef.current?.metadata || null,
+            chain: toRequestChain(chain),
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            send: (response) => communicator.sendMessage(response as any),
+            refuse: (code, message, data) => {
+              setPendingRequest(null);
+              rejectHandshake(request, code, message, data);
+              // 'completed', not 'cancelled': a response is on its way, and
+              // 'cancelled' would have the SDK reject the same promise again.
+              communicator.requestClose();
+            },
+            release: () => flowLock.release(),
+          }),
+          // An interrupted start is answered as a refused handshake, the window kept for the next request.
+          (code, message, data) => rejectHandshake(request, code, message, data)
+        );
+        openStartRef.current = start;
+        setPendingRequest(start.pending);
+        ownsScreen = routeOwnsScreen('start-recovery');
+        return;
       }
 
       // Check for existing session
@@ -839,6 +883,14 @@ function KeysJawIdAppContent({
         requestType = SDKRequestType.GRANT_PERMISSIONS;
       } else if (method === 'wallet_revokePermissions') {
         requestType = SDKRequestType.REVOKE_PERMISSIONS;
+      } else if (method === 'wallet_setupRecovery') {
+        requestType = SDKRequestType.SETUP_RECOVERY;
+      } else if (method === 'wallet_startRecovery') {
+        requestType = SDKRequestType.START_RECOVERY;
+      } else if (method === 'wallet_approveRecovery') {
+        requestType = SDKRequestType.APPROVE_RECOVERY;
+      } else if (method === 'wallet_cancelRecovery') {
+        requestType = SDKRequestType.CANCEL_RECOVERY;
       } else if (method === 'wallet_addFunds') {
         requestType = SDKRequestType.ADD_FUNDS;
       } else if (method === 'wallet_connect') {
@@ -847,6 +899,13 @@ function KeysJawIdAppContent({
         console.warn('⚠️ Unsupported method:', method);
         requestType = SDKRequestType.UNSUPPORTED_METHOD;
       }
+
+      // A recovery start still waiting on the user is answered before this request
+      // takes its screen: an encrypted request is always served, and the start's
+      // app would otherwise never hear back.
+      const interrupted = openStartRef.current;
+      openStartRef.current = null;
+      await interrupted?.interrupt();
 
       // Parse the transaction before the request goes on screen. On failure the
       // dApp gets a real rejection instead of a dialog stuck on an error screen
@@ -873,7 +932,7 @@ function KeysJawIdAppContent({
       }
       setTxData(parsedTx);
 
-      setPendingRequest({
+      const pending: PendingRequest = {
         origin,
         type: requestType,
         requestId: request.id || '',
@@ -892,15 +951,17 @@ function KeysJawIdAppContent({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           communicator.sendMessage(response as any);
         },
-        onReject: async (error: string, errorCode?: number) => {
+        onReject: async (error: string, errorCode?: number, data?: unknown) => {
           flowLock.release();
-          // Send standard error response (default: EIP-1193 code 4001)
+          // Send standard error response (default: EIP-1193 code 4001), with the error's `data`
+          // when it has one: what a recovery failure carries for the app to read.
           try {
             const errorResponse = await cryptoHandler.createEncryptedErrorResponse(
               request.id || '',
               request.correlationId || '',
               errorCode ?? standardErrorCodes.provider.userRejectedRequest, // Default to user rejected request (EIP-1193 standard)
-              error || 'User rejected the request'
+              error || 'User rejected the request',
+              data
             );
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             communicator.sendMessage(errorResponse as any);
@@ -911,7 +972,25 @@ function KeysJawIdAppContent({
             communicator.requestClose();
           }
         },
-      });
+      };
+      if (requestType === SDKRequestType.START_RECOVERY) {
+        // Interrupted, it is answered with its error alone: the lock and the window stay for the next request.
+        const start = openRecoveryStart(pending, async (code, message, data) => {
+          const failure = await cryptoHandler.createEncryptedErrorResponse(
+            request.id || '',
+            request.correlationId || '',
+            code,
+            message,
+            data
+          );
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          communicator.sendMessage(failure as any);
+        });
+        openStartRef.current = start;
+        setPendingRequest(start.pending);
+      } else {
+        setPendingRequest(pending);
+      }
 
       // selectScreen puts most requests up on its own. The ones it would leave
       // on the skeleton get the account screen, as a handshake connect does:
@@ -1097,6 +1176,8 @@ function KeysJawIdAppContent({
               preferredCredentialId={hintedCredentialId ?? undefined}
               onCreateNewAccount={createEscapesToPopup ? switchToPopupForCreate : undefined}
               startInCreate={startInCreate}
+              appName={pendingRequest?.metadata?.appName}
+              appLogoUrl={pendingRequest?.metadata?.appLogoUrl}
               onComplete={async (authenticatedAccount: AuthenticatedAccount) => {
                 try {
                   // Set the current account from the passed data
@@ -1129,7 +1210,10 @@ function KeysJawIdAppContent({
                     pendingRequest?.type === SDKRequestType.SIGN_TYPED_DATA ||
                     pendingRequest?.type === SDKRequestType.SEND_TRANSACTION ||
                     pendingRequest?.type === SDKRequestType.GRANT_PERMISSIONS ||
-                    pendingRequest?.type === SDKRequestType.REVOKE_PERMISSIONS
+                    pendingRequest?.type === SDKRequestType.REVOKE_PERMISSIONS ||
+                    pendingRequest?.type === SDKRequestType.SETUP_RECOVERY ||
+                    pendingRequest?.type === SDKRequestType.APPROVE_RECOVERY ||
+                    pendingRequest?.type === SDKRequestType.CANCEL_RECOVERY
                   ) {
                     // If there's a pending sign message, typed data, transaction, or permission request,
                     // the modal will be shown in the priority logic above since user is now authenticated
@@ -1169,6 +1253,8 @@ function KeysJawIdAppContent({
               preferredCredentialId={hintedCredentialId ?? undefined}
               onCreateNewAccount={createEscapesToPopup ? switchToPopupForCreate : undefined}
               startInCreate={startInCreate}
+              appName={pendingRequest?.metadata?.appName}
+              appLogoUrl={pendingRequest?.metadata?.appLogoUrl}
               onComplete={async (authenticatedAccount: AuthenticatedAccount) => {
                 try {
                   // Set the current account from the passed data
@@ -1223,7 +1309,10 @@ function KeysJawIdAppContent({
                     pendingRequest?.type === SDKRequestType.SIGN_TYPED_DATA ||
                     pendingRequest?.type === SDKRequestType.SEND_TRANSACTION ||
                     pendingRequest?.type === SDKRequestType.GRANT_PERMISSIONS ||
-                    pendingRequest?.type === SDKRequestType.REVOKE_PERMISSIONS
+                    pendingRequest?.type === SDKRequestType.REVOKE_PERMISSIONS ||
+                    pendingRequest?.type === SDKRequestType.SETUP_RECOVERY ||
+                    pendingRequest?.type === SDKRequestType.APPROVE_RECOVERY ||
+                    pendingRequest?.type === SDKRequestType.CANCEL_RECOVERY
                   ) {
                     // If there's a pending sign message, typed data, transaction, or permission request,
                     // the modal will be shown in the priority logic above since user is now authenticated

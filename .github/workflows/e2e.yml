@@ -3,8 +3,8 @@ name: E2E
 # Real-browser suites for the SDK and the keys app together, driven through
 # the playground. See e2e/README.md.
 #
-# connect-flows runs on every ready PR that touches the keys app, the SDK
-# packages or the suites, and is skipped while the PR is a draft: Chromium only (the passkey is a CDP virtual authenticator),
+# connect-flows and recovery run on every ready PR that touches the keys app,
+# the playground, the SDK packages or the suites, and are skipped while the PR is a draft: Chromium only (the passkey is a CDP virtual authenticator),
 # over http against production builds, with the network the apps call mocked.
 #
 # The embedded iframe needs https and all three engines, so it has its own
@@ -15,6 +15,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'apps/keys-jaw-id/**'
+      - 'apps/playground/**'
       - 'packages/core/**'
       - 'packages/ui/**'
       - 'packages/wagmi/**'
@@ -63,7 +64,7 @@ jobs:
         run: bunx playwright install --with-deps chromium
 
       # The config builds and starts both apps itself (see playwright.config.ts).
-      - name: Run connect flows
+      - name: Run connect flows and recovery
         working-directory: e2e
         run: bunx playwright test --config playwright.config.ts --project chromium
 

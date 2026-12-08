@@ -61,6 +61,7 @@ export default defineConfig({
           { text: 'ENS for Every Account', link: '/concepts/ens' },
           { text: 'Passkeys & WebAuthn', link: '/concepts/passkeys' },
           { text: 'The Permission Layer', link: '/concepts/permissions' },
+          { text: 'Account Recovery (Preview)', link: '/concepts/recovery' },
         ],
       },
       {
@@ -111,6 +112,10 @@ export default defineConfig({
           { text: 'Gas Sponsoring', link: '/guides/gas-sponsoring' },
           { text: 'Sign-In With Ethereum', link: '/guides/siwe' },
           { text: 'Subscription Payments', link: '/guides/subscription' },
+          {
+            text: 'Account Recovery (Preview)',
+            link: '/guides/account-recovery',
+          },
           { text: 'Reown AppKit', link: '/guides/reown-appkit' },
           { text: 'React Native (Expo)', link: '/guides/react-native' },
         ],
@@ -144,6 +149,33 @@ export default defineConfig({
                 link: '/wagmi/useRevokePermissions',
               },
               { text: 'useSign()', link: '/wagmi/useSign' },
+              {
+                text: 'Recovery (Preview)',
+                collapsed: true,
+                items: [
+                  {
+                    text: 'useSetupRecovery()',
+                    link: '/wagmi/useSetupRecovery',
+                  },
+                  { text: 'useRecovery()', link: '/wagmi/useRecovery' },
+                  {
+                    text: 'useCancelRecovery()',
+                    link: '/wagmi/useCancelRecovery',
+                  },
+                  {
+                    text: 'useStartRecovery()',
+                    link: '/wagmi/useStartRecovery',
+                  },
+                  {
+                    text: 'useRecoveryStatus()',
+                    link: '/wagmi/useRecoveryStatus',
+                  },
+                  {
+                    text: 'useApproveRecovery()',
+                    link: '/wagmi/useApproveRecovery',
+                  },
+                ],
+              },
             ],
           },
         ],
@@ -194,6 +226,30 @@ export default defineConfig({
           {
             text: 'wallet_revokePermissions',
             link: '/api-reference/wallet_revokePermissions',
+          },
+          {
+            text: 'wallet_setupRecovery',
+            link: '/api-reference/wallet_setupRecovery',
+          },
+          {
+            text: 'wallet_getRecovery',
+            link: '/api-reference/wallet_getRecovery',
+          },
+          {
+            text: 'wallet_cancelRecovery',
+            link: '/api-reference/wallet_cancelRecovery',
+          },
+          {
+            text: 'wallet_startRecovery',
+            link: '/api-reference/wallet_startRecovery',
+          },
+          {
+            text: 'wallet_approveRecovery',
+            link: '/api-reference/wallet_approveRecovery',
+          },
+          {
+            text: 'wallet_getRecoveryStatus',
+            link: '/api-reference/wallet_getRecoveryStatus',
           },
           { text: 'wallet_addFunds', link: '/api-reference/wallet_addFunds' },
           { text: 'wallet_getAssets', link: '/api-reference/wallet_getAssets' },
@@ -279,6 +335,34 @@ export default defineConfig({
               { text: 'getPermission()', link: '/account/getPermission' },
             ],
           },
+          {
+            text: 'Recovery (Preview)',
+            collapsed: true,
+            items: [
+              { text: 'setupRecovery()', link: '/account/setupRecovery' },
+              { text: 'getRecovery()', link: '/account/getRecovery' },
+              {
+                text: 'getRecoveryNetworks()',
+                link: '/account/getRecoveryNetworks',
+              },
+              { text: 'syncRecovery()', link: '/account/syncRecovery' },
+              { text: 'cancelRecovery()', link: '/account/cancelRecovery' },
+              {
+                text: 'cancelRecoveryOnNetwork()',
+                link: '/account/cancelRecoveryOnNetwork',
+              },
+              { text: 'startRecovery()', link: '/account/startRecovery' },
+              { text: 'approveRecovery()', link: '/account/approveRecovery' },
+            ],
+          },
+          {
+            text: 'Owners',
+            collapsed: true,
+            items: [
+              { text: 'listOwners()', link: '/account/listOwners' },
+              { text: 'removeOwner()', link: '/account/removeOwner' },
+            ],
+          },
         ],
       },
       {
@@ -288,6 +372,10 @@ export default defineConfig({
           { text: 'Overview', link: '/advanced' },
           { text: 'Custom UI Handler', link: '/advanced/custom-ui-handler' },
           { text: 'Custom Passkey Server', link: '/advanced/passkey-server' },
+          {
+            text: 'Recovery Errors and Limits',
+            link: '/advanced/recovery-errors',
+          },
         ],
       },
     ],

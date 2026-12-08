@@ -1,0 +1,256 @@
+# account.setupRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Set up or change recovery for the account: the guardians, how long each request waits, and how many guardians must approve. Pass the end state you want; the account works out the changes and sends them with one owner signature, which JAW relays to every network that can take them. [getRecoverySetupPlan()](#plan-without-signing) returns the same plan without signing, for a screen to show first.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async setupRecovery(config: RecoveryConfig, options?: RecoverySetupOptions): Promise<RecoverySetupResult>
+```
+
+## Parameters
+
+### config
+
+Type: `RecoveryConfig`
+
+Every guardian the account should have, and the threshold. A guardian left out is removed.
+
+```typescript
+type RecoveryConfig = {
+  recoveries: RecoveryMethodInput[];
+  /** Approvals a recovery needs, between 1 and the number of methods */
+  threshold: number;
+};
+
+type RecoveryMethodInput = {
+  /** A 32-byte padded address or a 64-byte passkey public key (see toOwnerBytes) */
+  commitment: Hex;
+  /** Seconds between a recovery request and its execution */
+  delay: number;
+  /** Only SIGNATURE_RECOVERY_PROVIDER_ADDRESS is accepted, and it is the default */
+  provider?: Address;
+};
+```
+
+The config is held to the same rules as a [wallet_setupRecovery](/api-reference/wallet_setupRecovery#refused-params) request. A guardian can be a 20-byte address, which is padded to 32 bytes as `toOwnerBytes(address)` from `@jaw.id/core` pads it, a 32-byte padded address, or a 64-byte passkey public key. `delay` is a whole number of seconds from 0 to 4294967295. Leave `provider` out.
+
+### options.expected (optional)
+
+Type: `RecoveryShownBatch`
+
+The plan a screen showed, as [getRecoverySetupPlan()](#plan-without-signing) returned it. The change is planned again when it is signed; when that plan's operations, in order, or its networks differ from `expected`, it is refused with `-32602` and nothing is signed, so what is signed is what was shown. Read the plan again, show the new one, and ask again.
+
+```typescript
+type RecoveryShownBatch = {
+  ops: readonly AdminOp[];
+  chainIds: readonly number[];
+};
+```
+
+### options.acknowledgeOpenableRequests (optional)
+
+Type: `readonly RecoveryAcknowledgement[]`
+
+What a screen showed and the owner accepted: the `requestId` of each request of the plan's `openableRequests` it listed, and `'unread-requests'` when it said that some requests could not be read (the plan's `unreadRequests`). The change is refused with `-32602` while a request the plan names, or `unreadRequests`, is not in the list. Ids are compared without regard to case. A value that is not a list acknowledges nothing. See [Approvals that are still valid](#approvals-that-are-still-valid).
+
+### options.baseChainId (optional)
+
+Type: `number`
+
+The network whose guardians and threshold the change is planned from, instead of the one most networks share. It must be a network that can take a change and holds guardians: any network listed in `baseOptions` by [getRecoveryNetworks()](/account/getRecoveryNetworks) is one; any other is refused with `-32602` and nothing is signed. Pass the same value to [getRecoverySetupPlan()](#plan-without-signing), so the plan shown is the one signed.
+
+```typescript
+type RecoverySetupOptions = {
+  expected?: RecoveryShownBatch;
+  acknowledgeOpenableRequests?: readonly RecoveryAcknowledgement[];
+  baseChainId?: number;
+};
+
+type RecoveryAcknowledgement = Hex | 'unread-requests';
+```
+
+## Returns
+
+`Promise<RecoverySetupResult>` - What was sent, network by network.
+
+```typescript
+type RecoverySetupResult = {
+  /** Always 'relay': one owner signature that JAW relays to each network */
+  door: 'relay';
+  /** The relayed change; absent when nothing was sent */
+  batchId?: Hex;
+  /** One entry per network the change was sent to */
+  chains: AdminBatchChain[];
+  /** The networks left as they are, and why; empty when there are none */
+  skipped?: RecoverySkippedNetwork[];
+};
+
+type AdminBatchChain = {
+  chainId: number;
+  status: AdminBatchStatus;
+  /** The transaction hash once it landed, else null */
+  txHash: Hex | null;
+};
+
+type RecoverySkippedNetwork = {
+  chainId: number;
+  reason: 'behind' | 'out-of-sync' | 'not-owner' | 'unreachable';
+};
+```
+
+The meaning of each `status` and each `reason` is listed under [wallet_setupRecovery](/api-reference/wallet_setupRecovery#network-statuses). Read the progress again with `getAdminBatch(batchId, apiKey)` from `@jaw.id/core` until no network is on its way.
+
+## Behavior
+
+1. Checks the config before reading anything, as `wallet_setupRecovery` does: at least one guardian and none listed twice; every `commitment` one the provider can check (a 20-byte address, padded; 32 bytes with zero upper 12 bytes and not the zero address; or a 64-byte public key on the P-256 curve); every `delay` a whole number of seconds from 0 to 4294967295; no `provider` other than `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`; and a `threshold` that is a whole number from 1 to the number of guardians
+2. Reads where the change can go, as [getRecoveryNetworks()](/account/getRecoveryNetworks) returns it, with `options.baseChainId` when it is given. Only `ready` networks take the change: the account is deployed there, the recovery manager and this account's key are owners, and the guardians match the base network the change is planned from
+3. Works out the changes from the base network. With `options.expected`, refuses when this plan is not the one shown. When there is nothing to change, it returns `{ door: 'relay', chains: [], skipped }` and signs nothing
+4. When the change adds a guardian or lowers the threshold on a network it writes to, reads the account's requests whose guardian approvals have not expired, open somewhere or closed everywhere, and who approved each. A change that does neither (removing guardians, raising the threshold, changing a wait) cannot let a request be opened, so it reads no requests and works when they cannot be read. A request the change would let be opened on a network it writes to is listed in the plan's `openableRequests`, and the change is refused unless its id is in `options.acknowledgeOpenableRequests`, which must also hold `'unread-requests'` when the plan's `unreadRequests` is `true` (see [Approvals that are still valid](#approvals-that-are-still-valid))
+5. Reads the guardians and threshold the recovery manager holds on every network the change goes to, and refuses with `RecoveryConfigMismatchError` when they are not the ones the recovery service answered, which the change was planned from
+6. Reads every address guardian being added on every network the change goes to, and refuses one that holds contract code there, or that is this account's own address (unless it is an EIP-7702 account). An EIP-7702 delegated address is accepted
+7. Refuses a change of more than 16 operations or more than 32 networks
+8. Signs once with the account's key (a passkey prompt, or the local key) and hands the signed change to JAW, which relays it to each `ready` network. The relayed change is not a transaction from the account, so no network fee is paid from it
+9. Lists in `skipped` the networks left as they are that a screen should name: `behind` and `out-of-sync` ones, which [syncRecovery()](/account/syncRecovery) brings in line once the owner agrees, and `not-owner` and `unreachable` ones. It never repairs them itself
+
+A network where the account is not deployed, or where the recovery manager is not an owner yet, does not take the change. When [getRecoveryNetworks()](/account/getRecoveryNetworks) marks it `enabledByTransaction`, one ordinary transaction from the account on that network gives it what a change needs. The wallet screens send an empty call to the account itself for this.
+
+Throws, with nothing signed:
+
+- `-32602` when the config is refused, an address guardian being added is a contract or this account, no network can take the change (for example the account is deployed nowhere), `options.baseChainId` names a network that cannot take a change or holds no guardians, the change is over the limits above, the plan changed since it was shown (`options.expected`), or it would let a request be opened while its approvals are valid and that request, or `'unread-requests'`, is not acknowledged. That last refusal carries the plan's requests in `data.openableRequests` and its `unreadRequests` in `data.unreadRequests`
+- `-32603` when the guardians on a network, or the code at a guardian's address, cannot be read
+- `RecoveryConfigMismatchError` (`-32603`) when a network's recovery manager holds other guardians or another threshold than the recovery service answered, or a guardian's `recoveryId` does not match it
+- `RecoveryBackendError` when the recovery setup cannot be read
+
+After signing, a `RecoveryBackendError` means the recovery service refused the change or did not answer. See [Recovery errors](/advanced/recovery-errors).
+
+## Example
+
+```typescript
+import { Account, toOwnerBytes } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const result = await account.setupRecovery({
+  recoveries: [
+    { commitment: toOwnerBytes('0x1111111111111111111111111111111111111111'), delay: 172800 }, // 48 hours
+    { commitment: toOwnerBytes('0x2222222222222222222222222222222222222222'), delay: 172800 },
+  ],
+  threshold: 2,
+});
+
+console.log('Batch:', result.batchId);
+for (const chain of result.chains) {
+  console.log(chain.chainId, chain.status);
+}
+for (const network of result.skipped ?? []) {
+  console.log('Not changed:', network.chainId, network.reason);
+}
+```
+
+The guardian addresses in these examples are placeholders: replace them with your guardians' own addresses.
+
+## Plan without signing
+
+`account.getRecoverySetupPlan(config, options?)` returns what `setupRecovery` would sign for `config`, and where, without signing: the changes from the base network, the operations of the one signature, the networks it goes to, the networks it leaves as they are, the requests it would let be opened, and whether some requests could not be read. The config is held to the same rules, and the networks and the account's requests are read as `setupRecovery` reads them, from `options.baseChainId` when it is given. The guardians on chain and the code at guardian addresses are read only by `setupRecovery`, just before it signs. Pass the result back as `options.expected`, with the same `baseChainId`.
+
+```typescript
+async getRecoverySetupPlan(config: RecoveryConfig, options?: { baseChainId?: number }): Promise<RecoverySetupPlan>
+```
+
+```typescript
+type RecoverySetupPlan = {
+  /** The config the change is planned from; absent when no network can take a change */
+  base?: ReachableRecoveryChainConfig;
+  /** The changes, as a confirm screen lists them; empty when the networks already hold the config */
+  changes: RecoveryChange[];
+  /** The operations the owner signs, in order */
+  ops: AdminOp[];
+  /** The networks the change is relayed to: every ready one */
+  chainIds: number[];
+  /** The networks left as they are that a screen should name, and why */
+  skipped: RecoverySkippedNetwork[];
+  /** The requests the change would let be opened; empty when there are none */
+  openableRequests?: RecoveryOpenableRequest[];
+  /** True when some requests whose approvals may be valid were not read and the change adds a guardian or lowers a threshold */
+  unreadRequests?: boolean;
+};
+
+type RecoveryOpenableRequest = {
+  requestId: Hex;
+  /** When the approvals expire, ISO 8601 */
+  expiry: string;
+  /** The networks of the change where the request could then be opened, ascending */
+  chainIds: number[];
+};
+```
+
+`RecoveryChange` is described under [account.syncRecovery()](/account/syncRecovery#plan-without-signing). It throws `-32602` when the config breaks one of the rules above or `options.baseChainId` names a network that cannot take a change or holds no guardians, `RecoveryBackendError` when the setup cannot be read, and `RecoveryConfigMismatchError` when a guardian's `recoveryId` in the setup does not match it.
+
+`planRecoverySetup(networks, config, approvals?, approvalsIncomplete?)` from `@jaw.id/core` makes the same plan from a [getRecoveryNetworks()](/account/getRecoveryNetworks) result, offline. Without `approvals`, it leaves `openableRequests` and `unreadRequests` unset.
+
+### Approvals that are still valid
+
+A guardian's approval counts until the request's `expiry`. When the change adds a guardian or lowers the threshold on a network it writes to, the SDK reads the account's requests whose approvals have not expired, open somewhere or closed everywhere, and which guardians approved each. Any other change cannot let a request be opened, and reads none. It lists a request in the plan's `openableRequests`, with its expiry and networks, for each network the change writes to where the request was never opened, its approvals reach the threshold the change writes, and they do not reach the threshold the network holds now. A request whose approvers could not be read is listed for each such network where the change adds a guardian or lowers the threshold. `setupRecovery` refuses the change with `-32602` until the id of every listed request is in `options.acknowledgeOpenableRequests`. The owner can instead wait until those approvals expire, or choose other guardians.
+
+The requests are read as [getRecovery()](/account/getRecovery#behavior) reads them, and the approvers of at most 20 of them (`MAX_RECOVERY_APPROVER_READS`): the open ones first, then the closed ones, each newest first. Closed requests are found among the account's recent requests, read newest first up to the first whose approvals have expired, for at most 4 pages (`MAX_RECENT_REQUEST_PAGES`). When some requests whose approvals may be valid were not read, past either limit, because a list was cut (`pendingIncomplete` or `recentIncomplete`), or because the requests could not be read at all, the plan's `unreadRequests` is `true` and the change also needs `'unread-requests'` in `options.acknowledgeOpenableRequests`. Pass exactly what the screen showed: the id of each request it listed, and `'unread-requests'` only when it said that some requests could not be read.
+
+```typescript
+import { Account, toOwnerBytes, type RecoveryAcknowledgement, type RecoveryConfig } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const config: RecoveryConfig = {
+  recoveries: [
+    { commitment: toOwnerBytes('0x1111111111111111111111111111111111111111'), delay: 172800 },
+    { commitment: toOwnerBytes('0x2222222222222222222222222222222222222222'), delay: 172800 },
+  ],
+  threshold: 2,
+};
+
+// Show this plan to the owner before anything is signed
+const plan = await account.getRecoverySetupPlan(config);
+console.log(plan.changes, 'goes to', plan.chainIds);
+
+const openable = plan.openableRequests ?? [];
+for (const request of openable) {
+  console.log(`Approvals of ${request.requestId} stay valid until ${request.expiry} on`, request.chainIds);
+}
+if (plan.unreadRequests) {
+  console.log('Some recovery requests could not be read, and this change adds a guardian or lowers a threshold');
+}
+
+// Go ahead only with the owner's choice, and sign exactly the plan shown
+const asksOwner = openable.length > 0 || plan.unreadRequests === true;
+const ownerAgreed = !asksOwner || confirm('Add these guardians anyway?');
+if (ownerAgreed) {
+  const shown: RecoveryAcknowledgement[] = openable.map((request) => request.requestId);
+  if (plan.unreadRequests) shown.push('unread-requests');
+
+  const result = await account.setupRecovery(config, {
+    expected: plan,
+    acknowledgeOpenableRequests: shown,
+  });
+  console.log('Batch:', result.batchId);
+}
+```
+
+## Related
+
+- [account.getRecoveryNetworks()](/account/getRecoveryNetworks) - Where a change would go, and the base network
+- [account.syncRecovery()](/account/syncRecovery) - Bring the other networks in line
+- [account.getRecovery()](/account/getRecovery) - Read the guardians and pending requests
+- [wallet_setupRecovery](/api-reference/wallet_setupRecovery) - The same change through the provider, with the wallet's screen
+- [Account recovery](/concepts/recovery) - How recovery works

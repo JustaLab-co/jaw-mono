@@ -2,7 +2,8 @@
 // keyless dApp's account chips with no address. It derives for every caller now.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@jaw.id/core', () => ({
+vi.mock('@jaw.id/core', async (importActual) => ({
+  ...(await importActual<typeof import('@jaw.id/core')>()),
   Account: {
     backfillStoredAccountAddresses: vi.fn(),
     getStoredAccounts: vi.fn(() => []),

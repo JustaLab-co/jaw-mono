@@ -221,9 +221,10 @@ export class PasskeyService {
       throw new Error('Failed to get account metadata after import');
     }
 
-    // Get the imported passkey account from stored accounts
+    // The stored entry of the passkey that answered, by its credential: a username can belong to
+    // more than one passkey on this device, as the lost one and the one a recovery added do.
     const storedAccounts = Account.getStoredAccounts(this.apiKey);
-    const passkeyAccount = storedAccounts.find((acc) => acc.isImported && acc.username === metadata.username);
+    const passkeyAccount = storedAccounts.find((acc) => acc.credentialId === metadata.credentialId);
 
     if (!passkeyAccount) {
       throw new Error('Failed to retrieve imported passkey account');

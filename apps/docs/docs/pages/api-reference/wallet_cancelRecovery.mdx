@@ -1,0 +1,138 @@
+# wallet_cancelRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Cancel a recovery request for the connected account, on every network where it is pending or may still land. The owner confirms with one passkey signature, which JAW relays to those networks.
+
+**Authentication Required:** No (the user signs in first when no account is connected)
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_cancelRecovery',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+});
+```
+
+### Parameters
+
+| Name           | Type          | Required | Description                                                                                                  |
+| -------------- | ------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
+| `requestId`    | `0x${string}` | Yes      | The request's id (32 bytes), the same on every network                                                       |
+| `capabilities` | `object`      | No       | Accepted as for `wallet_setupRecovery`. A cancel is relayed, so it has no transaction for a paymaster to pay |
+
+A missing `requestId`, or one that is not 32 bytes of hex, is refused with `-32602` before any screen opens. Find the ids of an account's open requests with [wallet_getRecovery](/api-reference/wallet_getRecovery).
+
+### Example
+
+```json
+[{ "requestId": "0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938" }]
+```
+
+## Response
+
+Returns the relayed cancel and what was done on every network of the request.
+
+### Example
+
+```json
+{
+  "door": "relay",
+  "batchId": "0x2a6d...",
+  "chains": [{ "chainId": 84532, "status": "PENDING", "txHash": null }],
+  "networks": [
+    { "chainId": 84532, "status": "cancel-requested" },
+    { "chainId": 11155111, "status": "skipped", "reason": "nothing-to-cancel" }
+  ]
+}
+```
+
+| Field      | Type          | Description                                                                                                                                                  |
+| ---------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `door`     | `'relay'`     | Always `'relay'`: the cancel was signed once and JAW relays it                                                                                               |
+| `batchId`  | `0x${string}` | The relayed cancel. Read its progress with `getAdminBatch(batchId, apiKey)` from `@jaw.id/core`                                                              |
+| `chains`   | `array`       | One entry per network the cancel was sent to: `chainId`, `status` and `txHash`. See [network statuses](/api-reference/wallet_setupRecovery#network-statuses) |
+| `networks` | `array`       | Every network of the request, in the order the request lists them, with what was done there (see below)                                                      |
+
+Each entry of `networks` is `{ chainId, status: 'cancel-requested' }` or `{ chainId, status: 'skipped', reason }`:
+
+| Reason              | Meaning                                                                                                                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-owner`         | This passkey is not an owner of the account on that network, so the recovery manager there would refuse its signature                                                                     |
+| `switched-off`      | Recovery is switched off on that network, so the cancel cannot be sent there. A request there can still complete once its delay passes; cancel it there with a transaction (see Behavior) |
+| `nothing-to-cancel` | That network holds no request by this id, and none can still land there                                                                                                                   |
+| `unreachable`       | A read needed to decide did not answer; try again                                                                                                                                         |
+
+## Behavior
+
+- Opens the cancel screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the request and every network it is on. It acts for the connected account: a request for another account is shown as that, with no cancel, and refused with `-32602` when the screen closes
+- A network needs the cancel when its recovery manager holds the request, whatever the recovery service reports, or when the service reports the request queued there or held with an earlier cancel that did not land, so it may still land. It is sent there when recovery is switched on there and the passkey is an owner there; otherwise the network is listed as skipped, with why
+- While the guardians are still approving, nothing is on any network yet, so there is nothing to cancel
+- A failed read never counts as nothing to cancel. When a network's recovery manager cannot be read, the network still needs the cancel if the service reports the request pending there, and is `unreachable` otherwise
+- The signed cancel stays valid for a day less ten minutes (85,800 seconds), so it can still land on a network that is slow to take it
+- The request answers as soon as the cancel is relayed. The screen stays open with each network's progress, and offers to cancel again where a relayed cancel can be sent now
+- On a network where the request is still held but the relayed cancel cannot go, because recovery is paused there or the request was not listed for that network, the screen offers to cancel it with an ordinary transaction from the account on that network, which has a network fee. When the screen cannot act on that network, it says to connect there to cancel it. [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) sends the same transaction from the headless `Account`
+- A cancel stops this one request. It does not remove any passkey, and it does not stop someone who holds a working passkey for the account
+
+## Errors
+
+| Code   | Description                                                                                                                                                                     |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                                                                                                                       |
+| -32602 | Invalid params; the request is not for this account; it is pending on no network; or no network where it is can take the cancel (the error's `data.networks` says why for each) |
+| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                                                                |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, type RecoveryCancelResult, type RecoveryState } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+
+// The connected account's requests that are open somewhere
+const { pending } = (await jaw.provider.request({ method: 'wallet_getRecovery' })) as RecoveryState;
+
+if (pending.length > 0) {
+  const result = (await jaw.provider.request({
+    method: 'wallet_cancelRecovery',
+    params: [{ requestId: pending[0].requestId }],
+  })) as RecoveryCancelResult;
+
+  for (const network of result.networks) {
+    console.log(network.chainId, network.status === 'skipped' ? network.reason : 'cancel sent');
+  }
+}
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type RecoveryCancelResult } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+  },
+});
+
+const result = (await jaw.provider.request({
+  method: 'wallet_cancelRecovery',
+  params: [{ requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938' }],
+})) as RecoveryCancelResult;
+```
+
+:::
+
+## Related Methods
+
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - Find the open requests
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Follow a request on each network
+- [account.cancelRecovery()](/account/cancelRecovery) - The same cancel from the headless `Account`
+- [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) - Cancel on one network with a transaction
+- [Account recovery](/concepts/recovery) - How recovery works

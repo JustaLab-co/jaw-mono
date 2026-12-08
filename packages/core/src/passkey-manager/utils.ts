@@ -3,7 +3,14 @@ import type { CreateWebAuthnCredentialParameters } from 'viem/account-abstractio
 import type * as WebAuthnP256 from 'ox/WebAuthnP256';
 import * as PublicKey from 'ox/PublicKey';
 import { restCall } from '../api/index.js';
-import type { PasskeyRegistrationRequest, PasskeyLookupResponse, PasskeyUpdateRequest } from './types.js';
+import { recoveryCall } from '../rpc/recoveryBackend.js';
+import type { Address } from 'viem';
+import type {
+    PasskeyRegistrationRequest,
+    PasskeyLookupResponse,
+    PasskeyUpdateRequest,
+    AddAccountPasskeyRequest,
+} from './types.js';
 import type { AccountRecord } from '../account/accountRecord.js';
 import type { WebAuthnAccount } from 'viem/account-abstraction';
 import { ownershipChallenge, ownershipProofFromAssertion, type PasskeyOwnershipProof } from './ownershipProof.js';
@@ -715,6 +722,39 @@ export async function updatePasskeyInBackend(
             error
         );
     }
+}
+
+/**
+ * Link a passkey to an account that already exists, such as the one a
+ * recovery adds it to, so the backend returns that account's record for it.
+ * @param address - The account the passkey is linked to
+ * @param request - The passkey to link
+ * @param apiKey - Optional API key for authentication
+ * @param dev - Whether to use the staging environment (ignored when serverUrl is given)
+ * @param serverUrl - Optional passkeys endpoint URL; the link is posted to its sibling `accounts` path
+ * @throws {RecoveryBackendError} If the request fails: `account_not_found` when the backend holds no account at `address`, `passkey_already_registered` when the credential is linked to another account. Linking a passkey already linked to `address` succeeds, so a failure that passes soon is sent again.
+ */
+export async function addPasskeyToAccountInBackend(
+    address: Address,
+    request: AddAccountPasskeyRequest,
+    apiKey?: string,
+    dev?: boolean,
+    serverUrl?: string
+): Promise<void> {
+    const endpoint = serverUrl ? accountsEndpoint(serverUrl) : undefined;
+    await recoveryCall('ADD_ACCOUNT_PASSKEY', () =>
+        restCall(
+            'ADD_ACCOUNT_PASSKEY',
+            'POST',
+            request,
+            apiKey ? { 'x-api-key': apiKey } : {},
+            { address },
+            dev,
+            endpoint?.baseUrl,
+            undefined,
+            endpoint ? `${endpoint.path}/:address/passkeys` : undefined
+        )
+    );
 }
 
 /**

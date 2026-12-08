@@ -15,7 +15,9 @@ function passkeyAccount(overrides: Partial<PasskeyAccount> = {}): PasskeyAccount
   } as PasskeyAccount;
 }
 
-function fakeAccount(metadata: { username: string } | null = { username: 'alice' }): Account {
+function fakeAccount(
+  metadata: { username: string; credentialId?: string } | null = { username: 'alice', credentialId: 'cred-alice' }
+): Account {
   return { address: ADDRESS, getMetadata: () => metadata } as unknown as Account;
 }
 
@@ -143,8 +145,10 @@ describe('PasskeyService', () => {
 
   describe('importPasskeyAccount', () => {
     it('imports and returns the imported stored passkey', async () => {
-      const imported = passkeyAccount({ isImported: true });
-      const importSpy = vi.spyOn(Account, 'import').mockResolvedValue(fakeAccount());
+      const imported = passkeyAccount({ credentialId: 'cred-imported', isImported: true });
+      const importSpy = vi
+        .spyOn(Account, 'import')
+        .mockResolvedValue(fakeAccount({ username: 'alice', credentialId: 'cred-imported' }));
       vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([passkeyAccount(), imported]);
 
       const result = await new PasskeyService({ apiKey: 'k1', defaultChainId: 8453 }).importPasskeyAccount();
@@ -153,13 +157,26 @@ describe('PasskeyService', () => {
       expect(result).toEqual({ credentialId: imported.credentialId, address: ADDRESS, account: imported });
     });
 
+    it('picks the passkey that answered by its credential, never another one stored under the same name', async () => {
+      // The lost passkey and the one a recovery added share the account's name on this device.
+      const lost = passkeyAccount({ credentialId: 'cred-lost', isImported: true });
+      const recovered = passkeyAccount({ credentialId: 'cred-recovered', isImported: true });
+      vi.spyOn(Account, 'import').mockResolvedValue(fakeAccount({ username: 'alice', credentialId: 'cred-recovered' }));
+      vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([lost, recovered]);
+
+      const result = await new PasskeyService().importPasskeyAccount();
+
+      expect(result.credentialId).toBe('cred-recovered');
+      expect(result.account).toBe(recovered);
+    });
+
     it('fails when the account has no metadata', async () => {
       vi.spyOn(Account, 'import').mockResolvedValue(fakeAccount(null));
       await expect(new PasskeyService().importPasskeyAccount()).rejects.toThrow('Failed to get account metadata');
     });
 
-    it('fails when no imported passkey is stored for that username', async () => {
-      vi.spyOn(Account, 'import').mockResolvedValue(fakeAccount());
+    it('fails when no passkey is stored for the credential that answered', async () => {
+      vi.spyOn(Account, 'import').mockResolvedValue(fakeAccount({ username: 'alice', credentialId: 'cred-other' }));
       vi.spyOn(Account, 'getStoredAccounts').mockReturnValue([passkeyAccount()]);
       await expect(new PasskeyService().importPasskeyAccount()).rejects.toThrow(
         'Failed to retrieve imported passkey account'

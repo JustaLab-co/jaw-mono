@@ -52,9 +52,17 @@ export const controlledAxiosPromise = <T>(promise: ControlledAxiosPromise<T>): P
         .catch((err: AxiosError<BaseResponse<null>>) => {
             if (err?.response) {
                 if (err?.response?.data?.result) {
-                    if (err?.response?.data?.result?.error) {
-                        throw Object.assign(new Error(err.response.data.result.error), {
+                    const answered: unknown = err?.response?.data?.result?.error;
+                    if (answered) {
+                        // A validation refusal answers a list of messages rather than one string:
+                        // the list travels with the error so a reader can tell the two apart.
+                        const messages =
+                            Array.isArray(answered) && answered.every((message) => typeof message === 'string')
+                                ? { messages: answered as string[] }
+                                : {};
+                        throw Object.assign(new Error(answered as string), {
                             status: err.response.status,
+                            ...messages,
                         });
                     }
                 }

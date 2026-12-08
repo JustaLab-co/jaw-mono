@@ -1,0 +1,101 @@
+# account.cancelRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Cancel a recovery request for this account on every network where it is pending or may still land, and report every network of the request. One owner signature, relayed by JAW.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async cancelRecovery(requestId: Hex): Promise<RecoveryCancelResult>
+```
+
+## Parameters
+
+### requestId
+
+Type: `Hex`
+
+The request's id, the same on every network. The `requestId` of an entry in `pending` from [getRecovery()](/account/getRecovery).
+
+## Returns
+
+`Promise<RecoveryCancelResult>` - The relayed cancel, and what was done on each network of the request.
+
+```typescript
+type RecoveryCancelResult = {
+  /** Always 'relay' for a cancel */
+  door: 'relay';
+  batchId?: Hex;
+  /** One entry per network the cancel was sent to */
+  chains: AdminBatchChain[];
+  skipped?: RecoverySkippedNetwork[];
+  /** Every network of the request, in the order the request lists them */
+  networks: RecoveryCancelNetwork[];
+};
+
+type RecoveryCancelNetwork =
+  | { chainId: number; status: 'cancel-requested' }
+  | { chainId: number; status: 'skipped'; reason: RecoveryCancelSkipReason };
+
+type RecoveryCancelSkipReason = 'not-owner' | 'switched-off' | 'nothing-to-cancel' | 'unreachable';
+```
+
+Each `reason` is described under [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery#response), and each `chains[].status` under [wallet_setupRecovery](/api-reference/wallet_setupRecovery#network-statuses). A cancel leaves `skipped` unset. Read the progress again with `getAdminBatch(batchId, apiKey)` from `@jaw.id/core`.
+
+## Behavior
+
+1. Reads the request and the account's recovery setup, and checks that the request is the one `requestId` names and is for this account, before anything is read from a network or signed
+2. Reads the request from each of its networks' recovery managers, then whether this account's key is an owner on the networks that could take the cancel
+3. A network needs the cancel when its recovery manager holds the request, whatever the recovery service reports, or when the service reports the request queued there or held with an earlier cancel that did not land, so it may still land. It is marked `cancel-requested` when recovery is switched on there and this account's key is an owner there
+4. Each other network is listed as skipped, with why. A failed read never counts as nothing to cancel: when a network's recovery manager cannot be read, the network still needs the cancel if the service reports the request pending there, and is `unreachable` otherwise
+5. Signs once with the account's key and relays the cancel to the networks marked `cancel-requested`. The signed cancel stays valid for a day less ten minutes (`DEFAULT_RECOVERY_CANCEL_EXPIRY_SECONDS`, 85,800 seconds)
+
+While the guardians are still approving, the request is on no network yet, so there is nothing to cancel.
+
+A network marked `switched-off`, where recovery is paused, can still hold the request, and so can a network the request was never listed for, which [getRecovery()](/account/getRecovery) shows in `onChain`. The relayed cancel does not reach either. Cancel it there with [cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork), connected on that network: an ordinary transaction from the account, with a network fee.
+
+Throws, with nothing signed:
+
+- `-32602` when the request does not match `requestId` or is not for this account, it is pending on no network, or no network where it is can take the cancel. In that last case the error's `data.networks` says why for each network
+- `RecoveryBackendError` when the request or the setup cannot be read
+
+After signing, a `RecoveryBackendError` means the recovery service refused the cancel or did not answer. See [Recovery errors](/advanced/recovery-errors).
+
+:::info
+`recoveryCancelNetworks(...)` from `@jaw.id/core` computes the same `networks` without signing. This method relays to exactly the networks it marks `cancel-requested`, so a screen that shows it before the owner signs lists what the cancel does.
+:::
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const { pending } = await account.getRecovery();
+
+// A request that a network already holds, waiting out its delay
+const held = pending.find((request) => request.onChain?.some((network) => network.pending === true));
+
+if (held) {
+  const result = await account.cancelRecovery(held.requestId);
+  for (const network of result.networks) {
+    console.log(network.chainId, network.status === 'skipped' ? network.reason : 'cancel sent');
+  }
+}
+```
+
+## Related
+
+- [account.getRecovery()](/account/getRecovery) - Find the open requests
+- [account.cancelRecoveryOnNetwork()](/account/cancelRecoveryOnNetwork) - Cancel on one network with a transaction, where the relayed cancel cannot reach
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - The same cancel through the provider, with the wallet's screen
+- [account.removeOwner()](/account/removeOwner) - Remove an owner on one network

@@ -1,0 +1,86 @@
+# account.removeOwner()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Remove an owner of the account on the connected network, such as the passkey a recovery replaced. It is an ordinary transaction from the account on this one network, paid like any other. Other networks keep the owner until it is removed there too.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async removeOwner(ownerBytes: Hex): Promise<Hash>
+```
+
+## Parameters
+
+### ownerBytes
+
+Type: `Hex`
+
+The owner to remove: a 20-byte address, a 32-byte padded address or a 64-byte passkey public key, as [listOwners()](/account/listOwners) returns it. Any other length is refused with `-32602`.
+
+## Returns
+
+`Promise<Hash>` - The transaction hash, once the network no longer lists the owner. It resolves only then: a removal that did not take effect throws.
+
+## Behavior
+
+1. Refuses, with `-32602` and nothing sent, to remove the key this `Account` signs with, the permissions manager or the recovery manager
+2. Reads the owners on the connected network to find the owner's slot. Throws `-32603` when they cannot be read
+3. Throws [`OwnerNotListedError`](/advanced/recovery-errors#ownernotlistederror) (`-32602`), with nothing sent, for a value that is not an owner of the account on the connected network: removed already, or never added there. Refuses, with `-32602` and nothing sent, the last owner of the account
+4. Sends one transaction in which the account calls its own `removeOwnerAtIndex` with that slot. It is paid like any other transaction from the account: by the account's paymaster when it has one. It asks the bundler for 40,000 more call gas than it estimates: removing an owner clears its storage, and that clearing is refunded only after the call, so an estimate that counts the refund leaves the call short
+5. Waits for the result of the operation itself, not only the transaction it landed in. When the operation failed inside that transaction, it throws [`OwnerNotRemovedError`](/advanced/recovery-errors#ownernotremovederror) (`-32003`): the owner is still there
+6. Once the operation succeeded, reads the owner again at the block the transaction landed in, and returns the transaction hash only when the owner is gone. A node that does not have that block yet fails the read, so it reads it again a few times, about a second apart, then reads the latest block once the node has reached the one the transaction landed in. When the owner is still listed at that block or a later one, it throws `OwnerNotRemovedError`. When no read answers, it throws [`OwnerRemovalUnconfirmedError`](/advanced/recovery-errors#ownerremovalunconfirmederror) (`-32603`) with the transaction hash: the removal was sent and succeeded, and whether the owner is gone is not known yet. Read the owners again with [listOwners()](/account/listOwners) before sending another removal
+
+When the transaction cannot be sent, or was sent and no result came back, it throws what [sendTransaction()](/account/sendTransaction) throws. Read the owners again before trying again.
+
+It changes the connected network only. To remove the owner everywhere, repeat it with an `Account` for each network where the account holds it: each removal is a separate paid transaction.
+
+Removing the lost passkey is a separate step from recovery: a completed recovery adds the new passkey and leaves the old one as an owner.
+
+A removed passkey can still open the account's screens on a device that has it stored, but it can no longer sign for the account on that network: a send it signs is refused with [`SignerNotOwnerError`](/advanced/recovery-errors#signernotownererror), "This passkey no longer controls this account on" the network.
+
+## Example
+
+```typescript
+import { Account, OwnerNotListedError, OwnerNotRemovedError, OwnerRemovalUnconfirmedError } from '@jaw.id/core';
+
+// Signed in with the new passkey, after the recovery completed on this network
+const account = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const others = (await account.listOwners()).filter((owner) => owner.kind === 'other');
+
+// `other` is any owner that is not this key or a manager: check it is the passkey you mean
+const lost = others[0];
+if (lost) {
+  try {
+    const hash = await account.removeOwner(lost.ownerBytes);
+    console.log(`Removed on chain ${account.chainId}:`, hash);
+  } catch (error) {
+    if (error instanceof OwnerNotListedError) {
+      console.log('The passkey is no longer an owner here');
+    } else if (error instanceof OwnerRemovalUnconfirmedError) {
+      // Sent and succeeded: read the owners again rather than send another removal
+      const gone = !(await account.listOwners()).some((owner) => owner.ownerBytes === lost.ownerBytes);
+      console.log(gone ? 'Removed:' : 'Not confirmed yet:', error.transactionHash);
+    } else if (error instanceof OwnerNotRemovedError) {
+      console.log('The passkey was not removed and still works here:', error.transactionHash);
+    } else {
+      throw error;
+    }
+  }
+}
+```
+
+## Related
+
+- [account.listOwners()](/account/listOwners) - The owners on the connected network
+- [account.sendTransaction()](/account/sendTransaction) - How the transaction is sent and paid
+- [Account.startRecovery()](/account/startRecovery) - Recover an account whose passkey is lost
+- [Recovery errors](/advanced/recovery-errors#ownernotremovederror) - `OwnerNotRemovedError`, `OwnerRemovalUnconfirmedError`, `OwnerNotListedError` and `SignerNotOwnerError`

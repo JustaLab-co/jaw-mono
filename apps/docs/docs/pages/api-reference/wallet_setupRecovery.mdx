@@ -1,0 +1,213 @@
+# wallet_setupRecovery
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Set up or change account recovery: the guardians who can approve a new passkey for the account after its passkey is lost, how long each request waits, and how many guardians must approve. Your app sends the whole end state; the wallet shows the current guardians and the changes, and the user approves or declines.
+
+**Authentication Required:** No (the user signs in first when no account is connected)
+
+## Request
+
+```typescript
+await jaw.provider.request({
+  method: 'wallet_setupRecovery',
+  params: [
+    {
+      recoveries: [
+        // A guardian's address, and the wait before its approval can complete a recovery
+        { commitment: '0x1111111111111111111111111111111111111111', delay: 172800 }, // 48 hours
+        { commitment: '0x2222222222222222222222222222222222222222', delay: 172800 },
+      ],
+      threshold: 2, // Both guardians must approve
+    },
+  ],
+});
+```
+
+The guardian addresses in these examples are placeholders: replace them with your guardians' own addresses.
+
+### Parameters
+
+| Name           | Type     | Required | Description                                                                 |
+| -------------- | -------- | -------- | --------------------------------------------------------------------------- |
+| `recoveries`   | `array`  | Yes      | Every guardian the account should have (see below). One left out is removed |
+| `threshold`    | `number` | Yes      | Approvals a recovery needs, from 1 to the number of entries in `recoveries` |
+| `capabilities` | `object` | No       | Additional capabilities (see below)                                         |
+
+There is no `chainId` or `address`: recovery is set for the account, and the request acts for the connected account. Other keys in the object are not read.
+
+#### recoveries
+
+Each entry is one guardian:
+
+| Name         | Type          | Required | Description                                                                                                            |
+| ------------ | ------------- | -------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `commitment` | `0x${string}` | Yes      | The guardian: a 20-byte address, a 32-byte padded address, or a 64-byte passkey public key                             |
+| `delay`      | `number`      | Yes      | Seconds between a recovery request and the moment it can complete, a whole number from 0 to 4294967295                 |
+| `provider`   | `0x${string}` | No       | The contract that checks the guardian's approval. Only `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`, the default, is accepted |
+
+A 20-byte address is padded to 32 bytes, the form the recovery manager stores. A guardian approves by signing with that address's key, or with that passkey.
+
+A request waits for the longest `delay` among the guardians that approved it, so the shortest wait any group of `threshold` guardians can get is the time the owner has to cancel. `minimumRecoveryDelay(recoveries, threshold)` from `@jaw.id/core` computes it.
+
+:::info
+Leave `provider` out. Naming any other contract is refused with `-32602`.
+:::
+
+#### Refused params
+
+These are refused with `-32602` before any screen opens, in both modes:
+
+- `params` is not an array holding one object
+- `recoveries` is missing, not an array, or empty, or an entry is not an object
+- a `commitment` is not 20, 32 or 64 bytes of hex; a 32-byte value has non-zero upper 12 bytes or is the zero address; a 64-byte value is all zeros or not a point on the P-256 curve
+- a `delay` is not a whole number of seconds from 0 to 4294967295
+- a `provider` is not `SIGNATURE_RECOVERY_PROVIDER_ADDRESS`
+- the same guardian appears twice
+- `threshold` is missing, not a positive whole number, or larger than the number of guardians
+
+### Capabilities
+
+| Name                                    | Type     | Description                                                     |
+| --------------------------------------- | -------- | --------------------------------------------------------------- |
+| `capabilities.paymasterService`         | `object` | Paymaster service for the activation transaction (see Behavior) |
+| `capabilities.paymasterService.url`     | `string` | Paymaster service URL (ERC-7677 compliant)                      |
+| `capabilities.paymasterService.context` | `object` | Optional context (e.g., `{ sponsorshipPolicyId: '...' }`)       |
+
+## Response
+
+Returns what was sent, network by network.
+
+```json
+{
+  "door": "relay",
+  "batchId": "0x9c4e...",
+  "chains": [
+    { "chainId": 84532, "status": "PENDING", "txHash": null },
+    { "chainId": 11155111, "status": "PENDING", "txHash": null }
+  ],
+  "skipped": []
+}
+```
+
+| Field     | Type          | Description                                                                                                 |
+| --------- | ------------- | ----------------------------------------------------------------------------------------------------------- |
+| `door`    | `'relay'`     | Always `'relay'`: the change was signed once and JAW relays it                                              |
+| `batchId` | `0x${string}` | The relayed change. Absent when nothing was sent                                                            |
+| `chains`  | `array`       | One entry per network the change was sent to: `chainId`, `status`, and `txHash` once it landed, else `null` |
+| `skipped` | `array`       | Optional. Networks left as they are, each with `chainId` and `reason` (see below)                           |
+
+When the account already holds this configuration, nothing is signed and the result is `{ "door": "relay", "chains": [] }`.
+
+### Network statuses
+
+`chains[].status` is the relayed change on that network at the moment the request answered. Read it again with `getAdminBatch(batchId, apiKey)` from `@jaw.id/core` until no network is on its way.
+
+| Status                            | Meaning                                                                                                     |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `PENDING`, `CLAIMED`, `SUBMITTED` | On its way to the network                                                                                   |
+| `COMPLETED`                       | Landed; `txHash` is set                                                                                     |
+| `SKIPPED`                         | Nothing left to do on that network                                                                          |
+| `EXPIRED`, `DEAD`                 | Did not go through on that network                                                                          |
+| `NOT_DELIVERED`                   | A cancel that expired before it was sent, so the request was not stopped there                              |
+| `DISABLED`                        | Recovery is switched off on that network; the change waits there until it is on again or the change expires |
+
+### Skipped networks
+
+| Reason        | Meaning                                                                                                             |
+| ------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `behind`      | The network holds no guardians while the base network holds some, as a network the account started using later does |
+| `out-of-sync` | The network's guardians or threshold differ from those the change was planned from                                  |
+| `not-owner`   | The passkey that signed is not an owner of the account on that network                                              |
+| `unreachable` | The network did not answer when it was read; try again                                                              |
+
+`behind` and `out-of-sync` networks can be brought in line with [account.syncRecovery()](/account/syncRecovery). A setup never changes them on its own.
+
+## Behavior
+
+- Opens the recovery screen (the keys.jaw.id dialog in CrossPlatform mode, your app's own dialog through `ReactUIHandler` in AppSpecific mode). It shows the account's current guardians, the changes, and the networks the change reaches, as [account.getRecoverySetupPlan()](/account/setupRecovery#plan-without-signing) plans them, and signs that same plan: when the change planned at signing differs from the one shown, nothing is signed, and the screen shows the new change and asks again
+- The change is planned from the base network, the setup most of the account's networks share (see [getRecoveryNetworks()](/account/getRecoveryNetworks#behavior)). When that is not the connected network and the connected network holds other guardians, or none, the screen says the connected network has a different list, and offers to bring it in line like any other network
+- The user confirms with one passkey signature. JAW relays that one signature to every network that can take the change: the account is deployed there, the recovery manager is one of its owners, the signing passkey is an owner, and its guardians match the network the change is planned from. The relayed change is not a transaction from the account, so no network fee is paid from it
+- Only those networks take the change. The others keep what they had: the ones the app should mention are listed in `skipped`, and a network where the account is not deployed, or where the recovery manager is not yet an owner, is not changed
+- When no network can take the change yet and one ordinary transaction on the connected network would fix that (it deploys the account, or adds the recovery manager as an owner), the screen offers that transaction first. It is paid like any transaction, with `capabilities.paymasterService` when you send one. The user then confirms the change itself
+- A guardian being added by address must be a key: an address that holds contract code on a network the change goes to, or the account's own address, is refused before anything is signed. An EIP-7702 delegated address is accepted
+- Before signing, the guardians and threshold on every network the change goes to are read on chain and must be the ones the recovery service answered; otherwise nothing is signed
+- When the change would let a request whose guardian approvals are still valid be opened on a network it writes to, the screen says so before anything is signed: what the change does there (adds guardians, lowers the number of approvals needed, or both), and each such request by its code and when it was started, with when its approvals expire. It goes ahead only when the user chooses to make the change anyway. See [Approvals that are still valid](/account/setupRecovery#approvals-that-are-still-valid)
+- One signed change carries at most 16 operations and reaches at most 32 networks; a larger one is refused before anything is signed
+- The request answers as soon as the change is relayed. The screen stays open to show each network's progress. A change that fails stays on screen with the reason, and the app gets that error when the user closes the screen
+
+## Errors
+
+| Code   | Description                                                                                                                                                                               |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                                                                                                                                 |
+| -32602 | Invalid params (see [Refused params](#refused-params)), a guardian address that is a contract, a change over the limits above, or no network can take the change                          |
+| -32603 | The guardians on a network or the code at a guardian's address could not be read, or a network's guardians are not the ones the recovery service answered (`RecoveryConfigMismatchError`) |
+| Other  | The recovery service refused or did not answer. See [Recovery errors](/advanced/recovery-errors)                                                                                          |
+
+## Example
+
+:::code-group
+
+```typescript [CrossPlatform]
+import { JAW, type RecoverySetupResult } from '@jaw.id/core';
+
+const jaw = JAW.create({ apiKey: 'your-api-key' });
+
+const result = (await jaw.provider.request({
+  method: 'wallet_setupRecovery',
+  params: [
+    {
+      recoveries: [
+        { commitment: '0x1111111111111111111111111111111111111111', delay: 172800 },
+        { commitment: '0x2222222222222222222222222222222222222222', delay: 172800 },
+      ],
+      threshold: 2,
+    },
+  ],
+})) as RecoverySetupResult;
+
+console.log(
+  'Sent to',
+  result.chains.map((chain) => chain.chainId)
+);
+console.log('Left as they are', result.skipped);
+```
+
+```typescript [AppSpecific]
+import { JAW, Mode, type RecoverySetupResult } from '@jaw.id/core';
+import { ReactUIHandler } from '@jaw.id/ui';
+
+const jaw = JAW.create({
+  apiKey: 'your-api-key',
+  preference: {
+    mode: Mode.AppSpecific,
+    uiHandler: new ReactUIHandler(),
+  },
+});
+
+const result = (await jaw.provider.request({
+  method: 'wallet_setupRecovery',
+  params: [
+    {
+      recoveries: [
+        { commitment: '0x1111111111111111111111111111111111111111', delay: 172800 },
+        { commitment: '0x2222222222222222222222222222222222222222', delay: 172800 },
+      ],
+      threshold: 2,
+    },
+  ],
+})) as RecoverySetupResult;
+```
+
+:::
+
+## Related Methods
+
+- [wallet_getRecovery](/api-reference/wallet_getRecovery) - Read the guardians and pending requests
+- [wallet_cancelRecovery](/api-reference/wallet_cancelRecovery) - Cancel a recovery request
+- [account.setupRecovery()](/account/setupRecovery) - The same change from the headless `Account`
+- [Account recovery](/concepts/recovery) - How recovery works
+- [Recovery errors](/advanced/recovery-errors) - Errors and limits

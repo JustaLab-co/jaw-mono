@@ -2,6 +2,9 @@ import { resolve } from 'path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  // Use the automatic JSX runtime, as Next.js compiles the app, so .tsx component tests don't
+  // need an explicit React import. Mirrors packages/ui and apps/keys-jaw-id.
+  esbuild: { jsx: 'automatic' },
   resolve: {
     alias: {
       // Resolve the SDK to its TS source so tests run against the source, not
@@ -19,11 +22,11 @@ export default defineConfig({
       // A failing test still writes the summary the PR check compares.
       reportOnFailure: true,
       reportsDirectory: '../../coverage/apps/playground',
-      thresholds: { lines: 66, branches: 92, functions: 12, statements: 66 },
+      thresholds: { lines: 72, branches: 96, functions: 34, statements: 72 },
     },
     globals: true,
     environment: 'jsdom',
-    include: ['lib/**/*.test.ts'],
+    include: ['lib/**/*.test.ts', 'components/**/*.test.tsx'],
     exclude: ['**/node_modules/**', '**/.next/**', '**/dist/**'],
   },
 });

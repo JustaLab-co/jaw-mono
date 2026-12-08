@@ -1,0 +1,174 @@
+# account.approveRecovery()
+
+:::warning
+**Preview.** Account recovery is not available on any network yet. Its contracts are not deployed or audited, and the names, addresses and behaviour on this page can change before release.
+:::
+
+Approve a recovery request as one of its guardians, with this account's own key. One signature, posted to the recovery service. To approve with a key that is not a JAW account, such as a server key or a browser wallet, use the standalone [`approveRecovery`](#approve-with-your-own-key) from `@jaw.id/core`.
+
+**Type:** `instance async`
+
+## Signature
+
+```typescript
+async approveRecovery(requestId: Hex, ceremony?: Ceremony): Promise<CeremonyApproval>
+```
+
+## Parameters
+
+### requestId
+
+Type: `Hex`
+
+The request's id, from the link the person recovering shared.
+
+### ceremony (optional)
+
+Type: `Ceremony`
+
+The request as the guardian was shown it, from `getCeremony(requestId, apiKey)` or [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus#response-fields). When given, it is checked against `requestId` and signed as it is, with no second read. When omitted, the request is read from the recovery service.
+
+## Returns
+
+`Promise<CeremonyApproval>` - The approvals collected so far.
+
+```typescript
+type CeremonyApproval = {
+  collected: number;
+  threshold: number;
+  /** True when this approval queued the request on every network */
+  queued: boolean;
+};
+```
+
+## Behavior
+
+1. Takes the request the guardian was shown, when it is passed, or reads it from the recovery service. It takes no account, new owner or salt of its own to sign
+2. Before any signing prompt, refuses with `-32602`, signing nothing, when:
+   - the request's id does not hash from its own account, subject and salt, or is not `requestId`
+   - its expiry has passed, or is more than 31 days ahead (`MAX_RECOVERY_APPROVAL_EXPIRY_SECONDS`)
+   - its guardians could not be read
+   - this account's key is not one of its guardians
+3. Signs the approval with this account's key: a passkey prompt for a passkey account, the local key for an account from `fromLocalAccount()`
+4. Posts it. The recovery service checks the approval against the network before it counts it
+
+A guardian is known by the key its account signs with: a passkey account by its passkey's 64-byte public key, a local-key account by its address. That is the `commitment` the owner sets up for this guardian.
+
+Throws `RecoveryBackendError` when the request cannot be read or the recovery service refuses the approval. Its `stored` says whether the approval was recorded anyway. See [Recovery errors](/advanced/recovery-errors).
+
+## Example
+
+```typescript
+import { Account } from '@jaw.id/core';
+
+// The guardian signs in with their own account
+const guardian = await Account.get({
+  chainId: 84532,
+  apiKey: 'your-api-key',
+});
+
+const approval = await guardian.approveRecovery('0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938');
+
+console.log(`${approval.collected} of ${approval.threshold} approvals`);
+if (approval.queued) {
+  console.log('The request is queued on every network and now waits out its delay');
+}
+```
+
+## Approve with your own key
+
+`approveRecovery` from `@jaw.id/core` lets an app or a service approve as a guardian with its own key, without a JAW account. The guardian is registered by that key's address.
+
+```typescript
+function approveRecovery(input: ApproveRecoveryParams): Promise<CeremonyApproval>;
+```
+
+```typescript
+type ApproveRecoveryParams = {
+  /** The request's id, from the link the person recovering shared */
+  requestId: Hex;
+  signer: RecoveryGuardianSigner;
+  /** API key for the recovery service, if the caller has one */
+  apiKey?: string;
+  /** The request the guardian was shown; read from the recovery service when omitted */
+  ceremony?: Ceremony;
+};
+
+/** A guardian that signs with a wallet or a server key. A viem LocalAccount fits. */
+type RecoveryGuardianSigner = {
+  address: Address;
+  signTypedData: (typedData: TypedDataDefinition<typeof RECOVER_TYPES, 'Recover'>) => Promise<Hex>;
+};
+```
+
+It makes the same checks as `account.approveRecovery()` before anything is signed, with `signer.address` as the guardian's key. The signer signs EIP-712 typed data (`Recover`), which names the account, the new owner, the salt and the expiry, and the recovery manager that submits it. It names no network, so one signature counts on every network.
+
+:::code-group
+
+```typescript [Server key]
+import { approveRecovery } from '@jaw.id/core';
+import { privateKeyToAccount } from 'viem/accounts';
+
+const approval = await approveRecovery({
+  requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938',
+  signer: privateKeyToAccount(process.env.GUARDIAN_PRIVATE_KEY as `0x${string}`),
+  apiKey: 'your-api-key',
+});
+```
+
+```typescript [Browser wallet]
+import { approveRecovery } from '@jaw.id/core';
+import { createWalletClient, custom, type EIP1193Provider } from 'viem';
+
+const ethereum = (window as Window & { ethereum?: EIP1193Provider }).ethereum!;
+const [address] = await ethereum.request({ method: 'eth_requestAccounts' });
+const wallet = createWalletClient({ account: address, transport: custom(ethereum) });
+
+const approval = await approveRecovery({
+  requestId: '0xbb0f2193fcf39ee23db40b0ab389681e2230369e7c49014892e70feed5745938',
+  signer: { address, signTypedData: (typedData) => wallet.signTypedData(typedData) },
+  apiKey: 'your-api-key',
+});
+```
+
+:::
+
+## Build your own guardian page
+
+In AppSpecific mode a guardian's passkey belongs to your app's domain, so guardians approve on a page of your app: the `recoveryApproveUrl` preference, which the request id is appended to as the last path segment, as `buildRecoveryApproveLink(recoveryApproveUrl, requestId)` builds the link (see [wallet_startRecovery](/api-reference/wallet_startRecovery#the-guardian-page)). Two helpers from `@jaw.id/core` belong on that page:
+
+- `assertCeremonyForRequest(ceremony, requestId)` throws `-32602` when a request you fetched is not the one `requestId` names: its id must hash from its own account, subject and salt, and match `requestId`. Call it on every request you fetch, before you show it, so what the guardian reads is what the id in the link commits to
+- `recoveryRequestCode(requestId)` returns a short code such as `TZJ-8CM`, the same on every screen that shows the request. Show it so the guardian and the person recovering can read it to each other and confirm they are looking at the same request. It is derived from the request id alone, so it says nothing about who opened the request
+
+Then sign the guardian in and approve the request you showed, by passing it to `approveRecovery`.
+
+```typescript
+import { Account, assertCeremonyForRequest, getCeremony, recoveryRequestCode } from '@jaw.id/core';
+import type { Hex } from 'viem';
+
+const apiKey = 'your-api-key';
+
+// The link buildRecoveryApproveLink built: https://example.com/recover/approve/<requestId>
+const requestId = decodeURIComponent(window.location.pathname.split('/').pop() ?? '') as Hex;
+
+const ceremony = await getCeremony(requestId, apiKey);
+assertCeremonyForRequest(ceremony, requestId); // Throws when it is not the request the link names
+
+// Show what the guardian is approving
+console.log('Account to recover:', ceremony.account);
+console.log('Request code:', recoveryRequestCode(requestId));
+console.log(`Approvals: ${ceremony.collected} of ${ceremony.threshold}`);
+
+// When the guardian confirms: sign in, and approve exactly what was shown
+const guardian = await Account.get({ chainId: 84532, apiKey });
+const approval = await guardian.approveRecovery(requestId, ceremony);
+```
+
+When an approval's answer never arrives, read the request again and check `isRecoveryApprovalRecorded(ceremony, guardianKey)` from `@jaw.id/core` before approving again: `true` when that guardian's approval is recorded, `false` when it is a guardian that has not approved, `null` when the guardians could not be read or the key is not one of them.
+
+## Related
+
+- [wallet_approveRecovery](/api-reference/wallet_approveRecovery) - Approve through the provider, with the wallet's screen
+- [wallet_getRecoveryStatus](/api-reference/wallet_getRecoveryStatus) - Read a request and its statuses
+- [Account.startRecovery()](/account/startRecovery) - Open a request
+- [wallet_startRecovery](/api-reference/wallet_startRecovery) - The `recoveryApproveUrl` preference

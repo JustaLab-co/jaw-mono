@@ -8,6 +8,7 @@ export type {
     AuthState,
     PasskeyRegistrationRequest,
     PasskeyUpdateRequest,
+    AddAccountPasskeyRequest,
     PasskeyLookupResponse,
     BackendResponse,
     PasskeysByCredIdsResponse,
@@ -16,6 +17,7 @@ export type {
 export {
     registerPasskeyInBackend,
     updatePasskeyInBackend,
+    addPasskeyToAccountInBackend,
     lookupPasskeyFromBackend,
     PasskeyRegistrationError,
     PasskeyLookupError,
@@ -37,4 +39,5 @@ export {
     wrapNativeCreateFn,
     resolvePasskeyOptions,
     resolveRpId,
+    createPasskeyUtils,
 } from './utils.js';
