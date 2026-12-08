@@ -1,3 +1,13 @@
+## 1.23.1 (2026-12-08)
+
+### 🩹 Fixes
+
+- **ui:** re-pin robinhood solver and debounce relay solver drift ([#747](https://github.com/JustaLab-co/jaw-mono/pull/747))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.23.0 (2026-12-07)
 
 ### 🚀 Features
