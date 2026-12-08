@@ -29,12 +29,29 @@ When an agent sends calls that follow a recipe, it passes a tag such as `aave@1:
 
 ## Categories
 
-A recipe lives in `<category>/<name>/`, and `metadata.category` names the same category. The name is 1 to 64 lowercase letters, digits and single hyphens, equals the folder name, and is unique across both categories.
+Recipes are for using DeFi protocols. A recipe lives in `<category>/<name>/`, and `metadata.category` names the same category. The name is 1 to 64 lowercase letters, digits and single hyphens, equals the folder name, and is unique across both categories.
 
-- **protocols**: one recipe per protocol, such as `aave`, with one action for each operation the recipe covers, such as `supply` and `withdraw`.
-- **basic**: a building block that does one job and is not tied to a protocol, such as consolidating small token balances into one. It earns its place only when the job takes more than one tool call or has a gotcha an agent would miss. Its manifest, when it has one, is a single list of calls. A basic recipe that sends no calls of its own and only guides other tools has no manifest and no tag.
+- **protocols**: one recipe per protocol, such as `aave`, with one action for each operation of the protocol the recipe covers, such as `supply` and `withdraw`.
+- **basic**: a guide only, for one job done with JAW's own tools, such as consolidating small token balances into one. It earns its place only when the job takes more than one tool call or has a gotcha an agent would miss. It starts with no manifest and no tag, since it sends no calls of its own.
 
 A separate catalog for test networks uses the same layout and has its own lock. The production server loads only the mainnet catalog, so it never serves a test network address.
+
+## Start from the template
+
+The repository's scaffold copies the template for a category into a new recipe folder and prints the next steps:
+
+```bash
+bun tools/new-recipe.mjs <name> <protocols|basic>
+```
+
+A protocol recipe starts as a format 2 manifest and a guide with the shared sections and one action, `deposit`, that says the chains it runs on. The steps it prints for a protocol:
+
+1. Write the guide: the shared sections, then one `## Action:` section per operation of the protocol, each with its chains, checks, steps and stops.
+2. Name each action in `manifest.yaml` under the same name, with its chains and calls.
+3. Fill each `chains` table. When the repository's address table generator has a mapping for the protocol, list the recipe there and run the generator. Otherwise copy each address from the protocol's published deployments.
+4. Regenerate the lock and run the lint.
+
+The template's addresses are the zero address, which the lint refuses, so a new protocol recipe fails until each one is replaced. A basic recipe starts as a guide only, and its steps are to write the guide, regenerate the lock and run the lint.
 
 ## The action shape
 
@@ -75,7 +92,7 @@ A protocol recipe has shared sections at the top and one `## Action:` section pe
 - **When to use** says which requests the recipe covers, in the owner's words, and which it does not.
 - **Network** names every chain in `metadata.chains`. A host's skill list does not filter by chain, so the agent needs to read here that on any other chain the recipe does not apply.
 - **Addresses** has one table per chain, with the same labels as the manifest. The guide names no contract that is not in a table.
-- Each action has its own checks (**Before you start**), its own **Steps**, exactly one **Stop when** and what to do once the wallet link is open (**After the link**). Its steps pass the tag `<name>@<version>:<action>`.
+- Each action has its own checks (**Before you start**), its own **Steps**, exactly one **Stop when** and what to do once the wallet link is open (**After the link**). Its steps pass the tag `<name>@<version>:<action>`. In a format 2 or 3 manifest, the section opens by saying the chains its action runs on, the same ones its manifest entry lists.
 - **Rules** holds the rules every action follows, such as approving the exact amount and never sending funds to an address other than the owner's.
 
 The manifest groups the calls by the same action names, and the names must match the `## Action:` headings in both directions. The Aave manifest, shortened, without the data provider and the oracle its guide only reads:
@@ -94,11 +111,55 @@ actions:
     - { to: AAVE_POOL, fn: 'withdraw(address,uint256,address)' }
 ```
 
-Each call names a label from the address table and a Solidity function signature. An action that only reads has an empty list. Every address is quoted, and the zero address is refused.
+Each call names a label from the address table, or in format 3 a group of labels, and a function signature in canonical form. An action that only reads has an empty list. Every address is quoted, and the zero address is refused.
 
-In this format every action runs on every chain the recipe lists, so each call's label must exist on every chain. A format where each action names its own chains is defined and checked by the lint, for protocols that offer an operation on fewer chains than the rest. The server does not serve it yet, so no recipe uses it. Once it does, each `## Action:` section says the chains its action runs on, the same ones its manifest entry lists.
+## Manifest formats
 
-The repository's template is still a single list of calls. A protocol recipe started from it is converted to actions before it passes the lint, which refuses a protocol recipe without them. Two older Aave recipes in the test network catalog keep the single list until their guides are rewritten.
+- **Format 1**, as above: every action runs on every chain the recipe lists, so each call's label must exist on every chain.
+- **Format 2**: for a protocol that offers an operation on fewer chains than the rest. Each action is a mapping with `chains`, the chains it runs on, and `calls`, its list of calls. The template starts a protocol recipe in this format.
+- **Format 3**: format 2 plus `groups`, for a call that may go to any of several contracts on a chain, such as the spokes of an Aave V4 hub.
+
+A format 3 manifest, where `SPOKE` stands for both spokes on Base:
+
+```yaml
+format: 3
+chains:
+  '8453':
+    USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
+    SPOKE_MAIN: '0xA238Dd80C259a72e81d7e4664a9801593F98d1c5'
+    SPOKE_PRIME: '0x17905Db0e4A3514467539956c084180616AE7B8D'
+groups:
+  '8453':
+    SPOKE: [SPOKE_MAIN, SPOKE_PRIME]
+actions:
+  supply:
+    chains: ['8453']
+    calls:
+      - { to: USDC, fn: 'approve(address,uint256)' }
+      - { to: SPOKE, fn: 'supply(uint256,uint256,address)' }
+```
+
+The lint holds formats 2 and 3 to these rules:
+
+- An action's `chains` is a list of quoted chain ids, with at least one chain and none twice. A read-only action still names its chains and has `calls: []`.
+- Every chain an action names has an address table, and every chain in `metadata.chains` has at least one action that runs on it.
+- On each chain of its action, a call's `to` is a label of that chain's table or, in format 3, a group of that chain.
+- A label that some action calls is called on each chain whose table has it. A label that no action calls, such as an oracle the guide only reads, may be on any chain.
+- In format 3, `groups` is present, even when empty (`groups: {}`). Each group is on a chain with an address table and names one or more labels of that table, each once. No group shares its name with a label on any chain, so a `to` reads the same way on every chain.
+
+A recipe uses format 2 or 3 only once the production server reads it. The server refuses a manifest in a format it does not know, and one refused recipe takes the whole catalog offline.
+
+The lint refuses a protocol recipe without actions, except two older Aave recipes in the test network catalog, which keep a single list of calls until their guides are rewritten.
+
+### Function signatures
+
+Write each `fn` in the canonical form the function selector is computed from, as in `supply(address,uint256,address,uint16)`: full type names (`uint256`, never `uint`), no spaces, no parameter names, no `returns` or modifiers, tuples of one or more types, and array sizes without a leading zero. Both the lint and the server refuse any other spelling. A looser spelling such as `supply(address,uint,address,uint16)` would expect a selector that the protocol's contract does not have, and every call that follows the recipe would be recorded as not matching it. The rule is for the manifest only: a guide's steps may pass the function to `jaw_prepare_calls` with parameter names, as the template does.
+
+### Keys and files the server refuses
+
+YAML reads `01`, `1.0`, `0x1` and `+1` as the number 1, `true` as a boolean and `~` as null, and the server keys each table by the string of the key. A manifest with `'1':` and `01:` would be one chain whose second table silently replaces the first. The lint and the server both refuse two keys of one mapping that read as the same string. The server also refuses a chain id under `chains` or `groups` written in any form but its decimal digits, a key repeated through a YAML alias, and a merge key (`<<`).
+
+Write every chain id as a quoted decimal number, quote every label that is not a plain name, and write keys out instead of merging them. Save `SKILL.md` and `manifest.yaml` as UTF-8: the server refuses a recipe with a file that is not, and so does the lint.
 
 ## Shared rules
 
@@ -114,7 +175,9 @@ The repository's template is still a single list of calls. A protocol recipe sta
 
 Every address in a manifest and in the guide's tables is the protocol's published deployment for that chain, is checksummed, and has code on that chain. The two tables carry the same labels and addresses.
 
-Today the tables are written by hand, and the review checks each address against the protocol's published deployments. For Aave, the repository vendors the [Aave address book](https://github.com/aave-dao/aave-address-book) at one pinned upstream commit, at least 7 days old, with the sha256 of every file it copies. CI fails when a vendored file differs from its digest, is missing, or is not in the pin, so reviewers compare Aave addresses against a fixed, checked copy of the book. Generating the tables from that pinned book is not on the repository's main branch yet.
+For Aave, the repository vendors the [Aave address book](https://github.com/aave-dao/aave-address-book) at one pinned upstream commit, at least 7 days old, with the sha256 of every file it copies. CI fails when a vendored file differs from its digest, is missing, or is not in the pin, so reviewers compare Aave addresses against a fixed, checked copy of the book.
+
+When the repository's address table generator has a mapping for a protocol, it writes the recipe's `chains` tables from the pinned book, and the guide's tables copy them. Otherwise the tables are copied by hand from the protocol's published deployments. Either way, the review checks each address against those deployments.
 
 The lint checks structure only. Whether an address is right is for the reviewer, and for the server's own checks when it moves to a new commit.
 
@@ -126,7 +189,7 @@ Every pull request to the recipes repository runs these checks:
 - Every changed recipe raised its version compared with main, and no version went down.
 - Each catalog names only chains JAW serves on its network.
 - The vendored Aave address book matches its pin.
-- Every recipe and the template pass the lint: frontmatter, required sections, one Stop when per action, action names matching between guide and manifest, labels, addresses and function signatures.
+- Every recipe and the template pass the lint: frontmatter, required sections, one Stop when per action, action names matching between guide and manifest, the chains of each action, labels and groups, addresses, function signatures in canonical form, keys that read as the same key, and files that are not UTF-8.
 - The tool tests pass.
 
 A merged recipe does not reach agents on its own. The JAW MCP server pins one commit of the recipes repository and the digest of its lock, and refuses to build if any byte differs. A recipe reaches agents when a reviewed change on the server moves that pin, after the server's recipe checks run on the new catalog.
@@ -139,6 +202,8 @@ The repository's contributing guide holds the full checklist, which each pull re
 - [ ] Every address is checksummed, so `cast to-check-sum-address <address>` prints it unchanged.
 - [ ] Every address has code on its chain, quoting the first bytes of `cast code <address> --rpc-url <rpc>`.
 - [ ] The guide names no contract that is not in the address table, and the calls use only table labels.
+- [ ] In a format 2 or 3 manifest, each action's `chains` lists only chains where the protocol deploys the contracts the action calls, and each `## Action:` section says the same chains.
+- [ ] In a format 3 manifest, each group lists only contracts of the same kind that every call to the group may reach.
 - [ ] No step approves an unlimited amount.
 - [ ] A basic recipe takes more than one tool call or has a gotcha an agent would miss.
 - [ ] When the change moves or merges recipes, the list of addresses and functions the manifests name is the same on main and on the branch.
