@@ -1,3 +1,13 @@
+## 1.24.1 (2026-12-08)
+
+### 🩹 Fixes
+
+- **ui:** drop the likely-to-fail warning from the preview ([#736](https://github.com/JustaLab-co/jaw-mono/pull/736))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.24.0 (2026-12-08)
 
 ### 🚀 Features
