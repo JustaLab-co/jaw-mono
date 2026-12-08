@@ -1,6 +1,7 @@
 // Decides whether a bridge-table.mts log fails the scheduled check. Relay drops and relists solvers
 // for hours at a time, so a relay.solvers line fails only when the last scheduled run printed the
-// same line. Any other difference, or a run that stopped before its summary, fails at once.
+// same chain dropping or adding one of its addresses. Any other difference, or a run that stopped
+// before its summary, fails at once.
 //
 //   bun tools/bridge-table/gate.mts <verify.log> <previous record> <record>
 //
@@ -11,16 +12,22 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 // reliable, so it keeps the previous record rather than clearing it.
 export type Verdict = { fail: boolean; warnings: string[]; record: readonly string[] };
 
-// Relay lists solvers in no fixed order, so the address lists in a line compare as sets.
-const canonical = (line: string) => line.replace(/\[([^\]]*)\]/g, (_, list: string) => `[${list.split(',').sort()}]`);
+// One entry per chain, direction and address, so a solver that stays dropped repeats even when
+// another solver on its chain comes and goes. Relay lists solvers in no fixed order.
+const entries = (line: string) => {
+  const chain = line.split(' ')[1];
+  return [...line.matchAll(/(added|dropped)=\[([^\]]*)\]/g)].flatMap(([, side, list]) =>
+    list ? list.split(',').map((address) => `${chain} ${side} ${address}`) : []
+  );
+};
 
 export function judge(log: string, previous: readonly string[]): Verdict {
   const lines = log.split('\n');
   const finished = lines.some((line) => /^\d+ difference\(s\)$/.test(line));
   const diffs = lines.filter((line) => line.startsWith('DIFF '));
   const solvers = diffs.filter((line) => line.includes(' relay.solvers '));
-  const seen = new Set(previous.map(canonical));
-  const warnings = solvers.filter((line) => !seen.has(canonical(line)));
+  const seen = new Set(previous.flatMap(entries));
+  const warnings = solvers.filter((line) => !entries(line).some((entry) => seen.has(entry)));
   const fail = !finished || diffs.length > solvers.length || warnings.length < solvers.length;
   return { fail, warnings, record: finished ? solvers : previous };
 }

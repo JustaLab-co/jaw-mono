@@ -38,6 +38,23 @@ describe('judge', () => {
     expect(judge(log(today), [yesterday]).fail).toBe(true);
   });
 
+  test('a solver that stays dropped fails on its second run even while another solver on its chain flaps', () => {
+    const x = '0x18DD3C14e34c1BC379F7538068c59160D9F68e25';
+    const y = '0x1cd9d560440aab96f7b0a007ced7c2191cac5baf';
+    const days = [
+      `DIFF 1 relay.solvers pinned=10 live=9 added=[] dropped=[${x}]`,
+      `DIFF 1 relay.solvers pinned=10 live=8 added=[] dropped=[${x},${y}]`,
+      `DIFF 1 relay.solvers pinned=10 live=9 added=[] dropped=[${x}]`,
+    ];
+    let record: readonly string[] = [];
+    const fails = days.map((line) => {
+      const verdict = judge(log(line), record);
+      record = verdict.record;
+      return verdict.fail;
+    });
+    expect(fails).toEqual([false, true, true]);
+  });
+
   test('a solver difference naming other addresses than the last run warns, even with the same counts', () => {
     const today = 'DIFF 1 relay.solvers pinned=10 live=8 added=[] dropped=[0xac,0xbd]';
     expect(judge(log(today), ['DIFF 1 relay.solvers pinned=10 live=8 added=[] dropped=[0xab,0xcd]']).fail).toBe(false);
