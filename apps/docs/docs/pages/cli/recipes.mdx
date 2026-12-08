@@ -32,7 +32,7 @@ When an agent sends calls that follow a recipe, it passes a tag such as `aave@1:
 Recipes are for using DeFi protocols. A recipe lives in `<category>/<name>/`, and `metadata.category` names the same category. The name is 1 to 64 lowercase letters, digits and single hyphens, equals the folder name, and is unique across both categories.
 
 - **protocols**: one recipe per protocol, such as `aave`, with one action for each operation of the protocol the recipe covers, such as `supply` and `withdraw`.
-- **basic**: a guide only, for one job done with JAW's own tools, such as consolidating small token balances into one. It earns its place only when the job takes more than one tool call or has a gotcha an agent would miss. It starts with no manifest and no tag, since it sends no calls of its own.
+- **basic**: a guide only, for one job done with JAW's own tools, such as consolidating small token balances into one. It earns its place only when the job takes more than one tool call or has a gotcha an agent would miss. The template starts it with no manifest and no tag.
 
 A separate catalog for test networks uses the same layout and has its own lock. The production server loads only the mainnet catalog, so it never serves a test network address.
 
@@ -48,7 +48,7 @@ A protocol recipe starts as a format 2 manifest and a guide with the shared sect
 
 1. Write the guide: the shared sections, then one `## Action:` section per operation of the protocol, each with its chains, checks, steps and stops.
 2. Name each action in `manifest.yaml` under the same name, with its chains and calls.
-3. Fill each `chains` table. When the repository's address table generator has a mapping for the protocol, list the recipe there and run the generator. Otherwise copy each address from the protocol's published deployments.
+3. Fill each `chains` table. When `tools/addresses/generated.json` has a mapping for the protocol, list the recipe there and run the generator, `node tools/addresses/generate.mjs`. Otherwise copy each address from the protocol's published deployments.
 4. Regenerate the lock and run the lint.
 
 The template's addresses are the zero address, which the lint refuses, so a new protocol recipe fails until each one is replaced. A basic recipe starts as a guide only, and its steps are to write the guide, regenerate the lock and run the lint.
@@ -119,21 +119,21 @@ Each call names a label from the address table, or in format 3 a group of labels
 - **Format 2**: for a protocol that offers an operation on fewer chains than the rest. Each action is a mapping with `chains`, the chains it runs on, and `calls`, its list of calls. The template starts a protocol recipe in this format.
 - **Format 3**: format 2 plus `groups`, for a call that may go to any of several contracts on a chain, such as the spokes of an Aave V4 hub.
 
-A format 3 manifest, where `SPOKE` stands for both spokes on Base:
+A format 3 manifest, where `SPOKE` stands for two Aave V4 spokes on Ethereum:
 
 ```yaml
 format: 3
 chains:
-  '8453':
-    USDC: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
-    SPOKE_MAIN: '0xA238Dd80C259a72e81d7e4664a9801593F98d1c5'
-    SPOKE_PRIME: '0x17905Db0e4A3514467539956c084180616AE7B8D'
+  '1':
+    USDC: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+    MAIN_SPOKE: '0x94e7A5dCbE816e498b89aB752661904E2F56c485'
+    BLUECHIP_SPOKE: '0x973a023A77420ba610f06b3858aD991Df6d85A08'
 groups:
-  '8453':
-    SPOKE: [SPOKE_MAIN, SPOKE_PRIME]
+  '1':
+    SPOKE: [MAIN_SPOKE, BLUECHIP_SPOKE]
 actions:
   supply:
-    chains: ['8453']
+    chains: ['1']
     calls:
       - { to: USDC, fn: 'approve(address,uint256)' }
       - { to: SPOKE, fn: 'supply(uint256,uint256,address)' }
@@ -153,11 +153,11 @@ The lint refuses a protocol recipe without actions, except two older Aave recipe
 
 ### Function signatures
 
-Write each `fn` in the canonical form the function selector is computed from, as in `supply(address,uint256,address,uint16)`: full type names (`uint256`, never `uint`), no spaces, no parameter names, no `returns` or modifiers, tuples of one or more types, and array sizes without a leading zero. Both the lint and the server refuse any other spelling. A looser spelling such as `supply(address,uint,address,uint16)` would expect a selector that the protocol's contract does not have, and every call that follows the recipe would be recorded as not matching it. The rule is for the manifest only: a guide's steps may pass the function to `jaw_prepare_calls` with parameter names, as the template does.
+Write each `fn` in the canonical form the function selector is computed from, as in `supply(address,uint256,address,uint16)`: full type names (`uint256`, never `uint`), no spaces, no parameter names, no `returns` or modifiers, tuples of one or more types, and array sizes without a leading zero. Both the lint and the server refuse any other spelling, because a looser one such as `supply(address,uint,address,uint16)` hashes to a selector that the protocol's contract does not have. The rule is for the manifest only: a guide's steps may pass the function to `jaw_prepare_calls` with parameter names, as the template does.
 
 ### Keys and files the server refuses
 
-YAML reads `01`, `1.0`, `0x1` and `+1` as the number 1, `true` as a boolean and `~` as null, and the server keys each table by the string of the key. A manifest with `'1':` and `01:` would be one chain whose second table silently replaces the first. The lint and the server both refuse two keys of one mapping that read as the same string. The server also refuses a chain id under `chains` or `groups` written in any form but its decimal digits, a key repeated through a YAML alias, and a merge key (`<<`).
+YAML reads `01`, `1.0`, `0x1` and `+1` as the number 1, `true` as a boolean and `~` as null, and the server keys each table by the string of the key. A manifest with `'1':` and `01:` would be one chain whose second table silently replaces the first. The lint and the server both refuse two keys of one mapping that read as the same string. The server also refuses a chain id under `chains` or `groups` written in any form but its decimal digits, a key repeated through a YAML alias, and a YAML 1.1 merge key (`<<`).
 
 Write every chain id as a quoted decimal number, quote every label that is not a plain name, and write keys out instead of merging them. Save `SKILL.md` and `manifest.yaml` as UTF-8: the server refuses a recipe with a file that is not, and so does the lint.
 
