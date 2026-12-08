@@ -1,3 +1,13 @@
+## 1.19.0 (2026-12-08)
+
+### 🚀 Features
+
+- **core:** add wallet_derivePrivacyKeys for passkey-derived privacy keys (ENGR-1591) ([#743](https://github.com/JustaLab-co/jaw-mono/pull/743))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.18.2 (2026-12-07)
 
 ### 🩹 Fixes
