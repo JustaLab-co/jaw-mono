@@ -3,7 +3,9 @@ name: Bridge table
 # packages/ui/src/utils/bridgeCalls/contracts.ts pins Across and Relay contracts and the Relay
 # solver lists, which change upstream. This diffs them against the live sources and reads real
 # quotes from both APIs through the signing screen's readers, once a day, and keeps one open
-# issue with the latest differences.
+# issue with the latest differences. Relay drops and relists solvers for hours at a time, so a
+# relay.solvers difference only warns until the next scheduled run prints it again; the last
+# scheduled run's solver differences are kept in the Actions cache for that.
 # The issue is found by its exact title, so a run updates it instead of
 # opening another; once it is closed, the next drift opens a new one.
 
@@ -33,6 +35,14 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
+      - name: Restore the last scheduled run's solver differences
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: solvers
+          key: bridge-solvers-${{ github.run_id }}
+          restore-keys: bridge-solvers-
+
       - name: Diff the bridge table against Across and Relay
         id: verify
         run: |
@@ -41,6 +51,27 @@ jobs:
           code=$?
           cat verify.log
           echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Judge the differences, a solver one only when seen twice in a row
+        id: gate
+        run: |
+          set +e
+          # A re-run finds the record its own first attempt saved and reads what that attempt read.
+          # Otherwise the newest record is the last scheduled run's, and its differences are previous.
+          mkdir -p solvers
+          if [ "${{ steps.restore.outputs.cache-hit }}" != 'true' ]; then
+            rm -f solvers/previous.txt
+            if [ -f solvers/current.txt ]; then mv solvers/current.txt solvers/previous.txt; fi
+          fi
+          bun tools/bridge-table/gate.mts verify.log solvers/previous.txt solvers/current.txt
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Keep this run's solver differences for the next one
+        if: github.event_name == 'schedule' && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: solvers
+          key: bridge-solvers-${{ github.run_id }}
 
       - name: Read real quotes through the signing screen
         id: probe
@@ -52,14 +83,14 @@ jobs:
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
       - name: Open or update the drift issue
-        if: steps.verify.outputs.code != '0' || steps.probe.outputs.code != '0'
+        if: steps.gate.outputs.code != '0' || steps.probe.outputs.code != '0'
         env:
           GH_TOKEN: ${{ github.token }}
           TITLE: 'Bridge table differs from Across or Relay'
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
-            echo "\`bun tools/bridge-table/bridge-table.mts\` exited ${{ steps.verify.outputs.code }} and \`bun tools/bridge-table/bridge-probe.mts\` exited ${{ steps.probe.outputs.code }} on $(date -u +%F) at ${GITHUB_SHA::8}. Run: $RUN_URL"
+            echo "\`bun tools/bridge-table/bridge-table.mts\` exited ${{ steps.verify.outputs.code }} (\`gate.mts\` ${{ steps.gate.outputs.code }}) and \`bun tools/bridge-table/bridge-probe.mts\` exited ${{ steps.probe.outputs.code }} on $(date -u +%F) at ${GITHUB_SHA::8}. Run: $RUN_URL"
             echo
             echo "Update \`packages/ui/src/utils/bridgeCalls/contracts.ts\` and its pinned digest in \`contracts.test.ts\`, or check the source if it failed to load. For a quote that reads as unreadable, fix the reader in \`packages/ui/src/utils/bridgeCalls\`. Lines that matched are left out."
             echo
@@ -82,5 +113,5 @@ jobs:
           fi
 
       - name: Fail on a difference
-        if: steps.verify.outputs.code != '0' || steps.probe.outputs.code != '0'
+        if: steps.gate.outputs.code != '0' || steps.probe.outputs.code != '0'
         run: exit 1
