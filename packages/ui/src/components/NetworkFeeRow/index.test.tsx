@@ -37,11 +37,42 @@ describe('NetworkFeeRow — ERC-20 fee slot', () => {
     );
 
   it("renders the 'Estimation failed' sentinel as a warning, not a fee and not a spinner", () => {
-    const html = markup(usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined }));
+    const html = markup(
+      usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined, estimationFailure: 'timeout' })
+    );
     expect(html).not.toContain('Estimation failed USDC');
     expect(html).not.toContain('Estimating');
     expect(html).toContain('Estimation failed');
     expect(html).toContain('text-destructive');
+  });
+
+  it("reads a balance revert behind the 'Estimation failed' sentinel as insufficient funds", () => {
+    const html = markup(
+      usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined, balanceReverted: true })
+    );
+    expect(html).toContain('Insufficient funds');
+    expect(html).not.toContain('Estimation failed');
+  });
+
+  // A shortfall in the fee path, such as the paymaster failing to take the fee token, records no
+  // reason either, but the calls did not revert.
+  it("keeps a shortfall the calls did not revert on as 'Estimation failed'", () => {
+    const html = markup(usdc({ gasCostFormatted: 'Estimation failed', gasCostMaxFormatted: undefined }));
+    expect(html).toContain('Estimation failed');
+    expect(html).not.toContain('Insufficient funds');
+  });
+
+  it('reads a call revert on the selected token as a transaction that will fail', () => {
+    const html = markup(
+      usdc({
+        gasCostFormatted: 'Estimation failed',
+        gasCostMaxFormatted: undefined,
+        estimationFailure: "The bundler's estimate of this transaction reverted.",
+        estimationReverted: true,
+      })
+    );
+    expect(html).toContain('Transaction will fail');
+    expect(html).not.toContain('Retry');
   });
 
   it("renders the 'Insufficient' sentinel as an insufficient-funds warning", () => {

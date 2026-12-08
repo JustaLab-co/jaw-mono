@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import type { Address } from 'viem';
 import type { TransactionCall } from '@jaw.id/core';
 import { simulateAssetChanges, SimulationRefusedError, type AssetDelta } from '../utils/assetPreview';
-import type { RevertCause } from '../utils/transactionFailure';
 
 // Waits before the 2nd and 3rd simulation. A slow uplink can time out the first attempt and clear by the next.
 const RETRY_DELAYS_MS = [3_000, 10_000];
@@ -19,14 +18,10 @@ export interface UseAssetPreviewResult {
   assetsOut: AssetDelta[];
   assetsIn: AssetDelta[];
   error: boolean;
-  /** The simulation is running for the current calls. */
-  loading: boolean;
   /** The simulation answered for the current calls, so `willRevert` is its verdict. */
   simulated: boolean;
   /** True when the simulation ran and a call in the batch reverted — the batch would fail on-chain. */
   willRevert: boolean;
-  /** Set only when `willRevert` — why it reverted, so a balance shortfall can read as "insufficient funds". */
-  revertCause?: RevertCause;
   /** The gas each call used in the last simulation, in order, when it ran. */
   gasUsed?: readonly bigint[];
 }
@@ -46,10 +41,8 @@ export function useAssetPreview({
   const [assetsOut, setAssetsOut] = useState<AssetDelta[]>([]);
   const [assetsIn, setAssetsIn] = useState<AssetDelta[]>([]);
   const [error, setError] = useState<boolean>(false);
-  const [loading, setLoading] = useState(false);
   const [simulated, setSimulated] = useState(false);
   const [willRevert, setWillRevert] = useState<boolean>(false);
-  const [revertCause, setRevertCause] = useState<RevertCause | undefined>(undefined);
   const [gasUsed, setGasUsed] = useState<readonly bigint[] | undefined>(undefined);
 
   // Collision-safe content key so the effect re-runs only when the batch actually changes.
@@ -60,10 +53,8 @@ export function useAssetPreview({
       setAssetsOut([]);
       setAssetsIn([]);
       setError(false);
-      setLoading(false);
       setSimulated(false);
       setWillRevert(false);
-      setRevertCause(undefined);
       setGasUsed(undefined);
       return;
     }
@@ -73,23 +64,18 @@ export function useAssetPreview({
     setAssetsOut([]);
     setAssetsIn([]);
     setError(false);
-    setLoading(true);
     setSimulated(false);
     setWillRevert(false);
-    setRevertCause(undefined);
     setGasUsed(undefined);
 
-    // `loading` stays true through the retry waits: the preview has not given its verdict yet.
     const run = (attempt: number) => {
       simulateAssetChanges({ chainId, apiKey, account, calls })
-        .then(({ deltas, willRevert, revertCause, unreadable, gasUsed }) => {
+        .then(({ deltas, willRevert, unreadable, gasUsed }) => {
           if (cancelled) return;
-          setLoading(false);
           setGasUsed(gasUsed);
           setError(!!unreadable);
           setSimulated(true);
           setWillRevert(willRevert);
-          setRevertCause(revertCause);
           setAssetsOut(deltas.filter((d) => d.direction === 'out'));
           setAssetsIn(deltas.filter((d) => d.direction === 'in'));
         })
@@ -101,12 +87,10 @@ export function useAssetPreview({
             retryTimer = setTimeout(() => run(attempt + 1), delay);
             return;
           }
-          setLoading(false);
           setError(true);
           setAssetsOut([]);
           setAssetsIn([]);
           setWillRevert(false);
-          setRevertCause(undefined);
           setGasUsed(undefined);
         });
     };
@@ -118,5 +102,5 @@ export function useAssetPreview({
     };
   }, [enabled, account, chainId, apiKey, callsKey]);
 
-  return { assetsOut, assetsIn, error, loading, simulated, willRevert, revertCause, gasUsed };
+  return { assetsOut, assetsIn, error, simulated, willRevert, gasUsed };
 }

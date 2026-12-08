@@ -688,7 +688,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     expect(root.textContent).not.toContain('You get');
   });
 
-  it('says nothing about what arrives when the simulation sees the batch revert, next to the fail warning', () => {
+  it('says nothing about what arrives when the simulation sees the batch revert', () => {
     const root = render([approve(PROXY), payOut], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
@@ -696,7 +696,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetPreviewSimulated: true,
       assetPreviewWillRevert: true,
     });
-    expect(root.textContent).toContain('Transaction is likely to fail');
+    expect(root.textContent).not.toContain('likely to fail');
     expect(root.textContent).not.toContain(NOTHING_ARRIVES);
   });
 });

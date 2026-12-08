@@ -44,6 +44,8 @@ export interface FeeTokenOption {
   estimationFailure?: string;
   /** The paymaster estimation failed because the calls revert. */
   estimationReverted?: boolean;
+  /** The calls revert because the account doesn't hold enough of an asset they spend. */
+  balanceReverted?: boolean;
   /** The balance covers the fee, but not what the batch itself leaves of it. */
   usedByTransaction?: boolean;
   // Optional: Token logo URI from API

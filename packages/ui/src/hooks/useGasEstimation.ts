@@ -174,6 +174,7 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
     ...token,
     estimationFailure: undefined,
     estimationReverted: undefined,
+    balanceReverted: undefined,
     usedByTransaction: undefined,
     gasCostFormatted: undefined,
     gasCostMaxFormatted: undefined,
@@ -190,20 +191,28 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
 const REVERTED_FAILURE = "The bundler's estimate of this transaction reverted.";
 
 /**
- * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error is a
- * balance revert, which is a real shortfall and keeps reading as one, along with whether the calls
- * reverted.
+ * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error reads
+ * as a balance shortfall, which keeps reading as one, along with whether the calls reverted. A
+ * shortfall only blames the calls when `spendsMoreThanHeld`: one in the fee path, such as the
+ * paymaster failing to take the fee token, is the fee token's.
  */
 function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeTokenOption[] {
   const balance = classifyRevert(error) === 'balance';
   // A round that throws before estimating has no Erc20EstimationError to read.
   const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
   const estimationReverted = !balance && reverted;
+  const balanceReverted = spendsMoreThanHeld(error);
   const estimationFailure = balance ? undefined : estimationReverted ? REVERTED_FAILURE : describeFailure(error);
   return tokens.map((token) => {
     if (token.isNative) return token;
     if (token.balance === 0n) return unpriced(token);
-    return { ...unpriced(token), gasCostFormatted: 'Estimation failed', estimationFailure, estimationReverted };
+    return {
+      ...unpriced(token),
+      gasCostFormatted: 'Estimation failed',
+      estimationFailure,
+      estimationReverted,
+      balanceReverted,
+    };
   });
 }
 
@@ -532,6 +541,7 @@ export function useGasEstimation({
             ...token,
             estimationFailure: undefined,
             estimationReverted: undefined,
+            balanceReverted: undefined,
             gasCostFormatted: estimate.tokenCostFormatted,
             gasCostMaxFormatted: estimate.tokenCostApprovedFormatted,
             gasCost: estimate.tokenCost,
@@ -713,8 +723,8 @@ export function useGasEstimation({
    * Any other failure falls back to an ERC-20 that carries a priced ceiling: the ceiling only
    * exists when the paymaster userOp — same calls, same bundler — estimated successfully, so
    * the failure was specific to paying in ETH and the switch provably fixes it. A call revert
-   * fails both estimations alike (tokens end up unselectable), so it can't be masked here; the
-   * asset preview warns about reverts independently. `isSelectable` alone isn't proof — before
+   * fails both estimations alike (tokens end up unselectable), so it can't be masked here, and
+   * the fee row reports it. `isSelectable` alone isn't proof: before
    * estimates land it's a balance heuristic from the fee-token producer, and a token without a
    * ceiling can't be confirmed anyway. `updatedFeeTokens` is empty on the outer-catch path,
    * where nothing has been proven.
