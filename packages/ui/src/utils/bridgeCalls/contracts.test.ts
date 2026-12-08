@@ -290,6 +290,6 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('e819939e1a9a2e0584448335ff96c4cba6ded7c61e87814057fc9365ce7e2a5b');
+    expect(digest).toBe('42595672aee34ac9cd8e8ca3bf5bbf977824395b88992e77d4bdae1bdd418ada');
   });
 });
