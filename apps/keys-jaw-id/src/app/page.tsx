@@ -841,6 +841,8 @@ function KeysJawIdAppContent({
         requestType = SDKRequestType.REVOKE_PERMISSIONS;
       } else if (method === 'wallet_addFunds') {
         requestType = SDKRequestType.ADD_FUNDS;
+      } else if (method === 'wallet_derivePrivacyKeys') {
+        requestType = SDKRequestType.DERIVE_PRIVACY_KEYS;
       } else if (method === 'wallet_connect') {
         requestType = SDKRequestType.CONNECT;
       } else {

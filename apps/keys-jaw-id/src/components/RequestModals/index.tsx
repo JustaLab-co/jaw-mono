@@ -10,6 +10,7 @@ import { isSiweMessage, getSiweOriginWarningFromMessage } from '@jaw.id/ui';
 import { Eip712Modal } from '../Eip712Modal';
 import { PermissionModal, type PermissionRequestData } from '../PermissionModal';
 import { AddFundsModal } from '../AddFundsModal';
+import { DerivePrivacyKeysModal } from '../DerivePrivacyKeysModal';
 import type { WalletSendCallsReturn, EthSendTransactionReturn } from '../../lib/tx-handler';
 import { SDKRequestType } from '../../lib/sdk-types';
 import { debugLog } from '../../lib/debug-log';
@@ -456,6 +457,53 @@ function RequestModal({
             communicator.requestClose();
           }
         }}
+      />
+    );
+  }
+
+  if (pendingRequest.type === SDKRequestType.DERIVE_PRIVACY_KEYS) {
+    return (
+      // Keyed by request — see TransactionModal above.
+      <DerivePrivacyKeysModal
+        key={pendingRequest.requestId}
+        sessionOrigin={currentOrigin || undefined}
+        requestOrigin={pendingRequest.origin}
+        params={pendingRequest.params}
+        apiKey={apiKey}
+        appName={pendingRequest.metadata?.appName}
+        appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
+        onSuccess={async (key) => {
+          setPhase('working');
+          try {
+            await pendingRequest.onApprove({ key });
+            finishDeliveredFlow();
+          } catch (err) {
+            console.error('❌ Failed to send app key:', err);
+            setError(err instanceof Error ? err.message : 'Failed to send the key');
+            setPhase('failed');
+          }
+        }}
+        onError={async (error, errorCode) => {
+          try {
+            await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
+          } catch (err) {
+            console.error('❌ Failed to reject:', err);
+          }
+          communicator.requestClose();
+        }}
+        // No PRF on this passkey: the app gets 4200 now, and the screen stays up with
+        // the reason. Closing the window any way after this cannot turn it into a 4001.
+        onUnsupported={async (error) => {
+          try {
+            await pendingRequest.onReject(error.message, standardErrorCodes.provider.unsupportedMethod);
+          } catch (err) {
+            console.error('❌ Failed to reject:', err);
+          }
+        }}
+        // `scheduleClose`, as for add funds: onReject released the flow lock, and it is
+        // the close that also clears the screen.
+        onClose={() => scheduleClose(0)}
       />
     );
   }

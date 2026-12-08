@@ -1,0 +1,103 @@
+# wallet_derivePrivacyKeys
+
+Get a 32-byte key made from the connected account's passkey, bound to your app's origin. Use it as the seed for privacy keys, such as the keys of a [Privacy Pools](https://docs.privacypools.com/) private account.
+
+**Authentication Required:** Yes. Your origin must have connected with [wallet_connect](/api-reference/wallet_connect) first. Otherwise keys.jaw.id answers `4100` and closes, with no consent screen.
+
+**Modes:** CrossPlatform only. AppSpecific mode refuses it with `4200` before showing anything.
+
+## Request
+
+```typescript
+const { key } = await jaw.provider.request({
+  method: 'wallet_derivePrivacyKeys',
+  params: [{ purpose: 'privacy-pools/v1' }],
+});
+```
+
+### Parameters
+
+| Name      | Type     | Required | Description                                                                                                                              |
+| --------- | -------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `purpose` | `string` | Yes      | What the key is for and its version: one to four lowercase segments of letters, digits and `-`, then a version, e.g. `privacy-pools/v1`. |
+
+A different `purpose` gives a different key, so give each use its own and bump the version only when you mean to start over with new keys.
+
+:::warning
+There is no `origin` parameter, and an `origin` key in the params object is ignored. keys.jaw.id reads your origin from the message itself and binds the key to it, so a site can never ask for another site's key.
+:::
+
+### Example
+
+```json
+[{ "purpose": "privacy-pools/v1" }]
+```
+
+## Response
+
+| Name  | Type  | Description                  |
+| ----- | ----- | ---------------------------- |
+| `key` | `Hex` | 32 bytes, `0x`-prefixed hex. |
+
+### Example
+
+```json
+{ "key": "0x4b1f…e09a" }
+```
+
+## Behavior
+
+- Always shows a consent screen naming your site and the `purpose`, then asks for the account's passkey. It is never answered silently
+- The key comes from the passkey's [PRF extension](https://w3c.github.io/webauthn/#prf-extension), derived with HKDF under a label made from your origin and `purpose`. The PRF output itself never leaves keys.jaw.id, and the key is sent to your origin only, encrypted
+- The same passkey, origin and `purpose` always give the same key, on every device the passkey syncs to, so you can rebuild whatever you derive from it without storing anything
+- Only `https` origins are served, plus `http` on `localhost`, `127.0.0.1` and `[::1]` for development. Browser extensions, `file:` pages and sandboxed frames are refused with `4100`: they share the opaque origin `null`, so they could not get a key of their own
+- Params are validated before the screen opens, by the SDK and again by keys.jaw.id
+
+:::warning
+Your app receives the key itself. Whatever it guards, your app (and anything that runs as your origin, such as an XSS bug or a compromised dependency) can spend without asking the user again, and the user cannot revoke it. The consent screen tells the user so.
+:::
+
+## Before you ship
+
+The key depends on exactly three things: the passkey, your origin and the `purpose`. Change any one and the user gets a different key, and with it an empty private account. Their funds are not lost, but only the old combination reaches them.
+
+### Origin
+
+- `https://app.example`, `https://www.app.example`, another port and every preview deployment URL are different origins, so each gets its own key
+- Choose the origin your users will keep before anyone deposits, and serve the app from it only: redirect the other spellings to it, and do not take deposits on preview URLs
+- Moving to a new domain gives every user new keys. Plan a way for them to move their funds while the old origin still serves the app
+
+### Passkey
+
+- The key comes from one passkey, not from the account. An account with several passkeys, or a user who recovers with a new one, gets a different key from each
+- Ask users to derive with the same synced passkey on every device, and tell them which account and passkey hold their private funds
+
+### PRF support
+
+- Some authenticators have no PRF extension, among them some third-party password managers and older platform authenticators. Their users get `4200`, and the message says the passkey does not support it
+- Handle that error with your own message: the user can use a passkey from a provider that supports PRF, such as iCloud Keychain or Google Password Manager
+
+### Storing the key
+
+- Every request shows the consent screen and asks for the passkey, so you will want to keep the key. Keep it in memory for the session, and ask again in a new one
+- Do not write it to `localStorage`, IndexedDB or a server, and never log it: anything that can read your origin's storage could then spend from it
+- Since the key can always be derived again, there is nothing to back up
+
+### Several keys for one app
+
+- Give each use its own `purpose`, e.g. `privacy-pools/account-1/v1` and `privacy-pools/account-2/v1`. Each one can still be derived again from the passkey alone
+- Bump the version only to start over with new keys
+- If you mix a secret of your own into the key, the result can no longer be rebuilt from the passkey: backing that secret up becomes your job
+
+## Errors
+
+| Code     | When                                                                                                                                                                                                                                |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-32602` | `purpose` is missing or outside the grammar                                                                                                                                                                                         |
+| `4001`   | The user declined on the consent screen or closed the passkey prompt                                                                                                                                                                |
+| `4100`   | Your origin has not connected yet: call `wallet_connect` first, then ask again. Or your origin cannot hold a key of its own (not `https`, or an opaque origin). The message says which, and only the first can be fixed by the user |
+| `4200`   | AppSpecific mode, or the passkey does not support PRF (the message says which). For PRF you get it as soon as the passkey answers, however the user then closes the window; keys.jaw.id keeps the reason on screen for them         |
+
+## Related
+
+- [wallet_connect](/api-reference/wallet_connect) to connect the account first

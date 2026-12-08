@@ -68,6 +68,21 @@ vi.mock('../PermissionModal', () => ({ PermissionModal: () => <div data-screen="
 vi.mock('../SignatureModal', () => ({ SignatureModal: () => <div data-screen="signature" /> }));
 vi.mock('../SiweModal', () => ({ SiweModal: () => <div data-screen="siwe" /> }));
 vi.mock('../Eip712Modal', () => ({ Eip712Modal: () => <div data-screen="typed-data" /> }));
+type DeriveModalProps = {
+  requestOrigin: string;
+  params: unknown;
+  onSuccess: (key: `0x${string}`) => Promise<void> | void;
+  onError: (error: Error, code?: number) => Promise<void> | void;
+  onUnsupported: (error: Error) => Promise<void> | void;
+  onClose: () => void;
+};
+let deriveProps: DeriveModalProps | null = null;
+vi.mock('../DerivePrivacyKeysModal', () => ({
+  DerivePrivacyKeysModal: (props: DeriveModalProps) => {
+    deriveProps = props;
+    return <div data-screen="derive-privacy-keys" />;
+  },
+}));
 
 const { RequestModals } = await import('./index');
 
@@ -437,5 +452,145 @@ describe('RequestModals when the next request arrives in the same popup', () => 
     await open(next);
     expect(waiting()).toBe(true);
     expect(screenShown('transaction')).toBe(false);
+  });
+});
+
+describe('RequestModals wallet_derivePrivacyKeys', () => {
+  const KEY = `0x${'07'.repeat(32)}` as const;
+
+  async function openDerive(
+    onApprove = vi.fn(async () => undefined),
+    params: unknown[] = [{ purpose: 'privacy-pools/v1' }]
+  ) {
+    deriveProps = null;
+    const { pendingRequest } = requestFor(SDKRequestType.DERIVE_PRIVACY_KEYS, 'wallet_derivePrivacyKeys', params);
+    pendingRequest.onApprove = onApprove;
+    const communicator = { requestClose: vi.fn() };
+    const finishDeliveredFlow = vi.fn();
+    const setPhase = vi.fn();
+    const setError = vi.fn();
+    const scheduleClose = vi.fn();
+    await act(async () => {
+      root.render(
+        <RequestModals
+          pendingRequest={pendingRequest}
+          communicator={communicator as never}
+          apiKey="test-key"
+          currentOrigin={ORIGIN}
+          txData={null}
+          setPhase={setPhase}
+          setError={setError}
+          scheduleClose={scheduleClose}
+          finishDeliveredFlow={finishDeliveredFlow}
+          closeDelayMs={0}
+          signDelivered={false}
+          connectedAccount={{ address: CONNECTED, name: world.connectedName }}
+        />
+      );
+    });
+    return { pendingRequest, communicator, finishDeliveredFlow, setPhase, setError, scheduleClose };
+  }
+
+  it('hands the modal the verified origin and the raw params, which it checks itself', async () => {
+    await openDerive();
+    expect(screenShown('derive-privacy-keys')).toBe(true);
+    expect(deriveProps?.requestOrigin).toBe(ORIGIN);
+    expect(deriveProps?.params).toEqual([{ purpose: 'privacy-pools/v1' }]);
+  });
+
+  // A page can post to keys without the SDK, so the params may name any site. The key
+  // must follow the origin the request arrived from, whatever the params say.
+  it('binds the key to the request origin, not to an origin named in the params', async () => {
+    await openDerive(undefined, [{ purpose: 'privacy-pools/v1', origin: 'https://victim.example' }]);
+    expect(deriveProps?.requestOrigin).toBe(ORIGIN);
+    expect(deriveProps?.requestOrigin).not.toBe('https://victim.example');
+  });
+
+  it('sends the key back and finishes the flow on approval', async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onSuccess(KEY));
+    expect(opened.pendingRequest.onApprove).toHaveBeenCalledWith({ key: KEY });
+    expect(opened.finishDeliveredFlow).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onReject).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed delivery instead of finishing', async () => {
+    const opened = await openDerive(
+      vi.fn(async () => {
+        throw new Error('channel closed');
+      })
+    );
+    await act(async () => deriveProps?.onSuccess(KEY));
+    expect(opened.setError).toHaveBeenCalledWith('channel closed');
+    expect(opened.setPhase).toHaveBeenLastCalledWith('failed');
+    expect(opened.finishDeliveredFlow).not.toHaveBeenCalled();
+  });
+
+  it('reports a generic failure when delivery throws something that is not an Error', async () => {
+    const opened = await openDerive(
+      vi.fn(async () => {
+        throw 'gone';
+      })
+    );
+    await act(async () => deriveProps?.onSuccess(KEY));
+    expect(opened.setError).toHaveBeenCalledWith('Failed to send the key');
+    expect(opened.setPhase).toHaveBeenLastCalledWith('failed');
+  });
+
+  it('still closes when the refusal cannot be delivered', async () => {
+    const opened = await openDerive();
+    opened.pendingRequest.onReject = vi.fn(async () => {
+      throw new Error('channel closed');
+    });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await act(async () => deriveProps?.onError(new Error('User rejected the request'), 4001));
+    quiet.mockRestore();
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Sent before the user closes anything: a dismissal from the SDK side (the window
+  // closing, Escape or a backdrop click in the iframe) would otherwise reach the app
+  // as a plain 4001, and it could not tell its user the passkey lacks PRF.
+  it('answers 4200 for a passkey without PRF at once and leaves the screen up', async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onUnsupported(new Error('This passkey does not support deriving keys')));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('This passkey does not support deriving keys', 4200);
+    expect(opened.communicator.requestClose).not.toHaveBeenCalled();
+    expect(opened.scheduleClose).not.toHaveBeenCalled();
+  });
+
+  it("then closes on the user's word without answering again", async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onUnsupported(new Error('no PRF')));
+    act(() => deriveProps?.onClose());
+    expect(opened.scheduleClose).toHaveBeenCalledWith(0);
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the screen up when the 4200 cannot be delivered', async () => {
+    const opened = await openDerive();
+    opened.pendingRequest.onReject = vi.fn(async () => {
+      throw new Error('channel closed');
+    });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await act(async () => deriveProps?.onUnsupported(new Error('no PRF')));
+    quiet.mockRestore();
+    expect(opened.communicator.requestClose).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the code the modal gives and closes', async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onError(new Error('not available to this page'), 4100));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('not available to this page', 4100);
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
+    expect(opened.pendingRequest.onApprove).not.toHaveBeenCalled();
+  });
+
+  it('rejects as the user declining when the modal gives no code', async () => {
+    const opened = await openDerive();
+    await act(async () => deriveProps?.onError(new Error('User rejected the request')));
+    expect(opened.pendingRequest.onReject).toHaveBeenCalledWith('User rejected the request', 4001);
+    expect(opened.communicator.requestClose).toHaveBeenCalledTimes(1);
   });
 });

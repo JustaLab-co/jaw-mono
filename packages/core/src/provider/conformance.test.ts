@@ -81,7 +81,9 @@ type NoSessionOutcome =
     | { kind: 'rejects'; code: number }
     | { kind: 'answers'; expect: (result: unknown) => void }
     | { kind: 'connects' }
-    | { kind: 'ephemeral' }
+    // `appSpecific`: refused in that mode before any signer exists, with the
+    // params that reach the refusal rather than a param error.
+    | { kind: 'ephemeral'; appSpecific?: { rejects: number; params: unknown[] } }
     | { kind: 'delegates'; handler: () => Mock };
 
 const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
@@ -119,6 +121,16 @@ const WITHOUT_SESSION: Record<string, NoSessionOutcome> = {
     // Signs nothing, but the receive screen has no address to show without an
     // account, so it resolves one through the same throwaway signer.
     wallet_addFunds: { kind: 'ephemeral' },
+    // The key comes from the account's passkey, so it resolves the account the
+    // same way the signing methods do. Cross-platform only: AppSpecific refuses it
+    // before its silent connect, which could put up Sign in or Create Account.
+    wallet_derivePrivacyKeys: {
+        kind: 'ephemeral',
+        appSpecific: {
+            rejects: standardErrorCodes.provider.unsupportedMethod,
+            params: [{ purpose: 'privacy-pools/v1' }],
+        },
+    },
 
     // Refused outright, before the session is even consulted: eth_sign is blind
     // signing, and 4200 says "this wallet does not offer it" rather than
@@ -181,6 +193,15 @@ describe('EIP-1193 conformance', () => {
     });
 
     describe.each(MODES)('in $mode mode', ({ mode, signerType, ephemeralHandshake }) => {
+        /** The throwaway-signer methods of this mode: not the ones it refuses outright. */
+        const ephemeralCases = casesOf('ephemeral').filter(
+            ([, outcome]) => !(signerType === 'appSpecific' && outcome.appSpecific)
+        );
+        /** The ones this mode refuses before creating a signer. */
+        const refusedCases = casesOf('ephemeral').flatMap(([method, outcome]) =>
+            signerType === 'appSpecific' && outcome.appSpecific ? [[method, outcome.appSpecific] as const] : []
+        );
+
         describe('without a session', () => {
             it.each(casesOf('rejects'))('%s rejects with its documented code', async (method, outcome) => {
                 await expect(newProvider(mode).request({ method })).rejects.toMatchObject({ code: outcome.code });
@@ -222,7 +243,7 @@ describe('EIP-1193 conformance', () => {
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual(['0xabc']);
             });
 
-            it.each(casesOf('ephemeral'))('%s signs through a throwaway signer', async (method) => {
+            it.each(ephemeralCases)('%s signs through a throwaway signer', async (method) => {
                 (signer.request as Mock).mockResolvedValue('signed');
                 const provider = newProvider(mode);
 
@@ -241,7 +262,7 @@ describe('EIP-1193 conformance', () => {
             // Declining is the common way out of a signing dialog, and the
             // handshake left state behind: session keys in CrossPlatform, the
             // persisted account in AppSpecific. It must not outlive the request.
-            it.each(casesOf('ephemeral'))('%s cleans up the throwaway signer when the user rejects', async (method) => {
+            it.each(ephemeralCases)('%s cleans up the throwaway signer when the user rejects', async (method) => {
                 (signer.request as Mock).mockRejectedValue(standardErrors.provider.userRejectedRequest());
                 const provider = newProvider(mode);
 
@@ -251,6 +272,17 @@ describe('EIP-1193 conformance', () => {
                 expect(signer.cleanup).toHaveBeenCalled();
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
             });
+
+            // Only in a mode that refuses something: it.each rejects an empty table.
+            if (refusedCases.length > 0) {
+                it.each(refusedCases)('%s is refused before any signer or dialog', async (method, refusal) => {
+                    await expect(newProvider(mode).request({ method, params: refusal.params })).rejects.toMatchObject({
+                        code: refusal.rejects,
+                    });
+                    expect(createSigner).not.toHaveBeenCalled();
+                    expect(signer.handshake).not.toHaveBeenCalled();
+                });
+            }
 
             // Cleanup rotates the CrossPlatform session keys, so running it
             // before the request would leave the request nothing to encrypt with.

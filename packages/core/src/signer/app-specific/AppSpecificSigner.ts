@@ -30,6 +30,7 @@ import {
 import { store, SDKChain } from '../../store/index.js';
 import { ensureIntNumber } from '../../utils/index.js';
 import { resolveDestination } from '../../addFunds/destination.js';
+import { refuseDerivePrivacyKeysInAppSpecificMode } from '../../rpc/derivePrivacyKeysParams.js';
 import { standardErrors } from '../../errors/index.js';
 import type { JawTheme } from '../../ui/theme.js';
 
@@ -490,6 +491,13 @@ export class AppSpecificSigner extends JAWSigner {
                 // Deposits land off-app, so there is no outcome to report.
                 return null;
             }
+
+            // The key comes from the passkey's PRF output. In this mode the passkey
+            // belongs to the dapp's own domain and PRF would run in the dapp's page,
+            // so the method is offered in cross-platform mode only, where keys.jaw.id
+            // runs it and hands back a key bound to the requesting origin.
+            case 'wallet_derivePrivacyKeys':
+                return refuseDerivePrivacyKeysInAppSpecificMode(request.params);
 
             default:
                 // For any other signing methods, delegate to base class behavior
