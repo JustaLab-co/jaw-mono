@@ -1,6 +1,6 @@
 # Writing Recipes
 
-A recipe is a short, reviewed guide that tells an AI agent how to use a DeFi protocol with a JAW account. It names the exact contracts and functions, the checks to run before building any call, and when to stop. The JAW MCP server serves recipes to the agents that connect to it. An agent that finds no recipe for a protocol still builds its calls the usual way, and the account owner approves every request in their wallet either way.
+A recipe is a short, reviewed guide that tells an AI agent how to use a DeFi protocol with a JAW account. It names the exact contracts and functions, the checks to run before building any call, and when to stop. The [hosted JAW MCP server](https://jaw.id/agents) serves recipes to the agents that connect to it, through its `jaw_find_recipe` tool. The `jaw mcp` server the CLI starts has no recipe tool. An agent that finds no recipe for a protocol still builds its calls the usual way, and the account owner approves every request in their wallet either way.
 
 Recipes live in a private repository maintained by the JAW team. This page describes the format and the review rules, so that anyone who writes, reviews or reads a recipe works from the same description.
 
@@ -25,7 +25,7 @@ metadata:
 ---
 ```
 
-When an agent sends calls that follow a recipe, it passes a tag such as `aave@1:supply` with them. The server records which recipe the request followed and whether its calls match the manifest. The request opens in the owner's wallet whether they match or not.
+When an agent sends calls that follow a recipe, it passes a tag such as `aave@1:supply` in the `recipes` field of `jaw_send_calls`. For a tag the server serves, it records which recipe the request followed and whether its calls match the manifest, and the request opens in the owner's wallet whether they match or not. A tag the server does not serve, because it is unknown, retired or an older version of a recipe, refuses the whole request, and nothing reaches the wallet.
 
 ## Categories
 
@@ -96,7 +96,7 @@ actions:
 
 Each call names a label from the address table and a Solidity function signature. An action that only reads has an empty list. Every address is quoted, and the zero address is refused.
 
-In this format every action runs on every chain the recipe lists, so each call's label must exist on every chain. A format where each action names its own chains is defined and checked by the lint, for protocols that offer an operation on fewer chains than the rest. The server does not serve it yet, so no recipe uses it. Once it does, each `## Action:` section says the chains its action runs on, the same ones its manifest entry lists.
+In this format every action runs on every chain the recipe lists, so each call's label must exist on every chain. Format 2, where each action names its own chains, is for protocols that offer an operation on fewer chains than the rest. The lint checks it, and no recipe uses it yet. In a recipe that uses it, each `## Action:` section says the chains its action runs on, the same ones its manifest entry lists. Format 3 adds label groups that a call can target. The hosted server's manifest parser reads it, but the lint refuses it, so no recipe can use it yet.
 
 The repository's template is still a single list of calls. A protocol recipe started from it is converted to actions before it passes the lint, which refuses a protocol recipe without them. Two older Aave recipes in the test network catalog keep the single list until their guides are rewritten.
 
@@ -107,7 +107,7 @@ The repository's template is still a single list of calls. A protocol recipe sta
 - **Nothing private.** A served recipe reaches any agent that connects, so it holds no keys, internal links or anything an agent could not already see.
 - **Chains JAW serves.** Every chain in `metadata.chains` is one JAW serves on that catalog's network, mainnet or test networks, as the pinned version of `@jaw.id/core` lists them, minus a few chains the repository excludes, each with its reason.
 - **A change raises the version.** `metadata.version` is a positive integer written as a string. Any change to a recipe's files raises it by one and updates the tag in its steps. CI fails a change that leaves the version as it was or lowers it. The name, version and file digests always identify the same bytes.
-- **Retiring.** A recipe with a problem is taken out of service by listing its name and version as retired, with a reason. The server stops offering it, and the fix raises the version and removes the entry in the same change.
+- **Retiring.** A recipe with a problem is taken out of service by listing its name and version as retired, with a reason. The server stops offering it and refuses any request tagged with it, and the fix raises the version and removes the entry in the same change.
 - **The lock.** A lock file records the sha256 and size of every recipe file, and is regenerated and committed with each change.
 
 ## Address tables
@@ -129,7 +129,7 @@ Every pull request to the recipes repository runs these checks:
 - Every recipe and the template pass the lint: frontmatter, required sections, one Stop when per action, action names matching between guide and manifest, labels, addresses and function signatures.
 - The tool tests pass.
 
-A merged recipe does not reach agents on its own. The JAW MCP server pins one commit of the recipes repository and the digest of its lock, and refuses to build if any byte differs. A recipe reaches agents when a reviewed change on the server moves that pin, after the server's recipe checks run on the new catalog.
+A merged recipe does not reach agents on its own. The hosted JAW MCP server pins one commit of the recipes repository and the digest of its lock, and refuses to build if any byte differs. A recipe reaches agents when a reviewed change on the server moves that pin, after the server's recipe checks run on the new catalog.
 
 ## Review checklist
 
