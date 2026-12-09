@@ -1,0 +1,148 @@
+# from ci-checks@d721340 workflows/pr-rules.yml
+# Checks the PR itself against the rules in tools/pr-rules/config.json:
+# assignee, labels, reviewers, template headings, local paths, dashes and
+# language in the body, and screenshots for UI changes. Each rule warns or
+# blocks as the config sets it; rules marked owner_only apply only to PRs
+# opened by the config's owner. Dependabot PRs are skipped.
+#
+# The PR is read live with gh. Labels, reviewers and body edits trigger a new
+# run, and so does a review. After a screenshot comment, re-run the job by
+# hand, since comments do not trigger it. The template is read from the PR's base commit.
+#
+# The PR auto-fix job runs first and the check waits for it, because changes
+# made with the job token start no new run, so a check that read the PR
+# before the auto-fix would keep a stale assignee or reviewers warning.
+#
+# Before turning a rule to block, replay it over past PRs from a clone:
+#   node tools/pr-rules/pr-rules.mjs --replay <owner/repo> --since <YYYY-MM-DD>
+
+name: PR rules
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+      - labeled
+      - unlabeled
+      - assigned
+      - unassigned
+      - review_requested
+      - review_request_removed
+  # A required reviewer who reviews without being requested changes the
+  # result too, and no pull_request event fires for it.
+  pull_request_review:
+    types:
+      - submitted
+      - dismissed
+
+permissions:
+  contents: read
+
+jobs:
+  # Assigns the owner to every PR they open and, once it is out of draft,
+  # requests review from the team, again after a dismissed review. Only the
+  # owner's PRs are touched, and fork PRs skip it. Set the owner login in the
+  # job's if and the reviewer logins in REVIEWERS.
+  pr-autofix:
+    name: PR auto-fix
+    if: >-
+      github.event.pull_request.user.login == 'mariano-aguero' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["opened","reopened","ready_for_review","dismissed"]'), github.event.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # assign and request reviewers
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      OWNER: ${{ github.event.pull_request.user.login }}
+      DRAFT: ${{ github.event.pull_request.draft }}
+      REVIEWERS: Ghadi8 LeoFranklin015
+    steps:
+      - name: Assign the owner
+        if: github.event_name == 'pull_request'
+        run: |
+          gh api -X POST "repos/$REPO/issues/$PR/assignees" -f "assignees[]=$OWNER" \
+            --jq '"Assignees: " + ([.assignees[].login] | join(" "))'
+
+      - name: Request reviewers
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ "$DRAFT" = true ]; then
+            echo "Draft, nothing requested. On ready for review: $REVIEWERS"
+            exit 0
+          fi
+          read -ra logins <<< "$REVIEWERS"
+          args=()
+          for login in "${logins[@]}"; do args+=(-f "reviewers[]=$login"); done
+          gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
+            --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
+
+      # A dismissed review leaves no pending request, so the PR looks reviewed
+      # until someone asks again. Each listed reviewer's newest approval,
+      # change request or dismissal decides, from the full review list: a
+      # comment is not a verdict and does not hide a dismissal before it. Two
+      # dismissals start two runs that cancel each other, so every run reads
+      # all the reviewers, not only the one its event names.
+      - name: Re-request dismissed reviewers
+        if: github.event_name == 'pull_request_review'
+        run: |
+          state=$(gh pr view "$PR" --repo "$REPO" --json isDraft,reviewRequests)
+          if [ "$(jq -r .isDraft <<< "$state")" = true ]; then
+            echo "Draft, nothing requested."
+            exit 0
+          fi
+          verdicts=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" --jq '.[]
+            | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+            | {login: (.user.login // "" | ascii_downcase), state}')
+          wanted=$(jq -rn --arg reviewers "$REVIEWERS" --argjson state "$state" '
+            (reduce inputs as $v ({}; .[$v.login] = $v.state)) as $newest
+            | [$state.reviewRequests[].login // empty | ascii_downcase] as $pending
+            | [$reviewers | splits(" +") | select(ascii_downcase as $l
+                | $newest[$l] == "DISMISSED" and ($l | IN($pending[]) | not))]
+            | join(" ")
+          ' <<< "$verdicts")
+          read -ra logins <<< "$wanted"
+          if [ "${#logins[@]}" -eq 0 ]; then
+            echo "No dismissed review from $REVIEWERS left without a request."
+            exit 0
+          fi
+          args=()
+          for login in "${logins[@]}"; do args+=(-f "reviewers[]=$login"); done
+          gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
+            --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
+
+  pr-rules:
+    name: PR rules
+    needs: pr-autofix
+    # Runs when the auto-fix is skipped or fails too.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # gh pr view
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/pr-rules
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check PR rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/pr-rules/pr-rules.mjs

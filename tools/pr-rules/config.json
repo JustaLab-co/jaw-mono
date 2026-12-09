@@ -1,0 +1,69 @@
+{
+  "owner": "mariano-aguero",
+  "rules": {
+    "assignee": {
+      "mode": "warn",
+      "owner_only": true
+    },
+    "labels": {
+      "mode": "warn",
+      "owner_only": true,
+      "any_of": ["bug", "documentation", "enhancement", "ci", "testing gates"]
+    },
+    "reviewers": {
+      "mode": "warn",
+      "owner_only": true,
+      "required": ["Ghadi8", "LeoFranklin015"]
+    },
+    "template": {
+      "mode": "warn",
+      "owner_only": true
+    },
+    "local_paths": {
+      "mode": "warn",
+      "owner_only": false
+    },
+    "dashes": {
+      "mode": "warn",
+      "owner_only": true
+    },
+    "english": {
+      "mode": "warn",
+      "owner_only": true
+    },
+    "screenshots": {
+      "mode": "warn",
+      "owner_only": false,
+      "globs": [
+        "apps/*/{app,components,src}/**/*.tsx",
+        "packages/ui/src/**/*.tsx",
+        "!**/*.test.tsx",
+        "!**/*.stories.tsx"
+      ],
+      "min_images": 2,
+      "skip_label": "no-screenshots-needed"
+    },
+    "size": {
+      "mode": "warn",
+      "owner_only": false,
+      "max_lines": 400,
+      "exclude": [
+        "**/*.{test,spec}.*",
+        "**/{test,tests,__tests__,__mocks__,e2e,fixtures}/**",
+        "**/{generated,__generated__}/**",
+        "**/*.{generated,gen}.*",
+        "**/{bun.lock,bun.lockb,yarn.lock,package-lock.json,pnpm-lock.yaml,Cargo.lock,go.sum}",
+        "**/__snapshots__/**",
+        "**/*.snap",
+        "**/drizzle/meta/**",
+        "**/prisma/migrations/migration_lock.toml"
+      ]
+    },
+    "migrations": {
+      "mode": "warn",
+      "owner_only": false,
+      "max": 1,
+      "globs": ["**/drizzle/*.sql", "**/prisma/migrations/*/migration.sql"]
+    }
+  }
+}
