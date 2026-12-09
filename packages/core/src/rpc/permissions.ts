@@ -20,6 +20,7 @@ import { restCall } from '../api/index.js';
 import { buildHandleJawRpcUrl, fetchRPCRequest } from '../utils/index.js';
 import type { RequestArguments } from '../provider/index.js';
 import { describeValue, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
+import { optionalCallRule } from '../callRules/grant.js';
 
 /**
  * ERC-7528 native token address convention
@@ -128,9 +129,17 @@ export type CallPermissionDetail = {
     /**
      * Contract the permission manager asks to approve each matching call, via
      * `canExecute`. Part of the permission hash. Defaults to the zero address,
-     * which means no checker. Always present on a grant response.
+     * which means no checker. Always present on a grant response. With a `rule`, it may be left out:
+     * it is worked out from the rule, and if sent it must be that address.
      */
     checker?: Address;
+    /**
+     * A CallRules rule (see `encodeRule`) the call must pass. The grant makes its checker with
+     * `CallRules.create(rule)` in the same batch, ahead of the approval, so the user still signs
+     * once, and the permission names `predictRuleChecker(rule)` as its checker. Refused before any
+     * popup when CallRules would refuse it. Not part of the permission or the response.
+     */
+    rule?: Hex;
 };
 
 /**
@@ -527,8 +536,9 @@ export function normalizePermissionNote(note: unknown): string | undefined {
 }
 
 /**
- * Refuses a grant whose call checker is not a 20-byte address, or whose call the grant screen
- * could misname (see resolveCallSelector), before any popup or dialog opens. A checker is part of
+ * Refuses a grant whose call checker is not a 20-byte address, whose rule CallRules would refuse or
+ * would make a different checker from the one named, or whose call the grant screen could misname
+ * (see resolveCallSelector), before any popup or dialog opens. A checker is part of
  * the permission the user signs, and a malformed one used to reach the grant screen, which drew
  * it, estimated a fee without it and failed only on Confirm.
  */
@@ -543,6 +553,7 @@ export function checkGrantPermissionsParams(params: unknown): void {
             GRANT_METHOD,
             `permissions.calls[${index}].checker`
         );
+        optionalCallRule(call, index);
         resolveCallSelector(call, index);
     });
 }
@@ -829,7 +840,11 @@ function apiPermissionsToPermission(
 
         // The checker is part of the permission hash, so a malformed one would
         // grant a permission no caller can rebuild.
-        const checker = optionalHexAddress(call.checker, GRANT_METHOD, `permissions.calls[${index}].checker`);
+        const named = optionalHexAddress(call.checker, GRANT_METHOD, `permissions.calls[${index}].checker`);
+        // Checked here too, so keys.jaw.id refuses a rule from an SDK without the signer's check. A
+        // call with a rule and no checker names the rule's checker, which the batch makes.
+        const ruled = optionalCallRule(call, index);
+        const checker = named ?? ruled?.checker;
 
         return {
             target: call.target,

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
 import { AppSpecificSigner } from './AppSpecificSigner.js';
 import { store } from '../../store/index.js';
@@ -38,6 +39,18 @@ vi.mock('../../rpc/permissions.js', async (importOriginal) => {
 });
 
 const mockCorrelationId = 'test-correlation-id';
+
+// vectors/call-rules.json: the landlord rule, and the checker the deployed CallRules' `predict` gives it.
+const RULE_VECTORS: Array<{ description: string; rule: `0x${string}`; checker: `0x${string}` }> = JSON.parse(
+    readFileSync(new URL('../../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULE_VECTORS.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULE_VECTORS.find((v) => v.description.startsWith('a one-line rule'))!;
+const RULE_CALL = {
+    target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    functionSignature: 'transfer(address,uint256)',
+    rule: LANDLORD.rule,
+};
 
 describe('AppSpecificSigner', () => {
     let signer: AppSpecificSigner;
@@ -1433,6 +1446,53 @@ describe('AppSpecificSigner', () => {
             ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('permissions.calls[1].checker') });
 
             expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        // The rule's checker is made by the batch, so a permission naming another checker would
+        // approve a contract the batch never made. Refused before the dialog, like a malformed checker.
+        it.each([
+            ['names a different checker', { ...RULE_CALL, checker: ONE_LINE.checker }],
+            ['CallRules would refuse', { ...RULE_CALL, rule: `${LANDLORD.rule}800000` }],
+        ])('rejects a grant whose rule %s, and opens no dialog', async (_label, call) => {
+            await expect(
+                signer.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [call] },
+                        },
+                    ],
+                } as never)
+            ).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('permissions.calls[0].rule'),
+            });
+
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        // The dialog builds the batch from the permissions it is handed, and Account.grantPermissions
+        // makes the rule from there, so the rule has to reach it whole.
+        it('hands the grant dialog the rule unchanged', async () => {
+            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+
+            await signer.request({
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [RULE_CALL] },
+                    },
+                ],
+            } as never);
+
+            const uiRequest = vi.mocked(mockUIHandler.request).mock.calls[0][0] as unknown as {
+                data: { permissions: { calls: Array<typeof RULE_CALL> } };
+            };
+            expect(uiRequest.data.permissions.calls[0]).toEqual(RULE_CALL);
         });
 
         // The grant screen names a call by its functionSignature, but the selector is what gets

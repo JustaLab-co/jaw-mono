@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock, Mocked } from 'vitest';
 import { CrossPlatformSigner } from './CrossPlatformSigner.js';
 import { Communicator } from '../../communicator/index.js';
@@ -60,6 +61,18 @@ const mockEncryptedData = {
     cipherText: new ArrayBuffer(8),
 };
 const mockCorrelationId = 'test-correlation-id';
+
+// vectors/call-rules.json: the landlord rule, and the checker the deployed CallRules' `predict` gives it.
+const RULE_VECTORS: Array<{ description: string; rule: `0x${string}`; checker: `0x${string}` }> = JSON.parse(
+    readFileSync(new URL('../../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULE_VECTORS.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULE_VECTORS.find((v) => v.description.startsWith('a one-line rule'))!;
+const RULE_CALL = {
+    target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    functionSignature: 'transfer(address,uint256)',
+    rule: LANDLORD.rule,
+};
 const mockMessageId = '12345678-1234-1234-1234-123456789012' as const;
 
 describe('CrossPlatformSigner', () => {
@@ -1738,6 +1751,34 @@ describe('CrossPlatformSigner', () => {
             expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
         });
 
+        it.each([
+            ['names a different checker', { ...RULE_CALL, checker: ONE_LINE.checker }],
+            ['CallRules would refuse', { ...RULE_CALL, rule: `${LANDLORD.rule}800000` }],
+        ])('should reject a grant whose rule %s before opening a popup', async (_label, call) => {
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            const request: RequestArguments = {
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [call] },
+                    },
+                ],
+            };
+
+            await expect(unauthenticatedSigner.request(request)).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('permissions.calls[0].rule'),
+            });
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+        });
+
         it('should reject a grant whose selector and functionSignature disagree with -32602 before opening a popup', async () => {
             const unauthenticatedSigner = new CrossPlatformSigner({
                 metadata: mockMetadata,
@@ -3042,6 +3083,47 @@ describe('CrossPlatformSigner', () => {
                 },
                 mockCryptoKey
             );
+        });
+
+        // keys.jaw.id builds the grant batch from the params it receives, and makes the rule from
+        // there, so the rule has to arrive whole.
+        it('should carry a call rule to keys.jaw.id unchanged', async () => {
+            vi.spyOn(store, 'getState').mockReturnValue({
+                account: {
+                    accounts: ['0x1234567890123456789012345678901234567890'],
+                    chain: { id: 1 },
+                    capabilities: undefined,
+                },
+                chains: [{ id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' }],
+                config: { metadata: mockMetadata, version: '1.0.0' },
+                keys: {},
+                callStatuses: {},
+            });
+            mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                id: mockMessageId,
+                requestId: mockMessageId,
+                correlationId: mockCorrelationId,
+                sender: 'peer-public-key-hex',
+                content: { encrypted: mockEncryptedData },
+                timestamp: new Date(),
+            } as RPCResponseMessage);
+            (decryptContent as Mock).mockResolvedValue({ result: { value: {} } } as RPCResponse);
+
+            await signer.request({
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [RULE_CALL] },
+                    },
+                ],
+            });
+
+            const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
+                action: { params: Array<{ permissions: { calls: unknown[] } }> };
+            };
+            expect(sent.action.params[0].permissions.calls[0]).toEqual(RULE_CALL);
         });
 
         it('should include current chainId in encrypted content', async () => {

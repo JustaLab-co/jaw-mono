@@ -9,6 +9,8 @@ export {
     JAW_WALLET_ID,
     JAW_WALLET_RDNS,
     PERMISSIONS_MANAGER_ADDRESS,
+    CALL_RULES_ADDRESS,
+    MAX_RULE_BYTES,
 } from './constants.js';
 
 /**  SDK Info **/
@@ -201,6 +203,31 @@ export {
     EthereumProviderError,
 } from './errors/errors.js';
 export type { CallPermission, SpendLimit } from './rpc/permissions.js';
+
+/** Call rules (CallRules): call checkers made from rule bytes in the grant that names them **/
+export {
+    encodeRule,
+    validateRule,
+    decodeRule,
+    predictRuleChecker,
+    ruleCheckerCode,
+    ruleFromCheckerCode,
+    isRuleChecker,
+    ruleCreateCalls,
+    InvalidRuleError,
+    InvalidRuleSpecError,
+    RULE_KIND,
+    PLAIN_SEND_SELECTOR,
+    type RuleKind,
+    type RuleLine,
+    type DecodedRule,
+    type RuleValidation,
+    type RuleSpec,
+    type RuleCondition,
+    type RuleSubject,
+    type RuleTest,
+    type RuleValue,
+} from './callRules/index.js';
 
 /** Add Funds (wallet_addFunds) **/
 export type { NormalizedAddFundsParams } from './rpc/addFundsParams.js';

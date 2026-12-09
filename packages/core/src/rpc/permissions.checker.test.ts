@@ -7,6 +7,7 @@
  * Only the network is mocked: the bundler send, the receipt read and the relay
  * call. The encoder and the event decode are real.
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     decodeFunctionData,
@@ -38,6 +39,7 @@ import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import type { Chain } from '../store/index.js';
 import {
     buildGrantPermissionCall,
+    checkGrantPermissionsParams,
     grantPermissions,
     SPEND_PERMISSIONS_MANAGER_ABI,
     TOKEN_FUNCTIONS,
@@ -389,4 +391,84 @@ describe('a call the grant screen could misname', () => {
             }
         }
     );
+});
+
+/** From vectors/call-rules.json: each checker is what the deployed CallRules' `predict` returned. */
+const RULES: Array<{ description: string; rule: Hex; checker: Address }> = JSON.parse(
+    readFileSync(new URL('../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULES.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULES.find((v) => v.description.startsWith('a one-line rule'))!;
+
+describe('a call rule on wallet_grantPermissions', () => {
+    const ruled = (extra: Record<string, unknown> = {}) => ({
+        target: TARGET,
+        functionSignature: 'transfer(address,uint256)',
+        rule: LANDLORD.rule,
+        ...extra,
+    });
+    const params = (call: unknown) => [{ expiry: 2000000000, spender: SPENDER, permissions: { calls: [call] } }];
+
+    // The batch makes the rule's checker, so the permission has to name that one.
+    it('fills in the checker the rule makes, in the approve, the relay and the response', async () => {
+        const response = await grant([ruled()]);
+
+        expect(approvedPermission().calls[0].checker).toBe(LANDLORD.checker);
+        const relayBody = vi.mocked(restCall).mock.calls[0][2] as { calls: Array<{ checker: Address }> };
+        expect(relayBody.calls[0].checker).toBe(LANDLORD.checker);
+        expect(response.calls[0].checker).toBe(LANDLORD.checker);
+    });
+
+    it('fills it in for the fee estimate too', () => {
+        const { data } = buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, { calls: [ruled()] });
+        const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
+        if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
+        expect(decoded.args[0].calls[0].checker).toBe(LANDLORD.checker);
+    });
+
+    it('accepts the checker the rule makes, in any case', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ checker: LANDLORD.checker })))).not.toThrow();
+        expect(() =>
+            checkGrantPermissionsParams(params(ruled({ checker: LANDLORD.checker.toLowerCase() })))
+        ).not.toThrow();
+    });
+
+    // Otherwise the batch would make one contract and the permission approve another.
+    it('is refused with -32602 when the call names a different checker', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ checker: ONE_LINE.checker })))).toThrow(
+            expect.objectContaining({
+                code: -32602,
+                message: expect.stringContaining(`makes the checker ${LANDLORD.checker}`),
+            })
+        );
+    });
+
+    it('is refused with -32602, and the byte it fails at, when CallRules would refuse the rule', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ rule: `${LANDLORD.rule}800000` })))).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining('invalid at byte 74') })
+        );
+    });
+
+    it.each(['0x123', 'a9059cbb000001', 42])('is refused with -32602 when the rule is not hex bytes: %s', (rule) => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ rule })))).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining('permissions.calls[0].rule') })
+        );
+    });
+
+    it("is refused on Grant with nothing sent, from a host that skipped the signer's check", async () => {
+        await expect(grant([ruled({ checker: ONE_LINE.checker })])).rejects.toMatchObject({ code: -32602 });
+        expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('leaves a checker with no rule exactly as it was', () => {
+        expect(() =>
+            checkGrantPermissionsParams(params({ target: TARGET, selector: '0xa9059cbb', checker: CHECKER }))
+        ).not.toThrow();
+        const { data } = buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, {
+            calls: [{ target: TARGET, selector: '0xa9059cbb', checker: CHECKER }],
+        });
+        const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
+        if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
+        expect(decoded.args[0].calls[0].checker).toBe(CHECKER);
+    });
 });

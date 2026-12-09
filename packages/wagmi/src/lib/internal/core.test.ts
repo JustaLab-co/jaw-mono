@@ -187,3 +187,21 @@ test('grantPermissions leaves the chain to the wallet when the caller names none
   const params = (requests[0].params as [Record<string, unknown>])[0];
   expect(params.chainId).toBeUndefined();
 });
+
+// useGrantPermissions hands its variables to this action as they are (react.ts), so this is
+// where a call rule could be dropped on its way to the wallet, which makes the rule's checker.
+test('grantPermissions forwards a call rule and its checker unchanged', async () => {
+  const { connector, requests } = fakeConnection();
+  const call = {
+    target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as const,
+    functionSignature: 'transfer(address,uint256)',
+    // vectors/call-rules.json in @jaw.id/core: the landlord rule and its checker.
+    rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090' as const,
+    checker: '0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe' as const,
+  };
+
+  await grantPermissions(config, { connector: connector as never, ...GRANT, permissions: { calls: [call] } });
+
+  const params = (requests[0].params as [{ permissions: { calls: unknown[] } }])[0];
+  expect(params.permissions.calls).toEqual([call]);
+});

@@ -13,7 +13,13 @@ export type {
   PermissionsDetail,
   CallPermissionDetail,
   SpendPermissionDetail,
+  RuleSpec,
+  RuleCondition,
+  RuleValue,
 } from '@jaw.id/core';
+
+// Call rules: write a rule for a call permission's `rule`, and see which checker it makes
+export { encodeRule, predictRuleChecker, CALL_RULES_ADDRESS } from '@jaw.id/core';
 
 // Actions namespace
 export * as Actions from './lib/Actions.js';
