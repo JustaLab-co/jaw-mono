@@ -10,6 +10,7 @@ export {
     JAW_WALLET_RDNS,
     PERMISSIONS_MANAGER_ADDRESS,
     CALL_RULES_ADDRESS,
+    CALL_RULES_CHAIN_IDS,
     MAX_RULE_BYTES,
 } from './constants.js';
 

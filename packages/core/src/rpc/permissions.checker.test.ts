@@ -41,6 +41,7 @@ import {
     buildGrantPermissionCall,
     checkGrantPermissionsParams,
     grantPermissions,
+    normalizeGrantPermissionsParams,
     SPEND_PERMISSIONS_MANAGER_ABI,
     TOKEN_FUNCTIONS,
     type PermissionsDetail,
@@ -470,5 +471,57 @@ describe('a call rule on wallet_grantPermissions', () => {
         const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
         if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
         expect(decoded.args[0].calls[0].checker).toBe(CHECKER);
+    });
+});
+
+describe('normalizeGrantPermissionsParams', () => {
+    const request = (calls: unknown[]) => ({
+        expiry: 2000000000,
+        spender: SPENDER,
+        chainId: '0x14a34',
+        note: 'rent',
+        permissions: { calls, spends: [{ token: TARGET, allowance: '0x1', unit: 'day' }] },
+    });
+
+    // So every grant without a rule reaches the wallet exactly as the dapp sent it.
+    it('is undefined for a grant with no rule', () => {
+        expect(
+            normalizeGrantPermissionsParams([request([{ target: TARGET, selector: '0xa9059cbb' }])])
+        ).toBeUndefined();
+        expect(normalizeGrantPermissionsParams([request([])])).toBeUndefined();
+        expect(normalizeGrantPermissionsParams([])).toBeUndefined();
+        expect(normalizeGrantPermissionsParams(undefined)).toBeUndefined();
+    });
+
+    // An older wallet that ignores `rule` then signs the rule's checker, so its grant reverts
+    // instead of passing as an unchecked call, and the screen shows the checker that is signed.
+    it('writes in the checker of each call with a rule and no checker, and changes nothing else', () => {
+        const plain = { target: TARGET, selector: '0xa9059cbb' };
+        const named = {
+            target: TARGET,
+            selector: '0xa9059cbb',
+            rule: ONE_LINE.rule,
+            checker: ONE_LINE.checker.toLowerCase(),
+        };
+        const bare = { target: TARGET, selector: '0xa9059cbb', rule: LANDLORD.rule };
+        const original = request([plain, named, bare]);
+
+        expect(normalizeGrantPermissionsParams([original])).toEqual({
+            ...original,
+            permissions: { ...original.permissions, calls: [plain, named, { ...bare, checker: LANDLORD.checker }] },
+        });
+        // The dapp's request is left as it was.
+        expect(original.permissions.calls[2]).not.toHaveProperty('checker');
+    });
+
+    it('refuses what checkGrantPermissionsParams refuses', () => {
+        expect(() =>
+            normalizeGrantPermissionsParams([
+                request([{ target: TARGET, rule: LANDLORD.rule, checker: ONE_LINE.checker }]),
+            ])
+        ).toThrow(expect.objectContaining({ code: -32602 }));
+        expect(() => normalizeGrantPermissionsParams([{ ...request([]), note: 'a\nb' }])).toThrow(
+            expect.objectContaining({ code: -32602 })
+        );
     });
 });

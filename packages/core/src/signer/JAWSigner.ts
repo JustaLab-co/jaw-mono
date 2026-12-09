@@ -18,10 +18,12 @@ import {
 import { normalizeSendCallsParams, type NormalizedSendCallsParams } from '../rpc/sendCallsParams.js';
 import { normalizeSendTransactionParams, type NormalizedSendTransactionParams } from '../rpc/sendTransactionParams.js';
 import {
-    checkGrantPermissionsParams,
+    normalizeGrantPermissionsParams,
+    type NormalizedGrantPermissionsParams,
     normalizeRevokePermissionsParams,
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
+import { assertCallRulesChain } from '../callRules/grant.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
@@ -61,6 +63,7 @@ export type NormalizedSigningParams =
     | { method: 'wallet_sendCalls'; params: NormalizedSendCallsParams }
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
+    | { method: 'wallet_grantPermissions'; params: NormalizedGrantPermissionsParams }
     | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams }
     | { method: 'wallet_derivePrivacyKeys'; params: NormalizedDerivePrivacyKeysParams };
 
@@ -196,9 +199,16 @@ export abstract class JAWSigner implements Signer {
             // its functionSignature while the selector is what gets signed. So a malformed checker, or
             // a selector and signature that disagree, is refused with -32602 here, in both modes,
             // rather than drawn on the grant screen.
-            case 'wallet_grantPermissions':
-                checkGrantPermissionsParams(request.params);
-                return undefined;
+            //
+            // A call with a rule also gets its checker written in here, so the screen and any wallet,
+            // one that predates rules included, sign the checker the grant batch makes. And a rule
+            // is refused on a chain CallRules is not deployed on, where the grant would revert.
+            case 'wallet_grantPermissions': {
+                const filled = normalizeGrantPermissionsParams(request.params);
+                if (!filled) return undefined;
+                assertCallRulesChain(this.resolveChain(filled.chainId).id);
+                return { method: 'wallet_grantPermissions', params: filled };
+            }
 
             // Runs before handleSigningRequest, so a missing or malformed permission id is
             // refused with -32602 instead of opening a window over an empty permission.

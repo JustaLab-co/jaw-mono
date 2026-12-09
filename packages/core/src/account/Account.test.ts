@@ -1511,7 +1511,7 @@ describe('Account — ERC-20 paymaster approval', () => {
 
     let prepareUserOperation: ReturnType<typeof vi.fn>;
 
-    async function makeAccount() {
+    async function makeAccount(chainId = 1) {
         const { createSmartAccount } = await import('./smartAccount.js');
         vi.mocked(createSmartAccount).mockResolvedValue({
             address: '0x1234567890123456789012345678901234567890',
@@ -1520,9 +1520,9 @@ describe('Account — ERC-20 paymaster approval', () => {
 
         return await Account.fromLocalAccount(
             {
-                chainId: 1,
+                chainId,
                 apiKey: 'test',
-                paymasterUrl: PAYMASTER_URL,
+                paymasterUrl: jawPaymasterUrl(chainId, 'test'),
                 paymasterContext: { token: USDC },
             } as never,
             {
@@ -1654,7 +1654,8 @@ describe('Account — ERC-20 paymaster approval', () => {
         const { grantPermissions } = await import('../rpc/permissions.js');
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
         const [vector] = RULE_VECTORS;
-        const account = await makeAccount();
+        // Base Sepolia, where CallRules is deployed.
+        const account = await makeAccount(84532);
 
         await account.grantPermissions(9999999999, '0x2222222222222222222222222222222222222222', {
             calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)', rule: vector.rule }],
@@ -2388,7 +2389,8 @@ describe('Account — making a call rule in the grant', () => {
         return { target: TOKEN, functionSignature: 'transfer(address,uint256)', rule: vector.rule, ...extra };
     }
 
-    async function makeAccount() {
+    // Base Sepolia, the chain CallRules is deployed on, unless a test says otherwise.
+    async function makeAccount(chainId = 84532) {
         const { createSmartAccount } = await import('./smartAccount.js');
         const { grantPermissions } = await import('../rpc/permissions.js');
         const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
@@ -2410,15 +2412,15 @@ describe('Account — making a call rule in the grant', () => {
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
 
         return await Account.fromLocalAccount(
-            { chainId: 1, apiKey: 'test', paymasterUrl: PAYMASTER_URL } as never,
+            { chainId, apiKey: 'test', paymasterUrl: PAYMASTER_URL } as never,
             { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
         );
     }
 
-    async function prepended(calls: unknown[], options?: Parameters<Account['grantPermissions']>[6]) {
+    async function prepended(calls: unknown[], options?: Parameters<Account['grantPermissions']>[6], chainId?: number) {
         const { grantPermissions } = await import('../rpc/permissions.js');
         await (
-            await makeAccount()
+            await makeAccount(chainId)
         ).grantPermissions(
             9999999999,
             SPENDER,
@@ -2469,6 +2471,21 @@ describe('Account — making a call rule in the grant', () => {
             code: -32602,
         });
         expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+
+    // Elsewhere create(rule) would make nothing and approve would revert after the user signed.
+    it('refuses a rule on a chain CallRules is not deployed on, before anything is sent', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
+        await expect(prepended([call(LANDLORD)], undefined, 1)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('not available on chain 1'),
+        });
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+
+    it('leaves a grant with no rule alone on any chain', async () => {
+        expect(await prepended([{ target: TOKEN, selector: '0xa9059cbb' }], undefined, 1)).toEqual([]);
     });
 
     it('refuses a rule CallRules would refuse, before anything is sent', async () => {

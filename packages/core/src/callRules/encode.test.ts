@@ -584,3 +584,24 @@ describe('encodeRule: unnamed fields behind an offset', () => {
         expect(encodeRule({ function: 'f((bytes,address))', all: [{ arg: '0.1', oneOf: [PLUMBER] }] })).toBe(rule);
     });
 });
+
+describe('encodeRule: the 255-word limit', () => {
+    // A line holds its word in one byte, so word 300 would wrap to 44 and read xs[44] instead.
+    it('refuses an argument found by name past word 255', () => {
+        refused(
+            { function: 'f(uint256[300] xs, address to)', all: [{ arg: 'to', oneOf: [PLUMBER] }] },
+            /"to" is word 300, past the 255 words/
+        );
+        refused({ function: 'f(uint256[300] xs, address to)', all: [{ arg: 'xs.256', atMost: 1n }] }, /word 256/);
+        expect(() =>
+            encodeRule({ function: 'f(uint256[300] xs, address to)', all: [{ arg: 'xs.255', atMost: 1n }] })
+        ).not.toThrow();
+    });
+
+    it('refuses a struct field whose offset pin would sit past word 255', () => {
+        refused(
+            { function: 'f(uint256[256] xs, (bytes b, address to) s)', all: [{ arg: 's.to', oneOf: [PLUMBER] }] },
+            /past the 255 words/
+        );
+    });
+});

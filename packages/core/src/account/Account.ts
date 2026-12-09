@@ -57,7 +57,7 @@ import {
     type CallPermissionDetail,
     type SpendPermissionDetail,
 } from '../rpc/permissions.js';
-import { ruleCreateCalls } from '../callRules/grant.js';
+import { assertCallRulesChain, ruleCreateCalls } from '../callRules/grant.js';
 import { JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
@@ -1235,6 +1235,7 @@ export class Account {
         // The checker for each call's rule is made in this same batch, ahead of the approval that
         // names it, so the user still signs once. Checked here, before the prefund's reads.
         const createCalls = ruleCreateCalls(permissions);
+        if (createCalls.length > 0) assertCallRulesChain(this._chain.id);
 
         // Ahead of the approval sizing, so the ceiling covers the transfer too.
         // Checked rather than priced: the amount is the one the screen showed,

@@ -1779,6 +1779,35 @@ describe('CrossPlatformSigner', () => {
             expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
         });
 
+        // There create(rule) would make nothing and approve would revert after the user signed.
+        it('should reject a rule on a chain CallRules is not deployed on before opening a popup', async () => {
+            // Chain 1 is one the wallet supports, so what refuses the grant is CallRules being absent.
+            vi.spyOn(store, 'getState').mockReturnValue({
+                ...store.getState(),
+                chains: [{ id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' }],
+            });
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            await expect(
+                unauthenticatedSigner.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [RULE_CALL] },
+                            chainId: '0x1',
+                        },
+                    ],
+                })
+            ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('not available on chain 1') });
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+        });
+
         it('should reject a grant whose selector and functionSignature disagree with -32602 before opening a popup', async () => {
             const unauthenticatedSigner = new CrossPlatformSigner({
                 metadata: mockMetadata,
@@ -3085,16 +3114,17 @@ describe('CrossPlatformSigner', () => {
             );
         });
 
-        // keys.jaw.id builds the grant batch from the params it receives, and makes the rule from
-        // there, so the rule has to arrive whole.
-        it('should carry a call rule to keys.jaw.id unchanged', async () => {
+        // keys.jaw.id builds the grant batch from the params it receives, so the rule arrives whole,
+        // with the checker it makes written in: a keys build that predates rules then signs that
+        // checker, and its grant reverts rather than passing as an unchecked call.
+        it('should carry a call rule to keys.jaw.id with its checker written in', async () => {
             vi.spyOn(store, 'getState').mockReturnValue({
                 account: {
                     accounts: ['0x1234567890123456789012345678901234567890'],
-                    chain: { id: 1 },
+                    chain: { id: 84532 },
                     capabilities: undefined,
                 },
-                chains: [{ id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' }],
+                chains: [{ id: 84532, rpcUrl: 'https://base-sepolia.rpc.com' }],
                 config: { metadata: mockMetadata, version: '1.0.0' },
                 keys: {},
                 callStatuses: {},
@@ -3116,6 +3146,7 @@ describe('CrossPlatformSigner', () => {
                         expiry: 2_000_000_000,
                         spender: '0x2222222222222222222222222222222222222222',
                         permissions: { calls: [RULE_CALL] },
+                        chainId: '0x14a34',
                     },
                 ],
             });
@@ -3123,7 +3154,7 @@ describe('CrossPlatformSigner', () => {
             const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
                 action: { params: Array<{ permissions: { calls: unknown[] } }> };
             };
-            expect(sent.action.params[0].permissions.calls[0]).toEqual(RULE_CALL);
+            expect(sent.action.params[0].permissions.calls[0]).toEqual({ ...RULE_CALL, checker: LANDLORD.checker });
         });
 
         it('should include current chainId in encrypted content', async () => {

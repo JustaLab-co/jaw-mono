@@ -1473,26 +1473,64 @@ describe('AppSpecificSigner', () => {
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 
-        // The dialog builds the batch from the permissions it is handed, and Account.grantPermissions
-        // makes the rule from there, so the rule has to reach it whole.
-        it('hands the grant dialog the rule unchanged', async () => {
-            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
-
-            await signer.request({
+        // Base Sepolia, the chain CallRules is deployed on, added to the chains the store knows.
+        const onBaseSepolia = () => {
+            const state = store.getState();
+            vi.spyOn(store, 'getState').mockReturnValue({
+                ...state,
+                chains: [...(state.chains ?? []), { id: 84532, rpcUrl: 'https://base-sepolia.test.com' }],
+            });
+        };
+        const grantWith = (call: unknown, chainId?: string) =>
+            signer.request({
                 method: 'wallet_grantPermissions',
                 params: [
                     {
                         expiry: 2_000_000_000,
                         spender: '0x2222222222222222222222222222222222222222',
-                        permissions: { calls: [RULE_CALL] },
+                        permissions: { calls: [call] },
+                        ...(chainId ? { chainId } : {}),
                     },
                 ],
             } as never);
 
+        // The dialog renders the permissions it is handed and Account.grantPermissions builds the
+        // batch from them, so the rule reaches it whole, with the checker it makes written in: the
+        // screen shows the checker the user signs.
+        it('hands the grant dialog the rule with its checker written in', async () => {
+            onBaseSepolia();
+            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+
+            await grantWith(RULE_CALL, '0x14a34');
+
             const uiRequest = vi.mocked(mockUIHandler.request).mock.calls[0][0] as unknown as {
-                data: { permissions: { calls: Array<typeof RULE_CALL> } };
+                data: { chainId: number; permissions: { calls: unknown[] } };
             };
-            expect(uiRequest.data.permissions.calls[0]).toEqual(RULE_CALL);
+            expect(uiRequest.data.chainId).toBe(84532);
+            expect(uiRequest.data.permissions.calls[0]).toEqual({ ...RULE_CALL, checker: LANDLORD.checker });
+        });
+
+        it('hands the grant dialog the checker the dapp named for its rule, as it was named', async () => {
+            onBaseSepolia();
+            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+            const named = { ...RULE_CALL, checker: LANDLORD.checker.toLowerCase() };
+
+            await grantWith(named, '0x14a34');
+
+            const uiRequest = vi.mocked(mockUIHandler.request).mock.calls[0][0] as unknown as {
+                data: { permissions: { calls: unknown[] } };
+            };
+            expect(uiRequest.data.permissions.calls[0]).toEqual(named);
+        });
+
+        // There create(rule) would make nothing and approve would revert after the user signed.
+        it('rejects a rule on a chain CallRules is not deployed on, and opens no dialog', async () => {
+            await expect(grantWith(RULE_CALL, '0x1')).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('not available on chain 1'),
+            });
+
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 
         // The grant screen names a call by its functionSignature, but the selector is what gets

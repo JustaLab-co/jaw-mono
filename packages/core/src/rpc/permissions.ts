@@ -558,6 +558,35 @@ export function checkGrantPermissionsParams(params: unknown): void {
     });
 }
 
+/** A grant request after `normalizeGrantPermissionsParams`: each call with a rule names its checker. */
+export type NormalizedGrantPermissionsParams = WalletGrantPermissionsRequest['params'][0];
+
+/**
+ * `checkGrantPermissionsParams`, then the grant request with the checker of every call that has a
+ * rule written in, so the request that leaves the SDK already names what the batch will make. A
+ * wallet that does not know `rule` then signs the rule's checker, and its grant reverts instead
+ * of passing as an unchecked call; and the grant screen shows the checker it signs. Undefined
+ * when no call has a rule, so every other grant is forwarded exactly as the dapp sent it.
+ */
+export function normalizeGrantPermissionsParams(params: unknown): NormalizedGrantPermissionsParams | undefined {
+    checkGrantPermissionsParams(params);
+    const request = (params as NormalizedGrantPermissionsParams[] | undefined)?.[0];
+    const calls = request?.permissions?.calls;
+    if (!request || !Array.isArray(calls) || !calls.some((call) => isRecord(call) && call.rule != null)) {
+        return undefined;
+    }
+    return {
+        ...request,
+        permissions: {
+            ...request.permissions,
+            calls: calls.map((call, index) => {
+                const ruled = optionalCallRule(call, index);
+                return ruled && call.checker == null ? { ...call, checker: ruled.checker } : call;
+            }),
+        },
+    };
+}
+
 /**
  * Validates wallet_revokePermissions params.
  *

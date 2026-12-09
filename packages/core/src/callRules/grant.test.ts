@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import type { Address, Hex } from 'viem';
 
 import { CALL_RULES_ADDRESS } from '../constants.js';
-import { optionalCallRule, ruleCreateCalls } from './grant.js';
+import { assertCallRulesChain, optionalCallRule, ruleCreateCalls } from './grant.js';
 
 /** From vectors/call-rules.json: checkers from the deployed CallRules' `predict`, calldata from `cast calldata`. */
 const VECTORS: Array<{ description: string; rule: Hex; checker: Address; createCalldata: Hex }> = JSON.parse(
@@ -52,6 +52,19 @@ describe('ruleCreateCalls', () => {
     it("refuses the whole grant when one call's rule is invalid", () => {
         expect(() => ruleCreateCalls({ calls: [{ rule: FIRST.rule }, { rule: '0xa9059cbb' }] })).toThrow(
             expect.objectContaining({ code: -32602, message: expect.stringContaining('permissions.calls[1].rule') })
+        );
+    });
+});
+
+describe('assertCallRulesChain', () => {
+    it('lets a rule through on Base Sepolia, where CallRules is deployed', () => {
+        expect(() => assertCallRulesChain(84532)).not.toThrow();
+    });
+
+    // Elsewhere create(rule) calls an empty account, makes nothing, and approve reverts.
+    it.each([1, 8453, 10, 42161, 11155111])('refuses a rule on chain %s with -32602', (chainId) => {
+        expect(() => assertCallRulesChain(chainId)).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining(`chain ${chainId}`) })
         );
     });
 });

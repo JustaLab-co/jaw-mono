@@ -1,6 +1,6 @@
 import { encodeFunctionData, getAddress, type Address, type Hex } from 'viem';
 
-import { CALL_RULES_ADDRESS } from '../constants.js';
+import { CALL_RULES_ADDRESS, CALL_RULES_CHAIN_IDS } from '../constants.js';
 import { standardErrors } from '../errors/errors.js';
 import { isHexString, isRecord } from '../rpc/paramUtils.js';
 import { predictRuleChecker, validateRule } from './rule.js';
@@ -47,6 +47,19 @@ export function optionalCallRule(call: unknown, index: number): { rule: Hex; che
         }
     }
     return { rule: lower, checker: getAddress(predicted) };
+}
+
+/**
+ * Refuses, with -32602, a grant that carries a rule on a chain CallRules is not deployed on. There
+ * `create(rule)` would succeed and make nothing, and the `approve` naming the rule's checker would
+ * revert with `CheckerHasNoCode` after the user signed.
+ */
+export function assertCallRulesChain(chainId: number): void {
+    if (!CALL_RULES_CHAIN_IDS.includes(chainId)) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: call rules are not available on chain ${chainId} yet: CallRules is deployed on chains ${CALL_RULES_CHAIN_IDS.join(', ')}`
+        );
+    }
 }
 
 /**

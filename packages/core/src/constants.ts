@@ -32,10 +32,21 @@ export const CONTRACT_VERSION = '1';
 export const PERMISSIONS_MANAGER_ADDRESS = '0xf1b40E3D5701C04d86F7828f0EB367B9C90901D8';
 
 /**
- * CallRules (JustaLab-co/call-checkers v2), at this address on every chain. It makes a call
- * checker from rule bytes: `create(rule)` deploys it and `predict(rule)` says where.
+ * CallRules (JustaLab-co/call-checkers v2). It makes a call checker from rule bytes:
+ * `create(rule)` deploys it and `predict(rule)` says where. It has this address on every chain it
+ * is deployed to, which is only the chains in {@link CALL_RULES_CHAIN_IDS} so far.
  */
 export const CALL_RULES_ADDRESS = '0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d';
+
+/**
+ * The chains CallRules is deployed on. It lands at the same address everywhere, but until it is
+ * there, `create(rule)` is a call to an empty account: it succeeds and makes nothing, and the
+ * `approve` that names the rule's checker reverts. So a grant with a rule is refused on any other
+ * chain. Add a chain here once `eth_getCode` at CALL_RULES_ADDRESS returns CallRules' code on it.
+ */
+export const CALL_RULES_CHAIN_IDS: readonly number[] = [
+    84532, // Base Sepolia
+];
 
 /** The longest rule CallRules accepts, in bytes. Mirrors `CallRules.MAX_RULE_BYTES`. */
 export const MAX_RULE_BYTES = 8192;

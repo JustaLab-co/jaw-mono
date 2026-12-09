@@ -375,6 +375,10 @@ function fieldOf(arg: string | number, where: string, layout: Layout | null, one
             `${where}: "${arg}" is not a fixed-size argument or a field of a struct a rule can read; values behind an offset can't be checked`
         );
     }
+    // A line holds its word in one byte. Past 255 it would wrap and read some other argument.
+    if (field.word > 255 || (field.pin && field.pin.word > 255)) {
+        return fail(`${where}: "${arg}" is word ${field.word}, past the 255 words a rule can read`);
+    }
     return field;
 }
 
