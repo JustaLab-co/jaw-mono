@@ -1,0 +1,565 @@
+import {
+  formatEther,
+  formatUnits,
+  getAddress,
+  parseAbi,
+  parseAbiItem,
+  toFunctionSelector,
+  type AbiFunction,
+  type AbiParameter,
+  type Address,
+} from 'viem';
+import { ANY_FN_SEL, ANY_TARGET, PLAIN_SEND_SELECTOR, RULE_KIND, type DecodedRule, type RuleLine } from '@jaw.id/core';
+
+import { groupNumber } from './displayFormat';
+
+/** A piece of a rule's sentence: text, an address the screen draws as one, or the granting wallet. */
+export type RulePart = string | { address: Address } | { wallet: true };
+
+/** One condition in words, such as "To must be 0x…1a4d". */
+export type RuleSentence = RulePart[];
+
+/**
+ * How the grant screen states a CallRules rule.
+ * - `rule`: what the contract enforces, in words. One group, or several of which a call passes any
+ *   one ("Either … or …"). `warnings` are the ways the rule allows more than its words suggest.
+ * - `blocks`: a rule that can never pass a call to the function it guards.
+ * - `custom`: a rule whose effect the screen can't state truthfully, shown as a custom check.
+ */
+export type RuleText =
+  | { tone: 'rule'; groups: RuleSentence[][]; warnings: string[] }
+  | { tone: 'blocks'; reason: string }
+  | { tone: 'custom' };
+
+/** An ERC-7730 descriptor's format for the function: its named signature and the labels it gives fields. */
+export interface CallDescriptor {
+  formatKey: string;
+  fields: ReadonlyArray<{ path?: string; label?: string }>;
+}
+
+/** The call a rule guards, as the grant names it. */
+export interface RuleCall {
+  target?: string;
+  selector?: string;
+  /** The dapp's own signature. Its types are bound to the selector; its parameter names are not. */
+  signature?: string;
+  /** The clear-signing descriptor's format for the rule's function, when the registry has one. */
+  descriptor?: CallDescriptor;
+}
+
+export interface RuleContext {
+  call: RuleCall;
+  /** The target token's units, for an ERC-20 amount. */
+  token?: { decimals: number; symbol: string };
+  nativeSymbol: string;
+  chainId?: number;
+}
+
+/** The ERC-20 functions with the standard's own parameter names, keyed by selector. */
+const ERC20 = new Map(
+  parseAbi([
+    'function transfer(address to, uint256 amount)',
+    'function approve(address spender, uint256 amount)',
+    'function transferFrom(address from, address to, uint256 amount)',
+    'function increaseAllowance(address spender, uint256 amount)',
+    'function decreaseAllowance(address spender, uint256 amount)',
+  ]).map((item) => [toFunctionSelector(item).toLowerCase(), item as AbiFunction])
+);
+
+/** Whether `selector` is one of the ERC-20 functions, so the call's target is the token it moves. */
+export function isErc20Function(selector: string): boolean {
+  return ERC20.has(selector.toLowerCase());
+}
+
+/**
+ * Functions that take ETH, by selector, for the "any ETH" warning: a signature doesn't say whether
+ * its function is payable. WETH's deposit, and the swap entry points of the Uniswap routers.
+ */
+const PAYABLE = new Set(
+  [
+    'deposit()',
+    'exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))',
+    'exactInput((bytes,address,uint256,uint256))',
+    'exactOutputSingle((address,address,uint24,address,uint256,uint256,uint160))',
+    'exactOutput((bytes,address,uint256,uint256))',
+    'multicall(uint256,bytes[])',
+    'multicall(bytes[])',
+    'execute(bytes,bytes[],uint256)',
+    'execute(bytes,bytes[])',
+  ].map((signature) => toFunctionSelector(`function ${signature}`).toLowerCase())
+);
+
+/**
+ * Chains whose native coin also moves through an ERC-20 contract, which an ETH line doesn't see:
+ * Polygon and Amoy (POL), Celo, Alfajores and Celo Sepolia (CELO), Arc testnet (USDC).
+ */
+const NATIVE_AS_ERC20: Record<number, string> = {
+  137: 'Polygon',
+  80002: 'Polygon Amoy',
+  42220: 'Celo',
+  44787: 'Celo Alfajores',
+  11142220: 'Celo Sepolia',
+  5042002: 'Arc',
+};
+
+/** A word a rule can read: a value, or the offset of a value of variable size. */
+interface Slot {
+  type: string;
+  /** Parameter names from the top-level argument down; '' where the signature gives none. */
+  names: string[];
+  /** Positions from the top-level argument down, 0-based. Array elements count as positions. */
+  positions: number[];
+  /** The word holds an offset to a variable-size value, not a value. */
+  offset?: boolean;
+  /** A field of the struct behind the first offset: right only while that offset word is `value`. */
+  pin?: { word: number; value: bigint };
+}
+
+const isDynamic = (param: AbiParameter): boolean => {
+  const { type } = param;
+  if (type === 'string' || type === 'bytes' || type.endsWith('[]')) return true;
+  const fixed = /^(.*)\[(\d+)\]$/.exec(type);
+  if (fixed) return isDynamic({ ...param, type: fixed[1] } as AbiParameter);
+  if (type === 'tuple') return componentsOf(param).some(isDynamic);
+  return false;
+};
+
+const componentsOf = (param: AbiParameter): readonly AbiParameter[] =>
+  (param as { components?: readonly AbiParameter[] }).components ?? [];
+
+const staticWords = (param: AbiParameter): number => {
+  const fixed = /^(.*)\[(\d+)\]$/.exec(param.type);
+  if (fixed) return Number(fixed[2]) * staticWords({ ...param, type: fixed[1] } as AbiParameter);
+  if (param.type === 'tuple') return componentsOf(param).reduce((sum, c) => sum + staticWords(c), 0);
+  return 1;
+};
+
+function addStatic(
+  param: AbiParameter,
+  at: number,
+  names: string[],
+  positions: number[],
+  slots: Map<number, Slot>,
+  pin: Slot['pin']
+): void {
+  const fixed = /^(.*)\[(\d+)\]$/.exec(param.type);
+  if (fixed) {
+    const element = { ...param, type: fixed[1] } as AbiParameter;
+    const size = staticWords(element);
+    for (let i = 0; i < Number(fixed[2]); i++)
+      addStatic(element, at + i * size, [...names, `[${i}]`], [...positions, i], slots, pin);
+    return;
+  }
+  if (param.type === 'tuple') {
+    let word = at;
+    componentsOf(param).forEach((c, i) => {
+      addStatic(c, word, [...names, c.name ?? ''], [...positions, i], slots, pin);
+      word += staticWords(c);
+    });
+    return;
+  }
+  slots.set(at, { type: param.type, names, positions, ...(pin ? { pin } : {}) });
+}
+
+/**
+ * The words of calldata a rule can read, as `encodeRule` in @jaw.id/core lays them out: fixed-size
+ * arguments inline, one offset word for each variable-size one, and the fixed-size fields of the
+ * first variable-size argument when it is a struct, which sit right after the head while its
+ * offset word says so. Anything else lies behind an offset, where no rule can be stated truthfully.
+ */
+function layoutOf(fn: AbiFunction): Map<number, Slot> {
+  const slots = new Map<number, Slot>();
+  let head = 0;
+  let first: { param: AbiParameter; word: number; names: string[]; positions: number[] } | null = null;
+  fn.inputs.forEach((input, i) => {
+    const names = [input.name ?? ''];
+    if (isDynamic(input)) {
+      slots.set(head, { type: input.type, names, positions: [i], offset: true });
+      if (first === null) first = { param: input, word: head, names, positions: [i] };
+      head += 1;
+    } else {
+      addStatic(input, head, names, [i], slots, undefined);
+      head += staticWords(input);
+    }
+  });
+  const tuple = first as { param: AbiParameter; word: number; names: string[]; positions: number[] } | null;
+  if (tuple && tuple.param.type === 'tuple') {
+    const pin = { word: tuple.word, value: BigInt(head * 32) };
+    let at = head;
+    componentsOf(tuple.param).forEach((c, i) => {
+      if (!isDynamic(c)) addStatic(c, at, [...tuple.names, c.name ?? ''], [...tuple.positions, i], slots, pin);
+      at += isDynamic(c) ? 1 : staticWords(c);
+    });
+  }
+  return slots;
+}
+
+function parseSignature(signature: string | undefined): AbiFunction | null {
+  if (!signature) return null;
+  try {
+    const item = parseAbiItem(`function ${signature.replace(/^function\s+/, '')}`);
+    return item.type === 'function' ? item : null;
+  } catch {
+    return null;
+  }
+}
+
+const selectorOfSignature = (signature: string | undefined): string | undefined => {
+  const item = parseSignature(signature);
+  return item ? toFunctionSelector(item).toLowerCase() : undefined;
+};
+
+/** The name a reader knows the value by: its own field name, with any array index after it. */
+function nameOf(names: string[]): string | null {
+  if (names.some((part) => part === '')) return null;
+  let name = '';
+  for (const part of names) name = part.startsWith('[') ? `${name}${part}` : part;
+  return name || null;
+}
+
+/** "argument 2" for a top-level one, "argument 2, field 3" or "argument 1, item 4" below it. */
+function positionLabel(slot: Slot): string {
+  const [top, ...rest] = slot.positions;
+  const below = rest.map((p, i) => (slot.names[i + 1]?.startsWith('[') ? `item ${p + 1}` : `field ${p + 1}`));
+  return [`argument ${top + 1}`, ...below].join(', ');
+}
+
+const descriptorPath = (path: string | undefined) => path?.replace(/^#\./, '');
+
+/** The function a rule's words are read against, with the source that names its arguments. */
+interface Reader {
+  slots: Map<number, Slot>;
+  label: (word: number, slot: Slot) => string;
+  /** The ERC-20 standard knows this function, so its `amount` counts the target token. */
+  erc20: boolean;
+}
+
+/**
+ * The layout of the rule's function and how to name its arguments, from sources the dapp doesn't
+ * control first: the contract's clear-signing descriptor, then the ERC-20 standard. The dapp's own
+ * signature (or the one looked up for its selector) has its types bound to the selector, so it
+ * lays out the words too, but a name it gives is shown as the app's. Null when nothing says what
+ * the function's arguments are, or what does names another function.
+ */
+function readerFor(selector: string, call: RuleCall): Reader | null {
+  const bound = (item: AbiFunction | null) =>
+    item && toFunctionSelector(item).toLowerCase() === selector ? item : null;
+  const descriptor = call.descriptor ? bound(parseSignature(call.descriptor.formatKey)) : null;
+  const erc20 = ERC20.get(selector) ?? null;
+  const own = bound(parseSignature(call.signature));
+  const fn = descriptor ?? erc20 ?? own;
+  if (!fn) return null;
+  const slots = layoutOf(fn);
+  return {
+    slots,
+    erc20: fn === erc20,
+    label: (_word, slot) => {
+      if (fn === descriptor && call.descriptor) {
+        const joined = slot.names.join('.');
+        const field = call.descriptor.fields.find((f) => descriptorPath(f.path) === joined && f.label);
+        if (field?.label) return field.label;
+      }
+      const name = fn === own ? null : nameOf(slot.names);
+      if (name) return name;
+      const ownName = nameOf(slot.names);
+      return ownName ? `${positionLabel(slot)} (the app calls it “${ownName}”)` : positionLabel(slot);
+    },
+  };
+}
+
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A signed number with a real minus sign and grouped digits. */
+const signedNumber = (value: bigint) =>
+  value < 0n ? `−${groupNumber((-value).toString())}` : groupNumber(value.toString());
+
+const TWO_255 = 2n ** 255n;
+const asSigned = (word: bigint) => (word >= TWO_255 ? word - 2n ** 256n : word);
+const bitsOf = (type: string, prefix: 'uint' | 'int') => {
+  const match = new RegExp(`^${prefix}(\\d*)$`).exec(type);
+  return match ? Number(match[1] || 256) : null;
+};
+
+/**
+ * One allowed word as its argument's type reads it, or null when no valid argument of that type
+ * is encoded as that word, so it can never match.
+ */
+function valueOf(word: bigint, type: string, amount: (value: bigint) => string): RulePart | null {
+  if (type === 'address')
+    return word < 2n ** 160n ? { address: getAddress(`0x${word.toString(16).padStart(40, '0')}`) } : null;
+  const uint = bitsOf(type, 'uint');
+  if (uint !== null) return word < 2n ** BigInt(uint) ? amount(word) : null;
+  const int = bitsOf(type, 'int');
+  if (int !== null) {
+    const signed = asSigned(word);
+    const limit = 2n ** BigInt(int - 1);
+    return signed >= -limit && signed < limit ? signedNumber(signed) : null;
+  }
+  if (type === 'bool') return word === 0n ? 'false' : word === 1n ? 'true' : null;
+  const bytes = /^bytes(\d+)$/.exec(type);
+  const hex = `0x${word.toString(16).padStart(64, '0')}`;
+  if (bytes) {
+    const size = Number(bytes[1]);
+    return /^0*$/.test(hex.slice(2 + size * 2)) ? hex.slice(0, 2 + size * 2) : null;
+  }
+  return hex;
+}
+
+/** A list of values: "A", "one of A, B". */
+function oneOfParts(values: RulePart[]): RulePart[] {
+  const list = values.flatMap((value, i) => (i === 0 ? [value] : [', ', value]));
+  return values.length > 1 ? ['one of ', ...list] : list;
+}
+
+/** The lines of one group that read the same word, by kind. */
+type Lines = Partial<Record<number, bigint[]>>;
+
+const within = (value: bigint, lo: bigint | undefined, hi: bigint | undefined) =>
+  (lo === undefined || value >= lo) && (hi === undefined || value <= hi);
+
+/** A group in words, or null when no call can pass it. Throws `CUSTOM` when it can't be stated. */
+const CUSTOM = Symbol('custom');
+
+function describeGroup(
+  group: RuleLine[],
+  selector: string,
+  reader: Reader | null,
+  context: RuleContext,
+  warnings: Set<string>
+): RuleSentence[] | null {
+  const byWord = new Map<number, Lines>();
+  const eth: Lines = {};
+  for (const line of group) {
+    if (
+      line.kind === RULE_KIND.VALUE_ONE_OF ||
+      line.kind === RULE_KIND.VALUE_AT_MOST ||
+      line.kind === RULE_KIND.VALUE_AT_LEAST
+    ) {
+      eth[line.kind] = line.values;
+    } else {
+      const lines = byWord.get(line.index) ?? {};
+      lines[line.kind] = line.values;
+      byWord.set(line.index, lines);
+    }
+  }
+
+  const sentences: RuleSentence[] = [];
+  if (selector === PLAIN_SEND_SELECTOR.toLowerCase()) sentences.push(['No calldata: a plain transfer']);
+
+  for (const [word, lines] of [...byWord].sort(([a], [b]) => a - b)) {
+    // Nothing says what this function's arguments are, so no word of it can be named.
+    if (!reader) throw CUSTOM;
+    const slot = reader.slots.get(word);
+    if (!slot) throw CUSTOM; // behind an offset, or past the arguments
+    if (slot.offset) {
+      // A "one of" pinning the struct after it in place is how its fields are read: not a condition.
+      const pinned = [...reader.slots.values()].some((s) => s.pin?.word === word);
+      const only = Object.keys(lines).map(Number);
+      const values = lines[RULE_KIND.ONE_OF];
+      if (pinned && only.length === 1 && values?.length === 1) continue;
+      throw CUSTOM;
+    }
+    if (slot.pin) {
+      const pinLine = byWord.get(slot.pin.word)?.[RULE_KIND.ONE_OF];
+      if (!(pinLine?.length === 1 && pinLine[0] === slot.pin.value)) {
+        warnings.add(
+          `${capitalize(reader.label(word, slot))} is read from a struct the rule doesn't pin in place, so the call can move it and the check reads something else`
+        );
+      }
+    }
+
+    const label = reader.label(word, slot);
+    const tokenAmount = reader.erc20 && slot.names[0] === 'amount';
+    const amount = (value: bigint) =>
+      tokenAmount
+        ? context.token
+          ? `${groupNumber(formatUnits(value, context.token.decimals))} ${context.token.symbol}`
+          : `${groupNumber(value.toString())} base units`
+        : groupNumber(value.toString());
+    const uintBits = bitsOf(slot.type, 'uint');
+    const intBits = bitsOf(slot.type, 'int');
+
+    const atMost = lines[RULE_KIND.AT_MOST]?.[0];
+    const atLeast = lines[RULE_KIND.AT_LEAST]?.[0];
+    const sAtMost = lines[RULE_KIND.SIGNED_AT_MOST]?.[0];
+    const sAtLeast = lines[RULE_KIND.SIGNED_AT_LEAST]?.[0];
+    const sHi = sAtMost === undefined ? undefined : asSigned(sAtMost);
+    const sLo = sAtLeast === undefined ? undefined : asSigned(sAtLeast);
+    if (atLeast !== undefined && atMost !== undefined && atLeast > atMost) return null;
+    if (sLo !== undefined && sHi !== undefined && sLo > sHi) return null;
+
+    if ((sAtMost !== undefined || sAtLeast !== undefined) && uintBits !== null) {
+      warnings.add(
+        `${capitalize(label)} is unsigned, but the rule compares it as signed, so values of 2^255 and above pass`
+      );
+    }
+    if ((atMost !== undefined || atLeast !== undefined) && intBits !== null) {
+      warnings.add(
+        `${capitalize(label)} is signed, but the rule compares it as unsigned, so negative values read as huge numbers`
+      );
+    }
+    if (
+      uintBits !== null &&
+      uintBits < 256 &&
+      atLeast !== undefined &&
+      !(atMost !== undefined && atMost < 2n ** BigInt(uintBits))
+    ) {
+      warnings.add(
+        `${capitalize(label)} is a uint${uintBits} with a floor and no cap at its type's limit, so a word past uint${uintBits} passes`
+      );
+    }
+    if (intBits !== null && intBits < 256 && (sAtMost === undefined) !== (sAtLeast === undefined)) {
+      warnings.add(
+        `${capitalize(label)} is an int${intBits} bounded on one side only, so a word past int${intBits} passes`
+      );
+    }
+
+    const display = (value: bigint) => valueOf(value, slot.type, amount);
+    for (const kind of [RULE_KIND.ONE_OF, RULE_KIND.WALLET_OR_ONE_OF]) {
+      const listed = lines[kind];
+      if (!listed) continue;
+      const allowed = listed
+        .filter((v) => within(v, atLeast, atMost) && within(asSigned(v), sLo, sHi))
+        .map(display)
+        .filter((v): v is RulePart => v !== null);
+      if (kind === RULE_KIND.ONE_OF) {
+        if (allowed.length === 0) return null;
+        sentences.push([`${label} must be `, ...oneOfParts(allowed)]);
+      } else {
+        const list = allowed.flatMap((value) => [', ', value]);
+        sentences.push(
+          allowed.length === 0
+            ? [`${label} must be `, { wallet: true }]
+            : [`${label} must be `, { wallet: true }, ' or ', ...list.slice(1)]
+        );
+      }
+    }
+
+    const listedOnly = lines[RULE_KIND.ONE_OF] !== undefined;
+    if (!listedOnly) {
+      if (atMost !== undefined || atLeast !== undefined) {
+        // Compared as unsigned numbers whatever the type, so shown as one (a signed type is warned on).
+        const bound = (value: bigint) => (uintBits !== null ? amount(value) : groupNumber(value.toString()));
+        const lo = atLeast !== undefined ? bound(atLeast) : undefined;
+        const hi = atMost !== undefined ? bound(atMost) : undefined;
+        sentences.push([
+          lo !== undefined && hi !== undefined
+            ? `${label} between ${lo} and ${hi} per call`
+            : hi !== undefined
+              ? `${label} at most ${hi} per call`
+              : `${label} at least ${lo} per call`,
+        ]);
+      }
+      if (sHi !== undefined || sLo !== undefined) {
+        const lo = sLo !== undefined ? signedNumber(sLo) : undefined;
+        const hi = sHi !== undefined ? signedNumber(sHi) : undefined;
+        sentences.push([
+          lo !== undefined && hi !== undefined
+            ? `${label} between ${lo} and ${hi} per call`
+            : hi !== undefined
+              ? `${label} at most ${hi} per call`
+              : `${label} at least ${lo} per call`,
+        ]);
+      }
+    }
+  }
+
+  const ether = (value: bigint) => `${groupNumber(formatEther(value))} ${context.nativeSymbol}`;
+  const ethHi = eth[RULE_KIND.VALUE_AT_MOST]?.[0];
+  const ethLo = eth[RULE_KIND.VALUE_AT_LEAST]?.[0];
+  if (ethHi !== undefined && ethLo !== undefined && ethLo > ethHi) return null;
+  const ethList = eth[RULE_KIND.VALUE_ONE_OF];
+  if (ethList) {
+    const allowed = ethList.filter((v) => within(v, ethLo, ethHi));
+    if (allowed.length === 0) return null;
+    sentences.push(
+      allowed.length === 1 && allowed[0] === 0n
+        ? ['Sends no ' + context.nativeSymbol]
+        : [
+            allowed.length === 1
+              ? `Sends exactly ${ether(allowed[0])}`
+              : `Sends one of ${allowed.map(ether).join(', ')}`,
+          ]
+    );
+  } else if (ethHi !== undefined || ethLo !== undefined) {
+    sentences.push([
+      ethHi !== undefined && ethLo !== undefined
+        ? `Sends between ${ether(ethLo)} and ${ether(ethHi)} per call`
+        : ethHi !== undefined
+          ? `Sends at most ${ether(ethHi)} per call`
+          : `Sends at least ${ether(ethLo ?? 0n)} per call`,
+    ]);
+  }
+  const hasEth = ethList !== undefined || ethHi !== undefined || ethLo !== undefined;
+  if (!hasEth && (selector === PLAIN_SEND_SELECTOR.toLowerCase() || PAYABLE.has(selector))) {
+    warnings.add(
+      `Any amount of ${context.nativeSymbol} can be sent with each call: the rule has no ${context.nativeSymbol} limit`
+    );
+  }
+  if (hasEth && context.chainId !== undefined && NATIVE_AS_ERC20[context.chainId]) {
+    warnings.add(
+      `On ${NATIVE_AS_ERC20[context.chainId]} the native coin also moves as an ERC-20, which this ${context.nativeSymbol} limit doesn't cover`
+    );
+  }
+  return sentences;
+}
+
+/** The selector a call names, lowercased, from its selector or its signature. */
+export function callSelector(call: RuleCall): string | undefined {
+  return call.selector?.toLowerCase() ?? selectorOfSignature(call.signature);
+}
+
+/**
+ * A CallRules rule in the words the grant screen shows, stating only what the contract will check.
+ * Where the contract would check something the words can't say (a value behind an offset, an
+ * argument of a function nothing describes), it is a custom check instead. Bounds are per call:
+ * totals come only from spend limits.
+ */
+export function describeRule(rule: DecodedRule, context: RuleContext): RuleText {
+  const selector = rule.selector.toLowerCase();
+  const own = callSelector(context.call);
+  const anyFunction = own === ANY_FN_SEL.toLowerCase();
+  if (own && !anyFunction && own !== selector) {
+    return { tone: 'blocks', reason: 'The rule is for another function, so it blocks every call to this one' };
+  }
+
+  // Under "any function" the call says nothing about the rule's function, so only the rule names it.
+  const call: RuleCall = anyFunction ? { descriptor: context.call.descriptor } : context.call;
+  const reader = selector === PLAIN_SEND_SELECTOR.toLowerCase() ? null : readerFor(selector, call);
+  const warnings = new Set<string>();
+  const groups: RuleSentence[][] = [];
+  try {
+    for (const group of rule.groups) {
+      const sentences = describeGroup(group, selector, reader, context, warnings);
+      if (sentences) groups.push(sentences);
+    }
+  } catch (error) {
+    if (error === CUSTOM) return { tone: 'custom' };
+    throw error;
+  }
+  if (groups.length === 0) return { tone: 'blocks', reason: 'No call can pass this rule, so it blocks every call' };
+
+  if (anyFunction) {
+    const name =
+      selector === PLAIN_SEND_SELECTOR.toLowerCase() ? 'plain transfers' : (ERC20.get(selector)?.name ?? selector);
+    warnings.add(`This entry allows any function, but the rule passes only ${name}: every other function is refused`);
+  }
+  const amountBound = rule.groups.some((g) =>
+    g.some(
+      (l) =>
+        l.kind === RULE_KIND.AT_MOST ||
+        l.kind === RULE_KIND.AT_LEAST ||
+        l.kind === RULE_KIND.SIGNED_AT_MOST ||
+        l.kind === RULE_KIND.SIGNED_AT_LEAST
+    )
+  );
+  if (amountBound && context.call.target?.toLowerCase() === ANY_TARGET.toLowerCase()) {
+    warnings.add('This entry allows any contract, so the same number bounds every token alike, whatever its decimals');
+  }
+  return { tone: 'rule', groups: groups.map((g) => g.map(capitalizeSentence)), warnings: [...warnings] };
+}
+
+function capitalizeSentence(sentence: RuleSentence): RuleSentence {
+  const [first, ...rest] = sentence;
+  return typeof first === 'string' ? [capitalize(first), ...rest] : sentence;
+}

@@ -57,6 +57,11 @@ interface CallPermissionDetail {
    * zero address, meaning no checker. Always present in the response.
    */
   checker?: Address;
+  /**
+   * CallRules rule bytes (see `encodeRule`). The grant batch makes the rule's checker with
+   * `CallRules.create(rule)` ahead of the approval; `checker`, when given, must be the rule's.
+   */
+  rule?: Hex;
 }
 
 interface SpendPermissionDetail {

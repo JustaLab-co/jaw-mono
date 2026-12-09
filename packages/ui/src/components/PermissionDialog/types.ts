@@ -1,4 +1,5 @@
 import { ReactElement } from 'react';
+import type { RuleText } from '../../utils/ruleText';
 import { FeeTokenOption } from '../FeeTokenSelector';
 import type { RevocationProblem } from '../../utils/permissionExecution';
 
@@ -32,7 +33,18 @@ export interface CallPermission {
   functionSignature: string;
   /** Contract the manager asks to approve each matching call. Absent or zero means none. */
   checker?: string;
+  /**
+   * The CallRules rule the grant makes `checker` from, when the request carries one. The screen
+   * states it in words only when `checker` is the address it makes.
+   */
+  rule?: string;
 }
+
+/**
+ * What the screen says about a call's checker once it has read it: a CallRules rule in words, a
+ * rule that can never pass, or a custom check it can't state. Undefined while that is still unknown.
+ */
+export type CheckerView = RuleText;
 
 export interface PermissionDialogProps {
   open: boolean;
