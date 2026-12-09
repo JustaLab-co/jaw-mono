@@ -209,9 +209,6 @@ export function calculateTokenCostFromGas(gas: UserOpGasFields, quote: TokenQuot
 export const CALL_RULES_ADDRESS = "0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d";
 
 // @public
-export const CALL_RULES_CHAIN_IDS: readonly number[];
-
-// @public
 export type CallPermission = {
     target: Address_2;
     selector: Hex;

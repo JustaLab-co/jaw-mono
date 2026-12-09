@@ -23,7 +23,7 @@ import {
     normalizeRevokePermissionsParams,
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
-import { assertCallRulesChain } from '../callRules/grant.js';
+import { assertCallRulesDeployed } from '../callRules/grant.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
@@ -130,7 +130,7 @@ export abstract class JAWSigner implements Signer {
      * never affects the signing flow.
      */
     private async dispatchSigningRequest(request: RequestArguments): Promise<unknown> {
-        const normalized = this.validateSigningRequest(request);
+        const normalized = await this.validateSigningRequest(request);
         const result = await this.handleSigningRequest(request, normalized);
         try {
             this.reportSignature(request);
@@ -173,7 +173,7 @@ export abstract class JAWSigner implements Signer {
         }
     }
 
-    private validateSigningRequest(request: RequestArguments): NormalizedSigningParams | undefined {
+    private async validateSigningRequest(request: RequestArguments): Promise<NormalizedSigningParams | undefined> {
         switch (request.method) {
             case 'eth_signTypedData_v4':
                 assertSignableTypedData((request.params as unknown[] | undefined)?.[1]);
@@ -202,11 +202,16 @@ export abstract class JAWSigner implements Signer {
             //
             // A call with a rule also gets its checker written in here, so the screen and any wallet,
             // one that predates rules included, sign the checker the grant batch makes. And a rule
-            // is refused on a chain CallRules is not deployed on, where the grant would revert.
+            // is refused on a chain CallRules is not deployed on, where the grant would revert: the
+            // chain is asked, through its RPC, before any popup opens.
             case 'wallet_grantPermissions': {
                 const filled = normalizeGrantPermissionsParams(request.params);
                 if (!filled) return undefined;
-                assertCallRulesChain(this.resolveChain(filled.chainId).id);
+                const chain = this.resolveChain(filled.chainId);
+                await assertCallRulesDeployed(chain.id, async (address) => {
+                    if (!chain.rpcUrl) throw new Error(`no RPC URL for chain ${chain.id}`);
+                    return fetchRPCRequest({ method: 'eth_getCode', params: [address, 'latest'] }, chain.rpcUrl);
+                });
                 return { method: 'wallet_grantPermissions', params: filled };
             }
 

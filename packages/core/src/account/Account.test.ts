@@ -1654,7 +1654,11 @@ describe('Account — ERC-20 paymaster approval', () => {
         const { grantPermissions } = await import('../rpc/permissions.js');
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
         const [vector] = RULE_VECTORS;
-        // Base Sepolia, where CallRules is deployed.
+        // No allowance yet, so the approval is sized; and CallRules' code at its address.
+        vi.mocked(createPublicClient).mockReturnValue({
+            readContract: vi.fn().mockResolvedValue(0n),
+            getCode: vi.fn().mockResolvedValue('0x6080604052'),
+        } as never);
         const account = await makeAccount(84532);
 
         await account.grantPermissions(9999999999, '0x2222222222222222222222222222222222222222', {
@@ -2389,7 +2393,8 @@ describe('Account — making a call rule in the grant', () => {
         return { target: TOKEN, functionSignature: 'transfer(address,uint256)', rule: vector.rule, ...extra };
     }
 
-    // Base Sepolia, the chain CallRules is deployed on, unless a test says otherwise.
+    // Base Sepolia unless a test says otherwise. The chain is asked whether CallRules is deployed:
+    // here it answers with code on Base Sepolia only, as a stand-in for the real deployments.
     async function makeAccount(chainId = 84532) {
         const { createSmartAccount } = await import('./smartAccount.js');
         const { grantPermissions } = await import('../rpc/permissions.js');
@@ -2407,6 +2412,9 @@ describe('Account — making a call rule in the grant', () => {
                 (args?.[0] as string)?.toLowerCase() === SPENDER.toLowerCase() ? 0n : 5_000_000n
             ),
             getGasPrice: vi.fn().mockResolvedValue(1_000_000n),
+            getCode: vi.fn(async ({ address }: { address: string }) =>
+                chainId === 84532 && address === CALL_RULES_ADDRESS ? '0x6080604052' : undefined
+            ),
         } as never);
         vi.mocked(fetchTokenQuotes).mockResolvedValue([{ tokenAddress: TOKEN, exchangeRate: 3_000_000_000n }] as never);
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
@@ -2474,7 +2482,7 @@ describe('Account — making a call rule in the grant', () => {
     });
 
     // Elsewhere create(rule) would make nothing and approve would revert after the user signed.
-    it('refuses a rule on a chain CallRules is not deployed on, before anything is sent', async () => {
+    it('refuses a rule on a chain with no CallRules code, before anything is sent', async () => {
         const { grantPermissions } = await import('../rpc/permissions.js');
 
         await expect(prepended([call(LANDLORD)], undefined, 1)).rejects.toMatchObject({

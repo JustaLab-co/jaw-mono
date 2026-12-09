@@ -1,6 +1,6 @@
 import { encodeFunctionData, getAddress, type Address, type Hex } from 'viem';
 
-import { CALL_RULES_ADDRESS, CALL_RULES_CHAIN_IDS } from '../constants.js';
+import { CALL_RULES_ADDRESS } from '../constants.js';
 import { standardErrors } from '../errors/errors.js';
 import { isHexString, isRecord } from '../rpc/paramUtils.js';
 import { predictRuleChecker, validateRule } from './rule.js';
@@ -50,14 +50,33 @@ export function optionalCallRule(call: unknown, index: number): { rule: Hex; che
 }
 
 /**
- * Refuses, with -32602, a grant that carries a rule on a chain CallRules is not deployed on. There
+ * Refuses a grant that carries a rule on a chain where CallRules is not deployed: there
  * `create(rule)` would succeed and make nothing, and the `approve` naming the rule's checker would
- * revert with `CheckerHasNoCode` after the user signed.
+ * revert with `CheckerHasNoCode` after the user signed. Read from the chain, so CallRules works on
+ * a new chain as soon as it is deployed there. Code at CALL_RULES_ADDRESS can only be CallRules,
+ * since the address comes from its init code through CREATE2.
+ *
+ * @param getCode Reads the code at an address on the grant's chain.
+ * @throws -32602 when there is no code there; -32603 when the code can't be read, since nothing
+ * then says the rule's checker can be made.
  */
-export function assertCallRulesChain(chainId: number): void {
-    if (!CALL_RULES_CHAIN_IDS.includes(chainId)) {
+export async function assertCallRulesDeployed(
+    chainId: number,
+    getCode: (address: Address) => Promise<Hex | undefined>
+): Promise<void> {
+    let code: Hex | undefined;
+    try {
+        code = await getCode(CALL_RULES_ADDRESS);
+    } catch (cause) {
+        throw standardErrors.rpc.internal({
+            message: `${GRANT_METHOD}: could not check that call rules are available on chain ${chainId}: ${
+                cause instanceof Error ? cause.message : String(cause)
+            }`,
+        });
+    }
+    if (!code || code === '0x') {
         throw standardErrors.rpc.invalidParams(
-            `${GRANT_METHOD}: call rules are not available on chain ${chainId} yet: CallRules is deployed on chains ${CALL_RULES_CHAIN_IDS.join(', ')}`
+            `${GRANT_METHOD}: call rules are not available on chain ${chainId}: CallRules is not deployed there`
         );
     }
 }

@@ -1473,7 +1473,15 @@ describe('AppSpecificSigner', () => {
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 
-        // Base Sepolia, the chain CallRules is deployed on, added to the chains the store knows.
+        // The chain is asked whether CallRules is deployed, through its RPC: here it answers with
+        // code on Base Sepolia only, a stand-in for the real deployments.
+        beforeEach(() => {
+            (fetchRPCRequest as Mock).mockImplementation(async (request: { method: string }, rpcUrl: string) =>
+                request.method === 'eth_getCode' ? (rpcUrl.includes('base-sepolia') ? '0x6080604052' : '0x') : undefined
+            );
+        });
+
+        // Base Sepolia added to the chains the store knows.
         const onBaseSepolia = () => {
             const state = store.getState();
             vi.spyOn(store, 'getState').mockReturnValue({
@@ -1524,7 +1532,7 @@ describe('AppSpecificSigner', () => {
         });
 
         // There create(rule) would make nothing and approve would revert after the user signed.
-        it('rejects a rule on a chain CallRules is not deployed on, and opens no dialog', async () => {
+        it('rejects a rule on a chain with no CallRules code, and opens no dialog', async () => {
             await expect(grantWith(RULE_CALL, '0x1')).rejects.toMatchObject({
                 code: -32602,
                 message: expect.stringContaining('not available on chain 1'),

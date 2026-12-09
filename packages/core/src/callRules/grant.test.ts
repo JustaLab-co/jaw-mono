@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { Address, Hex } from 'viem';
 
 import { CALL_RULES_ADDRESS } from '../constants.js';
-import { assertCallRulesChain, optionalCallRule, ruleCreateCalls } from './grant.js';
+import { assertCallRulesDeployed, optionalCallRule, ruleCreateCalls } from './grant.js';
 
 /** From vectors/call-rules.json: checkers from the deployed CallRules' `predict`, calldata from `cast calldata`. */
 const VECTORS: Array<{ description: string; rule: Hex; checker: Address; createCalldata: Hex }> = JSON.parse(
@@ -56,15 +56,31 @@ describe('ruleCreateCalls', () => {
     });
 });
 
-describe('assertCallRulesChain', () => {
-    it('lets a rule through on Base Sepolia, where CallRules is deployed', () => {
-        expect(() => assertCallRulesChain(84532)).not.toThrow();
+describe('assertCallRulesDeployed', () => {
+    // A stand-in for CallRules' runtime code: all the check asks is that there is some.
+    const CODE = '0x6080604052' as Hex;
+
+    it('reads the code at CALL_RULES_ADDRESS and lets a rule through when there is some', async () => {
+        const getCode = vi.fn().mockResolvedValue(CODE);
+        await expect(assertCallRulesDeployed(84532, getCode)).resolves.toBeUndefined();
+        expect(getCode).toHaveBeenCalledWith(CALL_RULES_ADDRESS);
     });
 
-    // Elsewhere create(rule) calls an empty account, makes nothing, and approve reverts.
-    it.each([1, 8453, 10, 42161, 11155111])('refuses a rule on chain %s with -32602', (chainId) => {
-        expect(() => assertCallRulesChain(chainId)).toThrow(
-            expect.objectContaining({ code: -32602, message: expect.stringContaining(`chain ${chainId}`) })
-        );
+    // There create(rule) calls an empty account, makes nothing, and approve reverts.
+    it.each([
+        ['0x', '0x'],
+        ['undefined, as viem gives for no code', undefined],
+    ])('refuses a rule with -32602 when the code is %s', async (_label, code) => {
+        await expect(assertCallRulesDeployed(8453, vi.fn().mockResolvedValue(code))).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('not available on chain 8453'),
+        });
+    });
+
+    // Nothing then says the checker can be made, so the grant is not let through on a guess.
+    it('refuses a rule with -32603 when the code cannot be read', async () => {
+        await expect(
+            assertCallRulesDeployed(84532, vi.fn().mockRejectedValue(new Error('rpc down')))
+        ).rejects.toMatchObject({ code: -32603, message: expect.stringContaining('rpc down') });
     });
 });

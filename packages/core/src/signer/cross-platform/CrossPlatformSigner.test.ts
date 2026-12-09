@@ -8,6 +8,7 @@ import type { AppMetadata, ProviderEventCallback, RequestArguments } from '../..
 import type { RPCResponseMessage, RPCResponse, RPCRequestMessage } from '../../messages/index.js';
 import { exportKeyToHexString, importKeyFromHexString, encryptContent, decryptContent } from '../../utils/index.js';
 import { fetchRPCRequest } from '../../utils/index.js';
+import { CALL_RULES_ADDRESS } from '../../constants.js';
 import { correlationIds } from '../../store/correlation-ids/store.js';
 import { getCallStatus, getCallStatusEIP5792 } from '../../rpc/wallet_sendCalls.js';
 import { RECONNECT_REQUIRED } from '../../messages/index.js';
@@ -124,7 +125,11 @@ describe('CrossPlatformSigner', () => {
         (decryptContent as Mock).mockResolvedValue({
             result: { value: 'decrypted-value' },
         });
-        (fetchRPCRequest as Mock).mockResolvedValue('rpc-result');
+        // eth_getCode answers as a chain would for CallRules: code on Base Sepolia only, a
+        // stand-in for the real deployments.
+        (fetchRPCRequest as Mock).mockImplementation(async (request: { method: string }, rpcUrl: string) =>
+            request.method === 'eth_getCode' ? (rpcUrl.includes('base-sepolia') ? '0x6080604052' : '0x') : 'rpc-result'
+        );
 
         // Setup correlation ID mock
         vi.spyOn(correlationIds, 'get').mockReturnValue(mockCorrelationId);
@@ -1780,7 +1785,7 @@ describe('CrossPlatformSigner', () => {
         });
 
         // There create(rule) would make nothing and approve would revert after the user signed.
-        it('should reject a rule on a chain CallRules is not deployed on before opening a popup', async () => {
+        it('should reject a rule on a chain with no CallRules code before opening a popup', async () => {
             // Chain 1 is one the wallet supports, so what refuses the grant is CallRules being absent.
             vi.spyOn(store, 'getState').mockReturnValue({
                 ...store.getState(),
@@ -3210,8 +3215,23 @@ describe('CrossPlatformSigner', () => {
                 expect(sent.chain.id).toBe(84532);
             });
 
-            it('refuses it before the popup on a chain CallRules is not deployed on', async () => {
+            it('refuses it before the popup on a chain with no CallRules code', async () => {
                 await expect(grant(1)).rejects.toMatchObject({ code: -32602 });
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+            });
+
+            it('asks the grant chain, through its RPC, for the code at CallRules', async () => {
+                await grant(84532);
+                expect(fetchRPCRequest).toHaveBeenCalledWith(
+                    { method: 'eth_getCode', params: [CALL_RULES_ADDRESS, 'latest'] },
+                    'https://base-sepolia.rpc.com'
+                );
+            });
+
+            // Nothing then says the checker can be made, so no popup opens on a guess.
+            it('refuses it before the popup when the code cannot be read', async () => {
+                (fetchRPCRequest as Mock).mockRejectedValueOnce(new Error('rpc down'));
+                await expect(grant(84532)).rejects.toMatchObject({ code: -32603 });
                 expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
             });
         });
