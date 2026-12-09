@@ -39,7 +39,9 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
-          sparse-checkout: tools/commits
+          sparse-checkout: |
+            tools/commits
+            commitlint.config.mjs
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,8 +53,8 @@ jobs:
         with:
           node-version: 22
 
-      # Adapt: --owner, and --scopes when the repo's commitlint has a
-      # scope-enum, for example --scopes cli,agent,mcp,release,deps,ci,repo.
+      # The allowed scopes are the scope-enum of commitlint.config.mjs on the
+      # base commit, read by tools/commits/scopes.mjs.
       - name: Check commit messages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,4 +62,5 @@ jobs:
           script=base/tools/commits/check-commits.mjs
           [ -f "$script" ] || script=head/tools/commits/check-commits.mjs
           [ -f "$script" ] || { echo "::error::tools/commits/check-commits.mjs is missing"; exit 2; }
-          node "$script" --owner mariano-aguero --scopes core,wagmi,ui,playground,demo,keys,docs,release,deps,ci,repo --block ai-attribution
+          scopes=$(node "$(dirname "$script")/scopes.mjs" base/commitlint.config.mjs | paste -sd, -)
+          node "$script" --owner mariano-aguero --scopes "$scopes" --block ai-attribution

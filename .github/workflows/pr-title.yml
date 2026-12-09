@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  contents: read
   pull-requests: read
 
 jobs:
@@ -16,6 +17,22 @@ jobs:
     name: pr-title
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/commits/scopes.mjs
+            commitlint.config.mjs
+
+      # The allowed scopes are the scope-enum of commitlint.config.mjs.
+      - id: scopes
+        run: |
+          {
+            echo 'list<<EOF'
+            node tools/commits/scopes.mjs commitlint.config.mjs
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       - uses: amannn/action-semantic-pull-request@v5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -32,17 +49,7 @@ jobs:
             build
             ci
             revert
-          scopes: |
-            core
-            wagmi
-            ui
-            playground
-            demo
-            keys
-            docs
-            deps
-            ci
-            repo
+          scopes: ${{ steps.scopes.outputs.list }}
           requireScope: false
           subjectPattern: ^(?![A-Z]).+$
           subjectPatternError: |

@@ -60,7 +60,7 @@ jobs:
         run: node --test tools/ci/release.test.mjs
 
       - name: Test the PR rules and commit message checks
-        run: node --test tools/pr-rules/pr-rules.test.mjs tools/commits/check-commits.test.mjs
+        run: node --test tools/pr-rules/pr-rules.test.mjs tools/commits/check-commits.test.mjs tools/commits/scopes.test.mjs
 
       - uses: nrwl/nx-set-shas@v4
 
