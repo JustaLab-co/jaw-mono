@@ -1,5 +1,6 @@
 import { MAINNET_CHAINS, SUPPORTED_CHAINS } from '@jaw.id/core';
 import { parseEther } from 'viem';
+import { withCallRuleGrant } from './callRuleExample';
 
 export type ParameterType = 'address' | 'hex' | 'number' | 'string' | 'json' | 'select' | 'toggle';
 
@@ -143,7 +144,7 @@ export const ASSET_TYPE_FILTER_OPTIONS = [
   { label: 'ERC-20', value: 'erc20' },
 ];
 
-export const RPC_METHODS: RpcMethod[] = [
+export const RPC_METHODS: RpcMethod[] = withCallRuleGrant<RpcMethod>([
   // ===== Account Methods =====
   {
     id: 'eth_requestAccounts',
@@ -1158,7 +1159,7 @@ const data = encodeFunctionData({
 });`,
     buildParams: () => [],
   },
-];
+]);
 
 // Group methods by category
 export const METHODS_BY_CATEGORY = RPC_METHODS.reduce(

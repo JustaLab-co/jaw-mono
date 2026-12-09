@@ -147,6 +147,8 @@ export interface PermissionUIRequest extends BaseUIRequest {
                 functionSignature?: string;
                 /** Contract that must approve each matching call; part of what the user signs */
                 checker?: Address;
+                /** CallRules rule the grant makes `checker` from; the signer has written `checker` in */
+                rule?: `0x${string}`;
             }>;
         };
         /** Optional capabilities including paymaster service for sponsored transactions */

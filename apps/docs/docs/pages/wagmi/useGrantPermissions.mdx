@@ -133,15 +133,18 @@ interface CallPermissionDetail {
   functionSignature?: string;
   /** Contract that must approve each matching call. Always present in the response. */
   checker?: Address;
+  /** CallRules rule bytes. The grant makes the checker from them. */
+  rule?: Hex;
 }
 ```
 
-| Field               | Type      | Required | Description                                                    |
-| ------------------- | --------- | -------- | -------------------------------------------------------------- |
-| `target`            | `Address` | Yes      | Contract address the spender can call                          |
-| `selector`          | `Hex`     | No\*     | 4-byte function selector (e.g., `'0xa9059cbb'`)                |
-| `functionSignature` | `string`  | No\*     | Human-readable signature (e.g., `'transfer(address,uint256)'`) |
-| `checker`           | `Address` | No       | Contract that must approve each matching call (`canExecute`)   |
+| Field               | Type      | Required | Description                                                            |
+| ------------------- | --------- | -------- | ---------------------------------------------------------------------- |
+| `target`            | `Address` | Yes      | Contract address the spender can call                                  |
+| `selector`          | `Hex`     | No\*     | 4-byte function selector (e.g., `'0xa9059cbb'`)                        |
+| `functionSignature` | `string`  | No\*     | Human-readable signature (e.g., `'transfer(address,uint256)'`)         |
+| `checker`           | `Address` | No       | Contract that must approve each matching call (`canExecute`)           |
+| `rule`              | `Hex`     | No       | [Call rule](/concepts/permissions#call-rules) bytes, from `encodeRule` |
 
 \*Either `selector` or `functionSignature` must be provided.
 

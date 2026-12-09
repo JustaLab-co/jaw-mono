@@ -1,16 +1,24 @@
+import { zeroAddress } from 'viem';
 import type { CallPermission } from './types';
 
-/** A call as a grant request carries it: a selector, a signature or both, and an optional checker. */
+/** A call the permission manager also runs past a checker contract before executing it. */
+export function hasChecker(call: CallPermission): call is CallPermission & { checker: string } {
+  // Typed as a string, but it arrives in a dapp's JSON, so it is checked before it is read as one.
+  return typeof call.checker === 'string' && call.checker.toLowerCase() !== zeroAddress;
+}
+
+/** A call as a grant request carries it: a selector, a signature or both, an optional checker and rule. */
 export interface RequestedCall {
   target: string;
   selector?: string;
   functionSignature?: string;
   checker?: string;
+  rule?: string;
 }
 
 /**
  * The requested calls as the grant dialog shows them. One mapping for both hosts, ReactUIHandler
- * and keys.jaw.id, so a field of the signed call (the checker, today) can't reach one screen and
+ * and keys.jaw.id, so a field of the signed call (the checker and its rule) can't reach one screen and
  * not the other.
  *
  * `signatures` is the async selector lookup, keyed by lowercase selector. Until it resolves, a
@@ -24,5 +32,7 @@ export function toDialogCalls(calls: readonly RequestedCall[], signatures: Recor
       call.functionSignature ||
       (call.selector ? (signatures[call.selector.toLowerCase()] ?? call.selector) : 'Unknown Function'),
     checker: call.checker,
+    // The rule the grant makes the checker from, so the screen can state it before it exists.
+    ...(call.rule !== undefined ? { rule: call.rule } : {}),
   }));
 }

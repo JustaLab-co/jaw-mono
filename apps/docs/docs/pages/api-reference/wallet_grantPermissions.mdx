@@ -81,6 +81,7 @@ Array of call permissions. Each permission:
 | `functionSignature` | `string`      | No\*     | Function signature (e.g., "transfer(address,uint256)") |
 | `selector`          | `0x${string}` | No\*     | 4-byte function selector (0x...)                       |
 | `checker`           | `0x${string}` | No       | Contract that must approve each matching call          |
+| `rule`              | `0x${string}` | No       | CallRules rule bytes; the grant makes its checker      |
 
 \*Either `functionSignature` or `selector` is required.
 
@@ -90,6 +91,8 @@ If you send both `selector` and `functionSignature`, they must name the same fun
 :::
 
 A `checker` is a contract the permission manager calls with `canExecute` before every call this rule matches, so it can check the call's arguments as well as the function. It is part of the permission hash and is shown on the grant screen. Leave it out for no checker. The response always includes it, as the zero address when none was set, so the permission can be rebuilt from the response alone.
+
+A `rule` is the bytes of a [call rule](/concepts/permissions#call-rules). The grant batch makes its checker with `CallRules.create(rule)` ahead of the approval, so the user signs once. The checker is worked out from the rule when `checker` is left out, and must match it when it is sent. An invalid rule, a `checker` that isn't the rule's, or a rule on a chain CallRules isn't deployed on is refused with `-32602` before the wallet opens.
 
 #### spends (Optional\*)
 
