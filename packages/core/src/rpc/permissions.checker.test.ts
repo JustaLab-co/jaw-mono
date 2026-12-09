@@ -514,6 +514,20 @@ describe('normalizeGrantPermissionsParams', () => {
         expect(original.permissions.calls[2]).not.toHaveProperty('checker');
     });
 
+    // The popup reads a chainId only as a string, so the one checked and forwarded is hex.
+    it('writes the chainId as hex, and refuses one that is not a chain', () => {
+        const filled = (chainId: unknown) =>
+            normalizeGrantPermissionsParams([
+                { ...request([{ target: TARGET, selector: '0xa9059cbb', rule: LANDLORD.rule }]), chainId },
+            ])?.chainId;
+
+        expect(filled(84532)).toBe('0x14a34');
+        expect(filled(84532n)).toBe('0x14a34');
+        expect(filled('0x14a34')).toBe('0x14a34');
+        expect(filled(undefined)).toBeUndefined();
+        expect(() => filled(0)).toThrow(expect.objectContaining({ code: -32602 }));
+    });
+
     it('refuses what checkGrantPermissionsParams refuses', () => {
         expect(() =>
             normalizeGrantPermissionsParams([

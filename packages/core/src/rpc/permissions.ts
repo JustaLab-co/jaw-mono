@@ -19,7 +19,14 @@ import { standardErrors } from '../errors/errors.js';
 import { restCall } from '../api/index.js';
 import { buildHandleJawRpcUrl, fetchRPCRequest } from '../utils/index.js';
 import type { RequestArguments } from '../provider/index.js';
-import { describeValue, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
+import {
+    describeValue,
+    isRecord,
+    optionalChainId,
+    optionalHexAddress,
+    requireHexBytes32,
+    requireParamsObject,
+} from './paramUtils.js';
 import { optionalCallRule } from '../callRules/grant.js';
 
 /**
@@ -567,6 +574,10 @@ export type NormalizedGrantPermissionsParams = WalletGrantPermissionsRequest['pa
  * wallet that does not know `rule` then signs the rule's checker, and its grant reverts instead
  * of passing as an unchecked call; and the grant screen shows the checker it signs. Undefined
  * when no call has a rule, so every other grant is forwarded exactly as the dapp sent it.
+ *
+ * Its `chainId` is hex, as wallet_sendCalls' is. The signer checks the rule's chain from this
+ * request and forwards the same one, and the popup reads a `chainId` only as a string: a number
+ * would pass the check on Base Sepolia and open the screen on the connected chain.
  */
 export function normalizeGrantPermissionsParams(params: unknown): NormalizedGrantPermissionsParams | undefined {
     checkGrantPermissionsParams(params);
@@ -575,8 +586,10 @@ export function normalizeGrantPermissionsParams(params: unknown): NormalizedGran
     if (!request || !Array.isArray(calls) || !calls.some((call) => isRecord(call) && call.rule != null)) {
         return undefined;
     }
+    const chainId = optionalChainId(request.chainId, GRANT_METHOD);
     return {
         ...request,
+        ...(chainId !== undefined && { chainId }),
         permissions: {
             ...request.permissions,
             calls: calls.map((call, index) => {

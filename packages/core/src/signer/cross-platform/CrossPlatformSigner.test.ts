@@ -3157,6 +3157,65 @@ describe('CrossPlatformSigner', () => {
             expect(sent.action.params[0].permissions.calls[0]).toEqual({ ...RULE_CALL, checker: LANDLORD.checker });
         });
 
+        // The rule's chain is checked from the request the signer forwards, and the popup reads a
+        // chainId only as a string. A number is made hex first, so the screen opens on the chain
+        // that was checked rather than on the connected one.
+        describe('a rule with a numeric chainId', () => {
+            beforeEach(() => {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: {
+                        accounts: ['0x1234567890123456789012345678901234567890'],
+                        chain: { id: 1 },
+                        capabilities: undefined,
+                    },
+                    chains: [
+                        { id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' },
+                        { id: 84532, rpcUrl: 'https://base-sepolia.rpc.com' },
+                    ],
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                });
+                mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                    id: mockMessageId,
+                    requestId: mockMessageId,
+                    correlationId: mockCorrelationId,
+                    sender: 'peer-public-key-hex',
+                    content: { encrypted: mockEncryptedData },
+                    timestamp: new Date(),
+                } as RPCResponseMessage);
+                (decryptContent as Mock).mockResolvedValue({ result: { value: {} } } as RPCResponse);
+            });
+            const grant = (chainId: number) =>
+                signer.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [RULE_CALL] },
+                            chainId,
+                        },
+                    ],
+                } as never);
+
+            it('opens the popup on the chain it checked, sent as hex, from a dapp on another chain', async () => {
+                await grant(84532);
+
+                const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
+                    action: { params: Array<{ chainId: unknown }> };
+                    chain: { id: number };
+                };
+                expect(sent.action.params[0].chainId).toBe('0x14a34');
+                expect(sent.chain.id).toBe(84532);
+            });
+
+            it('refuses it before the popup on a chain CallRules is not deployed on', async () => {
+                await expect(grant(1)).rejects.toMatchObject({ code: -32602 });
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+            });
+        });
+
         it('should include current chainId in encrypted content', async () => {
             // Arrange - Switch to a different chain first
             vi.spyOn(store, 'getState').mockReturnValue({
