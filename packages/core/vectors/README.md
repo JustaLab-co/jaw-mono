@@ -387,6 +387,73 @@ done
 # 0xb89c1b3bdf2cf8827818646bce9a8f6e372885f8c55e5c07acbd307cb133b000, twice
 ```
 
+## Call rules
+
+`call-rules.json` pins the SDK's offline copy of CallRules, the contract that
+makes call checkers from rule bytes: `predictRuleChecker`, `validateRule`, and
+the `create` call the grant batch makes. CallRules is at
+`0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d` on every chain, and every expected
+value here was read from it on Base Sepolia (chain 84532). The rule format and
+the contract's checks are in the
+[call-checkers README](https://github.com/JustaLab-co/call-checkers) and
+`src/CallRules.sol`.
+
+The `rule` bytes are inputs, written by hand, and the README's own examples
+are copied from it: the landlord, swap-recipient, signed, plain-send and
+"or" rules. Each `valid` entry holds what the contract says about its rule:
+
+- `checker`, from `cast call <CallRules> 'predict(bytes)(address)' <rule>`
+- `createCalldata`, from `cast calldata 'create(bytes)' <rule>`
+
+Each `invalid` entry holds `at`, the argument of the
+`CallRules_InvalidRule(uint256 at)` that `predict` reverts with: the byte of
+the rule where reading it failed. `validateRule` must return the same `at`,
+not only refuse the rule.
+
+Re-deriving the whole file against the chain, with no output when every entry
+matches:
+
+```bash
+RPC=https://sepolia.base.org
+CR=0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d
+
+jq -r '.valid[] | "\(.rule) \(.checker) \(.createCalldata)"' call-rules.json | while read RULE CHECKER CALLDATA; do
+  [ "$(cast call $CR 'predict(bytes)(address)' $RULE --rpc-url $RPC)" = "$CHECKER" ] || echo "predict differs: $RULE"
+  [ "$(cast calldata 'create(bytes)' $RULE)" = "$CALLDATA" ] || echo "calldata differs: $RULE"
+done
+
+# 0x5aaa1e39 is CallRules_InvalidRule(uint256)
+jq -r '.invalid[] | "\(.rule) \(.at)"' call-rules.json | while read RULE AT; do
+  DATA=$(cast call $CR 'predict(bytes)(address)' $RULE --rpc-url $RPC 2>&1 | grep -o '0x5aaa1e39[0-9a-f]*')
+  [ "$(cast to-dec 0x${DATA:10})" = "$AT" ] || echo "at differs: $RULE"
+done
+```
+
+The checker address is CREATE2 from CallRules with salt 0 over the init code
+`61 ‖ uint16(45 + rule length) ‖ 3d81600a3d39f3 ‖ 363d3d373d3d3d363d73 ‖ CallRules ‖ 5af43d82803e903d91602b57fd5bf3 ‖ rule`,
+which `cast create2` confirms with no network, for the swap-recipient rule:
+
+```bash
+cast create2 --deployer 0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d --salt $(cast to-uint256 0) \
+  --init-code 0x6100343d81600a3d39f3363d3d373d3d3d363d73c2aca3d292ef9d322bf82ddc79db16399b6f1c7d5af43d82803e903d91602b57fd5bf304e45aaf080300
+# 0xaB0f0F2277fAf50fdCe8AAD70eDDa0e70618B4a7
+```
+
+Two limits that are easy to get wrong:
+
+- **The cap lets 8,192 bytes through, but no valid rule is that long.** The
+  contract refuses a rule over `MAX_RULE_BYTES` (8,192) with `at` 0, before
+  reading it. A valid rule is 4 bytes of selector, 3 for each line and "or"
+  line, and 32 for each value, with at most 19 lines in all (16 conditions and
+  3 "or" lines). No mix of them comes to 8,192: 255 values leave 28 bytes for
+  lines, not a multiple of 3, and 254 leave 60, which takes 20. So the 8,192-byte
+  entry is the longest valid rule with one stray byte added, which fails at
+  byte 8,191 and not at 0, and only the 8,193-byte entry is refused by the cap.
+- **Groups are ordered by the keccak256 of their bytes, each "or" line not
+  included.** The "or" entries were written in that order, and `predict`
+  accepting them is the proof. The two group-order entries fail at the first
+  byte of the second group.
+
 ## Two things worth knowing
 
 **The offsets point at the keys.** Solady's `WebAuthn.verify` compares the 21
