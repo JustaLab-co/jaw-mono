@@ -388,6 +388,42 @@ describe('encodeRule: where arguments sit', () => {
         ).toBe(rule);
     });
 
+    // A static struct sits inline, a word per field, so an argument after it starts past all of
+    // them. Counted as one word, `to` would land on `p.b`, and the rule would bound the wrong value.
+    it('reads an argument after a static struct past every word the struct takes', () => {
+        const rule = encodeRule({
+            function: 'f((uint256 a, uint256 b) p, address to)',
+            all: [{ arg: 'to', oneOf: [PLUMBER] }],
+        });
+        expect(decodeRule(rule).groups[0]).toEqual([{ kind: RULE_KIND.ONE_OF, index: 2, values: [BigInt(PLUMBER)] }]);
+
+        const nested = encodeRule({
+            function: 'f(((uint256 x, uint256 y) inner, uint256 z) p, address to)',
+            all: [
+                { arg: 'p.z', atMost: 7n },
+                { arg: 'to', oneOf: [PLUMBER] },
+            ],
+        });
+        expect(decodeRule(nested).groups[0]).toEqual([
+            { kind: RULE_KIND.AT_MOST, index: 2, values: [7n] },
+            { kind: RULE_KIND.ONE_OF, index: 3, values: [BigInt(PLUMBER)] },
+        ]);
+    });
+
+    it('reads an argument after a static array of structs past every word of every element', () => {
+        const rule = encodeRule({
+            function: 'f((uint256 a, uint256 b)[2] ps, address to)',
+            all: [
+                { arg: 'ps.1.b', atMost: 9n },
+                { arg: 'to', oneOf: [PLUMBER] },
+            ],
+        });
+        expect(decodeRule(rule).groups[0]).toEqual([
+            { kind: RULE_KIND.AT_MOST, index: 3, values: [9n] },
+            { kind: RULE_KIND.ONE_OF, index: 4, values: [BigInt(PLUMBER)] },
+        ]);
+    });
+
     it('reads fields of a static struct holding an array, with unnamed fields by position', () => {
         const rule = encodeRule({ function: 'f((uint8[2],address) s)', all: [{ arg: 's.1', oneOf: [GARDENER] }] });
         expect(decodeRule(rule).groups[0]).toEqual([{ kind: RULE_KIND.ONE_OF, index: 2, values: [BigInt(GARDENER)] }]);
@@ -603,5 +639,44 @@ describe('encodeRule: the 255-word limit', () => {
             { function: 'f(uint256[256] xs, (bytes b, address to) s)', all: [{ arg: 's.to', oneOf: [PLUMBER] }] },
             /past the 255 words/
         );
+    });
+});
+
+describe('encodeRule: merging unsigned bounds', () => {
+    // A uint256 at or past 2^255 would read as negative if compared as signed, so merging that way
+    // would keep the looser bound: the rule would allow more than the intent says.
+    const merged = (conditions: RuleCondition[]) =>
+        decodeRule(encodeRule({ function: TRANSFER, all: conditions })).groups[0];
+
+    it('keeps the lower of two ceilings, one of them at or past 2^255, in either order', () => {
+        const expected = [{ kind: RULE_KIND.AT_MOST, index: 1, values: [5n] }];
+        expect(
+            merged([
+                { arg: 'amount', atMost: 5n },
+                { arg: 'amount', atMost: 2n ** 255n },
+            ])
+        ).toEqual(expected);
+        expect(
+            merged([
+                { arg: 'amount', atMost: 2n ** 255n },
+                { arg: 'amount', atMost: 5n },
+            ])
+        ).toEqual(expected);
+    });
+
+    it('keeps the higher of two floors, one of them at or past 2^255, in either order', () => {
+        const expected = [{ kind: RULE_KIND.AT_LEAST, index: 1, values: [2n ** 255n] }];
+        expect(
+            merged([
+                { arg: 'amount', atLeast: 5n },
+                { arg: 'amount', atLeast: 2n ** 255n },
+            ])
+        ).toEqual(expected);
+        expect(
+            merged([
+                { arg: 'amount', atLeast: 2n ** 255n },
+                { arg: 'amount', atLeast: 5n },
+            ])
+        ).toEqual(expected);
     });
 });
