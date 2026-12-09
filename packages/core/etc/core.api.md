@@ -1136,6 +1136,7 @@ export interface PermissionUIRequest extends BaseUIRequest {
                 selector?: `0x${string}`;
                 functionSignature?: string;
                 checker?: Address;
+                rule?: `0x${string}`;
             }>;
         };
         capabilities?: RequestCapabilities;

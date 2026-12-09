@@ -256,3 +256,63 @@ describe('ReactUIHandler shows the call checker it signs', () => {
     expect(grantPermissions.mock.calls[0][2].calls[0].checker).toBe(CHECKER);
   });
 });
+
+/**
+ * A call with a rule makes its checker in the grant batch: `CallRules.create(rule)` goes ahead of
+ * the approval that names it. The fee is estimated over that same batch, or the estimate runs an
+ * approval whose checker has no code yet and fails.
+ */
+describe('ReactUIHandler estimates the grant with its rule creates in the batch', () => {
+  // packages/core/vectors/call-rules.json: CallRules' address, and valid entries 0 and 1 with the create calldata from
+  // `cast calldata`.
+  const vectors = { callRules: '0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d' };
+  const ONE_LINE = {
+    rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d',
+    createCalldata:
+      '0xcf5ba53f00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000027a9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d00000000000000000000000000000000000000000000000000',
+  };
+  const LANDLORD = {
+    rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090',
+    createCalldata:
+      '0xcf5ba53f0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000004aa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d09000000000000000000000000000000000000000000000',
+  };
+  const ruled = (...rules: (typeof ONE_LINE)[]) => ({
+    ...REQUEST.data.permissions,
+    calls: rules.map((v) => ({ target: TOKEN, functionSignature: 'transfer(address,uint256)', rule: v.rule })),
+  });
+
+  it('estimates the create right before the approval', async () => {
+    await openGrant(undefined, ruled(LANDLORD));
+
+    expect(estimatedCalls).toHaveLength(2);
+    expect(estimatedCalls[0]).toEqual({ to: vectors.callRules, data: LANDLORD.createCalldata });
+  });
+
+  it('estimates one create per distinct rule', async () => {
+    await openGrant(undefined, ruled(LANDLORD, ONE_LINE, LANDLORD));
+
+    expect(estimatedCalls.slice(0, -1).map((call) => call.data)).toEqual([
+      LANDLORD.createCalldata,
+      ONE_LINE.createCalldata,
+    ]);
+  });
+
+  it('puts the prefund transfer first, then the create, then the approval', async () => {
+    await openGrant({ prefundSpender: true }, ruled(LANDLORD));
+
+    expect(estimatedCalls.map((call) => call.to)).toEqual([TOKEN, vectors.callRules, expect.any(String)]);
+  });
+
+  it('estimates no create for a grant without a rule', async () => {
+    await openGrant();
+
+    expect(estimatedCalls.map((call) => call.to)).not.toContain(vectors.callRules);
+  });
+
+  it('hands the grant the rule it estimated', async () => {
+    await openGrant(undefined, ruled(LANDLORD));
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(grantPermissions.mock.calls[0][2].calls[0].rule).toBe(LANDLORD.rule);
+  });
+});

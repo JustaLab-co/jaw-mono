@@ -1,0 +1,335 @@
+import { describe, expect, it } from 'vitest';
+import { parseEther, toFunctionSelector, type Hex } from 'viem';
+import { ANY_FN_SEL, ANY_TARGET, RULE_KIND, decodeRule, encodeRule, type DecodedRule } from '@jaw.id/core';
+
+import { describeRule, type RuleContext, type RuleText } from './ruleText';
+
+// Rules the deployed CallRules accepted, copied from packages/core/vectors/call-rules.json (valid entries 0, 1, 2, 3, 6, 7).
+const ONE_LINE = decodeRule('0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d');
+const LANDLORD = decodeRule(
+  '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090'
+);
+const SWAP_RECIPIENT = decodeRule('0x04e45aaf080300');
+const WALLET_OR = decodeRule('0x04e45aaf0803010000000000000000000000001111111111111111111111111111111111111111');
+const PLUMBER_OR_GARDENER = decodeRule(
+  '0xa9059cbb000001000000000000000000000000111111111111111111111111111111111111111102010100000000000000000000000000000000000000000000000000000000000f4240800000000001000000000000000000000000222222222222222222222222222222222222222202010100000000000000000000000000000000000000000000000000000000001e8480'
+);
+const PLAIN_SEND = decodeRule('0xe0e0e0e0030001000000000000000000000000000000000000000000000000016345785d8a0000');
+
+const LANDLORD_ADDRESS = '0x0000000000000000000000000000000000001a4d';
+const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const TRANSFER = 'transfer(address,uint256)';
+const EXACT_INPUT_SINGLE =
+  'exactInputSingle((address tokenIn,address tokenOut,uint24 fee,address recipient,uint256 amountIn,uint256 amountOutMinimum,uint160 sqrtPriceLimitX96) params)';
+
+const context = (call: RuleContext['call'], extra: Partial<RuleContext> = {}): RuleContext => ({
+  call,
+  nativeSymbol: 'ETH',
+  ...extra,
+});
+const usdc = { decimals: 6, symbol: 'USDC' };
+
+/** A rule's words as plain text, an address as itself and the wallet as "this wallet". */
+function text(view: RuleText): string[][] {
+  if (view.tone !== 'rule') throw new Error(`expected a rule, got ${view.tone}`);
+  return view.groups.map((group) =>
+    group.map((sentence) =>
+      sentence
+        .map((part) => (typeof part === 'string' ? part : 'address' in part ? part.address : 'this wallet'))
+        .join('')
+    )
+  );
+}
+const warnings = (view: RuleText) => (view.tone === 'rule' ? view.warnings : []);
+
+/** A decoded rule built by hand, for shapes encodeRule refuses to write. */
+const rule = (signature: string, ...groups: Array<Array<[number, number, bigint[]]>>): DecodedRule => ({
+  selector: signature.startsWith('0x') ? (signature as Hex) : toFunctionSelector(`function ${signature}`),
+  groups: groups.map((g) =>
+    g.map(([kind, index, values]) => ({ kind: kind as DecodedRule['groups'][0][0]['kind'], index, values }))
+  ),
+});
+const negative = (value: bigint) => 2n ** 256n - value;
+
+describe('describeRule: every kind in words', () => {
+  it('"one of" and "at most": the landlord rule, in the token’s units', () => {
+    const view = describeRule(
+      LANDLORD,
+      context({ target: USDC, selector: '0xa9059cbb', signature: TRANSFER }, { token: usdc })
+    );
+
+    expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`, 'Amount at most 0.25 USDC per call']]);
+    expect(warnings(view)).toEqual([]);
+  });
+
+  it('counts an ERC-20 amount in base units until the token’s decimals are known', () => {
+    expect(text(describeRule(LANDLORD, context({ selector: '0xa9059cbb' })))[0][1]).toBe(
+      'Amount at most 250,000 base units per call'
+    );
+  });
+
+  it('names an ERC-20 argument by the standard when the call carries only its selector', () => {
+    expect(text(describeRule(ONE_LINE, context({ selector: '0xa9059cbb' })))).toEqual([
+      [`To must be ${LANDLORD_ADDRESS}`],
+    ]);
+  });
+
+  it('"one of" several values', () => {
+    const view = describeRule(rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [1n, 2n]]]), context({ signature: TRANSFER }));
+
+    expect(text(view)).toEqual([
+      ['To must be one of 0x0000000000000000000000000000000000000001, 0x0000000000000000000000000000000000000002'],
+    ]);
+  });
+
+  it('the wallet line: the swap must pay this wallet', () => {
+    const view = describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE }));
+
+    expect(text(view)).toEqual([['Argument 1, field 4 (the app calls it “recipient”) must be this wallet']]);
+  });
+
+  it('names an argument by the contract’s clear-signing label over the app’s name', () => {
+    const descriptor = {
+      formatKey: EXACT_INPUT_SINGLE,
+      fields: [{ path: 'params.recipient', label: 'Beneficiary' }],
+    };
+    const view = describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE, descriptor }));
+
+    expect(text(view)).toEqual([['Beneficiary must be this wallet']]);
+  });
+
+  it('the wallet line with values: this wallet or another address', () => {
+    expect(text(describeRule(WALLET_OR, context({ signature: EXACT_INPUT_SINGLE })))).toEqual([
+      [
+        'Argument 1, field 4 (the app calls it “recipient”) must be this wallet or 0x1111111111111111111111111111111111111111',
+      ],
+    ]);
+  });
+
+  it('"at least" and "at most" together read as a range', () => {
+    const view = describeRule(
+      rule(TRANSFER, [
+        [RULE_KIND.AT_MOST, 1, [2_000_000n]],
+        [RULE_KIND.AT_LEAST, 1, [1_000_000n]],
+      ]),
+      context({ signature: TRANSFER }, { token: usdc })
+    );
+
+    expect(text(view)).toEqual([['Amount between 1 USDC and 2 USDC per call']]);
+  });
+
+  it('"at least" alone', () => {
+    expect(
+      text(describeRule(rule(TRANSFER, [[RULE_KIND.AT_LEAST, 1, [5n]]]), context({ signature: TRANSFER })))
+    ).toEqual([['Amount at least 5 base units per call']]);
+  });
+
+  it('signed bounds, with a real minus sign', () => {
+    const view = describeRule(
+      rule('modifyPosition(int256 sizeDelta)', [
+        [RULE_KIND.SIGNED_AT_MOST, 0, [1000n]],
+        [RULE_KIND.SIGNED_AT_LEAST, 0, [negative(1000n)]],
+      ]),
+      context({ signature: 'modifyPosition(int256 sizeDelta)' })
+    );
+
+    expect(text(view)).toEqual([['Argument 1 (the app calls it “sizeDelta”) between −1,000 and 1,000 per call']]);
+    expect(warnings(view)).toEqual([]);
+  });
+
+  it('a signed bound on one side', () => {
+    const view = describeRule(
+      rule('modifyPosition(int256 sizeDelta)', [[RULE_KIND.SIGNED_AT_LEAST, 0, [negative(5n)]]]),
+      context({ signature: 'modifyPosition(int256 sizeDelta)' })
+    );
+
+    expect(text(view)[0][0]).toBe('Argument 1 (the app calls it “sizeDelta”) at least −5 per call');
+  });
+
+  it('"or" groups: either one or the other', () => {
+    const view = describeRule(PLUMBER_OR_GARDENER, context({ selector: '0xa9059cbb' }, { token: usdc }));
+
+    expect(view.tone).toBe('rule');
+    expect(text(view)).toHaveLength(2);
+    expect(text(view).map((group) => group[1])).toEqual(
+      expect.arrayContaining(['Amount at most 1 USDC per call', 'Amount at most 2 USDC per call'])
+    );
+  });
+
+  it('a plain send: no calldata, and its ETH cap', () => {
+    const view = describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }));
+
+    expect(text(view)).toEqual([['No calldata: a plain transfer', 'Sends at most 0.1 ETH per call']]);
+    expect(warnings(view)).toEqual([]);
+  });
+
+  it('ETH "one of", "at least" and "at most"', () => {
+    const view = describeRule(
+      rule('deposit()', [
+        [RULE_KIND.VALUE_ONE_OF, 0, [parseEther('1'), parseEther('2'), parseEther('3')]],
+        [RULE_KIND.VALUE_AT_MOST, 0, [parseEther('2')]],
+      ]),
+      context({ signature: 'deposit()' })
+    );
+    expect(text(view)).toEqual([['Sends one of 1 ETH, 2 ETH']]);
+
+    const range = describeRule(
+      rule('deposit()', [
+        [RULE_KIND.VALUE_AT_MOST, 0, [parseEther('2')]],
+        [RULE_KIND.VALUE_AT_LEAST, 0, [parseEther('1')]],
+      ]),
+      context({ signature: 'deposit()' })
+    );
+    expect(text(range)).toEqual([['Sends between 1 ETH and 2 ETH per call']]);
+
+    expect(
+      text(describeRule(rule('deposit()', [[RULE_KIND.VALUE_ONE_OF, 0, [0n]]]), context({ signature: 'deposit()' })))
+    ).toEqual([['Sends no ETH']]);
+  });
+
+  it('a field of a struct the rule pins in place reads as that field, with no pin shown', () => {
+    const signature = 'exactInput((bytes path,address recipient,uint256 amountIn,uint256 amountOutMinimum) params)';
+    const bytes = encodeRule({ function: signature, all: [{ arg: 'params.recipient', oneOf: [LANDLORD_ADDRESS] }] });
+    const view = describeRule(decodeRule(bytes), context({ signature }));
+
+    expect(text(view)).toEqual([[`Argument 1, field 2 (the app calls it “recipient”) must be ${LANDLORD_ADDRESS}`]]);
+    expect(warnings(view).filter((w) => w.includes('pin'))).toEqual([]);
+  });
+});
+
+describe('describeRule: a rule that blocks every call', () => {
+  it('when it is for another function than the call’s', () => {
+    expect(describeRule(LANDLORD, context({ selector: '0x095ea7b3' })).tone).toBe('blocks');
+    expect(describeRule(LANDLORD, context({ signature: 'approve(address,uint256)' })).tone).toBe('blocks');
+  });
+
+  it('when no value can pass a line', () => {
+    const lohi = rule(TRANSFER, [
+      [RULE_KIND.AT_MOST, 1, [1n]],
+      [RULE_KIND.AT_LEAST, 1, [2n]],
+    ]);
+    expect(describeRule(lohi, context({ signature: TRANSFER }))).toMatchObject({ tone: 'blocks' });
+
+    // No address is encoded as a word of 2^160 or more.
+    const wide = rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [2n ** 160n]]]);
+    expect(describeRule(wide, context({ signature: TRANSFER })).tone).toBe('blocks');
+
+    const signed = rule('modifyPosition(int256 sizeDelta)', [
+      [RULE_KIND.SIGNED_AT_MOST, 0, [negative(2n)]],
+      [RULE_KIND.SIGNED_AT_LEAST, 0, [1n]],
+    ]);
+    expect(describeRule(signed, context({ signature: 'modifyPosition(int256 sizeDelta)' })).tone).toBe('blocks');
+
+    const eth = rule('deposit()', [
+      [RULE_KIND.VALUE_AT_MOST, 0, [1n]],
+      [RULE_KIND.VALUE_AT_LEAST, 0, [2n]],
+    ]);
+    expect(describeRule(eth, context({ signature: 'deposit()' })).tone).toBe('blocks');
+  });
+
+  it('drops a group no call can pass, and states the rest', () => {
+    const view = describeRule(
+      rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [2n ** 160n]]], [[RULE_KIND.ONE_OF, 0, [0x1a4dn]]]),
+      context({ signature: TRANSFER })
+    );
+
+    expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`]]);
+  });
+});
+
+describe('describeRule: a custom check, where words would not be the truth', () => {
+  it('when nothing says what the function’s arguments are', () => {
+    expect(
+      describeRule(rule('0x12345678', [[RULE_KIND.ONE_OF, 0, [1n]]]), context({ selector: '0x12345678' })).tone
+    ).toBe('custom');
+  });
+
+  it('when a line reads a word behind an offset or past the arguments', () => {
+    const signature = 'f(bytes data,uint256 x)';
+    expect(describeRule(rule(signature, [[RULE_KIND.AT_MOST, 2, [1n]]]), context({ signature })).tone).toBe('custom');
+    expect(describeRule(rule(TRANSFER, [[RULE_KIND.ONE_OF, 2, [1n]]]), context({ signature: TRANSFER })).tone).toBe(
+      'custom'
+    );
+  });
+
+  it('when a line reads an offset word as a value', () => {
+    const signature = 'f(bytes data,uint256 x)';
+    expect(describeRule(rule(signature, [[RULE_KIND.AT_MOST, 0, [64n]]]), context({ signature })).tone).toBe('custom');
+  });
+});
+
+describe('describeRule: warnings', () => {
+  const has = (view: RuleText, pattern: RegExp) => expect(warnings(view).some((w) => pattern.test(w))).toBe(true);
+
+  it('a signed kind on an unsigned argument', () => {
+    has(
+      describeRule(rule(TRANSFER, [[RULE_KIND.SIGNED_AT_MOST, 1, [5n]]]), context({ signature: TRANSFER })),
+      /is unsigned, but the rule compares it as signed/
+    );
+  });
+
+  it('an unsigned bound on a signed argument', () => {
+    has(
+      describeRule(rule('f(int256 x)', [[RULE_KIND.AT_MOST, 0, [5n]]]), context({ signature: 'f(int256 x)' })),
+      /is signed, but the rule compares it as unsigned/
+    );
+  });
+
+  it('a floor on a small uint with no cap at its type’s limit, and none with the cap', () => {
+    const floor = describeRule(
+      rule('f(uint128 x)', [[RULE_KIND.AT_LEAST, 0, [5n]]]),
+      context({ signature: 'f(uint128 x)' })
+    );
+    has(floor, /uint128 with a floor and no cap/);
+
+    const capped = describeRule(
+      rule('f(uint128 x)', [
+        [RULE_KIND.AT_MOST, 0, [2n ** 128n - 1n]],
+        [RULE_KIND.AT_LEAST, 0, [5n]],
+      ]),
+      context({ signature: 'f(uint128 x)' })
+    );
+    expect(warnings(capped)).toEqual([]);
+  });
+
+  it('a narrow int bounded on one side', () => {
+    has(
+      describeRule(rule('f(int128 x)', [[RULE_KIND.SIGNED_AT_MOST, 0, [5n]]]), context({ signature: 'f(int128 x)' })),
+      /int128 bounded on one side only/
+    );
+  });
+
+  it('a struct field read without its offset pinned', () => {
+    const signature = 'exactInput((bytes path,address recipient,uint256 amountIn,uint256 amountOutMinimum) params)';
+    // Word 2 is params.recipient while the offset at word 0 is 0x20; nothing pins it here.
+    has(
+      describeRule(rule(signature, [[RULE_KIND.ONE_OF, 2, [0x1a4dn]]]), context({ signature })),
+      /doesn't pin in place/
+    );
+  });
+
+  it('any ETH: a payable function with no ETH line', () => {
+    has(describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE })), /Any amount of ETH can be sent/);
+    has(describeRule(rule('0xe0e0e0e0', []), context({ selector: '0xe0e0e0e0' })), /Any amount of ETH/);
+    expect(warnings(describeRule(LANDLORD, context({ signature: TRANSFER })))).toEqual([]);
+  });
+
+  it('an amount bound on an entry for any contract', () => {
+    has(describeRule(LANDLORD, context({ target: ANY_TARGET, selector: '0xa9059cbb' })), /allows any contract/);
+  });
+
+  it('a rule on an entry for any function: every other function is refused', () => {
+    const view = describeRule(LANDLORD, context({ target: USDC, selector: ANY_FN_SEL }));
+
+    expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`, 'Amount at most 250,000 base units per call']]);
+    has(view, /allows any function, but the rule passes only transfer/);
+  });
+
+  it('an ETH bound where the native coin also moves as an ERC-20', () => {
+    has(
+      describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { chainId: 137, nativeSymbol: 'POL' })),
+      /On Polygon the native coin also moves as an ERC-20/
+    );
+    expect(warnings(describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { chainId: 8453 })))).toEqual([]);
+  });
+});

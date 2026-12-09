@@ -8,6 +8,7 @@ import { SUPPORTED_CHAINS } from '@jaw.id/core';
 // the same demo — the two registries duplicate their chain OPTIONS because the
 // sentinels differ, but this pair has no such split.
 import { DEPOSIT_CHAINS_EXAMPLE, parseDepositChains } from './rpc-methods';
+import { withCallRuleGrant } from './callRuleExample';
 
 /**
  * Chains for a parameter that names ONE chain, where omitting it falls back to
@@ -139,7 +140,7 @@ export type WagmiMethod = {
   ) => Record<string, unknown>;
 };
 
-export const WAGMI_METHODS: WagmiMethod[] = [
+export const WAGMI_METHODS: WagmiMethod[] = withCallRuleGrant<WagmiMethod>([
   // ===== Wallet Methods =====
   {
     id: 'useAddFunds',
@@ -1138,4 +1139,4 @@ const data = encodeFunctionData({
 });`,
     buildParams: () => ({}),
   },
-];
+]);

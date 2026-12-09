@@ -32,7 +32,15 @@ vi.mock('../../hooks/useAddressIdentities', () => ({
 
 import { PermissionDialog } from './index';
 
-const render = () =>
+// packages/core/vectors/call-rules.json, valid entry 1: the landlord rule and the checker CallRules makes from it.
+const LANDLORD = {
+  rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090',
+  checker: '0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe',
+};
+
+const render = (
+  checker: { checker: string; rule?: string; selector?: string; functionSignature?: string } = { checker: CHECKER }
+) =>
   renderToStaticMarkup(
     <PermissionDialog
       open
@@ -45,7 +53,7 @@ const render = () =>
           target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
           selector: '0xa9059cbb',
           functionSignature: 'transfer(address,uint256)',
-          checker: CHECKER,
+          ...checker,
         },
       ]}
       expiryDate="11/19/2026"
@@ -79,6 +87,42 @@ describe('the grant screen and a call checker', () => {
   // hold Confirm.
   it('does not wait on the checker name to enable Confirm', () => {
     const confirm = render().match(/<button[^>]*>[^<]*Grant[^<]*<\/button>/)?.[0] ?? '';
+
+    expect(confirm).not.toBe('');
+    expect(confirm).not.toContain('disabled=""');
+  });
+});
+
+describe('the grant screen and a call rule the grant makes', () => {
+  const landlord = { checker: LANDLORD.checker, rule: LANDLORD.rule };
+
+  it('states the rule in place of the checker address', () => {
+    const html = render(landlord);
+
+    expect(html).toContain('To must be ');
+    expect(html).toContain('Amount at most 250,000 base units per call');
+    expect(html).not.toContain('Checked by');
+  });
+
+  it('warns, in amber, on a rule for another function, and keeps the checker copyable', () => {
+    const html = render({ ...landlord, selector: '0x095ea7b3', functionSignature: 'approve(address,uint256)' });
+
+    expect(html).toContain('Blocks every call to this function');
+    expect(html).toContain('text-warning');
+    expect(html).toContain('Copy checker address');
+  });
+
+  it('reads a rule that does not make the named checker as a custom check', () => {
+    expect(render({ checker: CHECKER, rule: LANDLORD.rule })).toContain('Custom check');
+  });
+
+  // The rule in words, a warning, a custom check: none of them holds Confirm.
+  it.each([
+    ['a rule', landlord],
+    ['a rule that blocks', { ...landlord, selector: '0x095ea7b3', functionSignature: 'approve(address,uint256)' }],
+    ['a custom check', { checker: CHECKER, rule: LANDLORD.rule }],
+  ])('does not hold Confirm on %s', (_, checker) => {
+    const confirm = render(checker).match(/<button[^>]*>[^<]*Grant[^<]*<\/button>/)?.[0] ?? '';
 
     expect(confirm).not.toBe('');
     expect(confirm).not.toContain('disabled=""');

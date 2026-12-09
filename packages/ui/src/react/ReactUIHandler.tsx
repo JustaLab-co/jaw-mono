@@ -26,6 +26,7 @@ import {
   SubnameTextRecordCapabilityRequest,
   handleGetCapabilitiesRequest,
   buildGrantPermissionCall,
+  ruleCreateCalls,
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   type Chain,
@@ -2554,8 +2555,14 @@ function PermissionDialogWrapper({
         request.data.expiry,
         request.data.permissions
       );
-      // The transfer is part of what this transaction costs, so the fee is estimated with it in.
-      return prefund ? [spenderPrefundCall(prefund), permissionCall] : [permissionCall];
+      // The transfer and the CallRules.create of each rule are part of what this transaction
+      // costs, so the fee is estimated over the batch the grant sends, in its order. Without the
+      // creates, the approve names a checker with no code yet and the estimate fails.
+      return [
+        ...(prefund ? [spenderPrefundCall(prefund)] : []),
+        ...ruleCreateCalls(request.data.permissions),
+        permissionCall,
+      ];
     } catch (error) {
       console.warn('[PermissionDialogWrapper] Failed to build permission grant call:', error);
       return [];
