@@ -32,7 +32,7 @@ const SKIPPED_AUTHORS = ['app/dependabot', 'dependabot[bot]'];
 // A deleted account leaves no author to check against.
 const skipped = (login) => !login || SKIPPED_AUTHORS.includes(login.toLowerCase());
 // Rules that read the changed files, fetched only when one of them is set.
-const DIFF_RULES = ['size', 'migrations', 'screenshots'];
+const DIFF_RULES = ['size', 'migrations', 'screenshots', 'path_reviewers'];
 
 // Markdown without HTML comments and fenced code blocks, so commented hints
 // and pasted console output are not read as the author's text. One pass, so a
@@ -138,6 +138,21 @@ export const RULES = {
     if (pr.draft) return null;
     const missing = required.filter((login) => ![pr.author, ...pr.reviewers].includes(login.toLowerCase()));
     return missing.length === 0 ? null : `Request review from ${missing.join(' and ')}.`;
+  },
+
+  // Like reviewers, for a login that must review any PR changing a file that
+  // matches one of its globs, such as an owner of a sensitive module. A file
+  // renamed out of those paths counts by its old path.
+  path_reviewers: (pr, { paths = {} }) => {
+    if (pr.draft) return null;
+    const changed = pr.diff.flatMap((f) => (f.previous ? [f.path, f.previous] : [f.path]));
+    const missing = [];
+    for (const [login, globs] of Object.entries(paths)) {
+      if ([pr.author, ...pr.reviewers].includes(login.toLowerCase())) continue;
+      const file = changed.find(matchesAny(globs));
+      if (file) missing.push(`Request review from ${login}, it changes ${file}.`);
+    }
+    return missing.length === 0 ? null : missing.join(' ');
   },
 
   // Every template heading must appear in the body, in the template's order.
@@ -286,6 +301,12 @@ function loadConfig(path) {
         throw new Error(`Rule "${rule}" option "${key}" must be a whole number.`);
     }
   }
+  const paths = config.rules.path_reviewers?.paths;
+  const globLists =
+    paths?.constructor === Object &&
+    Object.values(paths).every((list) => Array.isArray(list) && list.every((g) => typeof g === 'string'));
+  if (config.rules.path_reviewers && !globLists)
+    throw new Error('Rule "path_reviewers" needs paths, each login with a list of globs.');
   if (config.rules.migrations && !config.rules.migrations.globs?.length)
     throw new Error('Rule "migrations" needs a globs list, or it never flags.');
   return config;
@@ -331,7 +352,7 @@ function changedFiles(config, repo, number) {
     '--paginate',
     `repos/${repo}/pulls/${number}/files?per_page=100`,
     '--jq',
-    '.[] | {path: .filename, status, additions, deletions}'
+    '.[] | {path: .filename, previous: .previous_filename, status, additions, deletions}'
   );
   return out
     .split('\n')

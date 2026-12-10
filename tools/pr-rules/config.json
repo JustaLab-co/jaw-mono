@@ -13,7 +13,28 @@
     "reviewers": {
       "mode": "warn",
       "owner_only": true,
-      "required": ["Ghadi8", "LeoFranklin015"]
+      "required": ["Ghadi8", "LeoFranklin015", "AngeloAyranji"]
+    },
+    "path_reviewers": {
+      "mode": "warn",
+      "owner_only": false,
+      "paths": {
+        "nikhilkumar1612": [
+          "contracts/call-checkers",
+          "packages/core/src/callRules/**",
+          "packages/core/src/rpc/checkerDeploy*",
+          "packages/core/src/rpc/permissions.checker.test.ts",
+          "packages/core/vectors/call-rules.json",
+          "packages/core/vectors/checker-calls.json",
+          "packages/ui/src/utils/checkerRule*",
+          "packages/ui/src/utils/ruleText*",
+          "packages/ui/src/hooks/useCheckerViews*",
+          "packages/ui/src/hooks/useRuleCheckers*",
+          "packages/ui/src/components/PermissionDialog/Sections.checker.test.tsx",
+          "packages/ui/src/components/PermissionDialog/index.checker.test.tsx",
+          "apps/playground/lib/callRuleExample*"
+        ]
+      }
     },
     "template": {
       "mode": "warn",

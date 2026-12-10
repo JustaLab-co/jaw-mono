@@ -64,7 +64,7 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       OWNER: ${{ github.event.pull_request.user.login }}
       DRAFT: ${{ github.event.pull_request.draft }}
-      REVIEWERS: Ghadi8 LeoFranklin015
+      REVIEWERS: Ghadi8 LeoFranklin015 AngeloAyranji
     steps:
       - name: Assign the owner
         if: github.event_name == 'pull_request'
@@ -119,9 +119,84 @@ jobs:
           gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
             --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
 
+  # One login per line, then its patterns, as in
+  #   nikhilkumar1612 packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy*
+  # Patterns are the path_reviewers globs in pr-rules: * and ? stay within one
+  # directory and ** crosses them; {a,b} is not supported here. A renamed
+  # file counts by its old path too. The author is never requested, and
+  # neither is a login the check already counts: requested, or with a review
+  # that is not a dismissal or after one. A fork PR gets a read-only token and
+  # skips.
+  path-reviewers:
+    name: PR path reviewers
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["opened","reopened","ready_for_review","synchronize","dismissed"]'), github.event.action)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # request reviewers
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      PATH_REVIEWERS: |
+        nikhilkumar1612 contracts/call-checkers packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy* packages/core/src/rpc/permissions.checker.test.ts packages/core/vectors/call-rules.json packages/core/vectors/checker-calls.json packages/ui/src/utils/checkerRule* packages/ui/src/utils/ruleText* packages/ui/src/hooks/useCheckerViews* packages/ui/src/hooks/useRuleCheckers* packages/ui/src/components/PermissionDialog/Sections.checker.test.tsx packages/ui/src/components/PermissionDialog/index.checker.test.tsx apps/playground/lib/callRuleExample*
+    steps:
+      - name: Request reviewers for the changed paths
+        run: |
+          if [ -z "$PATH_REVIEWERS" ]; then
+            echo "No PATH_REVIEWERS, nothing requested."
+            exit 0
+          fi
+          # REST, since the job token cannot read review commits over GraphQL,
+          # and files, since a PR's reviews or paths can outgrow one argument.
+          dir=$(mktemp -d)
+          gh api "repos/$REPO/pulls/$PR" \
+            --jq '{draft, author: .user.login, requested: [.requested_reviewers[].login]}' > "$dir/pr.json"
+          if [ "$(jq -r .draft "$dir/pr.json")" = true ]; then
+            echo "Draft, nothing requested."
+            exit 0
+          fi
+          gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" \
+            --jq '.[] | {login: (.user.login // "" | ascii_downcase), state}' > "$dir/reviews.json"
+          gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$dir/files.txt"
+          wanted=$(jq -rn --arg lists "$PATH_REVIEWERS" --slurpfile pr "$dir/pr.json" \
+            --slurpfile reviews "$dir/reviews.json" --rawfile files "$dir/files.txt" '
+            def regex: gsub("(?<c>[.+^$()|\\[\\]\\\\{}])"; "\\\(.c)")
+              | gsub("\\*\\*/"; "\u0001") | gsub("\\*\\*"; "\u0002")
+              | gsub("\\*"; "[^/]*") | gsub("\\?"; "[^/]")
+              | gsub("\u0001"; "(.*/)?") | gsub("\u0002"; ".*")
+              | "^" + . + "$";
+            [$reviews[] | select(.state != "PENDING")] as $all
+            | (reduce $all[] as $r ({}; .[$r.login] = $r.state)) as $newest
+            | (reduce ($all[] | select(.state | IN("APPROVED", "CHANGES_REQUESTED", "DISMISSED"))) as $r
+              ({}; .[$r.login] = $r.state)) as $verdict
+            | ([$pr[0].author // empty, $pr[0].requested[]] | map(ascii_downcase))
+              + [$newest | to_entries[] | select(.value != "DISMISSED" and $verdict[.key] != "DISMISSED") | .key]
+            | . as $covered
+            | [$files | split("\n")[] | select(. != "")] as $changed
+            | $lists | split("\n")[] | [splits(" +") | select(. != "")] | select(length > 1)
+            | .[0] as $login | (.[1:] | map(regex)) as $res
+            | select($login | ascii_downcase | IN($covered[]) | not)
+            | select(any($changed[]; . as $file | any($res[]; . as $re | $file | test($re))))
+            | $login
+          ')
+          read -ra logins <<< "$(tr '\n' ' ' <<< "$wanted")"
+          if [ "${#logins[@]}" -eq 0 ]; then
+            echo "Nobody left to request for the changed paths."
+            exit 0
+          fi
+          echo "Changed paths need: ${logins[*]}"
+          args=()
+          for login in "${logins[@]}"; do args+=(-f "reviewers[]=$login"); done
+          gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
+            --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
+
   pr-rules:
     name: PR rules
-    needs: pr-autofix
+    needs: [pr-autofix, path-reviewers]
     # Runs when the auto-fix is skipped or fails too.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
