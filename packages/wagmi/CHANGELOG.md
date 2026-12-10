@@ -1,3 +1,9 @@
+## 1.3.1 (2026-12-10)
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.21.0
+
 ## 1.3.0 (2026-12-10)
 
 ### 🚀 Features

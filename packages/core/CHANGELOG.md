@@ -1,3 +1,13 @@
+## 1.21.0 (2026-12-10)
+
+### 🚀 Features
+
+- **ui:** state call rules on the grant screen and estimate their creates (ENGR-1676) ([#751](https://github.com/JustaLab-co/jaw-mono/pull/751))
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.20.0 (2026-12-10)
 
 ### 🚀 Features
