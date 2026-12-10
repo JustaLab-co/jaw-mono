@@ -53,6 +53,13 @@ export interface RuleContext {
   token?: { decimals: number; symbol: string };
   nativeSymbol: string;
   chainId?: number;
+  /**
+   * The permission's spend limit on the native coin as the screen shows it, such as "0.01 ETH per
+   * day", or null when it has none. The permission manager charges the ETH every call sends to that
+   * limit, and refuses ETH a permission has no limit for, so it bounds what a rule leaves open.
+   * Left out when the host doesn't say, and then nothing is assumed to bound the ETH sent.
+   */
+  nativeSpendLimit?: string | null;
 }
 
 /** The ERC-20 functions with the standard's own parameter names, keyed by selector. */
@@ -491,9 +498,17 @@ function describeGroup(
     ]);
   }
   const hasEth = ethList !== undefined || ethHi !== undefined || ethLo !== undefined;
-  if (!hasEth && (selector === PLAIN_SEND_SELECTOR.toLowerCase() || PAYABLE.has(selector))) {
+  // A rule with no ETH line on a function that takes ETH leaves the ETH sent to the permission's
+  // own spend limit. With none, the permission manager refuses any ETH, so there is nothing to say.
+  if (
+    !hasEth &&
+    context.nativeSpendLimit !== null &&
+    (selector === PLAIN_SEND_SELECTOR.toLowerCase() || PAYABLE.has(selector))
+  ) {
     warnings.add(
-      `Any amount of ${context.nativeSymbol} can be sent with each call: the rule has no ${context.nativeSymbol} limit`
+      context.nativeSpendLimit === undefined
+        ? `Any amount of ${context.nativeSymbol} can be sent with each call: the rule has no ${context.nativeSymbol} limit`
+        : `Each call can send ${context.nativeSymbol} up to the spend limit (${context.nativeSpendLimit}): the rule has no ${context.nativeSymbol} limit per call`
     );
   }
   if (hasEth && context.chainId !== undefined && NATIVE_AS_ERC20[context.chainId]) {

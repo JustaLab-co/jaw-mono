@@ -128,3 +128,71 @@ describe('the grant screen and a call rule the grant makes', () => {
     expect(confirm).not.toContain('disabled=""');
   });
 });
+
+/**
+ * The permission manager charges the ETH a call sends to the permission's native spend limit and
+ * refuses ETH a permission has no limit for. So a rule with no ETH line on a payable function is a
+ * concern only as far as that limit goes.
+ */
+describe('the grant screen and the ETH a rule leaves open', () => {
+  // multicall(uint256 deadline, bytes[] data), payable on the Uniswap routers: deadline at most
+  // 2,000,000,000 and nothing on the ETH sent. Checker from the deployed CallRules' `predict` on
+  // Base Sepolia (`cast call … "predict(bytes)(address)"`).
+  const MULTICALL = {
+    target: '0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4',
+    selector: '0x5ae401dc',
+    functionSignature: 'multicall(uint256,bytes[])',
+    rule: '0x5ae401dc0200010000000000000000000000000000000000000000000000000000000077359400',
+    checker: '0x1956C22276456113c2DEDC1302C68cF5EC5976a4',
+  };
+  const spend = (tokenAddress: string, limit: string) => ({
+    amount: '0',
+    token: 'x',
+    tokenAddress,
+    duration: '1 day',
+    limit,
+  });
+  const renderWith = (spends: ReturnType<typeof spend>[]) =>
+    renderToStaticMarkup(
+      <PermissionDialog
+        open
+        onOpenChange={() => undefined}
+        mode="grant"
+        spenderAddress="0x2222222222222222222222222222222222222222"
+        origin="https://dapp.example"
+        calls={[MULTICALL]}
+        spends={spends}
+        expiryDate="11/19/2026"
+        networkName="Base Sepolia"
+        chainId={84532}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+        isProcessing={false}
+        gasFee="0.0001"
+        sponsored
+        mainnetRpcUrl="https://mainnet.example"
+        apiKey="test-api-key"
+      />
+    );
+
+  it('raises no ETH warning when the permission has no ETH spend limit, since no ETH can be sent', () => {
+    const html = renderWith([spend('0x036CbD53842c5426634e7929541eC2318f3dCF7e', '1 USDC')]);
+    // The rule itself is stated, so the missing warning is the screen's choice, not a missing rule.
+    expect(html).toContain('at most 2,000,000,000 per call');
+    expect(html).not.toContain('can be sent with each call');
+    expect(html).not.toContain('up to the spend limit');
+  });
+
+  it('bounds the warning by the ETH spend limit when there is one', () => {
+    const html = renderWith([spend('0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', '0.01 ETH')]);
+    expect(html).toContain('up to the spend limit (0.01 ETH per day)');
+    expect(html).not.toContain('Any amount of ETH');
+  });
+
+  // The manager charges only its NATIVE_TOKEN to ETH; a spend on the zero address is an ERC-20 to it.
+  it('does not read a spend on the zero address as an ETH spend limit', () => {
+    const html = renderWith([spend('0x0000000000000000000000000000000000000000', '1 ETH')]);
+    expect(html).toContain('at most 2,000,000,000 per call');
+    expect(html).not.toContain('up to the spend limit');
+  });
+});

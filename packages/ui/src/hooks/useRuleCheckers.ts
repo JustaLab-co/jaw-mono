@@ -59,11 +59,13 @@ export function useRuleCheckers(
     chainId?: number;
     apiKey?: string;
     nativeSymbol: string;
+    /** The permission's native-coin spend limit in words, or null when it has none (see RuleContext). */
+    nativeSpendLimit?: string | null;
     /** What the host already knows about each target token, keyed by address. */
     tokenMeta?: Record<string, { symbol: string; decimals?: number | null }>;
   }
 ): (call: CallPermission) => CheckerView | undefined {
-  const { chainId, apiKey, nativeSymbol, tokenMeta } = options;
+  const { chainId, apiKey, nativeSymbol, nativeSpendLimit, tokenMeta } = options;
   const [codes, setCodes] = useState<Record<string, Hex>>({});
   const [descriptors, setDescriptors] = useState<Record<string, CallDescriptor>>({});
   const [tokens, setTokens] = useState<Record<string, Token>>({});
@@ -152,8 +154,9 @@ export function useRuleCheckers(
         token,
         nativeSymbol,
         chainId,
+        nativeSpendLimit,
       });
     },
-    [codes, descriptors, tokens, tokenMeta, nativeSymbol, chainId, chainKey, callKey]
+    [codes, descriptors, tokens, tokenMeta, nativeSymbol, nativeSpendLimit, chainId, chainKey, callKey]
   );
 }
