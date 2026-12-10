@@ -13,7 +13,8 @@ export interface RequestedCall {
   selector?: string;
   functionSignature?: string;
   checker?: string;
-  rule?: string;
+  /** A request can send null, which the SDK reads as no rule. */
+  rule?: string | null;
 }
 
 /**
@@ -33,6 +34,7 @@ export function toDialogCalls(calls: readonly RequestedCall[], signatures: Recor
       (call.selector ? (signatures[call.selector.toLowerCase()] ?? call.selector) : 'Unknown Function'),
     checker: call.checker,
     // The rule the grant makes the checker from, so the screen can state it before it exists.
-    ...(call.rule !== undefined ? { rule: call.rule } : {}),
+    // A `rule: null` is no rule, as the SDK reads it, so it isn't carried.
+    ...(call.rule != null ? { rule: call.rule } : {}),
   }));
 }

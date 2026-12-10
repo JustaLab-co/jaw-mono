@@ -32,6 +32,14 @@ describe('the calls a grant screen shows', () => {
     expect(plain).not.toHaveProperty('rule');
   });
 
+  // The SDK reads `rule: null` as no rule, so the screen reads the checker's code instead.
+  it('carries no rule for a call that sends rule: null', () => {
+    const [call] = toDialogCalls([{ target: TARGET, selector: '0xa9059cbb', checker: CHECKER, rule: null }], {});
+
+    expect(call).not.toHaveProperty('rule');
+    expect(call.checker).toBe(CHECKER);
+  });
+
   it('names a selector by its resolved signature, and falls back to the raw hex until it resolves', () => {
     const request = [{ target: TARGET, selector: '0xA9059CBB' }];
 

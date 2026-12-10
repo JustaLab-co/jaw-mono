@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
-import { decodeRule, isRuleChecker, predictRuleChecker, validateRule } from '@jaw.id/core';
+import { PLAIN_SEND_SELECTOR, decodeRule, isRuleChecker, predictRuleChecker, validateRule } from '@jaw.id/core';
 
 import { hasChecker } from '../components/PermissionDialog/calls';
 import type { CallPermission, CheckerView } from '../components/PermissionDialog/types';
@@ -76,7 +76,7 @@ export function useRuleCheckers(
   const callKey = useCallback((call: CallPermission) => chainKey(call.target, call.selector ?? ''), [chainKey]);
 
   const checked = useMemo(() => calls.filter(hasChecker), [calls]);
-  // What the reads below depend on, stable across renders that carry the same calls.
+  // What the code reads depend on, stable across renders that carry the same calls.
   const readKey = checked
     .map((call) => `${callKey(call)}:${call.checker.toLowerCase()}:${ruleOfRequest(call) ? 'rule' : ''}`)
     .join('|');
@@ -85,40 +85,12 @@ export function useRuleCheckers(
     if (!chainId || checked.length === 0) return;
     let cancelled = false;
     const client = getPublicClient(chainId, jawRpcUrl(chainId, apiKey));
-    const resolveToken = createTokenResolver(chainId, apiKey);
-
     for (const call of checked) {
       // A call that carries its rule is read from the request; any other checker from the chain.
       if (!ruleOfRequest(call) && isAddress(call.checker, { strict: false })) {
         client
           .getCode({ address: call.checker as Address })
           .then((code) => !cancelled && setCodes((prev) => ({ ...prev, [chainKey(call.checker)]: code ?? '0x' })))
-          .catch(() => undefined);
-      }
-      if (call.selector && !isWildcard(call.selector) && !isWildcard(call.target)) {
-        // The registry matches a call on its selector alone; the zero word only makes it long enough.
-        resolveCalldataDescriptor(
-          getDefaultDescriptorSource(),
-          chainId,
-          call.target,
-          `${call.selector}${'0'.repeat(64)}`
-        )
-          .then((match) => {
-            if (cancelled || !match) return;
-            const descriptor = { formatKey: match.formatKey, fields: flattenFields(match.format.fields) };
-            setDescriptors((prev) => ({ ...prev, [callKey(call)]: descriptor }));
-          })
-          .catch(() => undefined);
-      }
-      if (call.selector && isErc20Function(call.selector) && !isWildcard(call.target)) {
-        resolveToken(call.target)
-          .then((token) => {
-            if (cancelled || !token) return;
-            setTokens((prev) => ({
-              ...prev,
-              [chainKey(call.target)]: { decimals: token.decimals, symbol: token.symbol.slice(0, MAX_SYMBOL) },
-            }));
-          })
           .catch(() => undefined);
       }
     }
@@ -128,17 +100,90 @@ export function useRuleCheckers(
     // `readKey` stands for `checked`: the same calls read the same things.
   }, [readKey, chainId, apiKey]);
 
+  /**
+   * The rule a call's checker makes it pass: the request's, or, for a checker named without one,
+   * the one in its code on the chain. Null while that code is unread, and for a custom check. A
+   * `rule: null` is no rule, as the SDK reads it, so the checker's code is read.
+   */
+  const ruleOf = useCallback(
+    (call: CallPermission & { checker: string }): Hex | null | 'custom' => {
+      const own = ruleOfRequest(call);
+      if (own) return own;
+      if (call.rule != null) return 'custom';
+      const code = codes[chainKey(call.checker)];
+      if (code === undefined) return null;
+      const read = isAddress(call.checker, { strict: false }) ? isRuleChecker(call.checker as Address, code) : null;
+      return read ?? 'custom';
+    },
+    [codes, chainKey]
+  );
+
+  /**
+   * The function a call's rule is read against: the call's own, or, on an entry for any function,
+   * the one its rule is for, which is all such an entry can call.
+   */
+  const functionOf = useCallback(
+    (call: CallPermission & { checker: string }): string | undefined => {
+      if (!call.selector) return undefined;
+      if (!isWildcard(call.selector)) return call.selector.toLowerCase();
+      const rule = ruleOf(call);
+      if (!rule || rule === 'custom') return undefined;
+      const selector = decodeRule(rule).selector.toLowerCase();
+      return selector === PLAIN_SEND_SELECTOR.toLowerCase() ? undefined : selector;
+    },
+    [ruleOf]
+  );
+
+  // What names each function's arguments, and the token whose amounts it moves, looked up by the
+  // target and the function the rule is for. On an entry for any function that is known once the
+  // rule is, which for a checker named without one is when its code arrives.
+  const lookups = [
+    ...new Set(
+      checked.flatMap((call) => {
+        const fn = functionOf(call);
+        return fn && !isWildcard(call.target) ? [`${call.target.toLowerCase()}:${fn}`] : [];
+      })
+    ),
+  ].join('|');
+
+  useEffect(() => {
+    if (!chainId || !lookups) return;
+    let cancelled = false;
+    const resolveToken = createTokenResolver(chainId, apiKey);
+    for (const lookup of lookups.split('|')) {
+      const [target, selector] = lookup.split(':') as [Address, Hex];
+      // The registry matches a call on its selector alone; the zero word only makes it long enough.
+      resolveCalldataDescriptor(getDefaultDescriptorSource(), chainId, target, `${selector}${'0'.repeat(64)}`)
+        .then((match) => {
+          if (cancelled || !match) return;
+          const descriptor = { formatKey: match.formatKey, fields: flattenFields(match.format.fields) };
+          setDescriptors((prev) => ({ ...prev, [chainKey(target, selector)]: descriptor }));
+        })
+        .catch(() => undefined);
+      if (isErc20Function(selector)) {
+        resolveToken(target)
+          .then((token) => {
+            if (cancelled || !token) return;
+            setTokens((prev) => ({
+              ...prev,
+              [chainKey(target)]: { decimals: token.decimals, symbol: token.symbol.slice(0, MAX_SYMBOL) },
+            }));
+          })
+          .catch(() => undefined);
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [lookups, chainId, apiKey, chainKey]);
+
   return useCallback(
     (call: CallPermission): CheckerView | undefined => {
       if (!hasChecker(call)) return undefined;
-      let rule = ruleOfRequest(call);
-      if (!rule) {
-        if (call.rule !== undefined) return { tone: 'custom' };
-        const code = codes[chainKey(call.checker)];
-        if (code === undefined) return undefined;
-        rule = isAddress(call.checker, { strict: false }) ? isRuleChecker(call.checker as Address, code) : null;
-        if (!rule) return { tone: 'custom' };
-      }
+      const rule = ruleOf(call);
+      if (rule === 'custom') return { tone: 'custom' };
+      if (!rule) return undefined;
+      const fn = functionOf(call);
 
       // The host's own token data names the group header too, so the rule says the same thing.
       const known = tokenMeta?.[call.target];
@@ -151,7 +196,7 @@ export function useRuleCheckers(
           target: call.target,
           selector: call.selector,
           signature: call.functionSignature,
-          descriptor: descriptors[callKey(call)],
+          descriptor: fn ? descriptors[chainKey(call.target, fn)] : undefined,
         },
         token,
         nativeSymbol,
@@ -160,6 +205,6 @@ export function useRuleCheckers(
         erc20Spends,
       });
     },
-    [codes, descriptors, tokens, tokenMeta, nativeSymbol, nativeSpendLimit, erc20Spends, chainId, chainKey, callKey]
+    [ruleOf, functionOf, descriptors, tokens, tokenMeta, nativeSymbol, nativeSpendLimit, erc20Spends, chainId, chainKey]
   );
 }

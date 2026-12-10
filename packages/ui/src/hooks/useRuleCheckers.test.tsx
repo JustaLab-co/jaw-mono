@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { Hex } from 'viem';
-import { ruleCheckerCode } from '@jaw.id/core';
+import { ANY_FN_SEL, encodeRule, predictRuleChecker, ruleCheckerCode } from '@jaw.id/core';
 
 import type { CallPermission, CheckerView } from '../components/PermissionDialog/types';
 import { useRuleCheckers } from './useRuleCheckers';
@@ -35,9 +35,18 @@ vi.mock('../utils/publicClient', () => ({
     },
   }),
 }));
+/** What the clear-signing registry describes, by target and selector, and what it was asked. */
+const registry = vi.hoisted(() => ({
+  formats: {} as Record<string, { formatKey: string; format: { fields: Array<{ path: string; label: string }> } }>,
+  asked: [] as string[],
+}));
 vi.mock('../utils/clearSigning', () => ({
   getDefaultDescriptorSource: () => ({}),
-  resolveCalldataDescriptor: async () => null,
+  resolveCalldataDescriptor: async (_source: unknown, _chainId: number, target: string, calldata: string) => {
+    const key = `${target.toLowerCase()}:${calldata.slice(0, 10).toLowerCase()}`;
+    registry.asked.push(key);
+    return registry.formats[key] ?? null;
+  },
   createTokenResolver: () => async () => ({ decimals: 6, symbol: 'USDC' }),
 }));
 
@@ -66,6 +75,8 @@ afterEach(() => {
   root = null;
   chain.code = {};
   chain.asked = [];
+  registry.formats = {};
+  registry.asked = [];
 });
 
 describe('useRuleCheckers', () => {
@@ -112,5 +123,57 @@ describe('useRuleCheckers', () => {
 
   it('says nothing for a call with no checker', async () => {
     expect(await read({})).toBeUndefined();
+  });
+
+  // The SDK reads `rule: null` as no rule, so the checker is read from the chain like any other.
+  it('reads the checker of a call that sends rule: null from the chain', async () => {
+    chain.code[LANDLORD.checker.toLowerCase()] = ruleCheckerCode(LANDLORD.rule);
+
+    expect(await read({ checker: LANDLORD.checker, rule: null as never })).toMatchObject({ tone: 'rule' });
+    expect(chain.asked).toEqual([LANDLORD.checker.toLowerCase()]);
+  });
+
+  // An entry for any function can call only the function its rule is for, so that function's
+  // descriptor is what names the rule's arguments.
+  describe('an entry for any function', () => {
+    const VAULT = '0x4444444444444444444444444444444444444444';
+    const RECEIVER = '0x5555555555555555555555555555555555555555';
+    const DEPOSIT = encodeRule({
+      function: 'deposit(uint256 assets, address receiver)',
+      all: [{ arg: 'receiver', oneOf: [RECEIVER] }],
+    });
+    const checker = predictRuleChecker(DEPOSIT);
+    const described = () => {
+      registry.formats[`${VAULT}:0x6e553f65`] = {
+        formatKey: 'deposit(uint256 assets,address receiver)',
+        format: { fields: [{ path: 'receiver', label: 'Receiver' }] },
+      };
+    };
+    const anyFunction = { target: VAULT, selector: ANY_FN_SEL, functionSignature: 'Any function', checker };
+
+    it('looks up the rule’s function and states the rule with its descriptor', async () => {
+      described();
+
+      expect(await read({ ...anyFunction, rule: DEPOSIT })).toMatchObject({
+        tone: 'rule',
+        narrowsTo: 'deposit(uint256 assets,address receiver)',
+        groups: [[['Receiver must be ', { address: RECEIVER }]]],
+      });
+      expect(registry.asked).toEqual([`${VAULT}:0x6e553f65`]);
+    });
+
+    it('does so for a checker named without its rule, once its code is read', async () => {
+      described();
+      chain.code[checker.toLowerCase()] = ruleCheckerCode(DEPOSIT);
+
+      expect(await read(anyFunction)).toMatchObject({
+        tone: 'rule',
+        narrowsTo: 'deposit(uint256 assets,address receiver)',
+      });
+    });
+
+    it('is a custom check when nothing describes the rule’s function', async () => {
+      expect(await read({ ...anyFunction, rule: DEPOSIT })).toEqual({ tone: 'custom' });
+    });
   });
 });
