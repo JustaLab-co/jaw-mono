@@ -196,3 +196,87 @@ describe('the grant screen and the ETH a rule leaves open', () => {
     expect(html).not.toContain('up to the spend limit');
   });
 });
+
+/** A grant screen for these calls, spends and token data, as markup. */
+const renderGrant = (
+  calls: Array<Record<string, string>>,
+  spends: Array<{ tokenAddress: string; limit: string }> = [],
+  tokenMeta?: Record<string, { symbol: string; decimals: number }>
+) =>
+  renderToStaticMarkup(
+    <PermissionDialog
+      open
+      onOpenChange={() => undefined}
+      mode="grant"
+      spenderAddress="0x2222222222222222222222222222222222222222"
+      origin="https://dapp.example"
+      calls={calls as never}
+      spends={spends.map((spend) => ({ amount: '1', token: 'USDC', duration: '1 day', ...spend }))}
+      tokenMeta={tokenMeta}
+      expiryDate="11/19/2026"
+      networkName="Base Sepolia"
+      chainId={84532}
+      onConfirm={() => undefined}
+      onCancel={() => undefined}
+      isProcessing={false}
+      gasFee="0.0001"
+      sponsored
+      mainnetRpcUrl="https://mainnet.example"
+      apiKey="test-api-key"
+    />
+  );
+
+const USDC_ADDRESS = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const ANY_FUNCTION = '0x32323232';
+const ANY_CONTRACT = '0x3232323232323232323232323232323232323232';
+
+// CallRules passes only the rule's own function, so an entry for any function with a rule allows
+// just that function: the screen shows it as that function, without the any-function warnings.
+describe('the grant screen and an entry for any function that a rule narrows', () => {
+  it('shows the rule\'s function and a note, not "Any function"', () => {
+    const html = renderGrant([{ target: USDC_ADDRESS, selector: ANY_FUNCTION, ...LANDLORD }]);
+
+    expect(html).toContain('transfer(address,uint256)');
+    expect(html).toContain('its rule passes only this one');
+    expect(html).not.toContain('Any function');
+  });
+
+  // A checker that is no rule, so the calls section opens as it does for the rule above.
+  it('keeps "Any function" for an entry whose checker is not a rule', () => {
+    const html = renderGrant([{ target: USDC_ADDRESS, selector: ANY_FUNCTION, checker: CHECKER }]);
+
+    expect(html).toContain('Any function');
+    expect(html).not.toContain('its rule passes only this one');
+  });
+});
+
+// The permission manager charges a transfer to the token's spend limit and refuses a token with
+// none, so on an entry for any contract the spend limits say which tokens can move.
+describe('the grant screen and an amount bound on an entry for any contract', () => {
+  const call = {
+    target: ANY_CONTRACT,
+    selector: '0xa9059cbb',
+    functionSignature: 'transfer(address,uint256)',
+    ...LANDLORD,
+  };
+
+  it('reads the bound in the one token with a spend limit, without the warning', () => {
+    const html = renderGrant([call], [{ tokenAddress: USDC_ADDRESS, limit: '1 USDC' }], {
+      [USDC_ADDRESS]: { symbol: 'USDC', decimals: 6 },
+    });
+
+    expect(html).toContain('Amount at most 0.25 USDC per call');
+    expect(html).toContain('Only USDC can move');
+    expect(html).not.toContain('whatever its decimals');
+  });
+
+  it('notes that no token can move when the only spend limit is on ETH', () => {
+    const html = renderGrant(
+      [call],
+      [{ tokenAddress: '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE', limit: '0.01 ETH' }]
+    );
+
+    expect(html).toContain('no token spend limits');
+    expect(html).not.toContain('whatever its decimals');
+  });
+});

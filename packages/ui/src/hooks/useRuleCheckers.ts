@@ -61,11 +61,13 @@ export function useRuleCheckers(
     nativeSymbol: string;
     /** The permission's native-coin spend limit in words, or null when it has none (see RuleContext). */
     nativeSpendLimit?: string | null;
+    /** The permission's ERC-20 spend limits (see RuleContext). */
+    erc20Spends?: ReadonlyArray<{ symbol: string; decimals: number | null }>;
     /** What the host already knows about each target token, keyed by address. */
     tokenMeta?: Record<string, { symbol: string; decimals?: number | null }>;
   }
 ): (call: CallPermission) => CheckerView | undefined {
-  const { chainId, apiKey, nativeSymbol, nativeSpendLimit, tokenMeta } = options;
+  const { chainId, apiKey, nativeSymbol, nativeSpendLimit, erc20Spends, tokenMeta } = options;
   const [codes, setCodes] = useState<Record<string, Hex>>({});
   const [descriptors, setDescriptors] = useState<Record<string, CallDescriptor>>({});
   const [tokens, setTokens] = useState<Record<string, Token>>({});
@@ -155,8 +157,9 @@ export function useRuleCheckers(
         nativeSymbol,
         chainId,
         nativeSpendLimit,
+        erc20Spends,
       });
     },
-    [codes, descriptors, tokens, tokenMeta, nativeSymbol, nativeSpendLimit, chainId, chainKey, callKey]
+    [codes, descriptors, tokens, tokenMeta, nativeSymbol, nativeSpendLimit, erc20Spends, chainId, chainKey, callKey]
   );
 }
