@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from './route';
 
-vi.mock('next/server', () => ({ after: (task: () => unknown) => task() }));
+// `after` runs its task at once, unless a test holds it to check that the event
+// waits for the response.
+const deferred = vi.hoisted(() => ({ hold: false, tasks: [] as Array<() => unknown> }));
+vi.mock('next/server', () => ({
+  after: (task: () => unknown) => (deferred.hold ? deferred.tasks.push(task) : task()),
+}));
 
 const URL_ = 'https://keys.jaw.id/api/bridge-client';
 let warn: ReturnType<typeof vi.spyOn>;
@@ -15,6 +20,8 @@ beforeEach(() => {
   vi.stubEnv('POSTHOG_PROJECT_TOKEN', '');
   vi.stubEnv('POSTHOG_HOST', '');
   vi.stubEnv('VERCEL_ENV', '');
+  deferred.hold = false;
+  deferred.tasks = [];
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -94,6 +101,27 @@ describe('POST /api/bridge-client', () => {
     });
     expect(init.body).not.toContain('203.0.113.7');
     expect(init.body).not.toContain('Paris');
+  });
+
+  it('sends the event only after the response is ready', async () => {
+    enablePostHog();
+    deferred.hold = true;
+
+    const response = await post(JSON.stringify({ client: 'jaw-cli/0.7.2' }));
+
+    expect(response.status).toBe(204);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(deferred.tasks).toHaveLength(1);
+    await deferred.tasks[0]();
+    expect(sentEvent().body.event).toBe('keys_bridge_opened');
+  });
+
+  it('sends the event without a country when the header is missing', async () => {
+    enablePostHog();
+
+    await post(JSON.stringify({ client: 'jaw-cli/0.7.2' }));
+
+    expect(sentEvent().body.properties).not.toHaveProperty('country');
   });
 
   it('sends the event without a country when the header is malformed', async () => {
@@ -198,10 +226,12 @@ describe('POST /api/bridge-client', () => {
   });
 
   it('answers 413 when content-length lies about a large body', async () => {
+    enablePostHog();
     const body = JSON.stringify({ client: 'jaw-cli/0.7.2', pad: 'x'.repeat(300) });
 
     expect((await post(body, { origin: 'https://keys.jaw.id', 'content-length': '10' })).status).toBe(413);
     expect(warn).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('answers 413 when content-length announces a large body', async () => {

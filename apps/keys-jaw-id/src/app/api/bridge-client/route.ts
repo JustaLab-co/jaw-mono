@@ -80,8 +80,8 @@ export async function POST(request: Request) {
 
   // Vercel's two-letter country code for the opener's IP; nothing else of
   // Vercel's geo headers is read.
-  const header = request.headers.get('x-vercel-ip-country') ?? '';
-  const country = COUNTRY_PATTERN.test(header) ? header : undefined;
+  const rawCountry = request.headers.get('x-vercel-ip-country') ?? '';
+  const country = COUNTRY_PATTERN.test(rawCountry) ? rawCountry : undefined;
 
   console.warn(JSON.stringify({ msg: 'bridge client', client, country }));
   sendOpenedEvent(client, country);
