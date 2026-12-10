@@ -55,7 +55,9 @@ jobs:
           node-version: 22
 
       # The allowed scopes are the scope-enum of commitlint.config.mjs on the
-      # base commit, read by tools/commits/scopes.mjs.
+      # base commit, read by tools/commits/scopes.mjs. pr-title.yml reads the
+      # PR's own copy, so a scope a PR adds passes in its title and warns on
+      # its commits until it merges.
       - name: Check commit messages
         env:
           GH_TOKEN: ${{ github.token }}

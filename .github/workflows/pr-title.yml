@@ -24,7 +24,9 @@ jobs:
             tools/commits/scopes.mjs
             commitlint.config.mjs
 
-      # The allowed scopes are the scope-enum of commitlint.config.mjs.
+      # The allowed scopes are the scope-enum of commitlint.config.mjs in the
+      # PR's merge commit. commits.yml reads the base copy, so a scope a PR
+      # adds passes in its title and warns on its commits until it merges.
       - id: scopes
         run: |
           {
