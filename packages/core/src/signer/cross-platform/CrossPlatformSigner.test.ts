@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock, Mocked } from 'vitest';
 import { CrossPlatformSigner } from './CrossPlatformSigner.js';
 import { Communicator } from '../../communicator/index.js';
@@ -7,6 +8,7 @@ import type { AppMetadata, ProviderEventCallback, RequestArguments } from '../..
 import type { RPCResponseMessage, RPCResponse, RPCRequestMessage } from '../../messages/index.js';
 import { exportKeyToHexString, importKeyFromHexString, encryptContent, decryptContent } from '../../utils/index.js';
 import { fetchRPCRequest } from '../../utils/index.js';
+import { CALL_RULES_ADDRESS } from '../../constants.js';
 import { correlationIds } from '../../store/correlation-ids/store.js';
 import { getCallStatus, getCallStatusEIP5792 } from '../../rpc/wallet_sendCalls.js';
 import { RECONNECT_REQUIRED } from '../../messages/index.js';
@@ -18,6 +20,7 @@ vi.mock('../../communicator/index.js', () => ({
         waitForPopupLoaded: vi.fn(),
         postRequestAndWaitForResponse: vi.fn(),
         forceIframeReconnect: vi.fn(),
+        closeIdlePopup: vi.fn(),
         disconnect: vi.fn(),
     })),
 }));
@@ -60,6 +63,18 @@ const mockEncryptedData = {
     cipherText: new ArrayBuffer(8),
 };
 const mockCorrelationId = 'test-correlation-id';
+
+// vectors/call-rules.json: the landlord rule, and the checker the deployed CallRules' `predict` gives it.
+const RULE_VECTORS: Array<{ description: string; rule: `0x${string}`; checker: `0x${string}` }> = JSON.parse(
+    readFileSync(new URL('../../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULE_VECTORS.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULE_VECTORS.find((v) => v.description.startsWith('a one-line rule'))!;
+const RULE_CALL = {
+    target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    functionSignature: 'transfer(address,uint256)',
+    rule: LANDLORD.rule,
+};
 const mockMessageId = '12345678-1234-1234-1234-123456789012' as const;
 
 describe('CrossPlatformSigner', () => {
@@ -111,7 +126,11 @@ describe('CrossPlatformSigner', () => {
         (decryptContent as Mock).mockResolvedValue({
             result: { value: 'decrypted-value' },
         });
-        (fetchRPCRequest as Mock).mockResolvedValue('rpc-result');
+        // eth_getCode answers as a chain would for CallRules: code on Base Sepolia only, a
+        // stand-in for the real deployments.
+        (fetchRPCRequest as Mock).mockImplementation(async (request: { method: string }, rpcUrl: string) =>
+            request.method === 'eth_getCode' ? (rpcUrl.includes('base-sepolia') ? '0x6080604052' : '0x') : 'rpc-result'
+        );
 
         // Setup correlation ID mock
         vi.spyOn(correlationIds, 'get').mockReturnValue(mockCorrelationId);
@@ -1738,6 +1757,63 @@ describe('CrossPlatformSigner', () => {
             expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
         });
 
+        it.each([
+            ['names a different checker', { ...RULE_CALL, checker: ONE_LINE.checker }],
+            ['CallRules would refuse', { ...RULE_CALL, rule: `${LANDLORD.rule}800000` }],
+        ])('should reject a grant whose rule %s before opening a popup', async (_label, call) => {
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            const request: RequestArguments = {
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [call] },
+                    },
+                ],
+            };
+
+            await expect(unauthenticatedSigner.request(request)).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('permissions.calls[0].rule'),
+            });
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+        });
+
+        // There create(rule) would make nothing and approve would revert after the user signed.
+        it('should reject a rule on a chain with no CallRules code before opening a popup', async () => {
+            // Chain 1 is one the wallet supports, so what refuses the grant is CallRules being absent.
+            vi.spyOn(store, 'getState').mockReturnValue({
+                ...store.getState(),
+                chains: [{ id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' }],
+            });
+            const unauthenticatedSigner = new CrossPlatformSigner({
+                metadata: mockMetadata,
+                communicator: mockCommunicator,
+                callback: mockCallback,
+            });
+
+            await expect(
+                unauthenticatedSigner.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [RULE_CALL] },
+                            chainId: '0x1',
+                        },
+                    ],
+                })
+            ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('not available on chain 1') });
+            expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+        });
+
         it('should reject a grant whose selector and functionSignature disagree with -32602 before opening a popup', async () => {
             const unauthenticatedSigner = new CrossPlatformSigner({
                 metadata: mockMetadata,
@@ -3042,6 +3118,145 @@ describe('CrossPlatformSigner', () => {
                 },
                 mockCryptoKey
             );
+        });
+
+        // keys.jaw.id builds the grant batch from the params it receives, so the rule arrives whole,
+        // with the checker it makes written in: a keys build that predates rules then signs that
+        // checker, and its grant reverts rather than passing as an unchecked call.
+        it('should carry a call rule to keys.jaw.id with its checker written in', async () => {
+            vi.spyOn(store, 'getState').mockReturnValue({
+                account: {
+                    accounts: ['0x1234567890123456789012345678901234567890'],
+                    chain: { id: 84532 },
+                    capabilities: undefined,
+                },
+                chains: [{ id: 84532, rpcUrl: 'https://base-sepolia.rpc.com' }],
+                config: { metadata: mockMetadata, version: '1.0.0' },
+                keys: {},
+                callStatuses: {},
+            });
+            mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                id: mockMessageId,
+                requestId: mockMessageId,
+                correlationId: mockCorrelationId,
+                sender: 'peer-public-key-hex',
+                content: { encrypted: mockEncryptedData },
+                timestamp: new Date(),
+            } as RPCResponseMessage);
+            (decryptContent as Mock).mockResolvedValue({ result: { value: {} } } as RPCResponse);
+
+            await signer.request({
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [RULE_CALL] },
+                        chainId: '0x14a34',
+                    },
+                ],
+            });
+
+            const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
+                action: { params: Array<{ permissions: { calls: unknown[] } }> };
+            };
+            expect(sent.action.params[0].permissions.calls[0]).toEqual({ ...RULE_CALL, checker: LANDLORD.checker });
+        });
+
+        // The rule's chain is checked from the request the signer forwards, and the popup reads a
+        // chainId only as a string. A number is made hex first, so the screen opens on the chain
+        // that was checked rather than on the connected one.
+        describe('a rule with a numeric chainId', () => {
+            beforeEach(() => {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: {
+                        accounts: ['0x1234567890123456789012345678901234567890'],
+                        chain: { id: 1 },
+                        capabilities: undefined,
+                    },
+                    chains: [
+                        { id: 1, rpcUrl: 'https://eth-mainnet.rpc.com' },
+                        { id: 84532, rpcUrl: 'https://base-sepolia.rpc.com' },
+                    ],
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                });
+                mockCommunicator.postRequestAndWaitForResponse.mockResolvedValue({
+                    id: mockMessageId,
+                    requestId: mockMessageId,
+                    correlationId: mockCorrelationId,
+                    sender: 'peer-public-key-hex',
+                    content: { encrypted: mockEncryptedData },
+                    timestamp: new Date(),
+                } as RPCResponseMessage);
+                (decryptContent as Mock).mockResolvedValue({ result: { value: {} } } as RPCResponse);
+            });
+            const grant = (chainId: number) =>
+                signer.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [RULE_CALL] },
+                            chainId,
+                        },
+                    ],
+                } as never);
+
+            it('opens the popup on the chain it checked, sent as hex, from a dapp on another chain', async () => {
+                await grant(84532);
+
+                const sent = (encryptContent as Mock).mock.calls.at(-1)?.[0] as {
+                    action: { params: Array<{ chainId: unknown }> };
+                    chain: { id: number };
+                };
+                expect(sent.action.params[0].chainId).toBe('0x14a34');
+                expect(sent.chain.id).toBe(84532);
+            });
+
+            // The read runs while the transport opens, so a refusal comes after the popup has
+            // opened: nothing is sent, and the popup no request waits on is closed.
+            it('refuses it before sending on a chain with no CallRules code, and closes the popup', async () => {
+                await expect(grant(1)).rejects.toMatchObject({ code: -32602 });
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                expect(mockCommunicator.closeIdlePopup).toHaveBeenCalledTimes(1);
+            });
+
+            // Safari blocks a popup opened once the click's activation is spent, so window.open
+            // (inside waitForPopupLoaded) must not wait for the network read.
+            it('opens the transport without waiting for the deployment read', async () => {
+                let answer: (code: string) => void = () => undefined;
+                (fetchRPCRequest as Mock).mockImplementationOnce(
+                    () => new Promise<string>((resolve) => (answer = resolve))
+                );
+
+                const pending = grant(84532);
+                await vi.waitFor(() => expect(mockCommunicator.waitForPopupLoaded).toHaveBeenCalledWith());
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+
+                answer('0x6080604052');
+                await pending;
+                expect(mockCommunicator.postRequestAndWaitForResponse).toHaveBeenCalledTimes(1);
+                expect(mockCommunicator.closeIdlePopup).not.toHaveBeenCalled();
+            });
+
+            it('asks the grant chain, through its RPC, for the code at CallRules', async () => {
+                await grant(84532);
+                expect(fetchRPCRequest).toHaveBeenCalledWith(
+                    { method: 'eth_getCode', params: [CALL_RULES_ADDRESS, 'latest'] },
+                    'https://base-sepolia.rpc.com'
+                );
+            });
+
+            // Nothing then says the checker can be made, so the request is not sent on a guess.
+            it('refuses it before sending when the code cannot be read', async () => {
+                (fetchRPCRequest as Mock).mockRejectedValueOnce(new Error('rpc down'));
+                await expect(grant(84532)).rejects.toMatchObject({ code: -32603 });
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                expect(mockCommunicator.closeIdlePopup).toHaveBeenCalledTimes(1);
+            });
         });
 
         it('should include current chainId in encrypted content', async () => {

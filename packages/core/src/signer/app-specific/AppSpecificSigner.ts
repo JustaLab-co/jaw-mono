@@ -356,8 +356,14 @@ export class AppSpecificSigner extends JAWSigner {
             }
 
             case 'wallet_grantPermissions': {
-                const grantParams = request.params as WalletGrantPermissionsRequest['params'];
-                const permissionData = grantParams[0];
+                // No popup to open here, so the deployment read is awaited before the dialog shows.
+                if (normalized?.method === 'wallet_grantPermissions') await normalized.callRulesDeployed;
+
+                // The checked request, with each rule's checker written in, when a call has a rule.
+                const permissionData =
+                    normalized?.method === 'wallet_grantPermissions'
+                        ? normalized.params
+                        : (request.params as WalletGrantPermissionsRequest['params'])[0];
 
                 // Resolve chain: param chainId -> current chain -> defaultChainId
                 const resolvedChain = this.resolveChain(permissionData.chainId);

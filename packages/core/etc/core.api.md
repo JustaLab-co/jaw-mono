@@ -4,6 +4,7 @@
 
 ```ts
 
+import { AbiFunction } from 'viem';
 import { Address as Address_2 } from 'viem';
 import { Chain as Chain_2 } from 'viem';
 import { Client } from 'viem';
@@ -205,6 +206,9 @@ export function calculateDisplayTokenCost(gas: UserOpGasFields, quote: TokenQuot
 export function calculateTokenCostFromGas(gas: UserOpGasFields, quote: TokenQuote): bigint;
 
 // @public
+export const CALL_RULES_ADDRESS = "0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d";
+
+// @public
 export type CallPermission = {
     target: Address_2;
     selector: Hex;
@@ -217,6 +221,7 @@ export type CallPermissionDetail = {
     selector?: Hex;
     functionSignature?: string;
     checker?: Address_2;
+    rule?: Hex;
 };
 
 // @public
@@ -299,6 +304,7 @@ export function clearCapabilitiesCache(): void;
 // @public
 export class Communicator {
     constructor(input: CommunicatorOptions);
+    closeIdlePopup(): void;
     disconnect(): void;
     forceIframeReconnect(): void;
     onMessage<M extends Message>(predicate: (msg: Partial<M>) => boolean, input?: {
@@ -397,6 +403,15 @@ export function createSmartAccountForAddress(targetAddress: Address_2, account: 
 // @public (undocumented)
 export type CustomErrorArg<T> = ServerErrorOptions<T>;
 
+// @public
+export type DecodedRule = {
+    selector: Hex;
+    groups: RuleLine[][];
+};
+
+// @public
+export function decodeRule(rule: Hex): DecodedRule;
+
 // @public (undocumented)
 export function decrypt(sharedSecret: CryptoKey, input: EncryptedData): Promise<string>;
 
@@ -415,6 +430,9 @@ export function encodeApprovalCall(tokenAddress: Address_2, spender: Address_2, 
     value: bigint;
     data: Hex;
 };
+
+// @public
+export function encodeRule(spec: RuleSpec): Hex;
 
 // @public (undocumented)
 export function encrypt(sharedSecret: CryptoKey, plainText: string): Promise<EncryptedData>;
@@ -692,6 +710,17 @@ export class InvalidConfigurationException extends Error {
     static missingParameters(fields: string[]): InvalidConfigurationException;
 }
 
+// @public
+export class InvalidRuleError extends Error {
+    constructor(at: number, reason?: string);
+    readonly at: number;
+}
+
+// @public
+export class InvalidRuleSpecError extends Error {
+    constructor(message: string);
+}
+
 // Warning: (ae-forgotten-export) The symbol "ActionableInsufficientBalanceError" needs to be exported by the entry point index.d.ts
 //
 // @public (undocumented)
@@ -705,6 +734,9 @@ export function isMobile(userAgent?: string): boolean;
 
 // @public
 export function isReconnectRequiredFailure(error: unknown): boolean;
+
+// @public
+export function isRuleChecker(checker: Address_2, code: Hex | undefined): Hex | null;
 
 // @public
 export function isSafari(userAgent?: string): boolean;
@@ -896,6 +928,9 @@ export function lookupPasskeyFromBackend(credentialId: string, apiKey?: string, 
 
 // @public
 export const MAINNET_CHAINS: readonly Chain_2[];
+
+// @public
+export const MAX_RULE_BYTES = 8192;
 
 // @public (undocumented)
 export interface Message {
@@ -1121,6 +1156,12 @@ export interface PersonalSignRequestData {
     type: '0x45';
 }
 
+// @public
+export const PLAIN_SEND_SELECTOR: Hex;
+
+// @public
+export function predictRuleChecker(rule: Hex): Address_2;
+
 // @public (undocumented)
 export interface ProviderConnectInfo {
     // (undocumented)
@@ -1251,6 +1292,87 @@ export type RPCResponseNativeCurrency = {
     symbol?: string;
     decimal?: number;
 };
+
+// @public
+export const RULE_KIND: {
+    readonly ONE_OF: 0;
+    readonly WALLET_OR_ONE_OF: 8;
+    readonly AT_MOST: 2;
+    readonly AT_LEAST: 4;
+    readonly SIGNED_AT_MOST: 18;
+    readonly SIGNED_AT_LEAST: 20;
+    readonly VALUE_ONE_OF: 1;
+    readonly VALUE_AT_MOST: 3;
+    readonly VALUE_AT_LEAST: 5;
+};
+
+// @public
+export function ruleCheckerCode(rule: Hex): Hex;
+
+// @public
+export type RuleCondition = RuleSubject & RuleTest;
+
+// @public
+export function ruleCreateCalls(permissions: {
+    calls?: readonly unknown[];
+}): Array<{
+    to: Address_2;
+    data: Hex;
+}>;
+
+// @public
+export function ruleFromCheckerCode(code: Hex | undefined): Hex | null;
+
+// @public
+export type RuleKind = 0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x05 | 0x08 | 0x12 | 0x14;
+
+// @public
+export type RuleLine = {
+    kind: RuleKind;
+    index: number;
+    values: bigint[];
+};
+
+// @public
+export type RuleSpec = {
+    function: string | AbiFunction | Hex;
+    all?: readonly RuleCondition[];
+    anyOf?: readonly (readonly RuleCondition[])[];
+};
+
+// @public
+export type RuleSubject = {
+    arg: string | number;
+    eth?: never;
+} | {
+    eth: true;
+    arg?: never;
+};
+
+// @public
+export type RuleTest = {
+    oneOf: readonly RuleValue[];
+} | {
+    isWallet: true;
+    orOneOf?: readonly RuleValue[];
+} | {
+    atMost: bigint | number;
+    signed?: boolean;
+} | {
+    atLeast: bigint | number;
+    signed?: boolean;
+};
+
+// @public
+export type RuleValidation = {
+    valid: true;
+} | {
+    valid: false;
+    at: number;
+};
+
+// @public
+export type RuleValue = bigint | number | boolean | Hex;
 
 // @public
 export function sanitizeBridgeAppName(raw: string, maxLength?: number): string;
@@ -1680,6 +1802,9 @@ export interface UserOpGasFields {
     // (undocumented)
     verificationGasLimit: bigint;
 }
+
+// @public
+export function validateRule(rule: Hex): RuleValidation;
 
 // @public (undocumented)
 export function viemHttpErrorToProviderError(error: HttpRequestError): EthereumRpcError<any> | null;

@@ -10,6 +10,8 @@ import {
 import { Account } from './Account.js';
 import { Erc20EstimationError } from './erc20Paymaster.js';
 import { spenderPrefundCall } from './spenderPrefund.js';
+import { readFileSync } from 'node:fs';
+import { CALL_RULES_ADDRESS } from '../constants.js';
 import { serializeError } from '../errors/index.js';
 import { ERC20_PAYMASTER_ADDRESS, jawPaymasterUrl } from '../constants.js';
 
@@ -75,6 +77,14 @@ vi.mock('./smartAccount.js', () => ({
 
 // Partial: only the calls that reach the network are faked. The encoders stay
 // real, so a test that asserts on a built call is asserting on the real one.
+/** From vectors/call-rules.json: checkers from the deployed CallRules' `predict`, calldata from `cast calldata`. */
+const RULE_VECTORS: Array<{
+    description: string;
+    rule: `0x${string}`;
+    checker: `0x${string}`;
+    createCalldata: `0x${string}`;
+}> = JSON.parse(readFileSync(new URL('../../vectors/call-rules.json', import.meta.url), 'utf8')).valid;
+
 vi.mock('../rpc/permissions.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../rpc/permissions.js')>()),
     grantPermissions: vi.fn(),
@@ -1501,7 +1511,7 @@ describe('Account — ERC-20 paymaster approval', () => {
 
     let prepareUserOperation: ReturnType<typeof vi.fn>;
 
-    async function makeAccount() {
+    async function makeAccount(chainId = 1) {
         const { createSmartAccount } = await import('./smartAccount.js');
         vi.mocked(createSmartAccount).mockResolvedValue({
             address: '0x1234567890123456789012345678901234567890',
@@ -1510,9 +1520,9 @@ describe('Account — ERC-20 paymaster approval', () => {
 
         return await Account.fromLocalAccount(
             {
-                chainId: 1,
+                chainId,
                 apiKey: 'test',
-                paymasterUrl: PAYMASTER_URL,
+                paymasterUrl: jawPaymasterUrl(chainId, 'test'),
                 paymasterContext: { token: USDC },
             } as never,
             {
@@ -1636,6 +1646,32 @@ describe('Account — ERC-20 paymaster approval', () => {
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
+    });
+
+    // The create is part of what the grant costs, so the approval is sized with it in,
+    // the same way the prefund transfer is.
+    it('sizes the approval over the grant with its rule create in it, ahead of the approve', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+        const [vector] = RULE_VECTORS;
+        // No allowance yet, so the approval is sized; and CallRules' code at its address.
+        vi.mocked(createPublicClient).mockReturnValue({
+            readContract: vi.fn().mockResolvedValue(0n),
+            getCode: vi.fn().mockResolvedValue('0x6080604052'),
+        } as never);
+        const account = await makeAccount(84532);
+
+        await account.grantPermissions(9999999999, '0x2222222222222222222222222222222222222222', {
+            calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)', rule: vector.rule }],
+        });
+
+        const estimated = prepareUserOperation.mock.calls[0][0].calls as Array<{ to: string; data?: string }>;
+        const createAt = estimated.findIndex((c) => c.data === vector.createCalldata);
+        expect(createAt).toBeGreaterThanOrEqual(0);
+        expect(estimated[createAt].to).toBe(CALL_RULES_ADDRESS);
+        // `approve(Permission)` on the permission manager, the selector `cast sig` gives for the
+        // Solidity signature (vectors/permission-calls.json): it comes after the create.
+        expect(estimated.findIndex((c) => c.data?.startsWith('0x4afa25af'))).toBeGreaterThan(createAt);
     });
 
     it('sizes a permission send over the permission-manager call, not the raw calls', async () => {
@@ -2338,6 +2374,134 @@ describe('Account — prefunding the spender in the grant', () => {
         const elsewhere = { ...PREFUND, spender: '0x3333333333333333333333333333333333333333' as `0x${string}` };
 
         await expect(grant(await makeAccount(), { prefund: elsewhere })).rejects.toThrow(/not to the spender/);
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+});
+
+describe('Account — making a call rule in the grant', () => {
+    // Not the JAW ERC-20 paymaster, so no approval is sized and what is under test
+    // is the call array the grant sends.
+    const PAYMASTER_URL = 'https://api.pimlico.io/v2/1/rpc?apikey=x';
+    const SPENDER = '0x2222222222222222222222222222222222222222' as `0x${string}`;
+    const TOKEN = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as `0x${string}`;
+    const PREFUND = { token: TOKEN, spender: SPENDER, amount: 6_000n };
+    const LANDLORD = RULE_VECTORS.find((v) => v.description.startsWith('the landlord rule'))!;
+    const ONE_LINE = RULE_VECTORS.find((v) => v.description.startsWith('a one-line rule'))!;
+    const create = (v: (typeof RULE_VECTORS)[number]) => ({ to: CALL_RULES_ADDRESS, data: v.createCalldata });
+
+    function call(vector: (typeof RULE_VECTORS)[number], extra: Record<string, unknown> = {}) {
+        return { target: TOKEN, functionSignature: 'transfer(address,uint256)', rule: vector.rule, ...extra };
+    }
+
+    // Base Sepolia unless a test says otherwise. The chain is asked whether CallRules is deployed:
+    // here it answers with code on Base Sepolia only, as a stand-in for the real deployments.
+    async function makeAccount(chainId = 84532) {
+        const { createSmartAccount } = await import('./smartAccount.js');
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+
+        vi.mocked(createSmartAccount).mockResolvedValue({
+            address: '0x1234567890123456789012345678901234567890',
+            getAddress: vi.fn().mockResolvedValue('0x1234567890123456789012345678901234567890'),
+            signMessage: vi.fn(),
+            signTypedData: vi.fn(),
+        } as never);
+        // Enough for the prefund, which is checked rather than priced at the grant.
+        vi.mocked(createPublicClient).mockReturnValue({
+            readContract: vi.fn(async ({ args }: { args?: unknown[] }) =>
+                (args?.[0] as string)?.toLowerCase() === SPENDER.toLowerCase() ? 0n : 5_000_000n
+            ),
+            getGasPrice: vi.fn().mockResolvedValue(1_000_000n),
+            getCode: vi.fn(async ({ address }: { address: string }) =>
+                chainId === 84532 && address === CALL_RULES_ADDRESS ? '0x6080604052' : undefined
+            ),
+        } as never);
+        vi.mocked(fetchTokenQuotes).mockResolvedValue([{ tokenAddress: TOKEN, exchangeRate: 3_000_000_000n }] as never);
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+
+        return await Account.fromLocalAccount(
+            { chainId, apiKey: 'test', paymasterUrl: PAYMASTER_URL } as never,
+            { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
+        );
+    }
+
+    async function prepended(calls: unknown[], options?: Parameters<Account['grantPermissions']>[6], chainId?: number) {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        await (
+            await makeAccount(chainId)
+        ).grantPermissions(
+            9999999999,
+            SPENDER,
+            { calls, spends: [{ token: TOKEN, allowance: '10000000', unit: 'day' }] } as never,
+            undefined,
+            undefined,
+            undefined,
+            options
+        );
+        const sent = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] ?? [];
+        return Array.isArray(sent) ? sent : [sent];
+    }
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+    });
+
+    it('puts CallRules.create(rule) ahead of the approval, so one signature makes the rule and grants it', async () => {
+        expect(await prepended([call(LANDLORD)])).toEqual([create(LANDLORD)]);
+    });
+
+    it('makes each rule once, however many calls name it, in the order they first appear', async () => {
+        const upper = { ...call(LANDLORD), rule: LANDLORD.rule.toUpperCase().replace('0X', '0x') };
+        expect(await prepended([call(LANDLORD), call(ONE_LINE), upper])).toEqual([create(LANDLORD), create(ONE_LINE)]);
+    });
+
+    it('adds nothing for a checker that comes without a rule', async () => {
+        expect(await prepended([{ target: TOKEN, selector: '0xa9059cbb', checker: LANDLORD.checker }])).toEqual([]);
+    });
+
+    it('puts the creates after the prefund transfer, right before the approval', async () => {
+        expect(await prepended([call(LANDLORD)], { prefund: PREFUND })).toEqual([
+            spenderPrefundCall(PREFUND),
+            create(LANDLORD),
+        ]);
+    });
+
+    it('accepts the checker the rule makes when the call names it too', async () => {
+        expect(await prepended([call(LANDLORD, { checker: LANDLORD.checker.toLowerCase() })])).toEqual([
+            create(LANDLORD),
+        ]);
+    });
+
+    it('refuses a rule that names a different checker, before anything is sent', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
+        await expect(prepended([call(LANDLORD, { checker: ONE_LINE.checker })])).rejects.toMatchObject({
+            code: -32602,
+        });
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+
+    // Elsewhere create(rule) would make nothing and approve would revert after the user signed.
+    it('refuses a rule on a chain with no CallRules code, before anything is sent', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
+        await expect(prepended([call(LANDLORD)], undefined, 1)).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining('not available on chain 1'),
+        });
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+
+    it('leaves a grant with no rule alone on any chain', async () => {
+        expect(await prepended([{ target: TOKEN, selector: '0xa9059cbb' }], undefined, 1)).toEqual([]);
+    });
+
+    it('refuses a rule CallRules would refuse, before anything is sent', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
+        await expect(prepended([call(LANDLORD, { rule: `${LANDLORD.rule}800000` })])).rejects.toMatchObject({
+            code: -32602,
+        });
         expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
     });
 });

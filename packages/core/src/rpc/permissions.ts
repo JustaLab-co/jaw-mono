@@ -19,7 +19,15 @@ import { standardErrors } from '../errors/errors.js';
 import { restCall } from '../api/index.js';
 import { buildHandleJawRpcUrl, fetchRPCRequest } from '../utils/index.js';
 import type { RequestArguments } from '../provider/index.js';
-import { describeValue, isRecord, optionalHexAddress, requireHexBytes32, requireParamsObject } from './paramUtils.js';
+import {
+    describeValue,
+    isRecord,
+    optionalChainId,
+    optionalHexAddress,
+    requireHexBytes32,
+    requireParamsObject,
+} from './paramUtils.js';
+import { optionalCallRule } from '../callRules/grant.js';
 
 /**
  * ERC-7528 native token address convention
@@ -128,9 +136,17 @@ export type CallPermissionDetail = {
     /**
      * Contract the permission manager asks to approve each matching call, via
      * `canExecute`. Part of the permission hash. Defaults to the zero address,
-     * which means no checker. Always present on a grant response.
+     * which means no checker. Always present on a grant response. With a `rule`, it may be left out:
+     * it is worked out from the rule, and if sent it must be that address.
      */
     checker?: Address;
+    /**
+     * A CallRules rule (see `encodeRule`) the call must pass. The grant makes its checker with
+     * `CallRules.create(rule)` in the same batch, ahead of the approval, so the user still signs
+     * once, and the permission names `predictRuleChecker(rule)` as its checker. Refused before any
+     * popup when CallRules would refuse it. Not part of the permission or the response.
+     */
+    rule?: Hex;
 };
 
 /**
@@ -527,8 +543,9 @@ export function normalizePermissionNote(note: unknown): string | undefined {
 }
 
 /**
- * Refuses a grant whose call checker is not a 20-byte address, or whose call the grant screen
- * could misname (see resolveCallSelector), before any popup or dialog opens. A checker is part of
+ * Refuses a grant whose call checker is not a 20-byte address, whose rule CallRules would refuse or
+ * would make a different checker from the one named, or whose call the grant screen could misname
+ * (see resolveCallSelector), before any popup or dialog opens. A checker is part of
  * the permission the user signs, and a malformed one used to reach the grant screen, which drew
  * it, estimated a fee without it and failed only on Confirm.
  */
@@ -543,8 +560,60 @@ export function checkGrantPermissionsParams(params: unknown): void {
             GRANT_METHOD,
             `permissions.calls[${index}].checker`
         );
-        resolveCallSelector(call, index);
+        const ruled = optionalCallRule(call, index);
+        assertRuleForSelector(ruled?.rule, resolveCallSelector(call, index), index);
     });
+}
+
+/**
+ * Refuses, with -32602, a rule for a different function than its call. CallRules' checker passes
+ * only calls to the rule's own function (its first 4 bytes), so such a permission could never be
+ * used: it is a mistake in the request, better reported to the app than drawn on the grant screen.
+ * An entry for any function is left alone: there a rule is how the entry is narrowed to one.
+ */
+function assertRuleForSelector(rule: Hex | undefined, selector: Hex, index: number): void {
+    if (!rule || selector.toLowerCase() === ANY_FN_SEL) return;
+    const ruleSelector = rule.slice(0, 10).toLowerCase();
+    if (ruleSelector !== selector.toLowerCase()) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: permissions.calls[${index}].rule is for the function ${ruleSelector}, but the call is for ${selector.toLowerCase()}, so no call could pass it`
+        );
+    }
+}
+
+/** A grant request after `normalizeGrantPermissionsParams`: each call with a rule names its checker. */
+export type NormalizedGrantPermissionsParams = WalletGrantPermissionsRequest['params'][0];
+
+/**
+ * `checkGrantPermissionsParams`, then the grant request with the checker of every call that has a
+ * rule written in, so the request that leaves the SDK already names what the batch will make. A
+ * wallet that does not know `rule` then signs the rule's checker, and its grant reverts instead
+ * of passing as an unchecked call; and the grant screen shows the checker it signs. Undefined
+ * when no call has a rule, so every other grant is forwarded exactly as the dapp sent it.
+ *
+ * Its `chainId` is hex, as wallet_sendCalls' is. The signer checks the rule's chain from this
+ * request and forwards the same one, and the popup reads a `chainId` only as a string: a number
+ * would pass the check on Base Sepolia and open the screen on the connected chain.
+ */
+export function normalizeGrantPermissionsParams(params: unknown): NormalizedGrantPermissionsParams | undefined {
+    checkGrantPermissionsParams(params);
+    const request = (params as NormalizedGrantPermissionsParams[] | undefined)?.[0];
+    const calls = request?.permissions?.calls;
+    if (!request || !Array.isArray(calls) || !calls.some((call) => isRecord(call) && call.rule != null)) {
+        return undefined;
+    }
+    const chainId = optionalChainId(request.chainId, GRANT_METHOD);
+    return {
+        ...request,
+        ...(chainId !== undefined && { chainId }),
+        permissions: {
+            ...request.permissions,
+            calls: calls.map((call, index) => {
+                const ruled = optionalCallRule(call, index);
+                return ruled && call.checker == null ? { ...call, checker: ruled.checker } : call;
+            }),
+        },
+    };
 }
 
 /**
@@ -829,7 +898,12 @@ function apiPermissionsToPermission(
 
         // The checker is part of the permission hash, so a malformed one would
         // grant a permission no caller can rebuild.
-        const checker = optionalHexAddress(call.checker, GRANT_METHOD, `permissions.calls[${index}].checker`);
+        const named = optionalHexAddress(call.checker, GRANT_METHOD, `permissions.calls[${index}].checker`);
+        // Checked here too, so keys.jaw.id refuses a rule from an SDK without the signer's check. A
+        // call with a rule and no checker names the rule's checker, which the batch makes.
+        const ruled = optionalCallRule(call, index);
+        assertRuleForSelector(ruled?.rule, selector, index);
+        const checker = named ?? ruled?.checker;
 
         return {
             target: call.target,

@@ -31,5 +31,17 @@ export const CONTRACT_VERSION = '1';
 
 export const PERMISSIONS_MANAGER_ADDRESS = '0xf1b40E3D5701C04d86F7828f0EB367B9C90901D8';
 
+/**
+ * CallRules (JustaLab-co/call-checkers v2). It makes a call checker from rule bytes:
+ * `create(rule)` deploys it and `predict(rule)` says where. It is deployed with CREATE2 through the
+ * Safe singleton factory, so it has this address on every chain it is deployed to, and code at this
+ * address can only be CallRules. Which chains have it is read from the chain at grant time, not
+ * listed here.
+ */
+export const CALL_RULES_ADDRESS = '0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d';
+
+/** The longest rule CallRules accepts, in bytes. Mirrors `CallRules.MAX_RULE_BYTES`. */
+export const MAX_RULE_BYTES = 8192;
+
 export const EIP7702_CODE_PREFIX = '0xef0100';
 export const ERC20_PAYMASTER_ADDRESS = '0xcCE758d01775d6c9fc822A4e33B70f019DBDc963';

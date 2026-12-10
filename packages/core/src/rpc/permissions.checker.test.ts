@@ -7,6 +7,7 @@
  * Only the network is mocked: the bundler send, the receipt read and the relay
  * call. The encoder and the event decode are real.
  */
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
     decodeFunctionData,
@@ -37,8 +38,12 @@ import { restCall } from '../api/index.js';
 import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import type { Chain } from '../store/index.js';
 import {
+    ANY_FN_SEL,
     buildGrantPermissionCall,
+    checkGrantPermissionsParams,
+    EMPTY_CALLDATA_FN_SEL,
     grantPermissions,
+    normalizeGrantPermissionsParams,
     SPEND_PERMISSIONS_MANAGER_ABI,
     TOKEN_FUNCTIONS,
     type PermissionsDetail,
@@ -389,4 +394,192 @@ describe('a call the grant screen could misname', () => {
             }
         }
     );
+});
+
+/** From vectors/call-rules.json: each checker is what the deployed CallRules' `predict` returned. */
+const RULES: Array<{ description: string; rule: Hex; checker: Address }> = JSON.parse(
+    readFileSync(new URL('../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULES.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULES.find((v) => v.description.startsWith('a one-line rule'))!;
+const PLAIN_SEND = RULES.find((v) => v.description.startsWith('a plain send'))!;
+
+describe('a call rule on wallet_grantPermissions', () => {
+    const ruled = (extra: Record<string, unknown> = {}) => ({
+        target: TARGET,
+        functionSignature: 'transfer(address,uint256)',
+        rule: LANDLORD.rule,
+        ...extra,
+    });
+    const params = (call: unknown) => [{ expiry: 2000000000, spender: SPENDER, permissions: { calls: [call] } }];
+
+    // The batch makes the rule's checker, so the permission has to name that one.
+    it('fills in the checker the rule makes, in the approve, the relay and the response', async () => {
+        const response = await grant([ruled()]);
+
+        expect(approvedPermission().calls[0].checker).toBe(LANDLORD.checker);
+        const relayBody = vi.mocked(restCall).mock.calls[0][2] as { calls: Array<{ checker: Address }> };
+        expect(relayBody.calls[0].checker).toBe(LANDLORD.checker);
+        expect(response.calls[0].checker).toBe(LANDLORD.checker);
+    });
+
+    it('fills it in for the fee estimate too', () => {
+        const { data } = buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, { calls: [ruled()] });
+        const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
+        if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
+        expect(decoded.args[0].calls[0].checker).toBe(LANDLORD.checker);
+    });
+
+    it('accepts the checker the rule makes, in any case', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ checker: LANDLORD.checker })))).not.toThrow();
+        expect(() =>
+            checkGrantPermissionsParams(params(ruled({ checker: LANDLORD.checker.toLowerCase() })))
+        ).not.toThrow();
+    });
+
+    // Otherwise the batch would make one contract and the permission approve another.
+    it('is refused with -32602 when the call names a different checker', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ checker: ONE_LINE.checker })))).toThrow(
+            expect.objectContaining({
+                code: -32602,
+                message: expect.stringContaining(`makes the checker ${LANDLORD.checker}`),
+            })
+        );
+    });
+
+    it('is refused with -32602, and the byte it fails at, when CallRules would refuse the rule', () => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ rule: `${LANDLORD.rule}800000` })))).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining('invalid at byte 74') })
+        );
+    });
+
+    it.each(['0x123', 'a9059cbb000001', 42])('is refused with -32602 when the rule is not hex bytes: %s', (rule) => {
+        expect(() => checkGrantPermissionsParams(params(ruled({ rule })))).toThrow(
+            expect.objectContaining({ code: -32602, message: expect.stringContaining('permissions.calls[0].rule') })
+        );
+    });
+
+    it("is refused on Grant with nothing sent, from a host that skipped the signer's check", async () => {
+        await expect(grant([ruled({ checker: ONE_LINE.checker })])).rejects.toMatchObject({ code: -32602 });
+        expect(sendTransaction).not.toHaveBeenCalled();
+    });
+
+    it('leaves a checker with no rule exactly as it was', () => {
+        expect(() =>
+            checkGrantPermissionsParams(params({ target: TARGET, selector: '0xa9059cbb', checker: CHECKER }))
+        ).not.toThrow();
+        const { data } = buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, {
+            calls: [{ target: TARGET, selector: '0xa9059cbb', checker: CHECKER }],
+        });
+        const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
+        if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
+        expect(decoded.args[0].calls[0].checker).toBe(CHECKER);
+    });
+
+    // CallRules passes only calls to the rule's own function, so a rule for another function would
+    // make a permission no call can use. The app hears about it, rather than the user signing it.
+    describe('for a different function than its call', () => {
+        // `cast sig "approve(address,uint256)"`; the landlord rule is for transfer, 0xa9059cbb.
+        const onApprove = ruled({ functionSignature: 'approve(address,uint256)' });
+
+        it('is refused with -32602, naming both functions', () => {
+            expect(() => checkGrantPermissionsParams(params(onApprove))).toThrow(
+                expect.objectContaining({
+                    code: -32602,
+                    message: expect.stringContaining(
+                        'permissions.calls[0].rule is for the function 0xa9059cbb, but the call is for 0x095ea7b3'
+                    ),
+                })
+            );
+        });
+
+        it('is refused for the fee estimate, and on Grant with nothing sent', async () => {
+            expect(() => buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, { calls: [onApprove] })).toThrow(
+                expect.objectContaining({ code: -32602 })
+            );
+            await expect(grant([onApprove])).rejects.toMatchObject({ code: -32602 });
+            expect(sendTransaction).not.toHaveBeenCalled();
+        });
+
+        // There the rule is what narrows the entry to one function.
+        it('is accepted on an entry for any function', () => {
+            expect(() =>
+                checkGrantPermissionsParams(params({ target: TARGET, selector: ANY_FN_SEL, rule: LANDLORD.rule }))
+            ).not.toThrow();
+        });
+
+        it('accepts a plain-send rule on a plain-send call', () => {
+            expect(() =>
+                checkGrantPermissionsParams(
+                    params({ target: TARGET, selector: EMPTY_CALLDATA_FN_SEL, rule: PLAIN_SEND.rule })
+                )
+            ).not.toThrow();
+        });
+    });
+});
+
+describe('normalizeGrantPermissionsParams', () => {
+    const request = (calls: unknown[]) => ({
+        expiry: 2000000000,
+        spender: SPENDER,
+        chainId: '0x14a34',
+        note: 'rent',
+        permissions: { calls, spends: [{ token: TARGET, allowance: '0x1', unit: 'day' }] },
+    });
+
+    // So every grant without a rule reaches the wallet exactly as the dapp sent it.
+    it('is undefined for a grant with no rule', () => {
+        expect(
+            normalizeGrantPermissionsParams([request([{ target: TARGET, selector: '0xa9059cbb' }])])
+        ).toBeUndefined();
+        expect(normalizeGrantPermissionsParams([request([])])).toBeUndefined();
+        expect(normalizeGrantPermissionsParams([])).toBeUndefined();
+        expect(normalizeGrantPermissionsParams(undefined)).toBeUndefined();
+    });
+
+    // An older wallet that ignores `rule` then signs the rule's checker, so its grant reverts
+    // instead of passing as an unchecked call, and the screen shows the checker that is signed.
+    it('writes in the checker of each call with a rule and no checker, and changes nothing else', () => {
+        const plain = { target: TARGET, selector: '0xa9059cbb' };
+        const named = {
+            target: TARGET,
+            selector: '0xa9059cbb',
+            rule: ONE_LINE.rule,
+            checker: ONE_LINE.checker.toLowerCase(),
+        };
+        const bare = { target: TARGET, selector: '0xa9059cbb', rule: LANDLORD.rule };
+        const original = request([plain, named, bare]);
+
+        expect(normalizeGrantPermissionsParams([original])).toEqual({
+            ...original,
+            permissions: { ...original.permissions, calls: [plain, named, { ...bare, checker: LANDLORD.checker }] },
+        });
+        // The dapp's request is left as it was.
+        expect(original.permissions.calls[2]).not.toHaveProperty('checker');
+    });
+
+    // The popup reads a chainId only as a string, so the one checked and forwarded is hex.
+    it('writes the chainId as hex, and refuses one that is not a chain', () => {
+        const filled = (chainId: unknown) =>
+            normalizeGrantPermissionsParams([
+                { ...request([{ target: TARGET, selector: '0xa9059cbb', rule: LANDLORD.rule }]), chainId },
+            ])?.chainId;
+
+        expect(filled(84532)).toBe('0x14a34');
+        expect(filled(84532n)).toBe('0x14a34');
+        expect(filled('0x14a34')).toBe('0x14a34');
+        expect(filled(undefined)).toBeUndefined();
+        expect(() => filled(0)).toThrow(expect.objectContaining({ code: -32602 }));
+    });
+
+    it('refuses what checkGrantPermissionsParams refuses', () => {
+        expect(() =>
+            normalizeGrantPermissionsParams([
+                request([{ target: TARGET, rule: LANDLORD.rule, checker: ONE_LINE.checker }]),
+            ])
+        ).toThrow(expect.objectContaining({ code: -32602 }));
+        expect(() => normalizeGrantPermissionsParams([{ ...request([]), note: 'a\nb' }])).toThrow(
+            expect.objectContaining({ code: -32602 })
+        );
+    });
 });

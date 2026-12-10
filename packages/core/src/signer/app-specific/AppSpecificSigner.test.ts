@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi, beforeEach, afterEach, Mock } from 'vitest';
 import { AppSpecificSigner } from './AppSpecificSigner.js';
 import { store } from '../../store/index.js';
@@ -38,6 +39,18 @@ vi.mock('../../rpc/permissions.js', async (importOriginal) => {
 });
 
 const mockCorrelationId = 'test-correlation-id';
+
+// vectors/call-rules.json: the landlord rule, and the checker the deployed CallRules' `predict` gives it.
+const RULE_VECTORS: Array<{ description: string; rule: `0x${string}`; checker: `0x${string}` }> = JSON.parse(
+    readFileSync(new URL('../../../vectors/call-rules.json', import.meta.url), 'utf8')
+).valid;
+const LANDLORD = RULE_VECTORS.find((v) => v.description.startsWith('the landlord rule'))!;
+const ONE_LINE = RULE_VECTORS.find((v) => v.description.startsWith('a one-line rule'))!;
+const RULE_CALL = {
+    target: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+    functionSignature: 'transfer(address,uint256)',
+    rule: LANDLORD.rule,
+};
 
 describe('AppSpecificSigner', () => {
     let signer: AppSpecificSigner;
@@ -1431,6 +1444,99 @@ describe('AppSpecificSigner', () => {
                     ],
                 } as never)
             ).rejects.toMatchObject({ code: -32602, message: expect.stringContaining('permissions.calls[1].checker') });
+
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        // The rule's checker is made by the batch, so a permission naming another checker would
+        // approve a contract the batch never made. Refused before the dialog, like a malformed checker.
+        it.each([
+            ['names a different checker', { ...RULE_CALL, checker: ONE_LINE.checker }],
+            ['CallRules would refuse', { ...RULE_CALL, rule: `${LANDLORD.rule}800000` }],
+        ])('rejects a grant whose rule %s, and opens no dialog', async (_label, call) => {
+            await expect(
+                signer.request({
+                    method: 'wallet_grantPermissions',
+                    params: [
+                        {
+                            expiry: 2_000_000_000,
+                            spender: '0x2222222222222222222222222222222222222222',
+                            permissions: { calls: [call] },
+                        },
+                    ],
+                } as never)
+            ).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('permissions.calls[0].rule'),
+            });
+
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        // The chain is asked whether CallRules is deployed, through its RPC: here it answers with
+        // code on Base Sepolia only, a stand-in for the real deployments.
+        beforeEach(() => {
+            (fetchRPCRequest as Mock).mockImplementation(async (request: { method: string }, rpcUrl: string) =>
+                request.method === 'eth_getCode' ? (rpcUrl.includes('base-sepolia') ? '0x6080604052' : '0x') : undefined
+            );
+        });
+
+        // Base Sepolia added to the chains the store knows.
+        const onBaseSepolia = () => {
+            const state = store.getState();
+            vi.spyOn(store, 'getState').mockReturnValue({
+                ...state,
+                chains: [...(state.chains ?? []), { id: 84532, rpcUrl: 'https://base-sepolia.test.com' }],
+            });
+        };
+        const grantWith = (call: unknown, chainId?: string) =>
+            signer.request({
+                method: 'wallet_grantPermissions',
+                params: [
+                    {
+                        expiry: 2_000_000_000,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        permissions: { calls: [call] },
+                        ...(chainId ? { chainId } : {}),
+                    },
+                ],
+            } as never);
+
+        // The dialog renders the permissions it is handed and Account.grantPermissions builds the
+        // batch from them, so the rule reaches it whole, with the checker it makes written in: the
+        // screen shows the checker the user signs.
+        it('hands the grant dialog the rule with its checker written in', async () => {
+            onBaseSepolia();
+            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+
+            await grantWith(RULE_CALL, '0x14a34');
+
+            const uiRequest = vi.mocked(mockUIHandler.request).mock.calls[0][0] as unknown as {
+                data: { chainId: number; permissions: { calls: unknown[] } };
+            };
+            expect(uiRequest.data.chainId).toBe(84532);
+            expect(uiRequest.data.permissions.calls[0]).toEqual({ ...RULE_CALL, checker: LANDLORD.checker });
+        });
+
+        it('hands the grant dialog the checker the dapp named for its rule, as it was named', async () => {
+            onBaseSepolia();
+            vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+            const named = { ...RULE_CALL, checker: LANDLORD.checker.toLowerCase() };
+
+            await grantWith(named, '0x14a34');
+
+            const uiRequest = vi.mocked(mockUIHandler.request).mock.calls[0][0] as unknown as {
+                data: { permissions: { calls: unknown[] } };
+            };
+            expect(uiRequest.data.permissions.calls[0]).toEqual(named);
+        });
+
+        // There create(rule) would make nothing and approve would revert after the user signed.
+        it('rejects a rule on a chain with no CallRules code, and opens no dialog', async () => {
+            await expect(grantWith(RULE_CALL, '0x1')).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('not available on chain 1'),
+            });
 
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });

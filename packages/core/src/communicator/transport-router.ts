@@ -145,6 +145,12 @@ export class TransportRouter implements TransportRouterContract {
         this.popup?.setTheme(theme);
     }
 
+    /** Close the popup, if one is open. The next request opens a new one. */
+    closePopup(): void {
+        this.popup?.destroy();
+        this.popup = null;
+    }
+
     destroyAll(): void {
         this.popup?.destroy();
         this.popup = null;

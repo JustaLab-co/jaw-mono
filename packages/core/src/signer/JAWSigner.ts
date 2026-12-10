@@ -18,10 +18,12 @@ import {
 import { normalizeSendCallsParams, type NormalizedSendCallsParams } from '../rpc/sendCallsParams.js';
 import { normalizeSendTransactionParams, type NormalizedSendTransactionParams } from '../rpc/sendTransactionParams.js';
 import {
-    checkGrantPermissionsParams,
+    normalizeGrantPermissionsParams,
+    type NormalizedGrantPermissionsParams,
     normalizeRevokePermissionsParams,
     type NormalizedRevokePermissionsParams,
 } from '../rpc/permissions.js';
+import { assertCallRulesDeployed } from '../callRules/grant.js';
 import { handleGetCallsStatusRequest } from '../rpc/wallet_getCallStatus.js';
 import { handleGetAssetsRequest } from '../rpc/wallet_getAssets.js';
 import { handleGetCallsHistoryRequest } from '../rpc/wallet_getCallsHistory.js';
@@ -61,6 +63,17 @@ export type NormalizedSigningParams =
     | { method: 'wallet_sendCalls'; params: NormalizedSendCallsParams }
     | { method: 'eth_sendTransaction'; params: NormalizedSendTransactionParams }
     | { method: 'wallet_revokePermissions'; params: NormalizedRevokePermissionsParams }
+    | {
+          method: 'wallet_grantPermissions';
+          params: NormalizedGrantPermissionsParams;
+          /**
+           * For a grant with a call rule, the read of whether CallRules is deployed on its
+           * chain, started but not awaited. A signer awaits it before the request is sent:
+           * awaiting it here would put a network read between the dapp's click and the
+           * popup's `window.open`, which Safari then blocks.
+           */
+          callRulesDeployed?: Promise<void>;
+      }
     | { method: 'wallet_addFunds'; params: NormalizedAddFundsParams }
     | { method: 'wallet_derivePrivacyKeys'; params: NormalizedDerivePrivacyKeysParams };
 
@@ -127,7 +140,7 @@ export abstract class JAWSigner implements Signer {
      * never affects the signing flow.
      */
     private async dispatchSigningRequest(request: RequestArguments): Promise<unknown> {
-        const normalized = this.validateSigningRequest(request);
+        const normalized = await this.validateSigningRequest(request);
         const result = await this.handleSigningRequest(request, normalized);
         try {
             this.reportSignature(request);
@@ -170,7 +183,7 @@ export abstract class JAWSigner implements Signer {
         }
     }
 
-    private validateSigningRequest(request: RequestArguments): NormalizedSigningParams | undefined {
+    private async validateSigningRequest(request: RequestArguments): Promise<NormalizedSigningParams | undefined> {
         switch (request.method) {
             case 'eth_signTypedData_v4':
                 assertSignableTypedData((request.params as unknown[] | undefined)?.[1]);
@@ -196,9 +209,25 @@ export abstract class JAWSigner implements Signer {
             // its functionSignature while the selector is what gets signed. So a malformed checker, or
             // a selector and signature that disagree, is refused with -32602 here, in both modes,
             // rather than drawn on the grant screen.
-            case 'wallet_grantPermissions':
-                checkGrantPermissionsParams(request.params);
-                return undefined;
+            //
+            // A call with a rule also gets its checker written in here, so the screen and any wallet,
+            // one that predates rules included, sign the checker the grant batch makes. And a rule
+            // is refused on a chain CallRules is not deployed on, where the grant would revert. The
+            // chain is asked through its RPC, a read that runs while the transport opens: the signer
+            // awaits it before sending the request (see `callRulesDeployed`).
+            case 'wallet_grantPermissions': {
+                const filled = normalizeGrantPermissionsParams(request.params);
+                if (!filled) return undefined;
+                const chain = this.resolveChain(filled.chainId);
+                const callRulesDeployed = assertCallRulesDeployed(chain.id, async (address) => {
+                    if (!chain.rpcUrl) throw new Error(`no RPC URL for chain ${chain.id}`);
+                    return fetchRPCRequest({ method: 'eth_getCode', params: [address, 'latest'] }, chain.rpcUrl);
+                });
+                // Marked handled, so a request that fails before a signer awaits it reports only its
+                // own error. Awaiting it still throws the read's.
+                callRulesDeployed.catch(() => undefined);
+                return { method: 'wallet_grantPermissions', params: filled, callRulesDeployed };
+            }
 
             // Runs before handleSigningRequest, so a missing or malformed permission id is
             // refused with -32602 instead of opening a window over an empty permission.

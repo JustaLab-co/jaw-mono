@@ -332,6 +332,15 @@ export class Communicator {
     };
 
     /**
+     * Close the popup when no request is waiting on it: one opened for a request the signer
+     * then refused before sending it, which would otherwise stay open and empty. The iframe
+     * dialog needs nothing: it shows only when a request is posted.
+     */
+    closeIdlePopup(): void {
+        if (this.inflight.size === 0) this.router.closePopup();
+    }
+
+    /**
      * Post request and wait for response
      * @param request - The request message with an ID
      * @returns Promise resolving to the response message
