@@ -314,6 +314,34 @@ describe('describeRule: warnings', () => {
     expect(warnings(describeRule(LANDLORD, context({ signature: TRANSFER })))).toEqual([]);
   });
 
+  // The permission manager charges a call's ETH to the permission's native spend limit and refuses
+  // ETH a permission has no limit for, so that limit is what bounds a rule with no ETH line.
+  describe("a payable function with no ETH line, and the permission's ETH spend limit", () => {
+    const payable = () =>
+      describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE }, { nativeSpendLimit: null }));
+    const plainSend = (nativeSpendLimit: string | null) =>
+      describeRule(rule('0xe0e0e0e0', []), context({ selector: '0xe0e0e0e0' }, { nativeSpendLimit }));
+
+    it('says nothing about ETH when the permission has no ETH spend limit: no ETH can be sent', () => {
+      expect(warnings(payable()).filter((w) => /ETH/.test(w))).toEqual([]);
+      expect(warnings(plainSend(null)).filter((w) => /ETH/.test(w))).toEqual([]);
+    });
+
+    it('says each call can send ETH up to the spend limit when there is one', () => {
+      const text = describeRule(
+        SWAP_RECIPIENT,
+        context({ signature: EXACT_INPUT_SINGLE }, { nativeSpendLimit: '0.01 ETH per day' })
+      );
+      has(text, /Each call can send ETH up to the spend limit \(0\.01 ETH per day\)/);
+      expect(warnings(text).some((w) => /Any amount/.test(w))).toBe(false);
+      has(plainSend('0.5 ETH per week'), /up to the spend limit \(0\.5 ETH per week\)/);
+    });
+
+    it('keeps the unbounded warning when the host does not say', () => {
+      has(describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE })), /Any amount of ETH/);
+    });
+  });
+
   it('an amount bound on an entry for any contract', () => {
     has(describeRule(LANDLORD, context({ target: ANY_TARGET, selector: '0xa9059cbb' })), /allows any contract/);
   });
