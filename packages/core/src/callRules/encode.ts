@@ -89,6 +89,8 @@ type Layout = {
     /** Offset words of dynamic arguments, by word. A "one of" on one pins it. */
     offsets: Set<number>;
     payable: boolean;
+    /** The function's parameters, to say what a name that reads no field was meant to be. */
+    inputs: readonly AbiParameter[];
 };
 
 const fail = (message: string): never => {
@@ -183,7 +185,7 @@ function layoutOf(fn: AbiFunction): Layout {
     }
     // Positions work as names too: '0.3' as well as 'params.recipient'.
     fn.inputs.forEach((input, i) => aliasPositions(input, [String(i)], [input.name || String(i)], byPath));
-    return { byPath, byWord, offsets, payable: fn.stateMutability === 'payable' };
+    return { byPath, byWord, offsets, payable: fn.stateMutability === 'payable', inputs: fn.inputs };
 }
 
 function aliasPositions(param: AbiParameter, byIndex: string[], byName: string[], byPath: Map<string, Field>): void {
@@ -371,6 +373,8 @@ function fieldOf(arg: string | number, where: string, layout: Layout | null, one
     }
     const field = layout.byPath.get(arg);
     if (!field) {
+        const missing = missingSegment(layout.inputs, arg);
+        if (missing) return fail(`${where}: ${missing}`);
         return fail(
             `${where}: "${arg}" is not a fixed-size argument or a field of a struct a rule can read; values behind an offset can't be checked`
         );
@@ -380,6 +384,41 @@ function fieldOf(arg: string | number, where: string, layout: Layout | null, one
         return fail(`${where}: "${arg}" is word ${field.word}, past the 255 words a rule can read`);
     }
     return field;
+}
+
+/**
+ * Why a name or position path names no parameter of the function, or null when it names one,
+ * readable or not. A signature written without argument names, as a permission's
+ * `functionSignature` is, has only positions, so that is said along with how to fix it.
+ */
+function missingSegment(inputs: readonly AbiParameter[], path: string): string | null {
+    let params: readonly AbiParameter[] = inputs;
+    let current: AbiParameter | null = null;
+    let at = '';
+    for (const segment of path.split('.')) {
+        const array = current && /^(.*)\[(\d*)\]$/.exec(current.type);
+        if (current && array) {
+            if (!/^\d+$/.test(segment) || (array[2] !== '' && Number(segment) >= Number(array[2]))) {
+                return `"${path}": ${at} is an array, and "${segment}" is not an element of it`;
+            }
+            current = { ...current, type: array[1] } as AbiParameter;
+            at = `${at}.${segment}`;
+            continue;
+        }
+        if (current) params = componentsOf(current);
+        const found = params.find((p, i) => p.name === segment || String(i) === segment);
+        if (!found) {
+            const names = params.map((p) => p.name).filter((name): name is string => !!name);
+            const where = current ? `${at} has no field named "${segment}"` : `no argument named "${segment}"`;
+            if (names.length === 0) {
+                return `${where}: the signature names none of ${current ? 'its fields' : 'the arguments'}. Name them, as in transfer(address to, uint256 amount), or use a position, as in arg: 0`;
+            }
+            return `${where}; ${current ? 'its fields' : 'the arguments'} are ${names.join(', ')}`;
+        }
+        current = found;
+        at = at ? `${at}.${segment}` : segment;
+    }
+    return null;
 }
 
 /** Lines that read the same word the same way must all pass, so they merge into one. */

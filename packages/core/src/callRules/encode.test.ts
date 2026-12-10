@@ -210,6 +210,44 @@ describe('encodeRule: smallest form', () => {
 });
 
 describe('encodeRule: rule-writing requirements, with the ABI', () => {
+    // A name that is in no parameter is a different mistake from one behind an offset, and is told apart.
+    describe('a name the function does not have', () => {
+        it('says the signature names no arguments, and how to name them, when it has only types', () => {
+            refused(
+                { function: 'transfer(address,uint256)', all: [{ arg: 'to', oneOf: [PLUMBER] }] },
+                /no argument named "to": the signature names none of the arguments\. Name them, as in transfer\(address to, uint256 amount\), or use a position, as in arg: 0/
+            );
+        });
+
+        it('lists the arguments for a name that is not one of them', () => {
+            refused(
+                { function: TRANSFER, all: [{ arg: 'recipient', oneOf: [PLUMBER] }] },
+                /no argument named "recipient"; the arguments are to, amount/
+            );
+        });
+
+        it("lists a struct's fields for a field it does not have", () => {
+            refused(
+                { function: EXACT_INPUT, all: [{ arg: 'params.recipeint', isWallet: true }] },
+                /params has no field named "recipeint"; its fields are path, recipient, amountIn, amountOutMinimum/
+            );
+        });
+
+        it('says an index is not an element of a fixed-size array', () => {
+            refused(
+                { function: 'f(uint256[3] xs)', all: [{ arg: 'xs.3', atMost: 5n }] },
+                /"xs\.3": xs is an array, and "3" is not an element of it/
+            );
+        });
+
+        it('still says "behind an offset" for a name the function has but a rule can\'t read', () => {
+            refused(
+                { function: 'multi(address[] to, uint256 amount)', all: [{ arg: 'to.0', oneOf: [PLUMBER] }] },
+                /behind an offset/
+            );
+        });
+    });
+
     it('reads only head words: never what sits behind an offset', () => {
         refused({ function: EXACT_INPUT, all: [{ arg: 'params.path', oneOf: ['0x12'] }] }, /behind an offset/);
         refused(
