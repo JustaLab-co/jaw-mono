@@ -104,12 +104,13 @@ describe('the grant screen and a call rule the grant makes', () => {
     expect(html).not.toContain('Checked by');
   });
 
-  it('warns, in amber, on a rule for another function, and keeps the checker copyable', () => {
+  // The checker's address and its copy button are in the info popover (Sections.rule.test.tsx).
+  it('warns, in amber, on a rule for another function, and keeps the checker one tap away', () => {
     const html = render({ ...landlord, selector: '0x095ea7b3', functionSignature: 'approve(address,uint256)' });
 
     expect(html).toContain('Blocks every call to this function');
     expect(html).toContain('text-warning');
-    expect(html).toContain('Copy checker address');
+    expect(html).toContain('aria-label="About this check"');
   });
 
   it('reads a rule that does not make the named checker as a custom check', () => {

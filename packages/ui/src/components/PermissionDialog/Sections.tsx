@@ -1,8 +1,10 @@
 'use client';
 
+import { useState } from 'react';
 import { Info, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../ui/accordion';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { AccountAvatar } from '../AccountAvatar';
 import { TokenIcon } from '../TokenIcon';
 import { Skeleton } from '../ui/skeleton';
@@ -268,6 +270,13 @@ export { hasChecker };
 const CHECKER_INFO =
   "Before each call to this function, this contract checks it and can block it. It can't allow anything extra.";
 
+// The app's own note can say anything; the rule is what the chain checks, so the screen says which wins.
+const RULE_INFO =
+  "Checked onchain before every call to this function: a call that doesn't meet this rule is refused, whatever the app's note says. It can't allow anything extra.";
+
+const CREATES_CHECKER_NOTE =
+  "Granting also sets up this rule's checker contract, if it isn't there yet. It's a one-time step and moves no funds.";
+
 const CUSTOM_CHECK_INFO =
   "JAW can't read what this contract allows. It runs before each call to this function and can block it.";
 
@@ -289,6 +298,53 @@ function InfoTip({ text }: { text: string }) {
   );
 }
 
+/**
+ * The checker behind a rule or a blocking line, with what it does, in a popover the info icon opens.
+ * A tap or a key opens it, so the checker's address can be read and copied on a phone too, and the
+ * copy button sits next to the address it copies.
+ */
+function CheckerInfo({ checker, text }: { checker: string; text: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label="About this check" className="text-muted-foreground flex-none cursor-help">
+          <Info className="size-3" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" className="text-body-xs flex flex-col gap-2 p-3">
+        <p>{text}</p>
+        <span className="flex items-start gap-1.5">
+          <span className="text-muted-foreground flex-none">Checker</span>
+          <span className="min-w-0 break-all font-mono">{checker}</span>
+          <CopyButton value={checker} size={11} label="Copy checker address" />
+        </span>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * An address a rule names: tap it to see it whole, and copy it with the button beside it. Each
+ * address has its own, so what is copied is the address it sits next to.
+ */
+function RuleAddress({ address, truncateAddress }: { address: string; truncateAddress: (address: string) => string }) {
+  const [whole, setWhole] = useState(false);
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 align-bottom">
+      <button
+        type="button"
+        onClick={() => setWhole((open) => !open)}
+        aria-expanded={whole}
+        aria-label={whole ? `Shorten address ${address}` : `Show full address ${address}`}
+        className="text-foreground min-w-0 break-all text-left font-mono underline decoration-dotted underline-offset-2"
+      >
+        {whole ? address : truncateAddress(address)}
+      </button>
+      <CopyButton value={address} size={11} label={`Copy address ${address}`} />
+    </span>
+  );
+}
+
 /** A sentence of a rule: text, addresses drawn as addresses, and the granting wallet. */
 function Sentence({ parts, truncateAddress }: { parts: RuleSentence; truncateAddress: (address: string) => string }) {
   return (
@@ -297,9 +353,7 @@ function Sentence({ parts, truncateAddress }: { parts: RuleSentence; truncateAdd
         typeof part === 'string' ? (
           <span key={i}>{part}</span>
         ) : 'address' in part ? (
-          <span key={i} className="text-foreground font-mono" title={part.address}>
-            {truncateAddress(part.address)}
-          </span>
+          <RuleAddress key={i} address={part.address} truncateAddress={truncateAddress} />
         ) : (
           <span key={i} className="text-foreground font-medium">
             this wallet
@@ -312,13 +366,27 @@ function Sentence({ parts, truncateAddress }: { parts: RuleSentence; truncateAdd
 
 /**
  * A line under a call, muted or, for something the owner should weigh, in amber with a warning sign.
- * `note` marks a muted line that explains rather than checks.
+ * `note` marks a muted line that explains rather than checks. `rule` is a rule the chain enforces,
+ * the limit that matters most on the call, so it reads like the function it guards, not as a hint.
  */
-function GuardLine({ warn, note, children }: { warn?: boolean; note?: boolean; children: React.ReactNode }) {
+function GuardLine({
+  warn,
+  note,
+  rule,
+  children,
+}: {
+  warn?: boolean;
+  note?: boolean;
+  rule?: boolean;
+  children: React.ReactNode;
+}) {
+  const tone = warn
+    ? 'text-warning font-medium text-body-xs'
+    : rule
+      ? 'text-foreground text-body-sm'
+      : 'text-muted-foreground text-body-xs';
   return (
-    <span
-      className={`${warn ? 'text-warning font-medium' : 'text-muted-foreground'} text-body-xs flex items-center gap-1.5 pl-3`}
-    >
+    <span className={`${tone} flex items-center gap-1.5 pl-3`}>
       {warn ? (
         <TriangleAlert className="size-3 flex-none" strokeWidth={2.4} />
       ) : note ? (
@@ -342,11 +410,14 @@ function CheckerLine({
   checker,
   view,
   name,
+  createsChecker,
   truncateAddress,
 }: {
   checker: string;
   view?: CheckerView;
   name?: string;
+  /** The request carries the rule, so the grant batch runs CallRules.create for it. */
+  createsChecker?: boolean;
   truncateAddress: (address: string) => string;
 }) {
   const copy = <CopyButton value={checker} size={11} label="Copy checker address" />;
@@ -377,8 +448,7 @@ function CheckerLine({
     return (
       <GuardLine warn>
         <span className="min-w-0">Blocks every call to this function</span>
-        <InfoTip text={`${view.reason}. Checker ${checker}.`} />
-        {copy}
+        <CheckerInfo checker={checker} text={`${view.reason}.`} />
       </GuardLine>
     );
   }
@@ -387,7 +457,7 @@ function CheckerLine({
   return (
     <span className="flex flex-col gap-0.5" data-testid="call-rule">
       {view.groups.map((group, g) => (
-        <GuardLine key={g}>
+        <GuardLine key={g} rule>
           <span className="min-w-0">
             {either && (g === 0 ? 'Either: ' : 'Or: ')}
             {group.map((sentence, i) => (
@@ -397,8 +467,7 @@ function CheckerLine({
               </span>
             ))}
           </span>
-          {g === 0 && <InfoTip text={`${CHECKER_INFO} Checker ${checker}.`} />}
-          {g === 0 && copy}
+          {g === 0 && <CheckerInfo checker={checker} text={RULE_INFO} />}
         </GuardLine>
       ))}
       {view.warnings.map((warning, i) => (
@@ -411,6 +480,11 @@ function CheckerLine({
           <span className="min-w-0">{note}</span>
         </GuardLine>
       ))}
+      {createsChecker && (
+        <GuardLine note>
+          <span className="min-w-0">{CREATES_CHECKER_NOTE}</span>
+        </GuardLine>
+      )}
     </span>
   );
 }
@@ -461,6 +535,7 @@ export function CallRow({
           checker={call.checker}
           view={checkerRuleOf?.(call)}
           name={checkerNameOf?.(call.checker)}
+          createsChecker={call.rule != null}
           truncateAddress={truncateAddress}
         />
       )}
