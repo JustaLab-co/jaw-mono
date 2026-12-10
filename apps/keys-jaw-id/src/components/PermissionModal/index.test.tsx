@@ -14,12 +14,14 @@ let account: object;
 
 type DialogProps = {
   onConfirm?: () => void;
-  calls?: Array<{ checker?: string }>;
+  calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
 };
 let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
+/** The calls the screen last estimated the fee over. */
+let estimatedCalls: Array<{ to: string; data?: string }> = [];
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
   return {
@@ -29,18 +31,21 @@ vi.mock('@jaw.id/ui', async (importActual) => {
       return null;
     },
     usePermissionRevocation: () => ({ permission: storedPermission, loading: false, problem: null }),
-    useGasEstimation: () => ({
-      gasFee: '',
-      gasFeeLoading: false,
-      gasEstimationError: '',
-      tokenEstimates: [],
-      estimatingTokenCosts: false,
-      selectedFeeToken: null,
-      setSelectedFeeToken: () => undefined,
-      isPayingWithErc20: false,
-      refetch: () => undefined,
-      markFeeRefused: () => false,
-    }),
+    useGasEstimation: (options: { transactionCalls: typeof estimatedCalls }) => {
+      estimatedCalls = options.transactionCalls;
+      return {
+        gasFee: '',
+        gasFeeLoading: false,
+        gasEstimationError: '',
+        tokenEstimates: [],
+        estimatingTokenCosts: false,
+        selectedFeeToken: null,
+        setSelectedFeeToken: () => undefined,
+        isPayingWithErc20: false,
+        refetch: () => undefined,
+        markFeeRefused: () => false,
+      };
+    },
   };
 });
 
@@ -250,6 +255,99 @@ describe('PermissionModal grant', () => {
     expect(dialogProps.calls?.[0].checker).toBe(CHECKER);
     expect(grantPermissions).toHaveBeenCalledTimes(1);
     expect(grantPermissions.mock.calls[0][2].calls[0].checker).toBe(CHECKER);
+  });
+});
+
+/**
+ * Account.grantPermissions sends [prefund?, CallRules.create(rule)…, approve], so the fee is
+ * estimated over that batch. Without the creates, an approve naming a checker not made yet reverts
+ * in estimation with CheckerHasNoCode, and Confirm never enables.
+ */
+describe('PermissionModal estimates a grant with its rule creates in the batch', () => {
+  // packages/core/vectors/call-rules.json: CallRules' address, valid entries 0 and 1, their checkers
+  // from the deployed CallRules' `predict`, and the create calldata from `cast calldata`.
+  const CALL_RULES = '0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d';
+  const LANDLORD = {
+    rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090',
+    checker: '0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe',
+    createCalldata:
+      '0xcf5ba53f0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000004aa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d09000000000000000000000000000000000000000000000',
+  };
+  const ONE_LINE = {
+    rule: '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d',
+    createCalldata:
+      '0xcf5ba53f00000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000027a9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d00000000000000000000000000000000000000000000000000',
+  };
+  // `approve(Permission)` on the permission manager, the selector `cast sig` gives for the Solidity
+  // signature (packages/core/vectors/permission-calls.json).
+  const APPROVE_SELECTOR = '0x4afa25af';
+  const TOKEN = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+
+  async function openGrant(calls: unknown[]) {
+    const request = {
+      method: 'wallet_grantPermissions' as const,
+      params: [
+        {
+          expiry: Math.floor(Date.now() / 1000) + 86_400,
+          spender: '0x2222222222222222222222222222222222222222',
+          permissions: { calls },
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={request as never}
+          chain={{ id: 84532, rpcUrl: 'https://rpc.example' } as Chain}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={vi.fn()}
+        />
+      );
+    });
+  }
+  const ruled = (...rules: Array<{ rule: string }>) =>
+    rules.map((v) => ({ target: TOKEN, functionSignature: 'transfer(address,uint256)', rule: v.rule }));
+
+  beforeEach(() => {
+    estimatedCalls = [];
+  });
+
+  it('estimates the create right before the approval', async () => {
+    await openGrant(ruled(LANDLORD));
+
+    expect(estimatedCalls).toHaveLength(2);
+    expect(estimatedCalls[0]).toEqual({ to: CALL_RULES, data: LANDLORD.createCalldata });
+    expect(estimatedCalls[1].data?.startsWith(APPROVE_SELECTOR)).toBe(true);
+  });
+
+  it('estimates one create per distinct rule, in the order the calls first name them', async () => {
+    await openGrant(ruled(LANDLORD, ONE_LINE, LANDLORD));
+
+    expect(estimatedCalls.slice(0, -1).map((call) => call.data)).toEqual([
+      LANDLORD.createCalldata,
+      ONE_LINE.createCalldata,
+    ]);
+  });
+
+  it('estimates no create for a grant without a rule', async () => {
+    await openGrant([{ target: TOKEN, functionSignature: 'transfer(address,uint256)' }]);
+
+    expect(estimatedCalls).toHaveLength(1);
+    expect(estimatedCalls.map((call) => call.to)).not.toContain(CALL_RULES);
+  });
+
+  // As the SDK sends it, with the rule's checker written in. The dialog states the rule, and the
+  // grant signs the call the screen showed: Account.grantPermissions makes that checker in its batch.
+  it('hands the dialog the rule with its checker, and grants the same call', async () => {
+    await openGrant([{ ...ruled(LANDLORD)[0], checker: LANDLORD.checker }]);
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(dialogProps.calls?.[0]).toMatchObject({ rule: LANDLORD.rule, checker: LANDLORD.checker });
+    expect(grantPermissions.mock.calls[0][2].calls[0]).toMatchObject({
+      rule: LANDLORD.rule,
+      checker: LANDLORD.checker,
+    });
   });
 });
 
