@@ -210,10 +210,6 @@ describe('describeRule: a rule that blocks every call', () => {
     ]);
     expect(describeRule(lohi, context({ signature: TRANSFER }))).toMatchObject({ tone: 'blocks' });
 
-    // No address is encoded as a word of 2^160 or more.
-    const wide = rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [2n ** 160n]]]);
-    expect(describeRule(wide, context({ signature: TRANSFER })).tone).toBe('blocks');
-
     const signed = rule('modifyPosition(int256 sizeDelta)', [
       [RULE_KIND.SIGNED_AT_MOST, 0, [negative(2n)]],
       [RULE_KIND.SIGNED_AT_LEAST, 0, [1n]],
@@ -229,7 +225,14 @@ describe('describeRule: a rule that blocks every call', () => {
 
   it('drops a group no call can pass, and states the rest', () => {
     const view = describeRule(
-      rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [2n ** 160n]]], [[RULE_KIND.ONE_OF, 0, [0x1a4dn]]]),
+      rule(
+        TRANSFER,
+        [
+          [RULE_KIND.AT_MOST, 1, [1n]],
+          [RULE_KIND.AT_LEAST, 1, [2n]],
+        ],
+        [[RULE_KIND.ONE_OF, 0, [0x1a4dn]]]
+      ),
       context({ signature: TRANSFER })
     );
 
@@ -238,6 +241,51 @@ describe('describeRule: a rule that blocks every call', () => {
 });
 
 describe('describeRule: a custom check, where words would not be the truth', () => {
+  // CallRules compares the whole word, and many targets read only an argument's low bits: USDC
+  // sends a transfer whose \`to\` has bits above 160 to the address in its low 160. So a listed word
+  // that is no clean value of its type could pay someone the words never name.
+  describe('a listed word that is no clean value of its type', () => {
+    const ATTACKER = 0xaaaan;
+    const dirty = (1n << 160n) | ATTACKER;
+
+    it('is a custom check, not a rule that names only the clean recipient', () => {
+      const hidden = rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [0x1a4dn, dirty]]]);
+      expect(describeRule(hidden, context({ signature: TRANSFER }))).toEqual({ tone: 'custom' });
+    });
+
+    it('is a custom check on its own too, not a rule that blocks every call', () => {
+      expect(
+        describeRule(rule(TRANSFER, [[RULE_KIND.ONE_OF, 0, [2n ** 160n]]]), context({ signature: TRANSFER }))
+      ).toEqual({ tone: 'custom' });
+    });
+
+    it('is a custom check in a "this wallet or one of" list', () => {
+      const hidden = rule(TRANSFER, [[RULE_KIND.WALLET_OR_ONE_OF, 0, [dirty]]]);
+      expect(describeRule(hidden, context({ signature: TRANSFER }))).toEqual({ tone: 'custom' });
+    });
+
+    it('is a custom check for a uint past its bits, a bool above 1, and an int past its range', () => {
+      const of = (signature: string, value: bigint) =>
+        describeRule(rule(signature, [[RULE_KIND.ONE_OF, 0, [value]]]), context({ signature }));
+      expect(of('f(uint8 x)', 300n)).toEqual({ tone: 'custom' });
+      expect(of('f(bool x)', 2n)).toEqual({ tone: 'custom' });
+      expect(of('f(int8 x)', negative(200n))).toEqual({ tone: 'custom' });
+    });
+
+    // A word the bounds refuse can't pass, whatever a target would make of it.
+    it('is dropped when the bounds refuse it, and the rest stated', () => {
+      const view = describeRule(
+        rule(TRANSFER, [
+          [RULE_KIND.ONE_OF, 0, [0x1a4dn, dirty]],
+          [RULE_KIND.AT_MOST, 0, [2n ** 160n - 1n]],
+        ]),
+        context({ signature: TRANSFER })
+      );
+      expect(view.tone).toBe('rule');
+      expect(text(view)[0]).toContain(`To must be ${LANDLORD_ADDRESS}`);
+    });
+  });
+
   it('when nothing says what the function’s arguments are', () => {
     expect(
       describeRule(rule('0x12345678', [[RULE_KIND.ONE_OF, 0, [1n]]]), context({ selector: '0x12345678' })).tone
@@ -326,15 +374,21 @@ describe('describeRule: warnings', () => {
         context({ signature })
       );
       expect(warnings(fits)).toEqual([]);
+    });
 
-      const past = describeRule(
+    // A listed value past the type is a custom check (above); one the bounds refuse can't pass.
+    it('no warning for a listed value past the type that the bounds refuse', () => {
+      const signature = 'f(uint64 x)';
+      const view = describeRule(
         rule(signature, [
           [RULE_KIND.AT_LEAST, 0, [1n]],
-          [RULE_KIND.ONE_OF, 0, [1n, 300n]],
+          [RULE_KIND.AT_MOST, 0, [2n ** 65n]],
+          [RULE_KIND.ONE_OF, 0, [5n, 2n ** 70n]],
         ]),
         context({ signature })
       );
-      has(past, /uint8 with a floor and no cap/);
+      expect(view.tone).toBe('rule');
+      expect(warnings(view)).toEqual([]);
     });
 
     it('no one-sided warning on an int8 whose "one of" fits it', () => {
@@ -347,16 +401,32 @@ describe('describeRule: warnings', () => {
         context({ signature })
       );
       expect(warnings(fits)).toEqual([]);
-
-      const past = describeRule(
-        rule(signature, [
-          [RULE_KIND.SIGNED_AT_MOST, 0, [5n]],
-          [RULE_KIND.ONE_OF, 0, [4n, negative(200n)]],
-        ]),
-        context({ signature })
-      );
-      has(past, /int8 bounded on one side only/);
     });
+  });
+
+  // A group that can never pass is dropped from the text, and what it alone warns of with it.
+  it('no warning from an "or" group that can never pass', () => {
+    const signature = 'f(int64 a)';
+    const view = describeRule(
+      rule(
+        signature,
+        [
+          [RULE_KIND.AT_MOST, 0, [3n]],
+          [RULE_KIND.ONE_OF, 0, [5n]],
+        ],
+        [[RULE_KIND.ONE_OF, 0, [1n]]]
+      ),
+      context({ signature })
+    );
+    expect(text(view)).toEqual([['Argument 1 (the app calls it “a”) must be 1']]);
+    expect(warnings(view)).toEqual([]);
+
+    // The group that stays keeps its own.
+    const kept = describeRule(
+      rule(signature, [[RULE_KIND.AT_MOST, 0, [3n]]], [[RULE_KIND.ONE_OF, 0, [1n]]]),
+      context({ signature })
+    );
+    has(kept, /is signed, but the rule compares it as unsigned/);
   });
 
   it('a narrow int bounded on one side', () => {

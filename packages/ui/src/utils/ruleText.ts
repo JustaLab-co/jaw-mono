@@ -422,8 +422,12 @@ function describeGroup(
     if (atLeast !== undefined && atMost !== undefined && atLeast > atMost) return null;
     if (sLo !== undefined && sHi !== undefined && sLo > sHi) return null;
 
-    // An exact "one of" is matched on the whole word, so only its values pass, whatever the bounds.
-    const oneOf = lines[RULE_KIND.ONE_OF];
+    // An exact "one of" is matched on the whole word, so only its values pass, and of those only
+    // the ones the bounds leave.
+    const passing = (values: readonly bigint[]) =>
+      values.filter((v) => within(v, atLeast, atMost) && within(asSigned(v), sLo, sHi));
+    const listedOneOf = lines[RULE_KIND.ONE_OF];
+    const oneOf = listedOneOf && passing(listedOneOf);
     const onlyOneOf = (fits: (value: bigint) => boolean) => oneOf !== undefined && oneOf.every(fits);
 
     // Compared as signed, a word of 2^255 and above is negative. It passes only when nothing refuses
@@ -469,14 +473,20 @@ function describeGroup(
       );
     }
 
-    const display = (value: bigint) => valueOf(value, slot.type, amount);
+    // A listed word that is no clean value of the type (an address with bits above 160, a uintN
+    // past N bits, a bool above 1) is still a word CallRules lets through, and many targets read
+    // only its low bits: USDC sends a transfer to such an address's low 160 bits. Words can't say
+    // that honestly, so the rule is a custom check rather than one that hides a recipient.
+    const display = (value: bigint): RulePart => {
+      const shown = valueOf(value, slot.type, amount);
+      if (shown === null) throw CUSTOM;
+      return shown;
+    };
     for (const kind of [RULE_KIND.ONE_OF, RULE_KIND.WALLET_OR_ONE_OF]) {
       const listed = lines[kind];
       if (!listed) continue;
-      const allowed = listed
-        .filter((v) => within(v, atLeast, atMost) && within(asSigned(v), sLo, sHi))
-        .map(display)
-        .filter((v): v is RulePart => v !== null);
+      // A word the bounds refuse can't pass, whatever a target would make of it.
+      const allowed = passing(listed).map(display);
       if (kind === RULE_KIND.ONE_OF) {
         if (allowed.length === 0) return null;
         sentences.push([`${label} must be `, ...oneOfParts(allowed)]);
@@ -658,8 +668,14 @@ export function describeRule(rule: DecodedRule, context: RuleContext): RuleText 
 
   try {
     for (const group of rule.groups) {
-      const sentences = describeGroup(group, selector, reader, sentenceContext, warnings, notes);
-      if (sentences) groups.push(sentences);
+      // A group that can never pass is dropped from the text, so what it alone warns of goes too.
+      const groupWarnings = new Set<string>();
+      const groupNotes = new Set<string>();
+      const sentences = describeGroup(group, selector, reader, sentenceContext, groupWarnings, groupNotes);
+      if (!sentences) continue;
+      groups.push(sentences);
+      groupWarnings.forEach((warning) => warnings.add(warning));
+      groupNotes.forEach((note) => notes.add(note));
     }
   } catch (error) {
     if (error === CUSTOM) return { tone: 'custom' };
