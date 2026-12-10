@@ -99,6 +99,17 @@ const ERC20 = new Map(
   ]).map((item) => [toFunctionSelector(item).toLowerCase(), item as AbiFunction])
 );
 
+/**
+ * ERC-20 functions whose selector ERC-721 shares: approve(address,uint256) and
+ * transferFrom(address,address,uint256), where the third word is a tokenId. On these the
+ * standard's names and units are used only once the target is known to be an ERC-20.
+ */
+const SHARED_WITH_ERC721 = new Set(
+  ['approve(address,uint256)', 'transferFrom(address,address,uint256)'].map((signature) =>
+    toFunctionSelector(`function ${signature}`).toLowerCase()
+  )
+);
+
 /** Whether `selector` is one of the ERC-20 functions, so the call's target is the token it moves. */
 export function isErc20Function(selector: string): boolean {
   return ERC20.has(selector.toLowerCase());
@@ -124,7 +135,7 @@ const PAYABLE = new Set(
 
 /**
  * Chains whose native coin also moves through an ERC-20 contract, which an ETH line doesn't see:
- * Polygon and Amoy (POL), Celo, Alfajores and Celo Sepolia (CELO), Arc testnet (USDC).
+ * Polygon and Amoy (POL), Celo, Alfajores and Celo Sepolia (CELO), Arc and Arc testnet (USDC).
  */
 const NATIVE_AS_ERC20: Record<number, string> = {
   137: 'Polygon',
@@ -132,7 +143,8 @@ const NATIVE_AS_ERC20: Record<number, string> = {
   42220: 'Celo',
   44787: 'Celo Alfajores',
   11142220: 'Celo Sepolia',
-  5042002: 'Arc',
+  5042: 'Arc',
+  5042002: 'Arc testnet',
 };
 
 /** A word a rule can read: a value, or the offset of a value of variable size. */
@@ -263,8 +275,11 @@ const descriptorPath = (path: string | undefined) => path?.replace(/^#\./, '');
 interface Reader {
   slots: Map<number, Slot>;
   label: (word: number, slot: Slot) => string;
-  /** The ERC-20 standard knows this function, so its `amount` counts the target token. */
-  erc20: boolean;
+  /**
+   * The top-level argument that is an ERC-20 amount, which counts the target token: set by the
+   * function's selector and the argument's position, whichever source named it.
+   */
+  amountPosition?: number;
 }
 
 /**
@@ -273,19 +288,23 @@ interface Reader {
  * signature (or the one looked up for its selector) has its types bound to the selector, so it
  * lays out the words too, but a name it gives is shown as the app's. Null when nothing says what
  * the function's arguments are, or what does names another function.
+ *
+ * `erc20Known` says the target is known to be an ERC-20. Without it, a selector ERC-721 shares
+ * isn't read as the ERC-20 function: its last argument may be a tokenId, not an amount.
  */
-function readerFor(selector: string, call: RuleCall): Reader | null {
+function readerFor(selector: string, call: RuleCall, erc20Known: boolean): Reader | null {
   const bound = (item: AbiFunction | null) =>
     item && toFunctionSelector(item).toLowerCase() === selector ? item : null;
   const descriptor = call.descriptor ? bound(parseSignature(call.descriptor.formatKey)) : null;
-  const erc20 = ERC20.get(selector) ?? null;
+  const erc20 = (SHARED_WITH_ERC721.has(selector) && !erc20Known ? null : ERC20.get(selector)) ?? null;
   const own = bound(parseSignature(call.signature));
   const fn = descriptor ?? erc20 ?? own;
   if (!fn) return null;
   const slots = layoutOf(fn);
+  const amountPosition = erc20?.inputs.findIndex((input) => input.name === 'amount');
   return {
     slots,
-    erc20: fn === erc20,
+    ...(amountPosition !== undefined && amountPosition >= 0 && { amountPosition }),
     label: (_word, slot) => {
       if (fn === descriptor && call.descriptor) {
         const joined = slot.names.join('.');
@@ -403,7 +422,7 @@ function describeGroup(
     }
 
     const label = reader.label(word, slot);
-    const tokenAmount = reader.erc20 && slot.names[0] === 'amount';
+    const tokenAmount = slot.positions.length === 1 && slot.positions[0] === reader.amountPosition;
     const amount = (value: bigint) =>
       tokenAmount
         ? context.token
@@ -448,12 +467,19 @@ function describeGroup(
         `${capitalize(label)} is signed, but the rule compares it as unsigned, so negative values read as huge numbers`
       );
     }
+    // A signed floor of zero or more is a floor too: it refuses the words of 2^255 and above, which
+    // read as negative, but lets through every word from past the type up to 2^255. A signed cap
+    // under the type's limit closes that gap only when such a floor already refuses the rest.
+    const uintLimit = uintBits !== null ? 2n ** BigInt(uintBits) : undefined;
+    const signedFloor = sLo !== undefined && sLo >= 0n;
     if (
       uintBits !== null &&
+      uintLimit !== undefined &&
       uintBits < 256 &&
-      atLeast !== undefined &&
-      !(atMost !== undefined && atMost < 2n ** BigInt(uintBits)) &&
-      !onlyOneOf((value) => value < 2n ** BigInt(uintBits))
+      (atLeast !== undefined || signedFloor) &&
+      !(atMost !== undefined && atMost < uintLimit) &&
+      !(signedFloor && sHi !== undefined && sHi < uintLimit) &&
+      !onlyOneOf((value) => value < uintLimit)
     ) {
       warnings.add(
         `${capitalize(label)} is a uint${uintBits} with a floor and no cap at its type's limit, so a word past uint${uintBits} passes`
@@ -491,6 +517,9 @@ function describeGroup(
         if (allowed.length === 0) return null;
         sentences.push([`${label} must be `, ...oneOfParts(allowed)]);
       } else {
+        // The bounds check the wallet's own address too, and that isn't known here, so whether the
+        // wallet still passes can't be said: naming it could promise a call the chain refuses.
+        if (atLeast !== undefined || atMost !== undefined || sLo !== undefined || sHi !== undefined) throw CUSTOM;
         const list = allowed.flatMap((value) => [', ', value]);
         sentences.push(
           allowed.length === 0
@@ -568,12 +597,16 @@ function describeGroup(
       `This permission has no ${context.nativeSymbol} spend limit, so these calls can't send any ${context.nativeSymbol}`
     );
   }
-  // A rule with no ETH line on a function that takes ETH leaves the ETH sent to the permission's
-  // own spend limit. With none, the permission manager refuses any ETH, so there is nothing to say.
+  // A rule with no ETH line leaves the ETH each call sends to the permission's own spend limit. A
+  // signature can't say whether its function is payable, so with a limit the screen says so for
+  // every such rule. With no limit, the permission manager refuses any ETH, so there is nothing to
+  // say. When the host doesn't say, only the functions known to take ETH are warned on.
   if (
     !hasEth &&
     context.nativeSpendLimit !== null &&
-    (selector === PLAIN_SEND_SELECTOR.toLowerCase() || PAYABLE.has(selector))
+    (typeof context.nativeSpendLimit === 'string' ||
+      selector === PLAIN_SEND_SELECTOR.toLowerCase() ||
+      PAYABLE.has(selector))
   ) {
     warnings.add(
       context.nativeSpendLimit === undefined
@@ -610,11 +643,26 @@ export function describeRule(rule: DecodedRule, context: RuleContext): RuleText 
 
   // Under "any function" the call says nothing about the rule's function, so only the rule names it.
   const call: RuleCall = anyFunction ? { descriptor: context.call.descriptor } : context.call;
-  const reader = selector === PLAIN_SEND_SELECTOR.toLowerCase() ? null : readerFor(selector, call);
+  const plainSend = selector === PLAIN_SEND_SELECTOR.toLowerCase();
   const warnings = new Set<string>();
   const notes = new Set<string>();
   const groups: RuleSentence[][] = [];
-  const amountBounds = rule.groups.flatMap((g) =>
+
+  // The groups a call can pass. Whether one can depends only on where the rule's words sit, which
+  // every source bound to the selector lays out alike, so the ERC-20 reading is fine for this. A
+  // group no call can pass is dropped from the text, so nothing below is worked out from it.
+  let kept: RuleLine[][];
+  try {
+    const layout = plainSend ? null : readerFor(selector, call, true);
+    kept = rule.groups.filter(
+      (group) => describeGroup(group, selector, layout, context, new Set(), new Set()) !== null
+    );
+  } catch (error) {
+    if (error === CUSTOM) return { tone: 'custom' };
+    throw error;
+  }
+
+  const amountBounds = kept.flatMap((g) =>
     g
       .filter(
         (l) =>
@@ -666,8 +714,11 @@ export function describeRule(rule: DecodedRule, context: RuleContext): RuleText 
     }
   }
 
+  // An ERC-20 is known once its units are: the token's own decimals, or the one set of decimals the
+  // permission's spend limits leave on an entry for any contract.
+  const reader = plainSend ? null : readerFor(selector, call, sentenceContext.token !== undefined);
   try {
-    for (const group of rule.groups) {
+    for (const group of kept) {
       // A group that can never pass is dropped from the text, so what it alone warns of goes too.
       const groupWarnings = new Set<string>();
       const groupNotes = new Set<string>();

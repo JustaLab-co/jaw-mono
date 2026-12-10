@@ -304,6 +304,106 @@ describe('describeRule: a custom check, where words would not be the truth', () 
     const signature = 'f(bytes data,uint256 x)';
     expect(describeRule(rule(signature, [[RULE_KIND.AT_MOST, 0, [64n]]]), context({ signature })).tone).toBe('custom');
   });
+
+  // A group passes only when every line passes, so a bound on the wallet's word checks the wallet's
+  // own address too. The screen doesn't know that address, so it can't say whether the wallet passes.
+  describe('a "this wallet or one of" line with a bound on the same word', () => {
+    it('is a custom check, not a rule that names the wallet the bound may refuse', () => {
+      const bounded = rule(TRANSFER, [
+        [RULE_KIND.WALLET_OR_ONE_OF, 0, [0x1a4dn]],
+        [RULE_KIND.AT_MOST, 0, [0xffffn]],
+      ]);
+      expect(describeRule(bounded, context({ signature: TRANSFER })).tone).toBe('custom');
+
+      const signedFloor = rule(TRANSFER, [
+        [RULE_KIND.WALLET_OR_ONE_OF, 0, [0x1a4dn]],
+        [RULE_KIND.SIGNED_AT_LEAST, 0, [1n]],
+      ]);
+      expect(describeRule(signedFloor, context({ signature: TRANSFER })).tone).toBe('custom');
+    });
+
+    it('is still a rule when the bound is on another word', () => {
+      const view = describeRule(
+        rule(TRANSFER, [
+          [RULE_KIND.WALLET_OR_ONE_OF, 0, [0x1a4dn]],
+          [RULE_KIND.AT_MOST, 1, [5n]],
+        ]),
+        context({ signature: TRANSFER })
+      );
+      expect(text(view)).toEqual([
+        [`To must be this wallet or ${LANDLORD_ADDRESS}`, 'Amount at most 5 base units per call'],
+      ]);
+    });
+  });
+});
+
+// ERC-721's approve and transferFrom share their selectors with ERC-20's, with a tokenId where
+// ERC-20 has an amount, so the standard's names and units wait until the target is known to be one.
+describe('describeRule: selectors ERC-20 shares with ERC-721', () => {
+  const NFT_TRANSFER_FROM = 'transferFrom(address from,address to,uint256 tokenId)';
+  const NFT_APPROVE = 'approve(address to,uint256 tokenId)';
+
+  it('names a tokenId bound by position with the app’s name, not as an ERC-20 amount', () => {
+    const atMost = describeRule(
+      rule(NFT_TRANSFER_FROM, [[RULE_KIND.AT_MOST, 2, [100n]]]),
+      context({ selector: '0x23b872dd', signature: NFT_TRANSFER_FROM })
+    );
+    expect(text(atMost)).toEqual([['Argument 3 (the app calls it “tokenId”) at most 100 per call']]);
+
+    const oneOf = describeRule(
+      rule(NFT_APPROVE, [[RULE_KIND.ONE_OF, 1, [42n]]]),
+      context({ selector: '0x095ea7b3', signature: NFT_APPROVE })
+    );
+    expect(text(oneOf)).toEqual([['Argument 2 (the app calls it “tokenId”) must be 42']]);
+  });
+
+  it('is a custom check when nothing but the selector names the function', () => {
+    expect(
+      describeRule(rule(NFT_TRANSFER_FROM, [[RULE_KIND.AT_MOST, 2, [100n]]]), context({ selector: '0x23b872dd' })).tone
+    ).toBe('custom');
+  });
+
+  it('reads the ERC-20 amount in the token’s units once the target is known to be an ERC-20', () => {
+    const view = describeRule(
+      rule(NFT_TRANSFER_FROM, [[RULE_KIND.AT_MOST, 2, [250_000n]]]),
+      context({ selector: '0x23b872dd', signature: NFT_TRANSFER_FROM }, { token: usdc })
+    );
+    expect(text(view)).toEqual([['Amount at most 0.25 USDC per call']]);
+  });
+
+  it('keeps reading transfer, which ERC-721 doesn’t share, as ERC-20 before the token is known', () => {
+    expect(text(describeRule(LANDLORD, context({ selector: '0xa9059cbb' })))[0][1]).toBe(
+      'Amount at most 250,000 base units per call'
+    );
+  });
+});
+
+// Whether an argument counts the token is the function's and the argument's position, not which
+// source gave its name: a clear-signing descriptor names it, the token still gives its units.
+describe('describeRule: an ERC-20 amount named by a clear-signing descriptor', () => {
+  it('reads in the token’s units under the descriptor’s own name', () => {
+    const descriptor = { formatKey: 'transfer(address _to,uint256 _value)', fields: [] };
+    const view = describeRule(
+      LANDLORD,
+      context({ target: USDC, selector: '0xa9059cbb', signature: TRANSFER, descriptor }, { token: usdc })
+    );
+    expect(text(view)).toEqual([[`_to must be ${LANDLORD_ADDRESS}`, '_value at most 0.25 USDC per call']]);
+  });
+
+  it('and under the descriptor’s label', () => {
+    const descriptor = {
+      formatKey: 'transfer(address _to,uint256 _value)',
+      fields: [
+        { path: '_to', label: 'Recipient' },
+        { path: '_value', label: 'Amount' },
+      ],
+    };
+    const view = describeRule(
+      LANDLORD,
+      context({ target: USDC, selector: '0xa9059cbb', signature: TRANSFER, descriptor }, { token: usdc })
+    );
+    expect(text(view)).toEqual([[`Recipient must be ${LANDLORD_ADDRESS}`, 'Amount at most 0.25 USDC per call']]);
+  });
 });
 
 describe('describeRule: warnings', () => {
@@ -338,6 +438,34 @@ describe('describeRule: warnings', () => {
       context({ signature: 'f(uint128 x)' })
     );
     expect(warnings(capped)).toEqual([]);
+  });
+
+  // A signed floor of zero or more refuses the words of 2^255 and above, which read as negative, but
+  // lets through the words from 256 up to there, just as an unsigned floor does.
+  it('a signed floor on a small uint with no cap at its type’s limit, and none with the cap', () => {
+    const signature = 'f(uint8 x)';
+    has(
+      describeRule(rule(signature, [[RULE_KIND.SIGNED_AT_LEAST, 0, [5n]]]), context({ signature })),
+      /uint8 with a floor and no cap/
+    );
+
+    const signedCap = describeRule(
+      rule(signature, [
+        [RULE_KIND.SIGNED_AT_LEAST, 0, [5n]],
+        [RULE_KIND.SIGNED_AT_MOST, 0, [200n]],
+      ]),
+      context({ signature })
+    );
+    expect(warnings(signedCap)).toEqual([]);
+
+    const unsignedCap = describeRule(
+      rule(signature, [
+        [RULE_KIND.SIGNED_AT_LEAST, 0, [5n]],
+        [RULE_KIND.AT_MOST, 0, [255n]],
+      ]),
+      context({ signature })
+    );
+    expect(warnings(unsignedCap)).toEqual([]);
   });
 
   // Compared as signed, a word of 2^255 and above is negative, so a floor at zero or above refuses it.
@@ -477,6 +605,26 @@ describe('describeRule: warnings', () => {
     it('keeps the unbounded warning when the host does not say', () => {
       has(describeRule(SWAP_RECIPIENT, context({ signature: EXACT_INPUT_SINGLE })), /Any amount of ETH/);
     });
+
+    // A signature can't say whether its function is payable, so with an ETH spend limit every rule
+    // without an ETH line says what bounds the ETH it lets through, not only the known payable ones.
+    it('says so for any rule with no ETH line when there is a spend limit, such as mint(uint256)', () => {
+      const mint = rule('mint(uint256 amount)', [[RULE_KIND.AT_MOST, 0, [3n]]]);
+      has(
+        describeRule(mint, context({ signature: 'mint(uint256 amount)' }, { nativeSpendLimit: '0.01 ETH per day' })),
+        /Each call can send ETH up to the spend limit \(0\.01 ETH per day\)/
+      );
+      has(
+        describeRule(LANDLORD, context({ signature: TRANSFER }, { nativeSpendLimit: '0.01 ETH per day' })),
+        /up to the spend limit/
+      );
+
+      // No limit: no ETH can be sent. Host doesn't say: only the functions known to take ETH warn.
+      expect(
+        warnings(describeRule(mint, context({ signature: 'mint(uint256 amount)' }, { nativeSpendLimit: null })))
+      ).toEqual([]);
+      expect(warnings(describeRule(mint, context({ signature: 'mint(uint256 amount)' })))).toEqual([]);
+    });
   });
 
   it('an amount bound on an entry for any contract', () => {
@@ -486,6 +634,10 @@ describe('describeRule: warnings', () => {
   // The permission manager charges a transfer's amount to the token's spend limit and refuses a
   // token with none, so on an entry for any contract the spend limits say which tokens can move.
   describe("an amount bound on an entry for any contract, and the permission's token spend limits", () => {
+    const usdcAndWeth = [
+      { symbol: 'USDC', decimals: 6 },
+      { symbol: 'WETH', decimals: 18 },
+    ];
     const anyContract = (erc20Spends: RuleContext['erc20Spends']) =>
       describeRule(LANDLORD, context({ target: ANY_TARGET, selector: '0xa9059cbb' }, { erc20Spends }));
 
@@ -530,6 +682,25 @@ describe('describeRule: warnings', () => {
       expect(view).toMatchObject({
         notes: ["This permission has no token spend limits, so these calls can't move any token"],
       });
+    });
+
+    // A group no call can pass is dropped from the text, so its bounds say nothing about units.
+    it('works nothing out from the bounds of a group no call can pass', () => {
+      const dropped = rule(
+        TRANSFER,
+        [
+          [RULE_KIND.AT_MOST, 1, [1n]],
+          [RULE_KIND.AT_LEAST, 1, [2n]],
+        ],
+        [[RULE_KIND.ONE_OF, 0, [0x1a4dn]]]
+      );
+      const at = (erc20Spends?: RuleContext['erc20Spends']) =>
+        describeRule(dropped, context({ target: ANY_TARGET, selector: '0xa9059cbb' }, { erc20Spends }));
+
+      for (const view of [at(), at([{ symbol: 'USDC', decimals: 6 }]), at([]), at(usdcAndWeth)]) {
+        expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`]]);
+        expect(view).toMatchObject({ warnings: [], notes: [] });
+      }
     });
 
     // Only transfer, approve and increaseAllowance are always charged to a spend limit.
@@ -595,11 +766,23 @@ describe('describeRule: warnings', () => {
     expect(describeRule(LANDLORD, context({ target: USDC, selector: '0xa9059cbb' }))).not.toHaveProperty('narrowsTo');
   });
 
-  it('an ETH bound where the native coin also moves as an ERC-20', () => {
+  // Every chain whose native coin also moves through an ERC-20 contract, mainnets and testnets.
+  it.each([
+    [137, 'Polygon', 'POL'],
+    [80002, 'Polygon Amoy', 'POL'],
+    [42220, 'Celo', 'CELO'],
+    [44787, 'Celo Alfajores', 'CELO'],
+    [11142220, 'Celo Sepolia', 'CELO'],
+    [5042, 'Arc', 'USDC'],
+    [5042002, 'Arc testnet', 'USDC'],
+  ])('an ETH bound where the native coin also moves as an ERC-20: chain %i (%s)', (chainId, name, nativeSymbol) => {
     has(
-      describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { chainId: 137, nativeSymbol: 'POL' })),
-      /On Polygon the native coin also moves as an ERC-20/
+      describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { chainId, nativeSymbol })),
+      new RegExp(`^On ${name} the native coin also moves as an ERC-20, which this ${nativeSymbol} limit`)
     );
+  });
+
+  it('no native-as-ERC-20 warning on a chain whose native coin is only native', () => {
     expect(warnings(describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { chainId: 8453 })))).toEqual([]);
   });
 });
