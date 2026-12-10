@@ -135,7 +135,9 @@ export class CrossPlatformSigner extends JAWSigner {
             resolvedChain = this.resolveChainFromRequest(processedRequest);
         }
 
-        return this.sendRequestToPopup(processedRequest, resolvedChain, false, correlationId);
+        const callRulesDeployed =
+            normalized?.method === 'wallet_grantPermissions' ? normalized.callRulesDeployed : undefined;
+        return this.sendRequestToPopup(processedRequest, resolvedChain, false, correlationId, callRulesDeployed);
     }
 
     /**
@@ -194,7 +196,13 @@ export class CrossPlatformSigner extends JAWSigner {
          * serialization, capability injection) replace the object the id is
          * keyed on.
          */
-        correlationId?: string
+        correlationId?: string,
+        /**
+         * A read that must pass before the request is sent: CallRules' deployment, for a grant
+         * with a call rule. It runs while the transport opens, so `window.open` still follows
+         * the dapp's click directly.
+         */
+        beforeSend?: Promise<void>
     ): Promise<unknown> {
         // Ready the routed transport first. Method-less on purpose: the message
         // sent below is an encrypted envelope, which the router routes with no
@@ -202,6 +210,16 @@ export class CrossPlatformSigner extends JAWSigner {
         // diverge from the send on Safari (credential methods route to popup,
         // the encrypted envelope to the iframe).
         await this.communicator.waitForPopupLoaded?.();
+
+        if (beforeSend) {
+            try {
+                await beforeSend;
+            } catch (error) {
+                // Nothing was sent, so a popup opened for this request would stay empty.
+                this.communicator.closeIdlePopup?.();
+                throw error;
+            }
+        }
 
         try {
             const response = await this.sendEncryptedRequest(request, overrideChain, correlationId);

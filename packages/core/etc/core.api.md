@@ -304,6 +304,7 @@ export function clearCapabilitiesCache(): void;
 // @public
 export class Communicator {
     constructor(input: CommunicatorOptions);
+    closeIdlePopup(): void;
     disconnect(): void;
     forceIframeReconnect(): void;
     onMessage<M extends Message>(predicate: (msg: Partial<M>) => boolean, input?: {

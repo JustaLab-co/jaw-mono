@@ -485,6 +485,37 @@ describe('Communicator', () => {
         });
     });
 
+    // A signer that refuses a request after the popup opened, but before sending it, closes the
+    // popup so the user is not left with an empty window.
+    describe('closeIdlePopup', () => {
+        it('closes a popup no request is waiting on', async () => {
+            queueMessageEvent(popupLoadedMessage);
+            queueMessageEvent(popupReadyMessage);
+            await communicator.waitForPopupLoaded();
+
+            communicator.closeIdlePopup();
+
+            expect(mockPopup.close).toHaveBeenCalledTimes(1);
+        });
+
+        it('leaves the popup open while a request is waiting on it', async () => {
+            queueMessageEvent(popupLoadedMessage);
+            queueMessageEvent(popupReadyMessage);
+            const waiting = communicator.postRequestAndWaitForResponse({ id: 'waiting-request-id-1-1', data: {} });
+            await vi.waitFor(() => expect(mockPopup.postMessage).toHaveBeenCalledTimes(2));
+
+            communicator.closeIdlePopup();
+            expect(mockPopup.close).not.toHaveBeenCalled();
+
+            communicator.disconnect();
+            await expect(waiting).rejects.toThrow('Request rejected');
+        });
+
+        it('is safe with no popup open', () => {
+            expect(() => communicator.closeIdlePopup()).not.toThrow();
+        });
+    });
+
     describe('disconnect', () => {
         it('should close the popup window and clear all listeners', async () => {
             queueMessageEvent(popupLoadedMessage);

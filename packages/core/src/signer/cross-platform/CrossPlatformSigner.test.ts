@@ -20,6 +20,7 @@ vi.mock('../../communicator/index.js', () => ({
         waitForPopupLoaded: vi.fn(),
         postRequestAndWaitForResponse: vi.fn(),
         forceIframeReconnect: vi.fn(),
+        closeIdlePopup: vi.fn(),
         disconnect: vi.fn(),
     })),
 }));
@@ -3215,9 +3216,30 @@ describe('CrossPlatformSigner', () => {
                 expect(sent.chain.id).toBe(84532);
             });
 
-            it('refuses it before the popup on a chain with no CallRules code', async () => {
+            // The read runs while the transport opens, so a refusal comes after the popup has
+            // opened: nothing is sent, and the popup no request waits on is closed.
+            it('refuses it before sending on a chain with no CallRules code, and closes the popup', async () => {
                 await expect(grant(1)).rejects.toMatchObject({ code: -32602 });
                 expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                expect(mockCommunicator.closeIdlePopup).toHaveBeenCalledTimes(1);
+            });
+
+            // Safari blocks a popup opened once the click's activation is spent, so window.open
+            // (inside waitForPopupLoaded) must not wait for the network read.
+            it('opens the transport without waiting for the deployment read', async () => {
+                let answer: (code: string) => void = () => undefined;
+                (fetchRPCRequest as Mock).mockImplementationOnce(
+                    () => new Promise<string>((resolve) => (answer = resolve))
+                );
+
+                const pending = grant(84532);
+                await vi.waitFor(() => expect(mockCommunicator.waitForPopupLoaded).toHaveBeenCalledWith());
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+
+                answer('0x6080604052');
+                await pending;
+                expect(mockCommunicator.postRequestAndWaitForResponse).toHaveBeenCalledTimes(1);
+                expect(mockCommunicator.closeIdlePopup).not.toHaveBeenCalled();
             });
 
             it('asks the grant chain, through its RPC, for the code at CallRules', async () => {
@@ -3228,11 +3250,12 @@ describe('CrossPlatformSigner', () => {
                 );
             });
 
-            // Nothing then says the checker can be made, so no popup opens on a guess.
-            it('refuses it before the popup when the code cannot be read', async () => {
+            // Nothing then says the checker can be made, so the request is not sent on a guess.
+            it('refuses it before sending when the code cannot be read', async () => {
                 (fetchRPCRequest as Mock).mockRejectedValueOnce(new Error('rpc down'));
                 await expect(grant(84532)).rejects.toMatchObject({ code: -32603 });
                 expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+                expect(mockCommunicator.closeIdlePopup).toHaveBeenCalledTimes(1);
             });
         });
 

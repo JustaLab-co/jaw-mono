@@ -587,6 +587,27 @@ describe('TransportRouter.updateTheme', () => {
     });
 });
 
+describe('TransportRouter.closePopup', () => {
+    it('destroys the popup only, and opens a new one on the next acquire', async () => {
+        const { router, popupMock, iframeMock, popupFactory } = createRouter({ mode: 'iframe', safari: true });
+
+        await router.acquire({ method: 'personal_sign' }); // iframe
+        await router.acquire({ method: 'eth_requestAccounts' }); // popup
+
+        router.closePopup();
+
+        expect(popupMock.destroy).toHaveBeenCalledTimes(1);
+        expect(iframeMock.destroy).not.toHaveBeenCalled();
+        await router.acquire({ method: 'eth_requestAccounts' });
+        expect(popupFactory).toHaveBeenCalledTimes(2);
+    });
+
+    it('is safe with no popup', () => {
+        const { router } = createRouter({ mode: 'iframe' });
+        expect(() => router.closePopup()).not.toThrow();
+    });
+});
+
 describe('TransportRouter.destroyAll', () => {
     let warnSpy: ReturnType<typeof vi.spyOn>;
 
