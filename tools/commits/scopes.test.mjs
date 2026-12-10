@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { stepScript } from '../ci/workflow-step.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const script = fileURLToPath(new URL('scopes.mjs', import.meta.url));
@@ -26,21 +27,6 @@ test('no workflow lists scopes of its own', () => {
   }
 });
 
-// The run block of a workflow step, read as text so the test needs no YAML
-// parser.
-function stepScript(file, name) {
-  const lines = fs.readFileSync(workflows + file, 'utf8').split('\n');
-  const start = lines.findIndex((l) => l.trim() === `- name: ${name}`);
-  const run = lines.findIndex((l, i) => i > start && l.trim() === 'run: |');
-  const indent = lines[run + 1].search(/\S/);
-  const body = [];
-  for (const line of lines.slice(run + 1)) {
-    if (line.trim() && line.search(/\S/) < indent) break;
-    body.push(line.slice(indent));
-  }
-  return body.join('\n');
-}
-
 // A step with no shell runs under bash -e without pipefail, as on GitHub.
 test('the commits step fails when the scopes cannot be read, instead of checking with none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commits-step-'));
@@ -48,7 +34,7 @@ test('the commits step fails when the scopes cannot be read, instead of checking
   fs.mkdirSync(tools, { recursive: true });
   fs.copyFileSync(script, path.join(tools, 'scopes.mjs'));
   fs.writeFileSync(path.join(tools, 'check-commits.mjs'), "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\n");
-  fs.writeFileSync(path.join(dir, 'step.sh'), stepScript('commits.yml', 'Check commit messages'));
+  fs.writeFileSync(path.join(dir, 'step.sh'), stepScript(workflows + 'commits.yml', 'Check commit messages'));
   const run = spawnSync('bash', ['-e', 'step.sh'], { cwd: dir, encoding: 'utf8' });
   assert.notEqual(run.status, 0, run.stdout);
   assert.equal(fs.existsSync(path.join(dir, 'ran')), false, 'the check ran with no scopes');

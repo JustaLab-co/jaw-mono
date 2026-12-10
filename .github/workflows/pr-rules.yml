@@ -9,6 +9,10 @@
 # run, and so does a review. After a screenshot comment, re-run the job by
 # hand, since comments do not trigger it. The template is read from the PR's base commit.
 #
+# The script and config.json run from the base commit too, so a PR cannot
+# turn a rule off for itself, except the PR that adds them, which runs its
+# own copy. The workflow file itself still comes from the PR.
+#
 # The PR auto-fix job runs first and the check waits for it, because changes
 # made with the job token start no new run, so a check that read the PR
 # before the auto-fix would keep a stale assignee or reviewers warning.
@@ -210,6 +214,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: tools/pr-rules
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
           persist-credentials: false
           sparse-checkout: tools/pr-rules
 
@@ -217,7 +229,11 @@ jobs:
         with:
           node-version: 22
 
+      # The script reads config.json next to it.
       - name: Check PR rules
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node tools/pr-rules/pr-rules.mjs
+        run: |
+          script=base/tools/pr-rules/pr-rules.mjs
+          [ -f "$script" ] || script=head/tools/pr-rules/pr-rules.mjs
+          node "$script"

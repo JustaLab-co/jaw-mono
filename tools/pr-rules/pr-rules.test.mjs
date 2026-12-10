@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { stepScript } from '../ci/workflow-step.mjs';
 import { evaluate, facts } from './pr-rules.mjs';
 
 const config = {
@@ -87,4 +92,28 @@ test('a call rule file renamed away still asks for nikhilkumar1612', () => {
   const pr = facts({ ...raw([]), author: { login: 'LeoFranklin015' } }, '', [moved]);
   assert.equal(flags(pr), 'Request review from nikhilkumar1612, it changes packages/core/src/callRules/encode.ts.');
   assert.equal(flags(byAuthor('LeoFranklin015', ['packages/core/src/rpc/checkerDeployX/deep.ts'])), null);
+});
+
+// The script and its config come from the base commit, so a PR cannot turn a
+// rule off for itself, except the PR that adds them, which runs its own copy.
+test('the PR rules step runs the base copy of the script, and the head copy only when the base has none', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-rules-step-'));
+  const step = stepScript(fileURLToPath(new URL('../../.github/workflows/pr-rules.yml', import.meta.url)), 'Check PR rules');
+  fs.writeFileSync(path.join(dir, 'step.sh'), step);
+  for (const side of ['base', 'head']) {
+    fs.mkdirSync(path.join(dir, side, 'tools/pr-rules'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, side, 'tools/pr-rules/pr-rules.mjs'),
+      `import fs from 'node:fs';\nfs.writeFileSync('ran', '${side}');\n`
+    );
+  }
+  const ran = () => {
+    fs.rmSync(path.join(dir, 'ran'), { force: true });
+    spawnSync('bash', ['-e', 'step.sh'], { cwd: dir });
+    return fs.existsSync(path.join(dir, 'ran')) ? fs.readFileSync(path.join(dir, 'ran'), 'utf8') : null;
+  };
+  assert.equal(ran(), 'base');
+  fs.rmSync(path.join(dir, 'base'), { recursive: true });
+  assert.equal(ran(), 'head');
+  assert.match(WORKFLOW, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\n\s+path: base/);
 });
