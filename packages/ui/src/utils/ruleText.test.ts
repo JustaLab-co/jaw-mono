@@ -346,11 +346,116 @@ describe('describeRule: warnings', () => {
     has(describeRule(LANDLORD, context({ target: ANY_TARGET, selector: '0xa9059cbb' })), /allows any contract/);
   });
 
-  it('a rule on an entry for any function: every other function is refused', () => {
+  // The permission manager charges a transfer's amount to the token's spend limit and refuses a
+  // token with none, so on an entry for any contract the spend limits say which tokens can move.
+  describe("an amount bound on an entry for any contract, and the permission's token spend limits", () => {
+    const anyContract = (erc20Spends: RuleContext['erc20Spends']) =>
+      describeRule(LANDLORD, context({ target: ANY_TARGET, selector: '0xa9059cbb' }, { erc20Spends }));
+
+    it('reads the bound in the one token with a spend limit, which is the only one that can move', () => {
+      const view = anyContract([{ symbol: 'USDC', decimals: 6 }]);
+      expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`, 'Amount at most 0.25 USDC per call']]);
+      expect(warnings(view)).toEqual([]);
+      expect(view).toMatchObject({ notes: ["Only USDC can move: it's the one token with a spend limit"] });
+    });
+
+    it('reads it in the shared units when every token with a limit has the same decimals', () => {
+      const view = anyContract([
+        { symbol: 'USDC', decimals: 6 },
+        { symbol: 'USDT', decimals: 6 },
+      ]);
+      expect(text(view)[0]).toContain('Amount at most 0.25 USDC or USDT per call');
+      expect(warnings(view)).toEqual([]);
+    });
+
+    it('warns with what the bound means for each token when their decimals differ', () => {
+      const view = anyContract([
+        { symbol: 'USDC', decimals: 6 },
+        { symbol: 'WETH', decimals: 18 },
+      ]);
+      has(view, /bounds each token by its own decimals: 0\.25 USDC, or 0\.00000000000025 WETH/);
+      expect(text(view)[0]).toContain('Amount at most 250,000 base units per call');
+    });
+
+    it("warns when a token's decimals are unknown", () => {
+      has(
+        anyContract([
+          { symbol: 'USDC', decimals: 6 },
+          { symbol: 'XYZ', decimals: null },
+        ]),
+        /XYZ \(decimals unknown\)/
+      );
+    });
+
+    it('notes that no token can move when the permission has no token spend limits', () => {
+      const view = anyContract([]);
+      expect(warnings(view)).toEqual([]);
+      expect(view).toMatchObject({
+        notes: ["This permission has no token spend limits, so these calls can't move any token"],
+      });
+    });
+
+    // Only transfer, approve and increaseAllowance are always charged to a spend limit.
+    it('keeps the warning for a function the spend limits do not cover', () => {
+      const deadline = describeRule(
+        decodeRule('0x5ae401dc0200010000000000000000000000000000000000000000000000000000000077359400'),
+        context(
+          { target: ANY_TARGET, signature: 'multicall(uint256,bytes[])' },
+          { erc20Spends: [{ symbol: 'USDC', decimals: 6 }] }
+        )
+      );
+      has(deadline, /bounds every token alike/);
+    });
+  });
+
+  // The permission manager refuses ETH a permission has no spend limit for, whatever the rule allows.
+  describe('an ETH bound on a permission with no ETH spend limit', () => {
+    const NO_ETH = "This permission has no ETH spend limit, so these calls can't send any ETH";
+
+    it('notes that no ETH can be sent', () => {
+      expect(describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { nativeSpendLimit: null }))).toMatchObject({
+        notes: [NO_ETH],
+      });
+    });
+
+    it('says nothing when the permission has an ETH spend limit, or the host does not say', () => {
+      for (const nativeSpendLimit of ['0.1 ETH per day', undefined]) {
+        expect(describeRule(PLAIN_SEND, context({ selector: '0xe0e0e0e0' }, { nativeSpendLimit }))).toMatchObject({
+          notes: [],
+        });
+      }
+    });
+
+    it('says nothing for a rule that sends no ETH', () => {
+      const none = rule('deposit()', [[RULE_KIND.VALUE_ONE_OF, 0, [0n]]]);
+      expect(describeRule(none, context({ signature: 'deposit()' }, { nativeSpendLimit: null }))).toMatchObject({
+        notes: [],
+      });
+    });
+  });
+
+  // The rule passes only its own function, so the entry is no wider than that function: the screen
+  // names it and says so in a note, not a warning.
+  it("a rule on an entry for any function narrows it to the rule's function", () => {
     const view = describeRule(LANDLORD, context({ target: USDC, selector: ANY_FN_SEL }));
 
     expect(text(view)).toEqual([[`To must be ${LANDLORD_ADDRESS}`, 'Amount at most 250,000 base units per call']]);
-    has(view, /allows any function, but the rule passes only transfer/);
+    expect(view).toMatchObject({
+      tone: 'rule',
+      narrowsTo: 'transfer(address,uint256)',
+      warnings: [],
+      notes: ['This entry allows any function, but its rule passes only this one: every other function is refused'],
+    });
+  });
+
+  it('names a plain send as the function an entry for any function is narrowed to', () => {
+    expect(describeRule(PLAIN_SEND, context({ selector: ANY_FN_SEL }))).toMatchObject({
+      narrowsTo: 'Plain transfers (no calldata)',
+    });
+  });
+
+  it('narrows nothing on an entry for one function', () => {
+    expect(describeRule(LANDLORD, context({ target: USDC, selector: '0xa9059cbb' }))).not.toHaveProperty('narrowsTo');
   });
 
   it('an ETH bound where the native coin also moves as an ERC-20', () => {

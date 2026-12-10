@@ -310,14 +310,19 @@ function Sentence({ parts, truncateAddress }: { parts: RuleSentence; truncateAdd
   );
 }
 
-/** A line under a call, muted or, for something the owner should weigh, in amber with a warning sign. */
-function GuardLine({ warn, children }: { warn?: boolean; children: React.ReactNode }) {
+/**
+ * A line under a call, muted or, for something the owner should weigh, in amber with a warning sign.
+ * `note` marks a muted line that explains rather than checks.
+ */
+function GuardLine({ warn, note, children }: { warn?: boolean; note?: boolean; children: React.ReactNode }) {
   return (
     <span
       className={`${warn ? 'text-warning font-medium' : 'text-muted-foreground'} text-body-xs flex items-center gap-1.5 pl-3`}
     >
       {warn ? (
         <TriangleAlert className="size-3 flex-none" strokeWidth={2.4} />
+      ) : note ? (
+        <Info className="size-3 flex-none" strokeWidth={2.4} />
       ) : (
         <ShieldCheck className="size-3 flex-none" strokeWidth={2.4} />
       )}
@@ -401,8 +406,26 @@ function CheckerLine({
           <span className="min-w-0">{warning}</span>
         </GuardLine>
       ))}
+      {view.notes.map((note, i) => (
+        <GuardLine key={`n${i}`} note>
+          <span className="min-w-0">{note}</span>
+        </GuardLine>
+      ))}
     </span>
   );
+}
+
+/**
+ * The one function an entry for any function is narrowed to by its CallRules rule, or undefined.
+ * Such an entry allows no more than that function, so the screen shows it as that function.
+ */
+function narrowedFunction(
+  call: CallPermission,
+  checkerRuleOf?: (call: CallPermission) => CheckerView | undefined
+): string | undefined {
+  if (!isWildcard(call.selector) || !hasChecker(call)) return undefined;
+  const view = checkerRuleOf?.(call);
+  return view?.tone === 'rule' ? view.narrowsTo : undefined;
 }
 
 /** One allowed function, and the checker that guards it when there is one. */
@@ -417,9 +440,10 @@ export function CallRow({
   checkerNameOf?: (address: string) => string | undefined;
   checkerRuleOf?: (call: CallPermission) => CheckerView | undefined;
 }) {
+  const narrowed = narrowedFunction(call, checkerRuleOf);
   return (
     <li className="flex flex-col gap-1">
-      {isWildcard(call.selector) ? (
+      {isWildcard(call.selector) && !narrowed ? (
         <span className="text-body-sm text-warning flex items-center gap-1.5 font-semibold">
           <TriangleAlert className="size-3 flex-none" strokeWidth={2.4} />
           Any function
@@ -429,7 +453,7 @@ export function CallRow({
           <span aria-hidden className="text-muted-foreground flex-none">
             •
           </span>
-          <span className="min-w-0 break-all">{call.functionSignature || call.selector}</span>
+          <span className="min-w-0 break-all">{narrowed ?? (call.functionSignature || call.selector)}</span>
         </span>
       )}
       {hasChecker(call) && (
@@ -482,7 +506,8 @@ function ContractGroup({
   chainId?: number;
 }) {
   const anyTarget = isWildcard(group.target);
-  const anyFunction = group.calls.some((c) => isWildcard(c.selector));
+  // An entry for any function that its rule narrows to one is no wider than that function.
+  const anyFunction = group.calls.some((c) => isWildcard(c.selector) && !narrowedFunction(c, checkerRuleOf));
   const fnMeta = anyFunction
     ? 'Any function'
     : `${group.calls.length} ${group.calls.length === 1 ? 'function' : 'functions'}`;
