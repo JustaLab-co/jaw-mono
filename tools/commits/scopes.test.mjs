@@ -39,3 +39,32 @@ test('the commits step fails when the scopes cannot be read, instead of checking
   assert.notEqual(run.status, 0, run.stdout);
   assert.equal(fs.existsSync(path.join(dir, 'ran')), false, 'the check ran with no scopes');
 });
+
+// The title is checked against the base commit's scopes, as the commits are,
+// so a PR cannot add a scope and pass with it in the same change.
+test('the PR title step reads the scopes of the base commit, not the PR', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-title-step-'));
+  const config = (scope) => `export default { rules: { 'scope-enum': [2, 'always', ['${scope}']] } };\n`;
+  // The PR's merge checkout at the root, and the base and head checkouts.
+  for (const [side, scope] of [
+    ['.', 'head-only'],
+    ['head', 'head-only'],
+    ['base', 'base-only'],
+  ]) {
+    fs.mkdirSync(path.join(dir, side, 'tools/commits'), { recursive: true });
+    fs.writeFileSync(path.join(dir, side, 'commitlint.config.mjs'), config(scope));
+  }
+  // Only the head has the script, as on the PR that adds it.
+  for (const side of ['.', 'head']) fs.copyFileSync(script, path.join(dir, side, 'tools/commits/scopes.mjs'));
+  fs.writeFileSync(path.join(dir, 'step.sh'), stepScript(workflows + 'pr-title.yml', 'Read allowed scopes'));
+  const output = path.join(dir, 'output');
+  const run = spawnSync('bash', ['-e', 'step.sh'], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_OUTPUT: output },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(fs.readFileSync(output, 'utf8'), 'list<<EOF\nbase-only\nEOF\n');
+  const workflow = fs.readFileSync(workflows + 'pr-title.yml', 'utf8');
+  assert.match(workflow, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\n\s+path: base/);
+});
