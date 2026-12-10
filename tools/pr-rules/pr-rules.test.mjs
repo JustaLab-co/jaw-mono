@@ -98,7 +98,10 @@ test('a call rule file renamed away still asks for nikhilkumar1612', () => {
 // rule off for itself, except the PR that adds them, which runs its own copy.
 test('the PR rules step runs the base copy of the script, and the head copy only when the base has none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-rules-step-'));
-  const step = stepScript(fileURLToPath(new URL('../../.github/workflows/pr-rules.yml', import.meta.url)), 'Check PR rules');
+  const step = stepScript(
+    fileURLToPath(new URL('../../.github/workflows/pr-rules.yml', import.meta.url)),
+    'Check PR rules'
+  );
   fs.writeFileSync(path.join(dir, 'step.sh'), step);
   for (const side of ['base', 'head']) {
     fs.mkdirSync(path.join(dir, side, 'tools/pr-rules'), { recursive: true });
