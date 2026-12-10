@@ -63,5 +63,7 @@ jobs:
           script=base/tools/commits/check-commits.mjs
           [ -f "$script" ] || script=head/tools/commits/check-commits.mjs
           [ -f "$script" ] || { echo "::error::tools/commits/check-commits.mjs is missing"; exit 2; }
-          scopes=$(node "$(dirname "$script")/scopes.mjs" base/commitlint.config.mjs | paste -sd, -)
+          # Not piped, so a failure to read the config fails the step.
+          scopes=$(node "$(dirname "$script")/scopes.mjs" base/commitlint.config.mjs)
+          scopes=$(paste -sd, - <<< "$scopes")
           node "$script" --owner mariano-aguero --scopes "$scopes" --block ai-attribution
