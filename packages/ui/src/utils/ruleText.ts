@@ -27,7 +27,15 @@ export type RuleSentence = RulePart[];
  * - `custom`: a rule whose effect the screen can't state truthfully, shown as a custom check.
  */
 export type RuleText =
-  | { tone: 'rule'; groups: RuleSentence[][]; warnings: string[] }
+  | {
+      tone: 'rule';
+      groups: RuleSentence[][];
+      warnings: string[];
+      /** What the rule means for this permission that is worth knowing but is no risk, in a muted line. */
+      notes: string[];
+      /** On an entry for any function: the one function the rule passes, which the entry is narrowed to. */
+      narrowsTo?: string;
+    }
   | { tone: 'blocks'; reason: string }
   | { tone: 'custom' };
 
@@ -60,7 +68,25 @@ export interface RuleContext {
    * Left out when the host doesn't say, and then nothing is assumed to bound the ETH sent.
    */
   nativeSpendLimit?: string | null;
+  /**
+   * The permission's spend limits on ERC-20s, one entry per token, with its decimals when known.
+   * The permission manager charges what a transfer, approve or increaseAllowance moves to the
+   * token's limit and refuses a token with none, so on an entry for any contract these are the only
+   * tokens an amount bound can apply to. Left out when the host doesn't say.
+   */
+  erc20Spends?: ReadonlyArray<{ symbol: string; decimals: number | null }>;
 }
+
+/**
+ * The ERC-20 functions whose amount the permission manager always charges to the token's spend
+ * limit (JustaPermissionManager `execute`), refusing a token with none. transferFrom is charged only
+ * when it takes from the account, so it is not here.
+ */
+const SPEND_CHARGED = new Set(
+  ['transfer(address,uint256)', 'approve(address,uint256)', 'increaseAllowance(address,uint256)'].map((signature) =>
+    toFunctionSelector(`function ${signature}`).toLowerCase()
+  )
+);
 
 /** The ERC-20 functions with the standard's own parameter names, keyed by selector. */
 const ERC20 = new Map(
@@ -332,7 +358,8 @@ function describeGroup(
   selector: string,
   reader: Reader | null,
   context: RuleContext,
-  warnings: Set<string>
+  warnings: Set<string>,
+  notes: Set<string>
 ): RuleSentence[] | null {
   const byWord = new Map<number, Lines>();
   const eth: Lines = {};
@@ -498,6 +525,18 @@ function describeGroup(
     ]);
   }
   const hasEth = ethList !== undefined || ethHi !== undefined || ethLo !== undefined;
+  // The rule lets ETH through, but the permission manager refuses ETH a permission has no spend
+  // limit for, so none can be sent whatever the rule says.
+  const allowsEth = ethList
+    ? ethList.some((v) => v > 0n && within(v, ethLo, ethHi))
+    : ethHi !== undefined
+      ? ethHi > 0n
+      : ethLo !== undefined;
+  if (allowsEth && context.nativeSpendLimit === null) {
+    notes.add(
+      `This permission has no ${context.nativeSymbol} spend limit, so these calls can't send any ${context.nativeSymbol}`
+    );
+  }
   // A rule with no ETH line on a function that takes ETH leaves the ETH sent to the permission's
   // own spend limit. With none, the permission manager refuses any ETH, so there is nothing to say.
   if (
@@ -542,10 +581,63 @@ export function describeRule(rule: DecodedRule, context: RuleContext): RuleText 
   const call: RuleCall = anyFunction ? { descriptor: context.call.descriptor } : context.call;
   const reader = selector === PLAIN_SEND_SELECTOR.toLowerCase() ? null : readerFor(selector, call);
   const warnings = new Set<string>();
+  const notes = new Set<string>();
   const groups: RuleSentence[][] = [];
+  const amountBounds = rule.groups.flatMap((g) =>
+    g
+      .filter(
+        (l) =>
+          l.kind === RULE_KIND.AT_MOST ||
+          l.kind === RULE_KIND.AT_LEAST ||
+          l.kind === RULE_KIND.SIGNED_AT_MOST ||
+          l.kind === RULE_KIND.SIGNED_AT_LEAST
+      )
+      .flatMap((l) => l.values)
+  );
+  const anyTarget = context.call.target?.toLowerCase() === ANY_TARGET.toLowerCase();
+
+  // On an entry for any contract an amount bound reads in no one token's units. But when the
+  // function is one whose amount the permission manager charges to a spend limit, only the tokens
+  // with a limit can move, and their decimals say what the bound means.
+  let sentenceContext = context;
+  if (anyTarget && amountBounds.length > 0) {
+    const spends = SPEND_CHARGED.has(selector) ? context.erc20Spends : undefined;
+    const decimals = new Set(spends?.map((spend) => spend.decimals));
+    const symbols = spends?.map((spend) => spend.symbol).join(' or ');
+    const [shared] = [...decimals];
+    if (!spends) {
+      warnings.add(
+        'This entry allows any contract, so the same number bounds every token alike, whatever its decimals'
+      );
+    } else if (spends.length === 0) {
+      notes.add("This permission has no token spend limits, so these calls can't move any token");
+    } else if (decimals.size === 1 && typeof shared === 'number') {
+      sentenceContext = { ...context, token: { decimals: shared, symbol: symbols ?? '' } };
+      notes.add(
+        spends.length === 1
+          ? `Only ${symbols} can move: it's the one token with a spend limit`
+          : `Only ${symbols} can move: they're the tokens with a spend limit`
+      );
+    } else {
+      const [bound] = amountBounds;
+      const each = spends
+        .map((spend) =>
+          spend.decimals === null
+            ? `${spend.symbol} (decimals unknown)`
+            : `${groupNumber(formatUnits(bound, spend.decimals))} ${spend.symbol}`
+        )
+        .join(', or ');
+      warnings.add(
+        new Set(amountBounds).size === 1
+          ? `This entry allows any contract, so the same number bounds each token by its own decimals: ${each}`
+          : 'This entry allows any contract, so the same number bounds each token by its own decimals'
+      );
+    }
+  }
+
   try {
     for (const group of rule.groups) {
-      const sentences = describeGroup(group, selector, reader, context, warnings);
+      const sentences = describeGroup(group, selector, reader, sentenceContext, warnings, notes);
       if (sentences) groups.push(sentences);
     }
   } catch (error) {
@@ -554,24 +646,26 @@ export function describeRule(rule: DecodedRule, context: RuleContext): RuleText 
   }
   if (groups.length === 0) return { tone: 'blocks', reason: 'No call can pass this rule, so it blocks every call' };
 
+  // The rule passes only its own function, so an entry for any function is narrowed to that one:
+  // the screen names it, and says why, rather than warning about any function.
+  let narrowsTo: string | undefined;
   if (anyFunction) {
-    const name =
-      selector === PLAIN_SEND_SELECTOR.toLowerCase() ? 'plain transfers' : (ERC20.get(selector)?.name ?? selector);
-    warnings.add(`This entry allows any function, but the rule passes only ${name}: every other function is refused`);
+    const erc20 = ERC20.get(selector);
+    narrowsTo =
+      selector === PLAIN_SEND_SELECTOR.toLowerCase()
+        ? 'Plain transfers (no calldata)'
+        : erc20
+          ? `${erc20.name}(${erc20.inputs.map((input) => input.type).join(',')})`
+          : (call.descriptor?.formatKey ?? selector);
+    notes.add('This entry allows any function, but its rule passes only this one: every other function is refused');
   }
-  const amountBound = rule.groups.some((g) =>
-    g.some(
-      (l) =>
-        l.kind === RULE_KIND.AT_MOST ||
-        l.kind === RULE_KIND.AT_LEAST ||
-        l.kind === RULE_KIND.SIGNED_AT_MOST ||
-        l.kind === RULE_KIND.SIGNED_AT_LEAST
-    )
-  );
-  if (amountBound && context.call.target?.toLowerCase() === ANY_TARGET.toLowerCase()) {
-    warnings.add('This entry allows any contract, so the same number bounds every token alike, whatever its decimals');
-  }
-  return { tone: 'rule', groups: groups.map((g) => g.map(capitalizeSentence)), warnings: [...warnings] };
+  return {
+    tone: 'rule',
+    groups: groups.map((g) => g.map(capitalizeSentence)),
+    warnings: [...warnings],
+    notes: [...notes],
+    ...(narrowsTo !== undefined && { narrowsTo }),
+  };
 }
 
 function capitalizeSentence(sentence: RuleSentence): RuleSentence {
