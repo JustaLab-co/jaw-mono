@@ -36,6 +36,7 @@ import {
   standardErrorCodes,
   jawPaymasterUrl,
   spenderPrefundCall,
+  ruleCreateCalls,
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
@@ -323,8 +324,14 @@ export const PermissionModal = ({
           grantParams!.expiry,
           grantParams!.permissions
         );
-        // The transfer is part of what this transaction costs, so the fee is estimated with it in.
-        return prefund ? [spenderPrefundCall(prefund), permissionCall] : [permissionCall];
+        // The fee is estimated over the batch Account.grantPermissions sends: the prefund transfer,
+        // a CallRules.create(rule) per rule, then the approve. Without the creates, an approve that
+        // names a checker not made yet reverts in estimation (CheckerHasNoCode), and Confirm waits.
+        return [
+          ...(prefund ? [spenderPrefundCall(prefund)] : []),
+          ...ruleCreateCalls(grantParams!.permissions),
+          permissionCall,
+        ];
       } catch (error) {
         console.warn('[PermissionModal] Failed to build permission grant call:', error);
         return [];

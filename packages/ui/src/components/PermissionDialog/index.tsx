@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
+import { useRuleCheckers } from '../../hooks/useRuleCheckers';
 import { TriangleAlert } from 'lucide-react';
 import { Button } from '../ui/button';
 import { ShellDialog } from '../ShellDialog';
@@ -30,6 +31,9 @@ import {
   hasChecker,
   isWildcard,
 } from './Sections';
+
+/** The permission manager's NATIVE_TOKEN: the one spend address it charges a call's ETH to. */
+const PERMISSION_NATIVE_TOKEN = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
 export const PermissionDialog = ({
   open,
@@ -101,6 +105,39 @@ export const PermissionDialog = ({
   const checkerIdentities = useAddressIdentities(checkerInputs, { mainnetRpcUrl, apiKey, include: CLEAR_SIGNING_ONLY });
   const checkerNameOf = (address: string) =>
     (chainId ? checkerIdentities[identityKey(address, chainId)]?.clearSigningName : undefined) ?? undefined;
+  // Each checker's CallRules rule in words, or a custom check. Read from the request, or from the
+  // chain for a checker that is already deployed. Never part of what Confirm waits on: the checker
+  // address is what gets signed, and it is always one copy away.
+  // The ETH a call sends is charged to the permission's native spend limit, so a rule that leaves
+  // the ETH open is bounded by it, and with none the permission sends no ETH at all.
+  // Only the permission manager's NATIVE_TOKEN counts: a spend on the zero address is an ERC-20 to it.
+  const nativeSpend = spends.find((spend) => spend.tokenAddress.toLowerCase() === PERMISSION_NATIVE_TOKEN);
+  // The other spend limits are the only tokens a transfer or approve under this permission can move.
+  const erc20Spends = useMemo(
+    () =>
+      spends
+        .filter((spend) => spend.tokenAddress.toLowerCase() !== PERMISSION_NATIVE_TOKEN)
+        .map((spend) => {
+          const meta =
+            tokenMeta?.[spend.tokenAddress] ??
+            Object.entries(tokenMeta ?? {}).find(
+              ([address]) => address.toLowerCase() === spend.tokenAddress.toLowerCase()
+            )?.[1];
+          return {
+            symbol: meta?.symbol || spend.token,
+            decimals: spend.decimalsUnknown ? null : typeof meta?.decimals === 'number' ? meta.decimals : null,
+          };
+        }),
+    [spends, tokenMeta]
+  );
+  const checkerRuleOf = useRuleCheckers(calls, {
+    chainId,
+    apiKey,
+    nativeSymbol: knownNativeSymbol ?? 'native coin',
+    nativeSpendLimit: nativeSpend ? `${nativeSpend.limit} per ${nativeSpend.duration.replace(/^1 /, '')}` : null,
+    erc20Spends,
+    tokenMeta,
+  });
   // The confirm button waits until every name is known, so the user approves what they read. Not
   // for a checker's name: its address is what gets signed and is always shown, and a stalled lookup
   // must not hold Confirm.
@@ -324,6 +361,7 @@ export const PermissionDialog = ({
                 identityOf={identityOf}
                 truncateAddress={truncateAddress}
                 checkerNameOf={checkerNameOf}
+                checkerRuleOf={checkerRuleOf}
                 tokenMeta={tokenMeta}
                 chainId={chainId}
               />

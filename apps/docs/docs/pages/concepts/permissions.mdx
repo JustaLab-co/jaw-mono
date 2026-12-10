@@ -58,6 +58,87 @@ permissions: {
 }
 ```
 
+### Call Rules
+
+Most checks a dapp needs are simple: who receives, how much, how much ETH. For those you don't
+deploy a checker of your own. Give the call a `rule` instead, a few bytes saying what the call's
+arguments must be, and the grant makes its checker. **CallRules**
+(`0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d`) turns rule bytes into a small checker contract at an
+address fixed by the rule, so wallets with the same rule share one checker.
+
+The grant batch makes the checker and approves the permission together, so the user still signs
+once. The SDK works out the checker's address from the rule and writes it into the request, and
+the grant screen states the rule in plain words, such as "To must be 0x…1a4d" and "Amount at most
+0.25 USDC per call".
+
+:::warning
+CallRules has the same address, `CALL_RULES_ADDRESS` from `@jaw.id/core`, on every chain it is
+deployed to. Before a grant with a `rule` is shown, the SDK reads the code at that address on the
+grant's chain: a grant on a chain where CallRules isn't deployed is refused with `-32602`, and one
+whose chain can't be read is refused with `-32603`, since it would revert after the user signed.
+:::
+
+Write a rule with `encodeRule`. Give it the function's signature with parameter names, and the
+conditions every call must meet:
+
+```typescript
+import { encodeRule } from '@jaw.id/core'; // also exported by @jaw.id/wagmi
+
+// Pay only the landlord, at most 0.25 USDC per call.
+const rule = encodeRule({
+  function: 'transfer(address to, uint256 amount)',
+  all: [
+    { arg: 'to', oneOf: [LANDLORD] },
+    { arg: 'amount', atMost: 250_000n },
+  ],
+});
+
+permissions: {
+  calls: [{ target: USDC_ADDRESS, functionSignature: 'transfer(address,uint256)', rule }],
+}
+```
+
+A swap that must pay the wallet itself, read from a field of the router's struct, with a cap on
+the ETH sent since the function is payable:
+
+```typescript
+const rule = encodeRule({
+  function:
+    'exactInputSingle((address tokenIn, address tokenOut, uint24 fee, address recipient, uint256 amountIn, uint256 amountOutMinimum, uint160 sqrtPriceLimitX96) params)',
+  all: [
+    { arg: 'params.recipient', isWallet: true },
+    { eth: true, atMost: 0n },
+  ],
+});
+```
+
+Conditions can be `oneOf` (a list of values), `isWallet` (the wallet making the call, optionally
+`orOneOf` other values), `atMost` and `atLeast`, each on an argument or on the ETH sent
+(`{ eth: true, ... }`). Use `anyOf` instead of `all` for up to four groups of conditions, of which
+a call must pass one. Every bound is per call: totals come only from spend limits.
+
+#### Rule-writing requirements
+
+`encodeRule` enforces these when it is given the function's signature or ABI item, and refuses
+a rule that breaks one with `InvalidRuleSpecError`. The grant screen warns, in amber, on a rule
+written some other way that breaks one.
+
+- **Only fixed-size values.** A rule reads 32-byte words at fixed positions: fixed-size arguments,
+  and fields of structs whose fields are all fixed-size. A field of the first struct holding a
+  `bytes`, `string` or array is read only with its offset word pinned, which `encodeRule` adds.
+  Anything else behind an offset can't be checked, and the screen shows it as a custom check.
+- **Signed comparisons for signed types.** `intN` arguments get signed bounds and `uintN` unsigned
+  ones, chosen from the ABI type.
+- **Bounds that fit the type.** An `atLeast` on a `uintN` smaller than 256 bits also gets an
+  `atMost` at the type's maximum, and a one-sided bound on an `intN` smaller than 256 bits also gets
+  the other side at the type's limit, so a word outside the type can't slip past.
+- **An ETH condition on payable functions.** Otherwise any amount of ETH goes with each call.
+- **At most 8,192 bytes**, 4 groups and 16 conditions. Rules are always written in their smallest
+  form, so the same intent gives the same bytes and the same checker.
+
+You can name the `checker` too. It must be `predictRuleChecker(rule)`, or the request fails with
+`-32602`.
+
 ### Time-Bounded Sessions
 
 Permissions expire automatically. A session key granted for a gaming session doesn't persist after the user closes the app.

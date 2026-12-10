@@ -1,9 +1,10 @@
 'use client';
 
+import { useState } from 'react';
 import { Info, ShieldCheck, TriangleAlert } from 'lucide-react';
-import { zeroAddress } from 'viem';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../ui/accordion';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 import { AccountAvatar } from '../AccountAvatar';
 import { TokenIcon } from '../TokenIcon';
 import { Skeleton } from '../ui/skeleton';
@@ -18,7 +19,9 @@ import { pinnedToken } from '../../utils/bridgeCalls/view';
 import { cleanSymbol } from '../../utils/tokenSymbol';
 import type { AddressIdentity } from '../../hooks/useAddressIdentities';
 import { isLongSpendAmount } from '../../utils/displayFormat';
-import type { CallPermission, SpendPermission, SpenderPrefundDisplay } from './types';
+import { hasChecker } from './calls';
+import type { CallPermission, CheckerView, SpendPermission, SpenderPrefundDisplay } from './types';
+import type { RuleSentence } from '../../utils/ruleText';
 
 export { isWildcard };
 
@@ -262,51 +265,230 @@ export interface CallGroup {
   calls: CallPermission[];
 }
 
-/** A call the permission manager also runs past a checker contract before executing it. */
-export function hasChecker(call: CallPermission): call is CallPermission & { checker: string } {
-  // Typed as a string, but it arrives in a dapp's JSON, so it is checked before it is read as one.
-  return typeof call.checker === 'string' && call.checker.toLowerCase() !== zeroAddress;
-}
+export { hasChecker };
 
 const CHECKER_INFO =
   "Before each call to this function, this contract checks it and can block it. It can't allow anything extra.";
 
+// The app's own note can say anything; the rule is what the chain checks, so the screen says which wins.
+const RULE_INFO =
+  "Checked onchain before every call to this function: a call that doesn't meet this rule is refused, whatever the app's note says. It can't allow anything extra.";
+
+const CUSTOM_CHECK_INFO =
+  "JAW can't read what this contract allows. It runs before each call to this function and can block it.";
+
+/** An explanation behind an info icon, on a button so a keyboard or screen reader can reach it. */
+function InfoTip({ text }: { text: string }) {
+  return (
+    <TooltipProvider delayDuration={0}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button type="button" aria-label={text} className="flex-none cursor-help">
+            <Info className="size-3" aria-hidden />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <p>{text}</p>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 /**
- * The checker that has to approve each call to a function: a name it is known by when there is one,
- * and its address. The SDK can't say what a given checker enforces, so it never shows a description
- * the checker gives of itself.
+ * The checker behind a rule or a blocking line, with what it does, in a popover the info icon opens.
+ * A tap or a key opens it, so the checker's address can be read and copied on a phone too, and the
+ * copy button sits next to the address it copies.
+ */
+function CheckerInfo({ checker, text }: { checker: string; text: string }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label="About this check" className="text-muted-foreground flex-none cursor-help">
+          <Info className="size-3" aria-hidden />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" className="text-body-xs flex flex-col gap-2 p-3">
+        <p>{text}</p>
+        <span className="flex items-start gap-1.5">
+          <span className="text-muted-foreground flex-none">Checker</span>
+          <span className="min-w-0 break-all font-mono">{checker}</span>
+          <CopyButton value={checker} size={11} label="Copy checker address" />
+        </span>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+/**
+ * An address a rule names: tap it to see it whole, and copy it with the button beside it. Each
+ * address has its own, so what is copied is the address it sits next to.
+ */
+function RuleAddress({ address, truncateAddress }: { address: string; truncateAddress: (address: string) => string }) {
+  const [whole, setWhole] = useState(false);
+  return (
+    <span className="inline-flex max-w-full items-center gap-1 align-bottom">
+      <button
+        type="button"
+        onClick={() => setWhole((open) => !open)}
+        aria-expanded={whole}
+        aria-label={whole ? `Shorten address ${address}` : `Show full address ${address}`}
+        className="text-foreground min-w-0 break-all text-left font-mono underline decoration-dotted underline-offset-2"
+      >
+        {whole ? address : truncateAddress(address)}
+      </button>
+      <CopyButton value={address} size={11} label={`Copy address ${address}`} />
+    </span>
+  );
+}
+
+/** A sentence of a rule: text, addresses drawn as addresses, and the granting wallet. */
+function Sentence({ parts, truncateAddress }: { parts: RuleSentence; truncateAddress: (address: string) => string }) {
+  return (
+    <>
+      {parts.map((part, i) =>
+        typeof part === 'string' ? (
+          <span key={i}>{part}</span>
+        ) : 'address' in part ? (
+          <RuleAddress key={i} address={part.address} truncateAddress={truncateAddress} />
+        ) : (
+          <span key={i} className="text-foreground font-medium">
+            this wallet
+          </span>
+        )
+      )}
+    </>
+  );
+}
+
+/**
+ * A line under a call, muted or, for something the owner should weigh, in amber with a warning sign.
+ * `note` marks a muted line that explains rather than checks. `rule` is a rule the chain enforces,
+ * the limit that matters most on the call, so it reads like the function it guards, not as a hint.
+ */
+function GuardLine({
+  warn,
+  note,
+  rule,
+  children,
+}: {
+  warn?: boolean;
+  note?: boolean;
+  rule?: boolean;
+  children: React.ReactNode;
+}) {
+  const tone = warn
+    ? 'text-warning font-medium text-body-xs'
+    : rule
+      ? 'text-foreground text-body-sm'
+      : 'text-muted-foreground text-body-xs';
+  return (
+    <span className={`${tone} flex items-center gap-1.5 pl-3`}>
+      {warn ? (
+        <TriangleAlert className="size-3 flex-none" strokeWidth={2.4} />
+      ) : note ? (
+        <Info className="size-3 flex-none" strokeWidth={2.4} />
+      ) : (
+        <ShieldCheck className="size-3 flex-none" strokeWidth={2.4} />
+      )}
+      {children}
+    </span>
+  );
+}
+
+/**
+ * The checker that has to approve each call to a function. Until the screen has read it, its
+ * address, and a name it is known by when there is one: the SDK never shows a description the
+ * checker gives of itself. Once read, a CallRules rule in words where the address was, with its
+ * warnings in amber; or, in amber like "Any function", a rule that can never pass or a check the
+ * screen can't state. None of them blocks the grant, and the address stays one copy away.
  */
 function CheckerLine({
   checker,
+  view,
   name,
   truncateAddress,
 }: {
   checker: string;
+  view?: CheckerView;
   name?: string;
   truncateAddress: (address: string) => string;
 }) {
+  const copy = <CopyButton value={checker} size={11} label="Copy checker address" />;
+  if (!view) {
+    return (
+      <GuardLine>
+        <span className="min-w-0">
+          Checked by {name && <span className="text-foreground font-medium">{name} </span>}
+          <span className="font-mono">{truncateAddress(checker)}</span>
+        </span>
+        <InfoTip text={CHECKER_INFO} />
+        {copy}
+      </GuardLine>
+    );
+  }
+  if (view.tone === 'custom') {
+    return (
+      <GuardLine warn>
+        <span className="min-w-0">
+          Custom check <span className="font-mono">{truncateAddress(checker)}</span>
+        </span>
+        <InfoTip text={CUSTOM_CHECK_INFO} />
+        {copy}
+      </GuardLine>
+    );
+  }
+  if (view.tone === 'blocks') {
+    return (
+      <GuardLine warn>
+        <span className="min-w-0">Blocks every call to this function</span>
+        <CheckerInfo checker={checker} text={`${view.reason}.`} />
+      </GuardLine>
+    );
+  }
+
+  const either = view.groups.length > 1;
   return (
-    <span className="text-muted-foreground text-body-xs flex items-center gap-1.5 pl-3">
-      <ShieldCheck className="size-3 flex-none" strokeWidth={2.4} />
-      <span className="min-w-0">
-        Checked by {name && <span className="text-foreground font-medium">{name} </span>}
-        <span className="font-mono">{truncateAddress(checker)}</span>
-      </span>
-      <TooltipProvider delayDuration={0}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button type="button" aria-label={CHECKER_INFO} className="flex-none cursor-help">
-              <Info className="size-3" aria-hidden />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top">
-            <p>{CHECKER_INFO}</p>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
-      <CopyButton value={checker} size={11} label="Copy checker address" />
+    <span className="flex flex-col gap-0.5" data-testid="call-rule">
+      {view.groups.map((group, g) => (
+        <GuardLine key={g} rule>
+          <span className="min-w-0">
+            {either && (g === 0 ? 'Either: ' : 'Or: ')}
+            {group.map((sentence, i) => (
+              <span key={i}>
+                {i > 0 && (either ? '; ' : '. ')}
+                <Sentence parts={sentence} truncateAddress={truncateAddress} />
+              </span>
+            ))}
+          </span>
+          {g === 0 && <CheckerInfo checker={checker} text={RULE_INFO} />}
+        </GuardLine>
+      ))}
+      {view.warnings.map((warning, i) => (
+        <GuardLine key={`w${i}`} warn>
+          <span className="min-w-0">{warning}</span>
+        </GuardLine>
+      ))}
+      {view.notes.map((note, i) => (
+        <GuardLine key={`n${i}`} note>
+          <span className="min-w-0">{note}</span>
+        </GuardLine>
+      ))}
     </span>
   );
+}
+
+/**
+ * The one function an entry for any function is narrowed to by its CallRules rule, or undefined.
+ * Such an entry allows no more than that function, so the screen shows it as that function.
+ */
+function narrowedFunction(
+  call: CallPermission,
+  checkerRuleOf?: (call: CallPermission) => CheckerView | undefined
+): string | undefined {
+  if (!isWildcard(call.selector) || !hasChecker(call)) return undefined;
+  const view = checkerRuleOf?.(call);
+  return view?.tone === 'rule' ? view.narrowsTo : undefined;
 }
 
 /** One allowed function, and the checker that guards it when there is one. */
@@ -314,14 +496,17 @@ export function CallRow({
   call,
   truncateAddress,
   checkerNameOf,
+  checkerRuleOf,
 }: {
   call: CallPermission;
   truncateAddress: (address: string) => string;
   checkerNameOf?: (address: string) => string | undefined;
+  checkerRuleOf?: (call: CallPermission) => CheckerView | undefined;
 }) {
+  const narrowed = narrowedFunction(call, checkerRuleOf);
   return (
     <li className="flex flex-col gap-1">
-      {isWildcard(call.selector) ? (
+      {isWildcard(call.selector) && !narrowed ? (
         <span className="text-body-sm text-warning flex items-center gap-1.5 font-semibold">
           <TriangleAlert className="size-3 flex-none" strokeWidth={2.4} />
           Any function
@@ -331,11 +516,16 @@ export function CallRow({
           <span aria-hidden className="text-muted-foreground flex-none">
             •
           </span>
-          <span className="min-w-0 break-all">{call.functionSignature || call.selector}</span>
+          <span className="min-w-0 break-all">{narrowed ?? (call.functionSignature || call.selector)}</span>
         </span>
       )}
       {hasChecker(call) && (
-        <CheckerLine checker={call.checker} name={checkerNameOf?.(call.checker)} truncateAddress={truncateAddress} />
+        <CheckerLine
+          checker={call.checker}
+          view={checkerRuleOf?.(call)}
+          name={checkerNameOf?.(call.checker)}
+          truncateAddress={truncateAddress}
+        />
       )}
     </li>
   );
@@ -364,6 +554,7 @@ function ContractGroup({
   avatarUrl,
   truncateAddress,
   checkerNameOf,
+  checkerRuleOf,
   tokenSymbol,
   chainId,
 }: {
@@ -372,12 +563,14 @@ function ContractGroup({
   avatarUrl?: string;
   truncateAddress: (address: string) => string;
   checkerNameOf?: (address: string) => string | undefined;
+  checkerRuleOf?: (call: CallPermission) => CheckerView | undefined;
   /** Set when the target is a known token — it then reads like the spend rows. */
   tokenSymbol?: string;
   chainId?: number;
 }) {
   const anyTarget = isWildcard(group.target);
-  const anyFunction = group.calls.some((c) => isWildcard(c.selector));
+  // An entry for any function that its rule narrows to one is no wider than that function.
+  const anyFunction = group.calls.some((c) => isWildcard(c.selector) && !narrowedFunction(c, checkerRuleOf));
   const fnMeta = anyFunction
     ? 'Any function'
     : `${group.calls.length} ${group.calls.length === 1 ? 'function' : 'functions'}`;
@@ -441,7 +634,13 @@ function ContractGroup({
           )}
           <ul className="bg-secondary rounded-chip flex flex-col gap-1 p-2">
             {group.calls.map((call, i) => (
-              <CallRow key={i} call={call} truncateAddress={truncateAddress} checkerNameOf={checkerNameOf} />
+              <CallRow
+                key={i}
+                call={call}
+                truncateAddress={truncateAddress}
+                checkerNameOf={checkerNameOf}
+                checkerRuleOf={checkerRuleOf}
+              />
             ))}
           </ul>
         </div>
@@ -461,6 +660,7 @@ export function AllowedCalls({
   identityOf,
   truncateAddress,
   checkerNameOf,
+  checkerRuleOf,
   tokenMeta,
   chainId,
 }: {
@@ -468,6 +668,8 @@ export function AllowedCalls({
   identityOf: (address: string) => AddressIdentity | undefined;
   truncateAddress: (address: string) => string;
   checkerNameOf?: (address: string) => string | undefined;
+  /** What the screen has read about each call's checker; undefined keeps the plain checker line. */
+  checkerRuleOf?: (call: CallPermission) => CheckerView | undefined;
   tokenMeta?: Record<string, { symbol: string }>;
   chainId?: number;
 }) {
@@ -493,6 +695,7 @@ export function AllowedCalls({
                 avatarUrl={identityOf(group.target)?.ensAvatar ?? undefined}
                 truncateAddress={truncateAddress}
                 checkerNameOf={checkerNameOf}
+                checkerRuleOf={checkerRuleOf}
                 tokenSymbol={tokenMeta?.[group.target]?.symbol}
                 chainId={chainId}
               />
