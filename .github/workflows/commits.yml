@@ -2,7 +2,8 @@
 # Checks the messages of the commits a PR adds, for commits the owner wrote:
 # a conventional header, at most 10 words in the subject, no body, and no AI
 # trailer or session link. Teammates' commits and merge commits are not
-# checked. ai-attribution fails the job; every other rule warns.
+# checked; a commit with no linked GitHub user gets ai-attribution only.
+# ai-attribution fails the job; every other rule warns.
 #
 # The commits are read with gh, so the PR's files are never run. The script
 # runs from the base commit, so a PR cannot loosen the copy that checks it,

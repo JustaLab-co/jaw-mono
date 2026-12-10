@@ -2,7 +2,8 @@
 // from ci-checks@d721340 commits/check-commits.mjs
 // Checks the commit messages of a pull request that the owner wrote: a
 // conventional header, at most 10 words in the subject, no body, and no AI
-// attribution. Commits by anyone else, and merge commits, are not checked.
+// attribution. Commits by anyone else, and merge commits, are not checked. A
+// commit with no linked GitHub user is checked for AI attribution only.
 // Every rule warns unless it is named in --block.
 //
 // On a pull_request run it reads the PR's commits with gh. With --replay it
@@ -88,10 +89,14 @@ export const RULES = {
 };
 
 // The rules that apply to one commit from the gh output, with their results.
-// An empty list means the commit is not checked.
+// An empty list means the commit is not checked. A commit whose email is not
+// linked to an account has no author, so only ai-attribution runs on it.
 export function evaluate(commit, options) {
-  if (commit.parents > 1 || commit.author?.toLowerCase() !== options.owner.toLowerCase()) return [];
-  return Object.keys(RULES).map((rule) => ({
+  if (commit.parents > 1) return [];
+  const unlinked = !commit.author;
+  if (!unlinked && commit.author.toLowerCase() !== options.owner.toLowerCase()) return [];
+  const rules = unlinked ? ['ai-attribution'] : Object.keys(RULES);
+  return rules.map((rule) => ({
     rule,
     mode: options.block.includes(rule) ? 'block' : 'warn',
     message: RULES[rule](commit.message, options),
@@ -122,7 +127,10 @@ function check(options) {
   let checked = 0;
   let blocked = false;
   for (const commit of commits) {
-    if (!commit.author) console.log(`${commit.sha.slice(0, 7)} has no linked GitHub user, so it is not checked.`);
+    if (!commit.author) {
+      const note = `${commit.sha.slice(0, 7)} has no linked GitHub user, so only ai-attribution is checked.`;
+      console.log(`::warning title=Commits: unlinked author::${note}`);
+    }
     const results = evaluate(commit, options);
     if (results.length > 0) checked += 1;
     for (const { rule, mode, message } of results.filter((r) => r.message)) {
