@@ -149,6 +149,18 @@ function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
   useEffect(() => {
     if (done && sessionId) markEnded(sessionId);
   }, [done, sessionId]);
+
+  // A send that landed closes the tab once the client is done, after the owner has seen it confirm.
+  // A failed or still pending send stays on screen.
+  const landed = state === 'ended' && send?.phase === 'confirmed';
+  useEffect(() => {
+    if (!landed) return;
+    // Direct close is intentional: /cli-bridge is never embedded
+    // (its route keeps frame-ancestors 'none' / X-Frame-Options DENY).
+    // eslint-disable-next-line no-restricted-properties
+    const timer = setTimeout(() => window.close(), CONFIRMED_SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [landed]);
   useEffect(() => {
     if (!pendingSendId) return;
     const stopAt = Date.now() + SEND_POLL_LIMIT_MS;
@@ -368,9 +380,9 @@ function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
                 case 'shutdown':
                   serverEnded = true;
                   endRequest('ended');
-                  // A send keeps the tab open so the owner can watch it land. The
-                  // socket still closes, so the relay does not keep the idle
-                  // session around until it expires.
+                  // A send keeps the tab open so the owner can watch it land, and
+                  // closes it once it confirms. The socket still closes, so the
+                  // relay does not keep the idle session around until it expires.
                   if (sendRef.current) {
                     cancelled = true;
                     ws?.close(1000, 'Request ended');
@@ -556,6 +568,7 @@ function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
 
 const SEND_POLL_MS = 2_000;
 const SEND_POLL_LIMIT_MS = 10 * 60_000;
+const CONFIRMED_SHOWN_MS = 2_000;
 
 function SendPanel({ send }: { send: Send }) {
   const { phase, id } = send;
