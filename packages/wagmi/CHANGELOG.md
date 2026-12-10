@@ -1,3 +1,17 @@
+## 1.3.0 (2026-12-10)
+
+### 🚀 Features
+
+- **core,wagmi:** make a call's CallRules rule in the grant batch (ENGR-1676) ([#749](https://github.com/JustaLab-co/jaw-mono/pull/749))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.20.0
+
+### ❤️ Thank You
+
+- Nikhil Kumar @nikhilkumar1612
+
 ## 1.2.13 (2026-12-08)
 
 ### 🧱 Updated Dependencies
