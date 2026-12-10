@@ -32,6 +32,9 @@ import {
   isWildcard,
 } from './Sections';
 
+/** The permission manager's NATIVE_TOKEN: the one spend address it charges a call's ETH to. */
+const PERMISSION_NATIVE_TOKEN = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+
 export const PermissionDialog = ({
   open,
   onOpenChange,
@@ -105,10 +108,15 @@ export const PermissionDialog = ({
   // Each checker's CallRules rule in words, or a custom check. Read from the request, or from the
   // chain for a checker that is already deployed. Never part of what Confirm waits on: the checker
   // address is what gets signed, and it is always one copy away.
+  // The ETH a call sends is charged to the permission's native spend limit, so a rule that leaves
+  // the ETH open is bounded by it, and with none the permission sends no ETH at all.
+  // Only the permission manager's NATIVE_TOKEN counts: a spend on the zero address is an ERC-20 to it.
+  const nativeSpend = spends.find((spend) => spend.tokenAddress.toLowerCase() === PERMISSION_NATIVE_TOKEN);
   const checkerRuleOf = useRuleCheckers(calls, {
     chainId,
     apiKey,
     nativeSymbol: knownNativeSymbol ?? 'native coin',
+    nativeSpendLimit: nativeSpend ? `${nativeSpend.limit} per ${nativeSpend.duration.replace(/^1 /, '')}` : null,
     tokenMeta,
   });
   // The confirm button waits until every name is known, so the user approves what they read. Not
