@@ -38,8 +38,10 @@ import { restCall } from '../api/index.js';
 import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import type { Chain } from '../store/index.js';
 import {
+    ANY_FN_SEL,
     buildGrantPermissionCall,
     checkGrantPermissionsParams,
+    EMPTY_CALLDATA_FN_SEL,
     grantPermissions,
     normalizeGrantPermissionsParams,
     SPEND_PERMISSIONS_MANAGER_ABI,
@@ -400,6 +402,7 @@ const RULES: Array<{ description: string; rule: Hex; checker: Address }> = JSON.
 ).valid;
 const LANDLORD = RULES.find((v) => v.description.startsWith('the landlord rule'))!;
 const ONE_LINE = RULES.find((v) => v.description.startsWith('a one-line rule'))!;
+const PLAIN_SEND = RULES.find((v) => v.description.startsWith('a plain send'))!;
 
 describe('a call rule on wallet_grantPermissions', () => {
     const ruled = (extra: Record<string, unknown> = {}) => ({
@@ -471,6 +474,47 @@ describe('a call rule on wallet_grantPermissions', () => {
         const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data });
         if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
         expect(decoded.args[0].calls[0].checker).toBe(CHECKER);
+    });
+
+    // CallRules passes only calls to the rule's own function, so a rule for another function would
+    // make a permission no call can use. The app hears about it, rather than the user signing it.
+    describe('for a different function than its call', () => {
+        // `cast sig "approve(address,uint256)"`; the landlord rule is for transfer, 0xa9059cbb.
+        const onApprove = ruled({ functionSignature: 'approve(address,uint256)' });
+
+        it('is refused with -32602, naming both functions', () => {
+            expect(() => checkGrantPermissionsParams(params(onApprove))).toThrow(
+                expect.objectContaining({
+                    code: -32602,
+                    message: expect.stringContaining(
+                        'permissions.calls[0].rule is for the function 0xa9059cbb, but the call is for 0x095ea7b3'
+                    ),
+                })
+            );
+        });
+
+        it('is refused for the fee estimate, and on Grant with nothing sent', async () => {
+            expect(() => buildGrantPermissionCall(ACCOUNT, SPENDER, 2000000000, { calls: [onApprove] })).toThrow(
+                expect.objectContaining({ code: -32602 })
+            );
+            await expect(grant([onApprove])).rejects.toMatchObject({ code: -32602 });
+            expect(sendTransaction).not.toHaveBeenCalled();
+        });
+
+        // There the rule is what narrows the entry to one function.
+        it('is accepted on an entry for any function', () => {
+            expect(() =>
+                checkGrantPermissionsParams(params({ target: TARGET, selector: ANY_FN_SEL, rule: LANDLORD.rule }))
+            ).not.toThrow();
+        });
+
+        it('accepts a plain-send rule on a plain-send call', () => {
+            expect(() =>
+                checkGrantPermissionsParams(
+                    params({ target: TARGET, selector: EMPTY_CALLDATA_FN_SEL, rule: PLAIN_SEND.rule })
+                )
+            ).not.toThrow();
+        });
     });
 });
 

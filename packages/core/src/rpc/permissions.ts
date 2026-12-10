@@ -560,9 +560,25 @@ export function checkGrantPermissionsParams(params: unknown): void {
             GRANT_METHOD,
             `permissions.calls[${index}].checker`
         );
-        optionalCallRule(call, index);
-        resolveCallSelector(call, index);
+        const ruled = optionalCallRule(call, index);
+        assertRuleForSelector(ruled?.rule, resolveCallSelector(call, index), index);
     });
+}
+
+/**
+ * Refuses, with -32602, a rule for a different function than its call. CallRules' checker passes
+ * only calls to the rule's own function (its first 4 bytes), so such a permission could never be
+ * used: it is a mistake in the request, better reported to the app than drawn on the grant screen.
+ * An entry for any function is left alone: there a rule is how the entry is narrowed to one.
+ */
+function assertRuleForSelector(rule: Hex | undefined, selector: Hex, index: number): void {
+    if (!rule || selector.toLowerCase() === ANY_FN_SEL) return;
+    const ruleSelector = rule.slice(0, 10).toLowerCase();
+    if (ruleSelector !== selector.toLowerCase()) {
+        throw standardErrors.rpc.invalidParams(
+            `${GRANT_METHOD}: permissions.calls[${index}].rule is for the function ${ruleSelector}, but the call is for ${selector.toLowerCase()}, so no call could pass it`
+        );
+    }
 }
 
 /** A grant request after `normalizeGrantPermissionsParams`: each call with a rule names its checker. */
@@ -886,6 +902,7 @@ function apiPermissionsToPermission(
         // Checked here too, so keys.jaw.id refuses a rule from an SDK without the signer's check. A
         // call with a rule and no checker names the rule's checker, which the batch makes.
         const ruled = optionalCallRule(call, index);
+        assertRuleForSelector(ruled?.rule, selector, index);
         const checker = named ?? ruled?.checker;
 
         return {
