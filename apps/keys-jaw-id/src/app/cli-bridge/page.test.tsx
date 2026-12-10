@@ -1267,6 +1267,75 @@ describe('cli-bridge page after a send', () => {
     expect(host.textContent).not.toContain('Connected');
   });
 
+  describe('closing', () => {
+    beforeEach(() =>
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    );
+    afterEach(() => vi.useRealTimers());
+
+    it('closes the tab a moment after the send confirms, once the client shut down', async () => {
+      sends({ status: 100 }, { status: 200, receipts: [receipt] });
+      const ws = await start();
+      await init(ws, {});
+      await sent(ws);
+      await deliver(ws, { type: 'shutdown' });
+
+      await tick();
+      await tick();
+      expect(host.textContent).toContain('Confirmed');
+      expect(close).not.toHaveBeenCalled();
+      await tick();
+
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes the tab a moment after the client shuts down when the send already confirmed', async () => {
+      sends({ status: 200, receipts: [receipt] });
+      const ws = await start();
+      await init(ws, {});
+      await sent(ws);
+      await tick(60_000);
+      expect(host.textContent).toContain('Confirmed');
+      expect(close).not.toHaveBeenCalled();
+
+      await deliver(ws, { type: 'shutdown' });
+      expect(close).not.toHaveBeenCalled();
+      await tick();
+
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['reverted', { status: 500, receipts: [receipt] }],
+      ['never landed', { status: 400 }],
+    ])('keeps the tab open after a %s send', async (_, status) => {
+      sends(status);
+      const ws = await start();
+      await init(ws, {});
+      await sent(ws);
+      await deliver(ws, { type: 'shutdown' });
+
+      await tick(60_000);
+
+      expect(host.textContent).toContain('Failed');
+      expect(close).not.toHaveBeenCalled();
+    });
+
+    it('keeps the tab open when the send is still pending after ten minutes', async () => {
+      sends({ status: 100 });
+      const ws = await start();
+      await init(ws, {});
+      await sent(ws);
+      await deliver(ws, { type: 'shutdown' });
+
+      await tick(10 * 60_000 + 4000);
+      await tick(60_000);
+
+      expect(host.textContent).toContain('Still pending');
+      expect(close).not.toHaveBeenCalled();
+    });
+  });
+
   describe('polling', () => {
     beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] }));
     afterEach(() => vi.useRealTimers());
