@@ -422,7 +422,19 @@ function describeGroup(
     if (atLeast !== undefined && atMost !== undefined && atLeast > atMost) return null;
     if (sLo !== undefined && sHi !== undefined && sLo > sHi) return null;
 
-    if ((sAtMost !== undefined || sAtLeast !== undefined) && uintBits !== null) {
+    // An exact "one of" is matched on the whole word, so only its values pass, whatever the bounds.
+    const oneOf = lines[RULE_KIND.ONE_OF];
+    const onlyOneOf = (fits: (value: bigint) => boolean) => oneOf !== undefined && oneOf.every(fits);
+
+    // Compared as signed, a word of 2^255 and above is negative. It passes only when nothing refuses
+    // a negative: no signed floor, or one below zero, and no unsigned cap or "one of" under 2^255.
+    if (
+      (sAtMost !== undefined || sAtLeast !== undefined) &&
+      uintBits !== null &&
+      (sLo === undefined || sLo < 0n) &&
+      !(atMost !== undefined && atMost < TWO_255) &&
+      !onlyOneOf((value) => value < TWO_255)
+    ) {
       warnings.add(
         `${capitalize(label)} is unsigned, but the rule compares it as signed, so values of 2^255 and above pass`
       );
@@ -436,13 +448,22 @@ function describeGroup(
       uintBits !== null &&
       uintBits < 256 &&
       atLeast !== undefined &&
-      !(atMost !== undefined && atMost < 2n ** BigInt(uintBits))
+      !(atMost !== undefined && atMost < 2n ** BigInt(uintBits)) &&
+      !onlyOneOf((value) => value < 2n ** BigInt(uintBits))
     ) {
       warnings.add(
         `${capitalize(label)} is a uint${uintBits} with a floor and no cap at its type's limit, so a word past uint${uintBits} passes`
       );
     }
-    if (intBits !== null && intBits < 256 && (sAtMost === undefined) !== (sAtLeast === undefined)) {
+    if (
+      intBits !== null &&
+      intBits < 256 &&
+      (sAtMost === undefined) !== (sAtLeast === undefined) &&
+      !onlyOneOf((value) => {
+        const signed = asSigned(value);
+        return signed >= -(1n << BigInt(intBits - 1)) && signed < 1n << BigInt(intBits - 1);
+      })
+    ) {
       warnings.add(
         `${capitalize(label)} is an int${intBits} bounded on one side only, so a word past int${intBits} passes`
       );

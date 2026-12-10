@@ -292,6 +292,73 @@ describe('describeRule: warnings', () => {
     expect(warnings(capped)).toEqual([]);
   });
 
+  // Compared as signed, a word of 2^255 and above is negative, so a floor at zero or above refuses it.
+  describe('a signed bound on an unsigned argument, by what it lets through', () => {
+    const view = (...lines: Array<[number, number, bigint[]]>) =>
+      describeRule(rule(TRANSFER, lines), context({ signature: TRANSFER }));
+    const SIGNED = /is unsigned, but the rule compares it as signed, so values of 2\^255 and above pass/;
+
+    it('warns with no signed floor, or one below zero', () => {
+      has(view([RULE_KIND.SIGNED_AT_MOST, 1, [5n]]), SIGNED);
+      has(view([RULE_KIND.SIGNED_AT_LEAST, 1, [negative(1n)]]), SIGNED);
+    });
+
+    it('says nothing with a signed floor at zero or above, which refuses them', () => {
+      expect(warnings(view([RULE_KIND.SIGNED_AT_LEAST, 1, [0n]]))).toEqual([]);
+      expect(warnings(view([RULE_KIND.SIGNED_AT_LEAST, 1, [3n]], [RULE_KIND.SIGNED_AT_MOST, 1, [5n]]))).toEqual([]);
+    });
+
+    it('says nothing when an unsigned cap or a "one of" under 2^255 refuses them', () => {
+      expect(warnings(view([RULE_KIND.SIGNED_AT_MOST, 1, [5n]], [RULE_KIND.AT_MOST, 1, [10n]]))).toEqual([]);
+      expect(warnings(view([RULE_KIND.SIGNED_AT_MOST, 1, [5n]], [RULE_KIND.ONE_OF, 1, [1n, 2n]]))).toEqual([]);
+    });
+  });
+
+  // A "one of" is matched on the whole word, so only its values pass, whatever the bounds allow.
+  describe('a narrow type with a "one of" on the same word', () => {
+    it('no floor-without-cap warning on a uint8 whose "one of" fits it', () => {
+      const signature = 'f(uint8 x)';
+      const fits = describeRule(
+        rule(signature, [
+          [RULE_KIND.AT_LEAST, 0, [1n]],
+          [RULE_KIND.ONE_OF, 0, [1n, 2n]],
+        ]),
+        context({ signature })
+      );
+      expect(warnings(fits)).toEqual([]);
+
+      const past = describeRule(
+        rule(signature, [
+          [RULE_KIND.AT_LEAST, 0, [1n]],
+          [RULE_KIND.ONE_OF, 0, [1n, 300n]],
+        ]),
+        context({ signature })
+      );
+      has(past, /uint8 with a floor and no cap/);
+    });
+
+    it('no one-sided warning on an int8 whose "one of" fits it', () => {
+      const signature = 'f(int8 x)';
+      const fits = describeRule(
+        rule(signature, [
+          [RULE_KIND.SIGNED_AT_MOST, 0, [5n]],
+          [RULE_KIND.ONE_OF, 0, [negative(3n), 4n]],
+        ]),
+        context({ signature })
+      );
+      expect(warnings(fits)).toEqual([]);
+
+      const past = describeRule(
+        rule(signature, [
+          [RULE_KIND.SIGNED_AT_MOST, 0, [5n]],
+          [RULE_KIND.ONE_OF, 0, [4n, negative(200n)]],
+        ]),
+        context({ signature })
+      );
+      has(past, /int8 bounded on one side only/);
+    });
+  });
+
   it('a narrow int bounded on one side', () => {
     has(
       describeRule(rule('f(int128 x)', [[RULE_KIND.SIGNED_AT_MOST, 0, [5n]]]), context({ signature: 'f(int128 x)' })),
