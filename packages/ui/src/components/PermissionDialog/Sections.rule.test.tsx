@@ -12,7 +12,6 @@ import type { CallPermission, CheckerView } from './types';
 const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 const LANDLORD = '0x0000000000000000000000000000000000001a4d';
 const CHECKER = '0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe';
-const RULE = '0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d';
 const truncate = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
 
 const VIEW: CheckerView = {
@@ -125,6 +124,30 @@ describe('the checker behind a rule', () => {
   });
 });
 
+// The checker passes a call that meets any one group, so lines read as one or the other, not all.
+describe('a rule with several groups', () => {
+  it('reads "Either:" on the first and "Or:" on the next', async () => {
+    await show(
+      {},
+      {
+        tone: 'rule',
+        groups: [[['To must be ', { address: LANDLORD }]], [['Amount at most 0.1 USDC per call']]],
+        warnings: [],
+        notes: [],
+      }
+    );
+
+    const lines = [...document.querySelectorAll('[data-testid="call-rule"] > span')].map((line) => line.textContent);
+    expect(lines[0]).toMatch(/^Either: To must be /);
+    expect(lines[1]).toMatch(/^Or: Amount at most 0\.1 USDC per call/);
+  });
+
+  it('has no "Either:" for a rule with one group', async () => {
+    await show();
+    expect(document.querySelector('[data-testid="call-rule"]')?.textContent).not.toContain('Either');
+  });
+});
+
 // The rule is what the chain enforces on the call, so it reads like the function it guards.
 describe('how a rule reads', () => {
   const lineOf = (text: string) =>
@@ -138,18 +161,5 @@ describe('how a rule reads', () => {
     );
     expect(lineOf('A note')?.className).toContain('text-muted-foreground');
     expect(lineOf('A warning')?.className).toContain('text-warning');
-  });
-});
-
-// The grant batch runs CallRules.create for every rule the request carries.
-describe('the checker a grant sets up', () => {
-  it('is noted under a rule the request carries', async () => {
-    await show({ rule: RULE });
-    expect(document.body.textContent).toContain("Granting also sets up this rule's checker contract");
-  });
-
-  it('is not noted for a checker named without its rule, which the grant doesn’t create', async () => {
-    await show();
-    expect(document.body.textContent).not.toContain('sets up');
   });
 });

@@ -11,7 +11,7 @@ import {
   type DescriptorField,
 } from '../utils/clearSigning';
 import { getPublicClient, jawRpcUrl } from '../utils/publicClient';
-import { describeRule, isErc20Function, type CallDescriptor } from '../utils/ruleText';
+import { callSelector, describeRule, isErc20Function, type CallDescriptor } from '../utils/ruleText';
 import { isWildcard } from '../utils/permissionExecution';
 
 type Token = { decimals: number; symbol: string };
@@ -124,8 +124,10 @@ export function useRuleCheckers(
    */
   const functionOf = useCallback(
     (call: CallPermission & { checker: string }): string | undefined => {
-      if (!call.selector) return undefined;
-      if (!isWildcard(call.selector)) return call.selector.toLowerCase();
+      // A call can name its function by signature alone; the selector is the signature's.
+      const own = callSelector({ selector: call.selector, signature: call.functionSignature });
+      if (!own) return undefined;
+      if (!isWildcard(own)) return own;
       const rule = ruleOf(call);
       if (!rule || rule === 'custom') return undefined;
       const selector = decodeRule(rule).selector.toLowerCase();
@@ -141,7 +143,10 @@ export function useRuleCheckers(
     ...new Set(
       checked.flatMap((call) => {
         const fn = functionOf(call);
-        return fn && !isWildcard(call.target) ? [`${call.target.toLowerCase()}:${fn}`] : [];
+        // `target` arrives in a dapp's JSON, so it is checked before it is read as a string.
+        return fn && typeof call.target === 'string' && !isWildcard(call.target)
+          ? [`${call.target.toLowerCase()}:${fn}`]
+          : [];
       })
     ),
   ].join('|');

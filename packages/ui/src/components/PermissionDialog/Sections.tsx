@@ -274,9 +274,6 @@ const CHECKER_INFO =
 const RULE_INFO =
   "Checked onchain before every call to this function: a call that doesn't meet this rule is refused, whatever the app's note says. It can't allow anything extra.";
 
-const CREATES_CHECKER_NOTE =
-  "Granting also sets up this rule's checker contract, if it isn't there yet. It's a one-time step and moves no funds.";
-
 const CUSTOM_CHECK_INFO =
   "JAW can't read what this contract allows. It runs before each call to this function and can block it.";
 
@@ -410,14 +407,11 @@ function CheckerLine({
   checker,
   view,
   name,
-  createsChecker,
   truncateAddress,
 }: {
   checker: string;
   view?: CheckerView;
   name?: string;
-  /** The request carries the rule, so the grant batch runs CallRules.create for it. */
-  createsChecker?: boolean;
   truncateAddress: (address: string) => string;
 }) {
   const copy = <CopyButton value={checker} size={11} label="Copy checker address" />;
@@ -480,11 +474,6 @@ function CheckerLine({
           <span className="min-w-0">{note}</span>
         </GuardLine>
       ))}
-      {createsChecker && (
-        <GuardLine note>
-          <span className="min-w-0">{CREATES_CHECKER_NOTE}</span>
-        </GuardLine>
-      )}
     </span>
   );
 }
@@ -535,7 +524,6 @@ export function CallRow({
           checker={call.checker}
           view={checkerRuleOf?.(call)}
           name={checkerNameOf?.(call.checker)}
-          createsChecker={call.rule != null}
           truncateAddress={truncateAddress}
         />
       )}

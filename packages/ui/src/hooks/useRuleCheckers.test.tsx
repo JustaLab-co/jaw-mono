@@ -133,6 +133,25 @@ describe('useRuleCheckers', () => {
     expect(chain.asked).toEqual([LANDLORD.checker.toLowerCase()]);
   });
 
+  // A call's fields arrive in a dapp's JSON; the SDK checks the checker, rule and selector, not the target.
+  it('states the rule of a call that has no target, rather than throwing', async () => {
+    const view = await read({ target: undefined as unknown as string, checker: LANDLORD.checker, rule: LANDLORD.rule });
+
+    expect(view).toMatchObject({ tone: 'rule' });
+  });
+
+  // A call can name its function by signature alone, and its amounts still read in the token's units.
+  it('looks up the token of a call named by its signature alone', async () => {
+    const view = await read({
+      selector: undefined,
+      functionSignature: 'transfer(address,uint256)',
+      checker: LANDLORD.checker,
+      rule: LANDLORD.rule,
+    });
+
+    expect(view).toMatchObject({ tone: 'rule', groups: [[expect.anything(), ['Amount at most 0.25 USDC per call']]] });
+  });
+
   // An entry for any function can call only the function its rule is for, so that function's
   // descriptor is what names the rule's arguments.
   describe('an entry for any function', () => {
