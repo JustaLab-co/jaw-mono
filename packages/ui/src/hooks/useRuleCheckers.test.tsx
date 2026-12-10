@@ -121,6 +121,13 @@ describe('useRuleCheckers', () => {
     expect(await read({ checker: LANDLORD.checker, rule: `${LANDLORD.rule}800000` })).toEqual({ tone: 'custom' });
   });
 
+  // isHex accepts odd-length hex, which core's validateRule throws on. A request that skips the SDK
+  // reaches the screen with one, and it must read as a custom check rather than crash the render.
+  it('reads a request whose rule is odd-length hex as a custom check, rather than throwing', async () => {
+    expect(await read({ checker: LANDLORD.checker, rule: '0xa9059cbb000' as Hex })).toEqual({ tone: 'custom' });
+    expect(await read({ checker: LANDLORD.checker, rule: `${LANDLORD.rule}0` as Hex })).toEqual({ tone: 'custom' });
+  });
+
   it('says nothing for a call with no checker', async () => {
     expect(await read({})).toBeUndefined();
   });

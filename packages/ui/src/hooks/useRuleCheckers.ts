@@ -35,9 +35,16 @@ function flattenFields(fields: readonly DescriptorField[] | undefined, prefix = 
  */
 function ruleOfRequest(call: CallPermission & { checker: string }): Hex | null {
   const { rule } = call;
-  if (typeof rule !== 'string' || !isHex(rule) || !isAddress(call.checker, { strict: false })) return null;
-  if (!validateRule(rule).valid) return null;
-  return predictRuleChecker(rule) === getAddress(call.checker) ? rule : null;
+  // Whole bytes only, as core's optionalCallRule checks: validateRule throws on odd-length hex.
+  if (typeof rule !== 'string' || !isHex(rule) || rule.length % 2 !== 0) return null;
+  if (!isAddress(call.checker, { strict: false })) return null;
+  try {
+    if (!validateRule(rule).valid) return null;
+    return predictRuleChecker(rule) === getAddress(call.checker) ? rule : null;
+  } catch {
+    // A rule core can't read is no rule the screen can state; ruleOf reads it as a custom check.
+    return null;
+  }
 }
 
 /**
