@@ -132,9 +132,11 @@ const visible = (root: HTMLElement) => {
 };
 // A transfer to another chain heads its receive side with the chain, as in "You get on Arbitrum".
 const isHeading = (text: string | null, heading: string) => text === heading || !!text?.startsWith(`${heading} on `);
-const column = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box')
-    ?.textContent ?? '';
+// The column's text without its heading, so a check for "on Arbitrum" reads the chain badge.
+const column = (root: HTMLElement, heading: string) => {
+  const head = [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading));
+  return head?.closest('.rounded-box')?.textContent?.replace(head.textContent ?? '', '') ?? '';
+};
 const notices = (root: HTMLElement) => [...root.querySelectorAll('[role="alert"] > p')].map((e) => e.textContent);
 
 describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {

@@ -214,9 +214,11 @@ const isHeading = (text: string | null, heading: string) => text === heading || 
 const headings = (root: HTMLElement) => [...root.querySelectorAll('.text-heading')].map((e) => e.textContent);
 const box = (root: HTMLElement, heading: string) =>
   [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box');
-const column = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box')
-    ?.textContent ?? '';
+// The column's text without its heading, so a check for "on Arbitrum" reads the chain badge.
+const column = (root: HTMLElement, heading: string) => {
+  const head = [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading));
+  return head?.closest('.rounded-box')?.textContent?.replace(head.textContent ?? '', '') ?? '';
+};
 
 describe('TransactionDialog with a bridge deposit', () => {
   it('shows the Across deposit in You send and You get, each asset on its chain, with the terms folded away', () => {
