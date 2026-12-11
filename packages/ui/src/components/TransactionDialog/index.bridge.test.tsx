@@ -668,7 +668,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     amountFormatted: '0.003',
     isNative: true,
   };
-  // The shape the summary reads as a swap, whose only inner call hands the pulled USDC to someone else.
+  // A proxy call whose only inner call hands the pulled USDC to someone else.
   const payOut: BridgeCall = {
     chainId: 8453,
     to: PROXY,
@@ -712,8 +712,19 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     expect(root.textContent).not.toContain(NOTHING_ARRIVES);
   });
 
-  it('shows no receive side and no warning when the simulation sees nothing paid back to the account', () => {
+  it('does not show a swap whose last inner call does not pay the account', () => {
     const root = render([approve(PROXY), payOut], {
+      walletAddress: RELAY_SWAP_ACCOUNT,
+      assetsOut: [usdcOut],
+      assetsIn: [],
+      assetPreviewSimulated: true,
+    });
+    expect(title(root)).not.toBe('Swap');
+    expect(root.textContent).not.toContain('via Relay');
+  });
+
+  it('shows no receive side and no warning when the simulation sees nothing paid back to the account', () => {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [usdcOut],
       assetsIn: [],
@@ -726,12 +737,12 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
   });
 
   it('says nothing about what arrives while the simulation runs', () => {
-    const root = render([approve(PROXY), payOut], { walletAddress: RELAY_SWAP_ACCOUNT });
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], { walletAddress: RELAY_SWAP_ACCOUNT });
     expect(root.textContent).not.toContain('You get');
   });
 
   it('says nothing about what arrives when the simulation failed', () => {
-    const root = render([approve(PROXY), payOut], {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
       assetsIn: [],
@@ -743,7 +754,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
   });
 
   it('says nothing about what arrives when the simulation sees the batch revert', () => {
-    const root = render([approve(PROXY), payOut], {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
       assetsIn: [],

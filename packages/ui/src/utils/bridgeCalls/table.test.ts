@@ -54,7 +54,7 @@ describe('given a call target, whether it is a pinned bridge contract an account
       chain.across?.prefundedStore,
       chain.relay?.depository,
       ...(chain.relay?.erc20Routers ?? []),
-      ...(chain.relay?.approvalProxies ?? []),
+      ...(chain.relay?.approvalProxies ?? []).map(({ proxy }) => proxy),
       chain.lifi?.diamond,
       chain.lifi?.permit2Proxy,
     ].flatMap((address) => (address ? [[Number(id), address] as const] : []))

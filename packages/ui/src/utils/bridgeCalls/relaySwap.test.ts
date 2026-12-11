@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { decodeFunctionData, encodeFunctionData, parseAbi, type Address } from 'viem';
 import { readBridgeBatch } from './batch';
+import { readRelaySwap } from './relay';
 import { BRIDGE_CHAINS } from './contracts';
 import {
   RELAY_BRIDGE_SWAP,
@@ -8,6 +9,7 @@ import {
   RELAY_SWAP,
   RELAY_SWAP_ACCOUNT,
   RELAY_SWAP_APPROVE,
+  RELAY_SWAP_TO_WETH,
   RELAY_USDC_DEPOSIT,
   RELAY_USDC_ORDER,
 } from './fixtures';
@@ -19,6 +21,7 @@ const account = RELAY_SWAP_ACCOUNT as Address;
 
 const PROXY = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
 const OLD_PROXY = '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE';
+const OLD_ROUTER = '0xb92fe925DC43a0ECdE6c8b1a2709c170Ec4fFf4f';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const BASE_WETH = '0x4200000000000000000000000000000000000006';
 const OTHER = '0x1111111111111111111111111111111111111111';
@@ -34,13 +37,20 @@ const PROXY_ABI = parseAbi([
 const REQUEST_ID = RELAY_SWAP.data!.slice(-64);
 const quoted = decodeFunctionData({ abi: PROXY_ABI, data: RELAY_SWAP.data as `0x${string}` }).args;
 
-type Change = Partial<{ tokens: Address[]; amounts: bigint[]; refundTo: Address; nftRecipient: Address }>;
+type InnerCall = (typeof quoted)[2][number];
+type Change = Partial<{
+  tokens: Address[];
+  amounts: bigint[];
+  calls: readonly InnerCall[];
+  refundTo: Address;
+  nftRecipient: Address;
+}>;
 function swapWith(change: Change): BridgeCall {
   const [tokens, amounts, calls, refundTo, nftRecipient, metadata] = quoted;
   const args = [
     change.tokens ?? tokens,
     change.amounts ?? amounts,
-    calls,
+    change.calls ?? calls,
     change.refundTo ?? refundTo,
     change.nftRecipient ?? nftRecipient,
     metadata,
@@ -98,10 +108,15 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
     expect(batch?.notices).toEqual([]);
   });
 
-  it('when the previous proxy version is the target and the spender, then it reads the same', () => {
+  it('when the previous proxy version is the target and the spender, and its own router pays, then it reads the same', () => {
+    const [, , calls] = quoted;
+    const paidByOldRouter = { ...calls.at(-1)!, target: OLD_ROUTER };
     const batch = readBridgeBatch(
       contracts,
-      [approve(OLD_PROXY, 10_000_000n), { ...RELAY_SWAP, to: OLD_PROXY }],
+      [
+        approve(OLD_PROXY, 10_000_000n),
+        { ...swapWith({ calls: [...calls.slice(0, -1), paidByOldRouter] }), to: OLD_PROXY },
+      ],
       account
     );
     expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
@@ -144,6 +159,109 @@ describe('given a call to the Relay approval proxy in a shape this screen does n
 
   it('when it is the only call, then the batch is not a bridge batch', () => {
     expect(readBridgeBatch(contracts, [{ ...RELAY_SWAP, value: '1' }], account)).toBeNull();
+  });
+});
+
+describe('given the Relay quote for a same-chain swap on Base, 10 USDC to WETH', () => {
+  it('when its last call pays the WETH to the account through cleanupErc20s, then it is a Relay swap', () => {
+    const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, RELAY_SWAP_TO_WETH], account);
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
+    expect(batch?.notices).toEqual([]);
+  });
+});
+
+describe('given a call to the Relay approval proxy whose last inner call does not pay this account', () => {
+  const ROUTER = '0x0729E2a4716d9f7dD17858d5d504426D228697f7';
+  const ROUTER_ABI = parseAbi([
+    'function cleanupNative(uint256 amount, address recipient, bytes metadata)',
+    'function cleanupErc20s(address[] tokens, address[] recipients, uint256[] amounts, bytes metadata)',
+  ]);
+  const quotedCalls = quoted[2];
+  const quotedPayout = quotedCalls.at(-1)!;
+  const native = (recipient: Address): InnerCall => ({
+    ...quotedPayout,
+    callData: encodeFunctionData({ abi: ROUTER_ABI, functionName: 'cleanupNative', args: [0n, recipient, '0x'] }),
+  });
+  const erc20s = (recipients: Address[]): InnerCall => ({
+    ...quotedPayout,
+    callData: encodeFunctionData({
+      abi: ROUTER_ABI,
+      functionName: 'cleanupErc20s',
+      args: [recipients.map(() => BASE_WETH), recipients, recipients.map(() => 0n), '0x'],
+    }),
+  });
+  const lastCall = (last: InnerCall) => swapWith({ calls: [...quotedCalls.slice(0, -1), last] });
+
+  it('when its only inner call transfers the pulled USDC to another address, then it stays a plain call', () => {
+    const transfer: InnerCall = {
+      target: BASE_USDC,
+      allowFailure: false,
+      value: 0n,
+      callData: `0xa9059cbb${word(OTHER)}${word('989680')}`,
+    };
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ calls: [transfer] })]);
+  });
+
+  it('when it has no inner calls, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ calls: [] })]);
+  });
+
+  it('when the router pays the native coin to another address, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall(native(OTHER))]);
+  });
+
+  it('when the router pays tokens to the account and to another address, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall(erc20s([account, OTHER]))]);
+  });
+
+  it('when the router pays tokens to no one, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall(erc20s([]))]);
+  });
+
+  it('when the payout targets an address that is not a pinned router, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall({ ...quotedPayout, target: OTHER })]);
+  });
+
+  it('when the payout may fail without reverting the swap, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall({ ...quotedPayout, allowFailure: true })]);
+  });
+
+  it('when the payout carries a value, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall({ ...quotedPayout, value: 1n })]);
+  });
+
+  it('when the payout has bytes after its arguments, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall({ ...quotedPayout, callData: `${quotedPayout.callData}00` })]);
+  });
+
+  it('when the router pays the account and another call follows it, then it stays a plain call', () => {
+    const transfer: InnerCall = { ...quotedCalls[0] };
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ calls: [...quotedCalls, transfer] })]);
+  });
+
+  it("when a pinned router other than the proxy's own pays the account, then it stays a plain call", () => {
+    expectNotRead([RELAY_SWAP_APPROVE, lastCall({ ...quotedPayout, target: OLD_ROUTER })]);
+  });
+
+  it("when the real WETH quote's payout names the other pinned router, then it stays a plain call", () => {
+    const weth = decodeFunctionData({ abi: PROXY_ABI, data: RELAY_SWAP_TO_WETH.data as `0x${string}` }).args;
+    const calls = [...weth[2].slice(0, -1), { ...weth[2].at(-1)!, target: OLD_ROUTER }];
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ calls })]);
+  });
+
+  it("when the previous proxy version's call is paid by the current router, then it stays a plain call", () => {
+    const batch = readBridgeBatch(
+      contracts,
+      [approve(OLD_PROXY, 10_000_000n), { ...RELAY_SWAP, to: OLD_PROXY }],
+      account
+    );
+    expect(batch?.transfer).toBeUndefined();
+    expect(batch?.notices).toContain(`Step 2 calls ${OLD_PROXY} outside the bridge. ${CHECK}`);
+  });
+
+  it('when the router pays every token to the account, then it is a Relay swap', () => {
+    const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, lastCall(erc20s([account, account]))], account);
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
   });
 });
 
@@ -225,5 +343,16 @@ describe('given the Relay quote for a cross-chain swap, 100 AERO on Base to ETH 
     expect(batch?.transfer).toBeUndefined();
     expect(batch?.alerts).toEqual([]);
     expect(batch?.notices).toContain(OUTSIDE);
+  });
+});
+
+describe('given a call read directly as a Relay swap', () => {
+  it('when its target is not an address, then it is not a swap', () => {
+    expect(readRelaySwap(contracts, { ...RELAY_SWAP, to: 'not an address' }, account)).toBeUndefined();
+  });
+
+  it('when its target is the proxy in mixed letter case that is not the checksum, then it is still a swap', () => {
+    const to = '0x5567954cD026CEbFE486062cb75848e0f1c12e58';
+    expect(readRelaySwap(contracts, { ...RELAY_SWAP, to }, account)).toMatchObject({ kind: 'swap', send: tenUsdc });
   });
 });

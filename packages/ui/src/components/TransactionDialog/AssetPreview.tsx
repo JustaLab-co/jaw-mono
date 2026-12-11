@@ -3,7 +3,7 @@ import { ethAddress, formatUnits, zeroAddress } from 'viem';
 import { ArrowDownLeft, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { AssetDelta, formatAssetAmount } from '../../utils/assetPreview';
 import type { BridgeTransfer, ChainLabel } from '../../utils/bridgeCalls/transfer';
-import { pinnedToken, type Received, type Token, type TokenAmount } from '../../utils/bridgeCalls/view';
+import { pinnedSymbol, pinnedToken, type Received, type Token, type TokenAmount } from '../../utils/bridgeCalls/view';
 import type { BridgeContracts } from '../../utils/bridgeCalls/table';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { ChainIcon } from '../AddFundsDialog/ChainIcon';
@@ -93,6 +93,7 @@ function AssetRow({
   chain,
   prefix,
   withheld,
+  lookalike,
 }: {
   delta: AssetDelta;
   nativeSymbol: string;
@@ -103,6 +104,8 @@ function AssetRow({
   prefix?: string;
   /** Its symbol has a price, but the token is not pinned, so the price is not shown. */
   withheld?: boolean;
+  /** Not pinned, yet it calls itself after a token that is, or after the native coin. */
+  lookalike?: boolean;
 }) {
   const out = delta.direction === 'out';
   const sign = prefix ?? (out ? '−' : '+');
@@ -155,6 +158,7 @@ function AssetRow({
         {delta.baseUnits && <RowNote>Could not read the decimals.</RowNote>}
       </div>
       {withheld && <span className="text-muted-foreground text-body-xs basis-full text-right">{UNPRICED}</span>}
+      {lookalike && <span className="text-muted-foreground text-body-xs basis-full text-right">{LOOKALIKE}</span>}
     </div>
   );
 }
@@ -175,6 +179,7 @@ function DeltaColumn({
   heading,
   prefix,
   noteWithheld,
+  namesPinned,
   children,
 }: {
   direction: 'out' | 'in';
@@ -190,6 +195,8 @@ function DeltaColumn({
   prefix?: string;
   /** Say so on a row whose symbol has a price that is not shown. */
   noteWithheld?: boolean;
+  /** Whether a symbol is pinned on this column's chain, to mark an unverified row that takes one. */
+  namesPinned?: (symbol: string) => boolean;
   children?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -233,6 +240,7 @@ function DeltaColumn({
               chain={chain}
               prefix={prefix}
               withheld={noteWithheld && d.unverified && price > 0}
+              lookalike={d.unverified && !!d.symbol && !!namesPinned?.(d.symbol)}
             />
           );
         })}
@@ -244,6 +252,8 @@ function DeltaColumn({
 const SIMULATED_ONLY = 'Simulated, not guaranteed.';
 
 const UNPRICED = 'Unverified token, so no USD value.';
+
+const LOOKALIKE = 'Unverified token.';
 
 // An unknown token has no decimals to scale by, so it gets no delta and PlainRow shows base units.
 const sentDeltas = ({ amount, token }: TokenAmount): AssetDelta[] =>
@@ -329,12 +339,14 @@ function BridgeColumns({
   bridge,
   out,
   received,
+  contracts,
   apiKey,
   ...columnProps
 }: {
   bridge: BridgeTransfer;
   out: AssetDelta[];
   received: AssetDelta[];
+  contracts?: BridgeContracts;
   apiKey?: string;
   nativeSymbol: string;
   chainId?: number;
@@ -348,10 +360,18 @@ function BridgeColumns({
     crossChain && label ? { name: label.name, icon: icons[chainId] } : undefined;
   const origin = badge(bridge.origin, send.chainId);
   const destination = receive?.amount.chainId;
+  const namesPinnedOn = (chainId: number) => (symbol: string) =>
+    !!contracts && pinnedSymbol(contracts, chainId, symbol);
 
   return (
     <div className="flex items-stretch gap-3">
-      <DeltaColumn direction="out" deltas={out} chain={origin} {...columnProps}>
+      <DeltaColumn
+        direction="out"
+        deltas={out}
+        chain={origin}
+        namesPinned={namesPinnedOn(send.chainId)}
+        {...columnProps}
+      >
         {out.length === 0 && (
           <PlainRow chainId={send.chainId} token={send.token} chain={origin}>
             <span className="text-value text-negative break-all font-mono">−{send.amount.toString()} base units</span>
@@ -360,7 +380,7 @@ function BridgeColumns({
         )}
       </DeltaColumn>
       {!receive && received.length > 0 && (
-        <DeltaColumn direction="in" deltas={received} {...columnProps}>
+        <DeltaColumn direction="in" deltas={received} namesPinned={namesPinnedOn(send.chainId)} {...columnProps}>
           <RowNote>{SIMULATED_ONLY}</RowNote>
         </DeltaColumn>
       )}
@@ -371,6 +391,7 @@ function BridgeColumns({
           chain={badge(bridge.destination, destination)}
           heading={otherRecipient && 'They get'}
           prefix="≥ "
+          namesPinned={namesPinnedOn(destination)}
           {...columnProps}
           chainId={destination}
           nativeSymbol={bridge.destination.nativeSymbol}
@@ -465,7 +486,16 @@ export const AssetPreview = ({
 
   const columnProps = { nativeSymbol, chainId, prices, onBehalf };
   if (bridge && bridgeOut) {
-    return <BridgeColumns bridge={bridge} out={bridgeOut} received={bridgeIn} apiKey={apiKey} {...columnProps} />;
+    return (
+      <BridgeColumns
+        bridge={bridge}
+        out={bridgeOut}
+        received={bridgeIn}
+        contracts={contracts}
+        apiKey={apiKey}
+        {...columnProps}
+      />
+    );
   }
   // A failed or partly unreadable simulation shows no rows and no notice.
   if (error) return null;

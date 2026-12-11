@@ -29,6 +29,24 @@ export function pinnedToken(contracts: BridgeContracts, chainId: number, address
   return contracts.chain(chainId)?.tokens[getAddress(address)];
 }
 
+// Compared as displayed: case, spaces and invisible characters do not tell two symbols apart.
+// Letters from another script that look alike still do.
+const asShown = (symbol: string) =>
+  symbol
+    .normalize('NFKC')
+    .replace(/[\p{C}\s]/gu, '')
+    .toUpperCase();
+
+/** Whether a symbol reads as that of a token the table pins on the chain, or of its native coin. */
+export function pinnedSymbol(contracts: BridgeContracts, chainId: number, symbol: string): boolean {
+  const chain = contracts.chain(chainId);
+  if (!chain) return false;
+  const wanted = asShown(symbol);
+  return [chain.nativeSymbol, ...Object.values(chain.tokens).map((t) => t.symbol)].some(
+    (pinned) => asShown(pinned) === wanted
+  );
+}
+
 export function tokenOf(contracts: BridgeContracts, chainId: number, address: Address): Token {
   if (address === zeroAddress) {
     return { address, known: true, symbol: contracts.chain(chainId)!.nativeSymbol, decimals: 18 };

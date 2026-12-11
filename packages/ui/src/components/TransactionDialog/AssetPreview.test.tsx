@@ -663,3 +663,135 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
     }
   );
 });
+
+describe('AssetPreview bridge rows of a token that names itself after a pinned one', () => {
+  const LOOKALIKE = 'Unverified token.';
+  const FAKE = '0x2222222222222222222222222222222222222222';
+  const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+  const base = { name: 'Base', nativeSymbol: 'ETH' };
+  const usdcSent = {
+    chainId: 8453,
+    amount: 10_000_000n,
+    token: { address: BASE_USDC, known: true, symbol: 'USDC', decimals: 6 },
+  } as const;
+  const sameChainSwap: BridgeTransfer = {
+    provider: 'relay',
+    send: usdcSent,
+    origin: base,
+    sameChain: true,
+    details: [],
+  };
+  const sent: AssetDelta = {
+    address: BASE_USDC.toLowerCase(),
+    symbol: 'USDC',
+    decimals: 6,
+    diff: -10_000_000n,
+    direction: 'out',
+    amountFormatted: '10',
+    isNative: false,
+  };
+  const arriving = (symbol: string): AssetDelta => ({
+    address: FAKE,
+    symbol,
+    decimals: 6,
+    diff: 10_000_000n,
+    direction: 'in',
+    amountFormatted: '10',
+    isNative: false,
+  });
+  const swapInto = (symbol: string) =>
+    html({ assetsOut: [sent], assetsIn: [arriving(symbol)], bridge: sameChainSwap, ...onBase });
+  const getSide = (text: string) => text.slice(text.indexOf('You get'));
+
+  it.each([
+    'USDC',
+    'WETH',
+    'ETH',
+    'usdc',
+    ' USDC ',
+    'USDC\u200B',
+    'US\u200BDC',
+    'USDC\u0000',
+    '\uFF35\uFF33\uFF24\uFF23',
+  ])('a same-chain swap that sees an unpinned token called %j arrive marks it unverified', (symbol) => {
+    expect(getSide(swapInto(symbol))).toContain(LOOKALIKE);
+  });
+
+  it.each(['NVDAx', 'kBTC', 'USDCx'])(
+    'a same-chain swap that sees an unpinned token called %s arrive adds no line',
+    (symbol) => {
+      expect(swapInto(symbol)).not.toContain(LOOKALIKE);
+    }
+  );
+
+  it('a same-chain swap that sees pinned USDC arrive adds no line', () => {
+    const usdcIn = { ...arriving('USDC'), address: BASE_USDC.toLowerCase() };
+    const out = html({ assetsOut: [sent], assetsIn: [usdcIn], bridge: sameChainSwap, ...onBase });
+    expect(out).not.toContain(LOOKALIKE);
+  });
+
+  it('a same-chain swap that sees the native coin arrive adds no line', () => {
+    const out = html({ assetsOut: [sent], assetsIn: [ethIn], bridge: sameChainSwap, ...onBase });
+    expect(out).not.toContain(LOOKALIKE);
+  });
+
+  it('a bridge that sends an unpinned token called USDC marks it unverified', () => {
+    const fakeSent = {
+      ...usdcSent,
+      token: { address: FAKE, known: false, unverified: true, symbol: 'USDC', decimals: 6 },
+    } as const;
+    const out = html({
+      assetsOut: [{ ...sent, address: FAKE }],
+      bridge: { ...sameChainSwap, send: fakeSent },
+      ...onBase,
+    });
+    expect(out.slice(out.indexOf('You send'))).toContain(LOOKALIKE);
+  });
+
+  describe('on a bridge to another chain', () => {
+    const toChain = (chainId: number, name: string, symbol: string): BridgeTransfer => ({
+      provider: 'across',
+      send: usdcSent,
+      origin: base,
+      receive: {
+        kind: 'minimum',
+        amount: {
+          chainId,
+          amount: 10_000_000n,
+          token: { address: FAKE, known: false, unverified: true, symbol, decimals: 6 },
+        },
+      },
+      destination: { name, nativeSymbol: 'ETH' },
+      details: [],
+    });
+
+    it('marks a received token called USDC that the destination chain pins', () => {
+      const out = html({ assetsOut: [sent], bridge: toChain(42161, 'Arbitrum', 'USDC'), ...onBase });
+      expect(getSide(out)).toContain(LOOKALIKE);
+    });
+
+    it('adds no line for a received stock token', () => {
+      const out = html({ assetsOut: [sent], bridge: toChain(4663, 'Robinhood Chain', 'AAPL'), ...onBase });
+      expect(out).not.toContain(LOOKALIKE);
+    });
+
+    it('checks the symbol against the destination chain, not the origin', () => {
+      // USDC is pinned on Base, the origin, but not on Robinhood Chain.
+      const out = html({ assetsOut: [sent], bridge: toChain(4663, 'Robinhood Chain', 'USDC'), ...onBase });
+      expect(out).not.toContain(LOOKALIKE);
+    });
+
+    it('adds no line on a destination chain the table lacks', () => {
+      const out = html({ assetsOut: [sent], bridge: toChain(7777777, 'Zora', 'USDC'), ...onBase });
+      expect(out).not.toContain(LOOKALIKE);
+    });
+  });
+
+  it('the generic screen keeps its own note and adds no second line', async () => {
+    prices.fetch.mockResolvedValue(1);
+    await mount({ assetsIn: [arriving('USDC')], ...onBase });
+    await settle();
+    expect(host.textContent).toContain('Unverified token, so no USD value.');
+    expect(host.textContent).not.toContain(LOOKALIKE);
+  });
+});

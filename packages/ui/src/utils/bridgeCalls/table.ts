@@ -59,7 +59,7 @@ export function isBridgeTarget(contracts: BridgeContracts, chainId: number, to: 
     across?.prefundedStore,
     relay?.depository,
     ...(relay?.erc20Routers ?? []),
-    ...(relay?.approvalProxies ?? []),
+    ...(relay?.approvalProxies ?? []).map(({ proxy }) => proxy),
     lifi?.diamond,
     lifi?.permit2Proxy,
   ];

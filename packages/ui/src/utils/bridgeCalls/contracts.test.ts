@@ -36,7 +36,10 @@ describe('given the pinned bridge table of the signing screen', () => {
         depository: '0x4cD00E387622C35bDDB9b4c962C136462338BC31',
         protocolChain: 'base',
         erc20Routers: ['0x0729E2a4716d9f7dD17858d5d504426D228697f7', '0xb92fe925DC43a0ECdE6c8b1a2709c170Ec4fFf4f'],
-        approvalProxies: ['0x5567954cD026CEbFE486062cb75848e0f1c12E58', '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE'],
+        approvalProxies: [
+          { proxy: '0x5567954cD026CEbFE486062cb75848e0f1c12E58', router: '0x0729E2a4716d9f7dD17858d5d504426D228697f7' },
+          { proxy: '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE', router: '0xb92fe925DC43a0ECdE6c8b1a2709c170Ec4fFf4f' },
+        ],
         solvers: expect.arrayContaining(['0xf70da97812CB96acDF810712Aa562db8dfA3dbEF']),
       },
       tokens: {
@@ -122,16 +125,30 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then Relay chains pull same-chain swaps through the v3.2 and v3 approval proxies, Linea and the testnets through their own', () => {
     const proxies = Object.fromEntries(chains.flatMap((c) => (c.relay ? [[c.id, c.relay.approvalProxies]] : [])));
-    const shared = ['0x5567954cD026CEbFE486062cb75848e0f1c12E58', '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE'];
+    // Each proxy with the router api.relay.link/chains pairs it with, under v3.2 and v3.
+    const shared = [
+      { proxy: '0x5567954cD026CEbFE486062cb75848e0f1c12E58', router: '0x0729E2a4716d9f7dD17858d5d504426D228697f7' },
+      { proxy: '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE', router: '0xb92fe925DC43a0ECdE6c8b1a2709c170Ec4fFf4f' },
+    ];
     for (const id of [1, 10, 56, 100, 130, 137, 143, 1868, 4663, 5042, 8453, 42161, 42220, 43114, 57073]) {
       expect(proxies[id], String(id)).toEqual(shared);
     }
     expect(proxies[59144]).toEqual([
-      '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B',
-      '0x8754Bc615047de01228a7527B712806A71A8dc9a',
+      { proxy: '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B', router: '0x6328ea02d28131e58B28E55c6258258A30d90E05' },
+      { proxy: '0x8754Bc615047de01228a7527B712806A71A8dc9a', router: '0x9EF6d3c2F60d7b9008D74CAb1FC0F899c957C819' },
     ]);
-    expect(proxies[11155111]).toEqual(['0x77A917df7A084b7B3E43517Ae28373C2a5492625']);
-    expect(proxies[84532]).toEqual(['0xBBbfD134E9b44BfB5123898BA36b01dE7ab93d98']);
+    expect(proxies[11155111]).toEqual([
+      { proxy: '0x77A917df7A084b7B3E43517Ae28373C2a5492625', router: '0xA1BEa5fe917450041748Dbbbe7E9AC57A4bBEBaB' },
+    ]);
+    expect(proxies[84532]).toEqual([
+      { proxy: '0xBBbfD134E9b44BfB5123898BA36b01dE7ab93d98', router: '0xF5042e6ffaC5a625D4E7848e0b01373D8eB9e222' },
+    ]);
+  });
+
+  it("then every proxy's router is one of the routers its chain lists", () => {
+    for (const { id, relay } of chains) {
+      for (const { router } of relay?.approvalProxies ?? []) expect(relay!.erc20Routers, String(id)).toContain(router);
+    }
   });
 
   it('then BSC USDC has 18 decimals and Arc pays gas in USDC with no wrapped native', () => {
@@ -290,6 +307,6 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('42595672aee34ac9cd8e8ca3bf5bbf977824395b88992e77d4bdae1bdd418ada');
+    expect(digest).toBe('cd5293fc4f10be0669de0e6a48a6849acba4f630fb5fa11a86fdaaad1aae2fe1');
   });
 });
