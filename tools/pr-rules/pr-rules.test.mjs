@@ -37,14 +37,14 @@ const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const CONFIG = JSON.parse(read('./config.json'));
 const WORKFLOW = read('../../.github/workflows/pr-rules.yml');
 
-// The rule and the auto-fix job each keep their own copy of the team list.
+// The rule and the auto-fix steps each keep their own copy of the team list.
 test('the reviewers rule and the auto-fix request the same team', () => {
   const team = ['Ghadi8', 'LeoFranklin015', 'AngeloAyranji'];
   assert.deepEqual(CONFIG.rules.reviewers.required, team);
   assert.deepEqual(WORKFLOW.match(/^\s*REVIEWERS: (.+)$/m)[1].split(' '), team);
 });
 
-test('the path_reviewers rule and the path reviewers job list the same call checker paths', () => {
+test('the path_reviewers rule and the path reviewers step list the same call checker paths', () => {
   const line = WORKFLOW.match(/^\s*PATH_REVIEWERS: \|\n\s*(.+)$/m)[1].split(' ');
   assert.deepEqual({ [line[0]]: line.slice(1) }, CONFIG.rules.path_reviewers.paths);
 });
@@ -94,29 +94,47 @@ test('a call rule file renamed away still asks for nikhilkumar1612', () => {
   assert.equal(flags(byAuthor('LeoFranklin015', ['packages/core/src/rpc/checkerDeployX/deep.ts'])), null);
 });
 
-// The script and its config come from the base commit, so a PR cannot turn a
-// rule off for itself, except the PR that adds them, which runs its own copy.
-test('the PR rules step runs the base copy of the script, and the head copy only when the base has none', () => {
+// The job token can write to the PR, so the script and its config run only
+// from the base commit: a PR's own copy never runs, not even in the PR that
+// adds them.
+test('the PR rules step runs the base copy of the script, and nothing when the base has none', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-rules-step-'));
   const step = stepScript(
     fileURLToPath(new URL('../../.github/workflows/pr-rules.yml', import.meta.url)),
     'Check PR rules'
   );
   fs.writeFileSync(path.join(dir, 'step.sh'), step);
-  for (const side of ['base', 'head']) {
-    fs.mkdirSync(path.join(dir, side, 'tools/pr-rules'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, side, 'tools/pr-rules/pr-rules.mjs'),
-      `import fs from 'node:fs';\nfs.writeFileSync('ran', '${side}');\n`
-    );
-  }
+  fs.mkdirSync(path.join(dir, 'tools/pr-rules'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'tools/pr-rules/pr-rules.mjs'),
+    `import fs from 'node:fs';\nfs.writeFileSync('ran', 'base');\n`
+  );
   const ran = () => {
     fs.rmSync(path.join(dir, 'ran'), { force: true });
-    spawnSync('bash', ['-e', 'step.sh'], { cwd: dir });
-    return fs.existsSync(path.join(dir, 'ran')) ? fs.readFileSync(path.join(dir, 'ran'), 'utf8') : null;
+    const { status, stdout } = spawnSync('bash', ['-e', 'step.sh'], { cwd: dir, encoding: 'utf8' });
+    const file = path.join(dir, 'ran');
+    return { status, stdout, ran: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null };
   };
-  assert.equal(ran(), 'base');
-  fs.rmSync(path.join(dir, 'base'), { recursive: true });
-  assert.equal(ran(), 'head');
-  assert.match(WORKFLOW, /ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\n\s+path: base/);
+  assert.equal(ran().ran, 'base');
+  fs.rmSync(path.join(dir, 'tools'), { recursive: true });
+  const none = ran();
+  assert.deepEqual([none.status, none.ran], [0, null]);
+  assert.match(none.stdout, /not on the base commit yet, nothing checked/);
+  const checkouts = WORKFLOW.match(/uses: actions\/checkout@/g).length;
+  const atBase = WORKFLOW.match(
+    /uses: actions\/checkout@.*\n(?:\s+if: .*\n)?\s+with:\n\s+ref: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\n/g
+  );
+  assert.equal(atBase?.length, checkouts);
+});
+
+// A run in the shared group can be replaced by a newer event before it
+// starts, so every event the path reviewers step acts on needs a group of its own.
+test('every event the path reviewers step acts on gets its own concurrency group', () => {
+  const list = (text) => JSON.parse(text.match(/fromJSON\('(\[[^\]]*\])'\)/)[1]);
+  const group = list(WORKFLOW.slice(WORKFLOW.indexOf('\nconcurrency:')));
+  const step = list(WORKFLOW.slice(WORKFLOW.indexOf('- name: Request reviewers for the changed paths')));
+  assert.deepEqual(
+    step.filter((event) => !group.includes(event)),
+    []
+  );
 });

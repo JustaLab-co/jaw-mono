@@ -1,4 +1,4 @@
-# from ci-checks@d721340 workflows/pr-rules.yml
+# from ci-checks@778d5d6 workflows/pr-rules.yml, plus the path reviewers step
 # Checks the PR itself against the rules in tools/pr-rules/config.json:
 # assignee, labels, reviewers, template headings, local paths, dashes and
 # language in the body, and screenshots for UI changes. Each rule warns or
@@ -9,13 +9,17 @@
 # run, and so does a review. After a screenshot comment, re-run the job by
 # hand, since comments do not trigger it. The template is read from the PR's base commit.
 #
-# The script and config.json run from the base commit too, so a PR cannot
-# turn a rule off for itself, except the PR that adds them, which runs its
-# own copy. The workflow file itself still comes from the PR.
+# The same job first fixes the owner's PRs: it assigns the owner, requests
+# review from REVIEWERS once the PR is out of draft, and requests again a
+# reviewer whose review was dismissed and who has no pending request. Changes
+# made with the job token start no new run, so the check runs after the
+# fixes, in the same job, and reads the fixed PR. Set the owner login in FIX
+# and the reviewer logins in REVIEWERS. Only the owner's PRs are fixed, and
+# never a fork's, whose token is read-only.
 #
-# The PR auto-fix job runs first and the check waits for it, because changes
-# made with the job token start no new run, so a check that read the PR
-# before the auto-fix would keep a stale assignee or reviewers warning.
+# The job token can write to the PR, so tools/pr-rules/pr-rules.mjs runs from the
+# PR's base commit: a PR's own files never run next to that token, and a PR
+# that changes tools/pr-rules is checked by the copy on its base.
 #
 # Before turning a rule to block, replay it over past PRs from a clone:
 #   node tools/pr-rules/pr-rules.mjs --replay <owner/repo> --since <YYYY-MM-DD>
@@ -47,20 +51,25 @@ on:
 permissions:
   contents: read
 
+# A run that fixes the PR (opened, reopened, ready for review, a push, a
+# dismissed review) gets a group of its own. Every other event shares one
+# group per PR.
+# Nothing is cancelled: a newer event replaces a run still waiting in its
+# group, which starts no job, and every run reads the PR live.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{
+    contains(fromJSON('["opened","reopened","ready_for_review","synchronize","dismissed"]'), github.event.action)
+    && github.event.action || 'check' }}
+  cancel-in-progress: false
+
 jobs:
-  # Assigns the owner to every PR they open and, once it is out of draft,
-  # requests review from the team, again after a dismissed review. Only the
-  # owner's PRs are touched, and fork PRs skip it. Set the owner login in the
-  # job's if and the reviewer logins in REVIEWERS.
-  pr-autofix:
-    name: PR auto-fix
-    if: >-
-      github.event.pull_request.user.login == 'mariano-aguero' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(fromJSON('["opened","reopened","ready_for_review","dismissed"]'), github.event.action)
+  pr-rules:
+    name: PR rules
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       pull-requests: write # assign and request reviewers
     env:
       GH_TOKEN: ${{ github.token }}
@@ -68,16 +77,19 @@ jobs:
       PR: ${{ github.event.pull_request.number }}
       OWNER: ${{ github.event.pull_request.user.login }}
       DRAFT: ${{ github.event.pull_request.draft }}
+      FIX: >-
+        ${{ github.event.pull_request.user.login == 'mariano-aguero' &&
+        github.event.pull_request.head.repo.full_name == github.repository }}
       REVIEWERS: Ghadi8 LeoFranklin015 AngeloAyranji
     steps:
       - name: Assign the owner
-        if: github.event_name == 'pull_request'
+        if: env.FIX == 'true' && contains(fromJSON('["opened","reopened","ready_for_review"]'), github.event.action)
         run: |
           gh api -X POST "repos/$REPO/issues/$PR/assignees" -f "assignees[]=$OWNER" \
             --jq '"Assignees: " + ([.assignees[].login] | join(" "))'
 
       - name: Request reviewers
-        if: github.event_name == 'pull_request'
+        if: ${{ !cancelled() && env.FIX == 'true' && contains(fromJSON('["opened","reopened","ready_for_review"]'), github.event.action) }}
         run: |
           if [ "$DRAFT" = true ]; then
             echo "Draft, nothing requested. On ready for review: $REVIEWERS"
@@ -92,11 +104,11 @@ jobs:
       # A dismissed review leaves no pending request, so the PR looks reviewed
       # until someone asks again. Each listed reviewer's newest approval,
       # change request or dismissal decides, from the full review list: a
-      # comment is not a verdict and does not hide a dismissal before it. Two
-      # dismissals start two runs that cancel each other, so every run reads
-      # all the reviewers, not only the one its event names.
+      # comment is not a verdict and does not hide a dismissal before it. A
+      # second dismissal can replace the run of the first while it waits, so
+      # every run reads all the reviewers, not only the one its event names.
       - name: Re-request dismissed reviewers
-        if: github.event_name == 'pull_request_review'
+        if: ${{ !cancelled() && env.FIX == 'true' && github.event.action == 'dismissed' }}
         run: |
           state=$(gh pr view "$PR" --repo "$REPO" --json isDraft,reviewRequests)
           if [ "$(jq -r .isDraft <<< "$state")" = true ]; then
@@ -123,31 +135,22 @@ jobs:
           gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
             --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
 
-  # One login per line, then its patterns, as in
-  #   nikhilkumar1612 packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy*
-  # Patterns are the path_reviewers globs in pr-rules: * and ? stay within one
-  # directory and ** crosses them; {a,b} is not supported here. A renamed
-  # file counts by its old path too. The author is never requested, and
-  # neither is a login the check already counts: requested, or with a review
-  # that is not a dismissal or after one. A fork PR gets a read-only token and
-  # skips.
-  path-reviewers:
-    name: PR path reviewers
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(fromJSON('["opened","reopened","ready_for_review","synchronize","dismissed"]'), github.event.action)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: write # request reviewers
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      PR: ${{ github.event.pull_request.number }}
-      PATH_REVIEWERS: |
-        nikhilkumar1612 contracts/call-checkers packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy* packages/core/src/rpc/permissions.checker.test.ts packages/core/vectors/call-rules.json packages/core/vectors/checker-calls.json packages/ui/src/utils/checkerRule* packages/ui/src/utils/ruleText* packages/ui/src/hooks/useCheckerViews* packages/ui/src/hooks/useRuleCheckers* packages/ui/src/components/PermissionDialog/Sections.checker.test.tsx packages/ui/src/components/PermissionDialog/index.checker.test.tsx apps/playground/lib/callRuleExample*
-    steps:
+      # One login per line, then its patterns, as in
+      #   nikhilkumar1612 packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy*
+      # Patterns are the path_reviewers globs in pr-rules: * and ? stay within one
+      # directory and ** crosses them; {a,b} is not supported here. A renamed
+      # file counts by its old path too. The author is never requested, and
+      # neither is a login the check already counts: requested, or with a review
+      # that is not a dismissal or after one. A fork PR gets a read-only token and
+      # skips.
       - name: Request reviewers for the changed paths
+        if: >-
+          !cancelled() &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          contains(fromJSON('["opened","reopened","ready_for_review","synchronize","dismissed"]'), github.event.action)
+        env:
+          PATH_REVIEWERS: |
+            nikhilkumar1612 contracts/call-checkers packages/core/src/callRules/** packages/core/src/rpc/checkerDeploy* packages/core/src/rpc/permissions.checker.test.ts packages/core/vectors/call-rules.json packages/core/vectors/checker-calls.json packages/ui/src/utils/checkerRule* packages/ui/src/utils/ruleText* packages/ui/src/hooks/useCheckerViews* packages/ui/src/hooks/useRuleCheckers* packages/ui/src/components/PermissionDialog/Sections.checker.test.tsx packages/ui/src/components/PermissionDialog/index.checker.test.tsx apps/playground/lib/callRuleExample*
         run: |
           if [ -z "$PATH_REVIEWERS" ]; then
             echo "No PATH_REVIEWERS, nothing requested."
@@ -198,42 +201,24 @@ jobs:
           gh api -X POST "repos/$REPO/pulls/$PR/requested_reviewers" "${args[@]}" \
             --jq '"Requested: " + ([.requested_reviewers[].login] | join(" "))'
 
-  pr-rules:
-    name: PR rules
-    needs: [pr-autofix, path-reviewers]
-    # Runs when the auto-fix is skipped or fails too.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read # gh pr view
-    steps:
+      # The check runs even when a fix above failed.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() }}
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          path: base
-          persist-credentials: false
-          sparse-checkout: tools/pr-rules
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: head
           persist-credentials: false
           sparse-checkout: tools/pr-rules
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: 22
 
-      # The script reads config.json next to it.
       - name: Check PR rules
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: ${{ !cancelled() }}
         run: |
-          script=base/tools/pr-rules/pr-rules.mjs
-          [ -f "$script" ] || script=head/tools/pr-rules/pr-rules.mjs
-          node "$script"
+          if [ ! -f tools/pr-rules/pr-rules.mjs ]; then
+            echo "::notice::tools/pr-rules/pr-rules.mjs is not on the base commit yet, nothing checked."
+            exit 0
+          fi
+          node tools/pr-rules/pr-rules.mjs
