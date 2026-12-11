@@ -15,7 +15,6 @@ export type ChainLabel = Pick<BridgeChain, 'name' | 'nativeSymbol'>;
 
 export type BridgeTransfer = {
   provider: BridgeProvider;
-  title: string;
   send: TokenAmount;
   origin: ChainLabel;
   receive?: Received;
@@ -89,7 +88,6 @@ function acrossTransfer(
   return {
     transfer: {
       provider: deposit.provider,
-      title: `Bridge to ${destination.name}`,
       send: deposit.send,
       origin,
       receive: deposit.receive,
@@ -117,7 +115,6 @@ function relayTransfer(
     return {
       transfer: {
         provider: 'relay',
-        title: 'Deposit to Relay',
         send: deposit.send,
         origin: labelOf(contracts, deposit.send.chainId),
         details: [credited, orderDetail(deposit.orderId)],
@@ -153,7 +150,6 @@ function acrossOrderTransfer(
     return {
       transfer: {
         provider: 'across',
-        title: 'Deposit to Across',
         send: deposit.send,
         origin: labelOf(contracts, deposit.send.chainId),
         details: [orderDetail(deposit.orderId)],
@@ -195,7 +191,6 @@ function verifiedOrderTransfer(
   return {
     transfer: {
       provider: deposit.provider,
-      title: `Bridge to ${destination.name}`,
       send: deposit.send,
       origin: labelOf(contracts, deposit.send.chainId),
       receive: { kind: 'minimum', amount: terms.minimumReceived },
@@ -216,7 +211,6 @@ function relaySwapTransfer(contracts: BridgeContracts, swap: RelaySwap): Transfe
   return {
     transfer: {
       provider: 'relay',
-      title: 'Swap through Relay',
       send: swap.send,
       origin: labelOf(contracts, swap.send.chainId),
       sameChain: true,
@@ -234,7 +228,6 @@ function lifiSwapTransfer(contracts: BridgeContracts, swap: LifiSwap, account: A
   return {
     transfer: {
       provider: 'lifi',
-      title: 'Swap through LI.FI',
       send: swap.send,
       origin: chain,
       receive: swap.receive,

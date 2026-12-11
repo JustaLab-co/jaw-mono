@@ -133,7 +133,7 @@ describe('given a Relay order that pays out a token', () => {
     expect(first?.unread).toEqual([]);
 
     const batch = await batchFor(order, answer(AAPL, { symbol: 'AAPL', decimals: 18n }));
-    expect(batch?.transfer?.title).toBe('Bridge to Robinhood Chain');
+    expect(batch?.transfer?.destination?.name).toBe('Robinhood Chain');
     expect(batch?.transfer?.receive?.amount).toMatchObject({
       chainId: 4663,
       amount: 2_500_000_000_000_000_000n,
@@ -179,19 +179,21 @@ describe('given an order Across signed that pays out a token outside the table',
 
   it('when the token is not read yet, then the order is hidden and the batch asks for the token on its own chain', () => {
     const first = readBridgeBatchWithUnread(contracts, calls, ACCOUNT, undefined, order);
-    expect(first?.batch.transfer?.title).toBe('Deposit to Across');
+    expect(first?.batch.transfer).toBeDefined();
+    expect(first?.batch.transfer?.receive).toBeUndefined();
     expect(first?.unread).toEqual([{ chainId: 4663, address: order.token }]);
   });
 
   it('when the token answers, then the terms show with a notice', async () => {
     const batch = await batchFor(answer(BOUGHT, { symbol: 'AAPL', decimals: 18n }));
-    expect(batch?.transfer?.title).toBe('Bridge to Robinhood Chain');
+    expect(batch?.transfer?.destination?.name).toBe('Robinhood Chain');
     expect(batch?.transfer?.receive?.amount.token).toMatchObject({ known: false, unverified: true, symbol: 'AAPL' });
   });
 
   it('when that token cannot be read, then the order stays hidden as an unrecognized token, as a Relay order does', async () => {
     const batch = await batchFor(answer(BOUGHT, { code: false }));
-    expect(batch?.transfer?.title).toBe('Deposit to Across');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([
       'This Across order includes an unrecognized token, so its terms are not shown.',

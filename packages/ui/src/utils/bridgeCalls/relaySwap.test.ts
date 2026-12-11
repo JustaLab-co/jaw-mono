@@ -84,7 +84,6 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
     const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, RELAY_SWAP], account);
     expect(batch?.transfer).toEqual({
       provider: 'relay',
-      title: 'Swap through Relay',
       send: tenUsdc,
       origin: { name: 'Base', nativeSymbol: 'ETH' },
       sameChain: true,
@@ -120,13 +119,13 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
       ],
       account
     );
-    expect(batch?.transfer).toMatchObject({ title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.notices).toEqual([]);
   });
 
   it('when no approve comes before it, then it is a Relay swap that sends exactly 10 USDC', () => {
     const batch = readBridgeBatch(contracts, [RELAY_SWAP], account);
-    expect(batch?.transfer).toMatchObject({ provider: 'relay', title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.steps).toEqual([null]);
     expect(batch?.alerts).toEqual([]);
     expect(batch?.notices).toEqual([]);
@@ -166,7 +165,7 @@ describe('given a call to the Relay approval proxy in a shape this screen does n
 describe('given the Relay quote for a same-chain swap on Base, 10 USDC to WETH', () => {
   it('when its last call pays the WETH to the account through cleanupErc20s, then it is a Relay swap', () => {
     const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, RELAY_SWAP_TO_WETH], account);
-    expect(batch?.transfer).toMatchObject({ provider: 'relay', title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.notices).toEqual([]);
   });
 });
@@ -262,7 +261,7 @@ describe('given a call to the Relay approval proxy whose last inner call does no
 
   it('when the router pays every token to the account, then it is a Relay swap', () => {
     const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, lastCall(erc20s([account, account]))], account);
-    expect(batch?.transfer).toMatchObject({ title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
   });
 });
 
@@ -296,7 +295,7 @@ describe('given a same-chain Relay swap and an approve before it that does not m
 
   it('when the approve runs on another chain, then nothing pairs with it and no notice shows', () => {
     const batch = read([{ ...RELAY_SWAP_APPROVE, chainId: 10 }, RELAY_SWAP]);
-    expect(batch?.transfer).toMatchObject({ title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.notices).toEqual([]);
   });
 });
