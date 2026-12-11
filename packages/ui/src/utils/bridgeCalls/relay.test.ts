@@ -147,13 +147,12 @@ describe('given a Relay depositErc20 on the pinned Base Depository', () => {
     );
   });
 
-  it('when the token is USDbC, then it reads as an unknown token, never USDC', () => {
+  it('when the token is USDbC, then it reads as an unknown token, never USDC, with no notice about the token', () => {
     const read = relayTransfer(withArg(RELAY_USDC_DEPOSIT, 1, USDBC));
     expect(read).toHaveProperty('transfer.send.token', { address: USDBC, known: false });
-    expect(read).toHaveProperty(
-      'notices.1',
-      `This screen does not know the token ${USDBC}. Check it before you confirm.`
-    );
+    expect(read.notices).toEqual([
+      'Relay keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.',
+    ]);
   });
 
   it('when the token is the zero address, then it is unreadable, never read as native ETH', () => {

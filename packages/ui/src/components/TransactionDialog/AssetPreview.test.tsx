@@ -458,6 +458,7 @@ describe('AssetPreview simulated rows with unusable decimals', () => {
 describe('AssetPreview bridge views and the simulated receive side', () => {
   const USDC = usdcOut.address as `0x${string}`;
   const NOTE = 'Simulated, not guaranteed.';
+  const NOTHING_ARRIVES = 'The simulation sees no verified asset arriving.';
   const base = { name: 'Base', nativeSymbol: 'ETH' };
   const send = {
     chainId: 8453,
@@ -545,18 +546,19 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
   });
 
   it('a same-chain swap shows no receive side when the simulation failed', () => {
-    const out = html({ assetsIn: [ethIn], bridge: sameChainSwap, error: true, simulated: true });
+    const out = html({ assetsIn: [ethIn], bridge: sameChainSwap, error: true });
     expect(out).not.toContain('You get');
     expect(out).not.toContain(NOTE);
   });
 
-  it('a same-chain swap the simulation sees pay nothing back says nothing arrives', () => {
-    const out = html({ assetsOut: [usdcOut], bridge: sameChainSwap, simulated: true });
-    expect(getSide(out)).toContain('The simulation sees no verified asset arriving.');
+  it('a same-chain swap the simulation sees pay nothing back shows no receive side and no warning', () => {
+    const out = html({ assetsOut: [usdcOut], bridge: sameChainSwap });
+    expect(out).not.toContain('You get');
+    expect(out).not.toContain(NOTHING_ARRIVES);
     expect(out).not.toContain(NOTE);
   });
 
-  it('a same-chain swap that pays out only a token at an unpinned address says no verified asset arrives', () => {
+  it('a same-chain swap that pays out only a token at an unpinned address shows it as simulated, with no warning', () => {
     const fakeUsdcIn = {
       ...usdcOut,
       address: '0x2222222222222222222222222222222222222222',
@@ -568,38 +570,37 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
       assetsOut: [usdcOut],
       assetsIn: [fakeUsdcIn],
       bridge: sameChainSwap,
-      simulated: true,
       ...onBase,
     });
     expect(getSide(out)).toContain('+10');
-    expect(getSide(out)).toContain('The simulation sees no verified asset arriving.');
-    expect(out).not.toContain(NOTE);
+    expect(getSide(out)).toContain(NOTE);
+    expect(out).not.toContain(NOTHING_ARRIVES);
   });
 
-  it('a same-chain swap that pays out only native dust says no verified asset arrives', () => {
+  it('a same-chain swap that pays out only native dust shows it as simulated, with no warning', () => {
     const dust = { ...ethIn, diff: 1n, amountFormatted: '0.000000000000000001' };
-    const out = html({ assetsOut: [usdcOut], assetsIn: [dust], bridge: sameChainSwap, simulated: true });
-    expect(getSide(out)).toContain('The simulation sees no verified asset arriving.');
-    expect(out).not.toContain(NOTE);
+    const out = html({ assetsOut: [usdcOut], assetsIn: [dust], bridge: sameChainSwap });
+    expect(getSide(out)).toContain(NOTE);
+    expect(out).not.toContain(NOTHING_ARRIVES);
   });
 
   it.each([
-    ['1 base unit', 1n, false],
-    ['99 base units, just under a ten-thousandth', 99n, false],
-    ['100 base units, a ten-thousandth', 100n, true],
-    ['101 base units, just over a ten-thousandth', 101n, true],
-  ])('a same-chain swap that pays out %s of pinned USDC', (_, diff, paysOut) => {
+    ['1 base unit', 1n],
+    ['99 base units, just under a ten-thousandth', 99n],
+    ['100 base units, a ten-thousandth', 100n],
+    ['101 base units, just over a ten-thousandth', 101n],
+  ])('a same-chain swap that pays out %s of pinned USDC shows it as simulated, with no warning', (_, diff) => {
     const usdcIn = { ...usdcOut, address: BASE_PINNED.USDC, diff, direction: 'in' as const };
-    const out = html({ assetsOut: [ethOut], assetsIn: [usdcIn], bridge: ethSwap, simulated: true, ...onBase });
-    expect(getSide(out).includes('The simulation sees no verified asset arriving.')).toBe(!paysOut);
-    expect(out.includes(NOTE)).toBe(paysOut);
+    const out = html({ assetsOut: [ethOut], assetsIn: [usdcIn], bridge: ethSwap, ...onBase });
+    expect(getSide(out)).toContain(NOTE);
+    expect(out).not.toContain(NOTHING_ARRIVES);
   });
 
   it('a same-chain swap that pays out 1 base unit of pinned USDC whose decimals the simulation could not read', () => {
     const usdcIn = mapAssetChanges([{ token: { address: BASE_PINNED.USDC }, value: { pre: 0n, post: 1n, diff: 1n } }]);
-    const out = html({ assetsOut: [ethOut], assetsIn: usdcIn, bridge: ethSwap, simulated: true, ...onBase });
-    expect(getSide(out)).toContain('The simulation sees no verified asset arriving.');
-    expect(out).not.toContain(NOTE);
+    const out = html({ assetsOut: [ethOut], assetsIn: usdcIn, bridge: ethSwap, ...onBase });
+    expect(getSide(out)).toContain(NOTE);
+    expect(out).not.toContain(NOTHING_ARRIVES);
   });
 
   it('a same-chain swap that pays out a pinned token shows it priced, marked as not guaranteed', async () => {
@@ -611,17 +612,12 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
       direction: 'in' as const,
       amountFormatted: '10',
     };
-    await mount({ assetsOut: [ethOut], assetsIn: [usdcIn], bridge: ethSwap, simulated: true, ...onBase });
+    await mount({ assetsOut: [ethOut], assetsIn: [usdcIn], bridge: ethSwap, ...onBase });
     await settle();
     const side = getSide(host.textContent!);
     expect(side).toContain(NOTE);
     expect(side).toContain('$10.00');
-    expect(side).not.toContain('The simulation sees no verified asset arriving.');
-  });
-
-  it('a same-chain swap the simulation sees revert says nothing about what arrives', () => {
-    const out = html({ assetsOut: [usdcOut], bridge: sameChainSwap, simulated: true, willRevert: true });
-    expect(out).not.toContain('The simulation sees no verified asset arriving.');
+    expect(side).not.toContain(NOTHING_ARRIVES);
   });
 
   it('a bridge view does not price another token the simulation sees leave by the symbol it reports', async () => {
@@ -637,7 +633,6 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
       assetsOut: [usdcOut, fakeSolOut],
       assetsIn: [ethIn],
       bridge: sameChainSwap,
-      simulated: true,
       ...onBase,
     });
     await settle();
@@ -651,7 +646,7 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
   });
 
   it('a deposit that crosses chains never says nothing arrives, since the simulation cannot see the other chain', () => {
-    const out = html({ assetsOut: [usdcOut], bridge: unorderedDeposit, simulated: true });
+    const out = html({ assetsOut: [usdcOut], bridge: unorderedDeposit });
     expect(out).not.toContain('You get');
   });
 

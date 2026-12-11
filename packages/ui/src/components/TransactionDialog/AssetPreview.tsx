@@ -26,10 +26,6 @@ interface AssetPreviewProps {
    * the calls run as the granter. The columns must not say "you".
    */
   onBehalf?: boolean;
-  /** The simulation answered for the current calls. */
-  simulated?: boolean;
-  /** The simulation saw a call revert. */
-  willRevert?: boolean;
   /** Source of "You get": the simulation cannot see the other chain. */
   bridge?: BridgeTransfer;
   /** Its pinned tokens are the only simulated tokens priced on the generic screen. */
@@ -256,13 +252,6 @@ function DeltaColumn({
 
 const SIMULATED_ONLY = 'Simulated, not guaranteed.';
 
-const NOTHING_ARRIVES = 'The simulation sees no verified asset arriving.';
-
-// Less than this arriving is not a swap paying out: a millionth of the native coin, in wei, and a
-// ten-thousandth of a pinned token, in its base units.
-const NATIVE_DUST = 10n ** 12n;
-const tokenDust = (decimals: number) => 10n ** BigInt(Math.max(decimals - 4, 0));
-
 const UNPRICED = 'Unverified token, so no USD value.';
 
 // An unknown token has no decimals to scale by, so it gets no delta and PlainRow shows base units.
@@ -349,15 +338,12 @@ function BridgeColumns({
   bridge,
   out,
   received,
-  nothingArrives,
   apiKey,
   ...columnProps
 }: {
   bridge: BridgeTransfer;
   out: AssetDelta[];
   received: AssetDelta[];
-  /** A clean simulation of a same-chain transfer saw no native coin past dust or pinned token come in. */
-  nothingArrives: boolean;
   apiKey?: string;
   nativeSymbol: string;
   chainId?: number;
@@ -382,9 +368,9 @@ function BridgeColumns({
           </PlainRow>
         )}
       </DeltaColumn>
-      {!receive && (received.length > 0 || nothingArrives) && (
+      {!receive && received.length > 0 && (
         <DeltaColumn direction="in" deltas={received} {...columnProps}>
-          <RowNote>{nothingArrives ? NOTHING_ARRIVES : SIMULATED_ONLY}</RowNote>
+          <RowNote>{SIMULATED_ONLY}</RowNote>
         </DeltaColumn>
       )}
       {receive && destination !== undefined && bridge.destination && (
@@ -420,8 +406,6 @@ export const AssetPreview = ({
   nativeSymbol,
   chainId,
   onBehalf,
-  simulated,
-  willRevert,
   bridge,
   contracts,
   apiKey,
@@ -459,15 +443,6 @@ export const AssetPreview = ({
   // The native row is named here so it is priced like the bridge rows.
   else if (bridge?.sameChain && !error)
     bridgeIn = assetsIn.map((d) => (d.isNative ? { ...d, symbol: nativeSymbol } : pinnedOrUnverified(d)));
-  // Only the native coin or a pinned token past dust counts as the swap paying out. A token at any
-  // other address can report itself as anything, and a reverted batch pays nothing either way.
-  // The floor is in the table's decimals, since the simulation may not have read them.
-  const paysOut = bridgeIn.some((d) =>
-    d.isNative
-      ? d.diff >= NATIVE_DUST
-      : !d.unverified && d.diff >= tokenDust(pinnedAt(d.address)?.decimals ?? d.decimals)
-  );
-  const nothingArrives = !!bridge?.sameChain && !!simulated && !willRevert && !error && !paysOut;
 
   const genericOut = assetsOut.map(pinnedOrUnverified);
   const genericIn = assetsIn.map(pinnedOrUnverified);
@@ -500,16 +475,7 @@ export const AssetPreview = ({
 
   const columnProps = { nativeSymbol, chainId, prices, onBehalf };
   if (bridge && bridgeOut) {
-    return (
-      <BridgeColumns
-        bridge={bridge}
-        out={bridgeOut}
-        received={bridgeIn}
-        nothingArrives={nothingArrives}
-        apiKey={apiKey}
-        {...columnProps}
-      />
-    );
+    return <BridgeColumns bridge={bridge} out={bridgeOut} received={bridgeIn} apiKey={apiKey} {...columnProps} />;
   }
   // A failed or partly unreadable simulation shows no rows and no notice.
   if (error) return null;
