@@ -190,7 +190,7 @@ function DeltaColumn({
   /** The balances belong to another account (a permissioned execution), so not "you". */
   onBehalf?: boolean;
   chain?: ChainBadge;
-  /** Replaces the default heading, for funds that go to someone else. */
+  /** Replaces the default heading, for funds that go to someone else or land on another chain. */
   heading?: string;
   prefix?: string;
   /** Say so on a row whose symbol has a price that is not shown. */
@@ -362,6 +362,11 @@ function BridgeColumns({
   const destination = receive?.amount.chainId;
   const namesPinnedOn = (chainId: number) => (symbol: string) =>
     !!contracts && pinnedSymbol(contracts, chainId, symbol);
+  // The badge is only an icon, so the heading names the chain the funds land on.
+  const landsOn = crossChain && bridge.destination ? ` on ${bridge.destination.name}` : '';
+  let getHeading: string | undefined;
+  if (otherRecipient) getHeading = `They get${landsOn}`;
+  else if (landsOn && !columnProps.onBehalf) getHeading = `You get${landsOn}`;
 
   return (
     <div className="flex items-stretch gap-3">
@@ -389,7 +394,7 @@ function BridgeColumns({
           direction="in"
           deltas={received}
           chain={badge(bridge.destination, destination)}
-          heading={otherRecipient && 'They get'}
+          heading={getHeading}
           prefix="≥ "
           namesPinned={namesPinnedOn(destination)}
           {...columnProps}

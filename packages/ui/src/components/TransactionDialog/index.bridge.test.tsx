@@ -209,10 +209,13 @@ const visibleText = (root: HTMLElement) => {
 };
 const before = (first?: Element | null, second?: Element | null) =>
   !!first && !!second && !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+// A transfer to another chain heads its receive side with the chain, as in "You get on Arbitrum".
+const isHeading = (text: string | null, heading: string) => text === heading || !!text?.startsWith(`${heading} on `);
+const headings = (root: HTMLElement) => [...root.querySelectorAll('.text-heading')].map((e) => e.textContent);
 const box = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box');
+  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box');
 const column = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box')
+  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box')
     ?.textContent ?? '';
 
 describe('TransactionDialog with a bridge deposit', () => {
@@ -223,6 +226,7 @@ describe('TransactionDialog with a bridge deposit', () => {
     expect(column(root, 'You send')).toContain('on Base');
     expect(column(root, 'You get')).toContain('≥ 9.9609');
     expect(column(root, 'You get')).toContain('on Arbitrum');
+    expect(headings(root)).toContain('You get on Arbitrum');
     expect(root.textContent).toContain('Details');
     expect(root.textContent).not.toContain('to JAW');
     expect(red(root)).toEqual([]);
@@ -305,6 +309,7 @@ describe('TransactionDialog with a bridge deposit', () => {
   it('heads what arrives with the recipient when it is not this account, not "You get"', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.usdcOtherRecipient]);
     expect(root.textContent).not.toContain('You get');
+    expect(headings(root)).toContain('They get on Arbitrum');
     expect(column(root, 'They get')).toContain('≥ 9.9902');
   });
 

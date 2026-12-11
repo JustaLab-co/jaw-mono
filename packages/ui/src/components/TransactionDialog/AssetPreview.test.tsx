@@ -795,3 +795,76 @@ describe('AssetPreview bridge rows of a token that names itself after a pinned o
     expect(host.textContent).not.toContain(LOOKALIKE);
   });
 });
+
+describe('AssetPreview receive heading on a transfer to another chain', () => {
+  const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+  const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+  const sent: AssetDelta = {
+    address: BASE_USDC.toLowerCase(),
+    symbol: 'USDC',
+    decimals: 6,
+    diff: -10_000_000n,
+    direction: 'out',
+    amountFormatted: '10',
+    isNative: false,
+  };
+  const toArbitrum = (otherRecipient?: true): BridgeTransfer => ({
+    provider: 'across',
+    send: {
+      chainId: 8453,
+      amount: 10_000_000n,
+      token: { address: BASE_USDC, known: true, symbol: 'USDC', decimals: 6 },
+    },
+    origin: { name: 'Base', nativeSymbol: 'ETH' },
+    receive: {
+      kind: 'minimum',
+      amount: {
+        chainId: 42161,
+        amount: 9_990_000n,
+        token: { address: ARB_USDC, known: true, symbol: 'USDC', decimals: 6 },
+      },
+    },
+    destination: { name: 'Arbitrum', nativeSymbol: 'ETH' },
+    otherRecipient,
+    details: [],
+  });
+  const headings = (out: string) =>
+    [...new DOMParser().parseFromString(out, 'text/html').querySelectorAll('.text-heading')].map((e) => e.textContent);
+
+  it('names the destination chain when the funds come to this account', () => {
+    expect(headings(html({ assetsOut: [sent], bridge: toArbitrum(), ...onBase }))).toEqual([
+      'You send',
+      'You get on Arbitrum',
+    ]);
+  });
+
+  it('names the destination chain when the funds go to someone else', () => {
+    expect(headings(html({ assetsOut: [sent], bridge: toArbitrum(true), ...onBase }))).toEqual([
+      'You send',
+      'They get on Arbitrum',
+    ]);
+  });
+
+  it('keeps "Receives" under a permission', () => {
+    expect(headings(html({ assetsOut: [sent], bridge: toArbitrum(), onBehalf: true, ...onBase }))).toEqual([
+      'Sends',
+      'Receives',
+    ]);
+  });
+
+  it('names no chain on a transfer that stays on the same chain', () => {
+    const sameChain: BridgeTransfer = {
+      ...toArbitrum(),
+      receive: {
+        kind: 'minimum',
+        amount: {
+          ...toArbitrum().receive!.amount,
+          chainId: 8453,
+          token: { address: BASE_USDC, known: true, symbol: 'USDC', decimals: 6 },
+        },
+      },
+      destination: { name: 'Base', nativeSymbol: 'ETH' },
+    };
+    expect(headings(html({ assetsOut: [sent], bridge: sameChain, ...onBase }))).toEqual(['You send', 'You get']);
+  });
+});

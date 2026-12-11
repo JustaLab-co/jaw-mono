@@ -130,8 +130,10 @@ const visible = (root: HTMLElement) => {
   copy.querySelectorAll('.sr-only').forEach((e) => e.remove());
   return copy.textContent ?? '';
 };
+// A transfer to another chain heads its receive side with the chain, as in "You get on Arbitrum".
+const isHeading = (text: string | null, heading: string) => text === heading || !!text?.startsWith(`${heading} on `);
 const column = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box')
+  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box')
     ?.textContent ?? '';
 const notices = (root: HTMLElement) => [...root.querySelectorAll('[role="alert"] > p')].map((e) => e.textContent);
 

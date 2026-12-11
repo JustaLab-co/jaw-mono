@@ -1,6 +1,6 @@
 // Every calldata intent in the pinned clear-signing registry (commit e17fd36a) that names a swap or a
-// bridge. Each one titles the signing screen "Swap".
-export const SWAP_INTENTS = [
+// bridge.
+export const REGISTRY_SWAP_INTENTS = [
   'Attest token for bridging',
   'Bridge BORG',
   'Bridge ETH to Base',
@@ -122,4 +122,18 @@ export const SWAP_INTENTS = [
   'Wrap native coin + bridge payload',
   'Wrap native coin and bridge',
   'swap',
+] as const;
+
+// The ones that only name a swap or a bridge: admin calls, claims of a finished bridge, and a rate
+// switch. They keep their own name as the title.
+export const NOT_A_SWAP = [
+  'Attest token for bridging',
+  'Complete token bridge transfer',
+  'Initialize Token Bridge',
+  'Release ETH from Base bridge',
+  'Release token from Base bridge',
+  'Request bridge deposit update',
+  'Swap adapter priority',
+  'Swap to variable',
+  'Upgrade Token Bridge',
 ] as const;

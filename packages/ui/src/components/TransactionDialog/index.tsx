@@ -206,6 +206,7 @@ export const TransactionDialog = ({
       isSingleTransaction &&
       !!currentTransaction &&
       isBridgeTarget(bridgeContracts, currentTransaction.chainId, currentTransaction.to),
+    intent: (isSingleCall && singleCallDecode.clearSigned?.intent) || null,
     callName: isSingleCall ? callTitle(singleCallDecode) : null,
   });
 
