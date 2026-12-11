@@ -212,9 +212,8 @@ function DeltaColumn({
         <Arrow className={`size-3 flex-none ${out ? 'text-negative' : 'text-positive'}`} strokeWidth={2.7} />
         {/* Under a permission the funds move from the granter, not the signer reading this —
             the subject is dropped and the "On behalf of" row above says whose they are. */}
-        <span className="text-foreground text-heading flex min-w-0 items-baseline gap-1 whitespace-nowrap">
-          <span className="min-w-0 truncate">{title}</span>
-        </span>
+        {/* Wraps rather than truncates, so a long destination chain stays readable on a phone. */}
+        <span className="text-foreground text-heading min-w-0">{title}</span>
         {overflow > 0 && (
           <button
             type="button"
