@@ -55,10 +55,11 @@ const hasDuplicate = (list: readonly string[]) => new Set(list.map((a) => a.toLo
 
 function chainProblem({ across, relay, lifi }: BridgeChain): string | undefined {
   if (relay && hasDuplicate(relay.solvers)) return 'a Relay solver is listed twice';
-  if (relay && hasDuplicate(relay.approvalProxies ?? [])) return 'a Relay approval proxy is listed twice';
+  const proxies = relay?.approvalProxies?.map(({ proxy }) => proxy) ?? [];
+  if (hasDuplicate(proxies)) return 'a Relay approval proxy is listed twice';
   const roles = [
     ...Object.values(across ?? {}),
-    ...(relay ? [relay.depository, ...relay.solvers, ...relay.erc20Routers, ...(relay.approvalProxies ?? [])] : []),
+    ...(relay ? [relay.depository, ...relay.solvers, ...relay.erc20Routers, ...proxies] : []),
     ...(lifi?.permit2Proxy ? [lifi.permit2Proxy] : []),
   ];
   if (hasDuplicate(roles)) return 'an address holds two roles';
