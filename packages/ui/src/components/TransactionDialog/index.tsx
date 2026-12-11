@@ -25,11 +25,21 @@ import { TokenIcon } from '../TokenIcon';
 import { SubText } from '../SubText';
 import { AssetPreview } from './AssetPreview';
 import { callTitle } from './DecodedCalldata';
+import { screenTitle } from './screenTitle';
 import { resolveFeeBlock, SPEND_SHORT_ERROR } from '../../utils/transactionFailure';
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
 import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
-import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, SingleCallData } from './CallSections';
+import { isBridgeTarget } from '../../utils/bridgeCalls/table';
+import {
+  BatchStep,
+  BridgeAlerts,
+  BridgeDetails,
+  BridgeNotices,
+  NAME_SOURCES,
+  ProviderLine,
+  SingleCallData,
+} from './CallSections';
 import { SafeRequestCall, safeCallTarget } from '../SafeTxView';
 import { isKnownSafe, useSafeRead } from '../../hooks/useSafeRead';
 import { safeSummaryText } from '../../utils/safeTxText';
@@ -189,8 +199,15 @@ export const TransactionDialog = ({
     tokensAndQuoteChecked &&
     !lifiBlocked;
   const transfer = bridge?.transfer;
-  const title =
-    transfer?.title ?? (isNativeSend ? "You're Sending" : (callTitle(singleCallDecode) ?? 'Review Transaction'));
+  const title = screenTitle({
+    transfer: !!transfer,
+    nativeSend: isNativeSend,
+    singleBridgeCall:
+      isSingleTransaction &&
+      !!currentTransaction &&
+      isBridgeTarget(bridgeContracts, currentTransaction.chainId, currentTransaction.to),
+    callName: isSingleCall ? callTitle(singleCallDecode) : null,
+  });
 
   // Allowances move no balance, so the asset preview can't show them: each call carries its own flag.
   const allowanceFlags = transactions.map(allowanceFlag);
@@ -382,6 +399,8 @@ export const TransactionDialog = ({
                 apiKey={apiKey}
               />
             )}
+
+            {transfer && <ProviderLine provider={transfer.provider} />}
 
             {bridge && <BridgeNotices messages={bridge.notices} />}
 

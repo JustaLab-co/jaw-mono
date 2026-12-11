@@ -74,7 +74,6 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
     const batch = readBridgeBatch(contracts, [RELAY_SWAP_APPROVE, RELAY_SWAP], account);
     expect(batch?.transfer).toEqual({
       provider: 'relay',
-      title: 'Swap through Relay',
       send: tenUsdc,
       origin: { name: 'Base', nativeSymbol: 'ETH' },
       sameChain: true,
@@ -105,13 +104,13 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
       [approve(OLD_PROXY, 10_000_000n), { ...RELAY_SWAP, to: OLD_PROXY }],
       account
     );
-    expect(batch?.transfer).toMatchObject({ title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.notices).toEqual([]);
   });
 
   it('when no approve comes before it, then it is a Relay swap that sends exactly 10 USDC', () => {
     const batch = readBridgeBatch(contracts, [RELAY_SWAP], account);
-    expect(batch?.transfer).toMatchObject({ provider: 'relay', title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.steps).toEqual([null]);
     expect(batch?.alerts).toEqual([]);
     expect(batch?.notices).toEqual([]);
@@ -178,7 +177,7 @@ describe('given a same-chain Relay swap and an approve before it that does not m
 
   it('when the approve runs on another chain, then nothing pairs with it and no notice shows', () => {
     const batch = read([{ ...RELAY_SWAP_APPROVE, chainId: 10 }, RELAY_SWAP]);
-    expect(batch?.transfer).toMatchObject({ title: 'Swap through Relay', send: tenUsdc });
+    expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
     expect(batch?.notices).toEqual([]);
   });
 });

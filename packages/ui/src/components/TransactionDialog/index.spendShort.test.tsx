@@ -21,7 +21,10 @@ vi.mock('../ui/tooltip', () => {
 });
 vi.mock('../../hooks', () => ({ useChainIconURI: () => undefined, useFeeTokenPrice: () => undefined }));
 vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
-vi.mock('../../hooks/useBridgeContracts', () => ({ useBridgeContracts: () => ({ contracts: {}, settled: true }) }));
+vi.mock('../../hooks/useBridgeContracts', async () => {
+  const { snapshotContracts } = await import('../../utils/bridgeCalls/table');
+  return { useBridgeContracts: () => ({ contracts: snapshotContracts(), settled: true }) };
+});
 vi.mock('../../hooks/useBridgeBatch', () => ({
   useBridgeBatch: () => ({ bridge: undefined, tokensAndQuoteChecked: true }),
 }));

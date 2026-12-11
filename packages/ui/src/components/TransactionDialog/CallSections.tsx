@@ -10,7 +10,9 @@ import { useDecodedCalldata, type DecodeResult } from '../../hooks/useDecodedCal
 import { formatNativeValue } from '../../utils/displayFormat';
 import type { AllowanceFlag } from '../../utils/allowances';
 import { AllowanceFlagText, DecodedCalldataView, callLabel, readableFlag } from './DecodedCalldata';
-import type { Detail } from '../../utils/bridgeCalls/transfer';
+import { PROVIDER_NAME, type Detail } from '../../utils/bridgeCalls/transfer';
+import { PROVIDER_LOGO } from '../../utils/bridgeCalls/providerLogo';
+import type { BridgeProvider } from '../../utils/bridgeCalls/view';
 import type { TransactionData } from './types';
 
 /**
@@ -33,6 +35,16 @@ interface DecodeContext {
 
 interface StepOverride {
   unreadable?: boolean;
+}
+
+/** The provider that carries a swap the screen read, under the amounts: small, since the owner does not pick it. */
+export function ProviderLine({ provider }: { provider: BridgeProvider }) {
+  return (
+    <p data-bridge-provider className="text-muted-foreground text-body-xs flex items-center gap-1.5">
+      <img src={PROVIDER_LOGO[provider]} alt="" className="size-3.5 flex-none rounded-full" />
+      via {PROVIDER_NAME[provider]}
+    </p>
+  );
 }
 
 /** Marks an unreadable step in its header. The header icon carries the words. */

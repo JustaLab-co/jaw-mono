@@ -297,7 +297,6 @@ describe('AssetPreview bridge receive side for a token read from the chain', () 
   const base = { name: 'Base', nativeSymbol: 'ETH' };
   const transferTo = (token: BridgeTransfer['send']['token']): BridgeTransfer => ({
     provider: 'across',
-    title: 'Bridge to Robinhood Chain',
     send: { chainId: 8453, amount: 10_000_000n, token: { address: SENT, known: true, symbol: 'USDC', decimals: 6 } },
     origin: base,
     receive: { kind: 'minimum', amount: { chainId: 4663, amount: 2_500_000_000_000_000_000n, token } },
@@ -348,7 +347,6 @@ describe('AssetPreview bridge send side when the simulation could not read the t
   const MKR = '0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2';
   const bridge: BridgeTransfer = {
     provider: 'across',
-    title: 'Bridge to Base',
     send: {
       chainId: 1,
       amount: 2_000_000_000_000_000_000n,
@@ -467,7 +465,6 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
   };
   const sameChainSwap: BridgeTransfer = {
     provider: 'relay',
-    title: 'Swap through Relay',
     send,
     origin: base,
     sameChain: true,
@@ -484,14 +481,12 @@ describe('AssetPreview bridge views and the simulated receive side', () => {
   const ethOut: AssetDelta = { ...ethIn, diff: -(10n ** 16n), direction: 'out' };
   const unorderedDeposit: BridgeTransfer = {
     provider: 'relay',
-    title: 'Deposit to Relay',
     send,
     origin: base,
     details: [],
   };
   const checked = (provider: BridgeTransfer['provider']): BridgeTransfer => ({
     provider,
-    title: 'Bridge to Arbitrum',
     send,
     origin: base,
     receive: {

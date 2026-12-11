@@ -79,7 +79,8 @@ const upperHex = (call: BridgeCall): BridgeCall => ({
 describe('given the relay-usdc batch the MCP builds, approve then deposit', () => {
   it('when it is read, then the transfer shows the deposit, both steps carry no alert, and only the Relay warning shows', () => {
     const batch = readBridgeBatch(contracts, [RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Deposit to Relay' });
+    expect(batch?.transfer?.provider).toBe('relay');
+    expect(batch?.transfer).not.toHaveProperty('receive');
     expect(batch?.steps).toEqual([PLAIN_STEP, PLAIN_STEP]);
     expect(batch?.notices).toEqual([RELAY_HIDDEN]);
   });
@@ -107,7 +108,8 @@ describe('given the relay-usdc batch the MCP builds, approve then deposit', () =
 
   it('when the deposit comes before the approve, then the transfer stays and the approve adds no notice', () => {
     const batch = readBridgeBatch(contracts, [RELAY_USDC_DEPOSIT, RELAY_USDC_APPROVE], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Deposit to Relay' });
+    expect(batch?.transfer?.provider).toBe('relay');
+    expect(batch?.transfer).not.toHaveProperty('receive');
     expect(batch?.steps).toEqual([PLAIN_STEP, PLAIN_STEP]);
     expect(batch?.notices).toEqual([RELAY_HIDDEN]);
   });
@@ -192,13 +194,15 @@ describe('given batches that are not one bridge deposit', () => {
 
   it('when a native deposit follows an approve, then the approve does not pair', () => {
     const batch = readBridgeBatch(contracts, [RELAY_USDC_APPROVE, PROD_RELAY_DEPOSIT], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Deposit to Relay' });
+    expect(batch?.transfer?.provider).toBe('relay');
+    expect(batch?.transfer).not.toHaveProperty('receive');
     expect(batch?.notices).toEqual([RELAY_HIDDEN]);
   });
 
   it('when the native deposit is alone, then the transfer shows with only the Relay warning', () => {
     const batch = readBridgeBatch(contracts, [PROD_RELAY_DEPOSIT], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Deposit to Relay' });
+    expect(batch?.transfer?.provider).toBe('relay');
+    expect(batch?.transfer).not.toHaveProperty('receive');
     expect(batch?.steps).toEqual([PLAIN_STEP]);
     expect(batch?.notices).toEqual([RELAY_HIDDEN]);
   });
@@ -250,7 +254,6 @@ describe('given the prod Across batch, approve to the SpokePool then deposit', (
     expect(batch).toEqual({
       transfer: {
         provider: 'across',
-        title: 'Bridge to Arbitrum',
         send: usdc(8453, BASE_USDC, 10_000_000n),
         origin: { name: 'Base', nativeSymbol: 'ETH' },
         receive: { kind: 'minimum', amount: usdc(42161, ARB_USDC, 9_960_900n) },
@@ -292,7 +295,12 @@ describe('given the prod Across batch, approve to the SpokePool then deposit', (
 
   it('when the deposit carries a value, then it can only revert and no step is marked', () => {
     const batch = readBridgeBatch(contracts, [acrossApprove, { ...ACROSS_CALLS.prod, value: '1' }], SIGNER);
-    expect(batch).toEqual({ transfer: undefined, steps: [PLAIN_STEP, PLAIN_STEP], alerts: [], notices: [] });
+    expect(batch).toEqual({
+      transfer: undefined,
+      steps: [PLAIN_STEP, PLAIN_STEP],
+      alerts: [],
+      notices: [],
+    });
   });
 
   it('when another front end tags the deposit, then it reads as the same transfer', () => {
@@ -307,7 +315,7 @@ describe('given the periphery depositNative of across-native-eth', () => {
   it('when it is alone, then the transfer reads 0.01 ETH to Arbitrum with no fee and no warning', () => {
     const batch = readBridgeBatch(contracts, [ACROSS_CALLS.nativeEth], SIGNER);
     expect(batch?.transfer).toMatchObject({
-      title: 'Bridge to Arbitrum',
+      destination: { name: 'Arbitrum' },
       receive: { kind: 'minimum', amount: { chainId: 42161, amount: 9_991_147_824_020_099n } },
       details: [
         { label: 'Recipient', value: 'This account', copy: SIGNER_CHECKSUM },
@@ -321,7 +329,7 @@ describe('given the periphery depositNative of across-native-eth', () => {
 
   it('when an approve comes before it, then the approve does not pair since nothing is pulled', () => {
     const batch = readBridgeBatch(contracts, [approve(BASE_PERIPHERY, '989680'), ACROSS_CALLS.nativeEth], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Bridge to Arbitrum' });
+    expect(batch?.transfer).toMatchObject({ destination: { name: 'Arbitrum' } });
     expect(batch?.notices).toEqual([]);
   });
 });
@@ -348,7 +356,7 @@ describe('given an Across deposit that swaps on one side', () => {
   it('when it swaps on the origin, then the approve to the periphery pairs with the USDC it pulls', () => {
     const batch = readBridgeBatch(contracts, [approve(BASE_PERIPHERY, '989680'), ACROSS_CALLS.usdcToWeth], SIGNER);
     expect(batch?.transfer).toMatchObject({
-      title: 'Bridge to Arbitrum',
+      destination: { name: 'Arbitrum' },
       send: usdc(8453, BASE_USDC, 10_000_000n),
     });
     expect(batch?.notices).toEqual([]);
@@ -410,7 +418,7 @@ describe('given an Across deposit whose terms are not plain', () => {
 
   it('when the deposit comes before its approve, then the transfer stays and the approve adds no notice', () => {
     const batch = readBridgeBatch(contracts, [prod, approve(BASE_SPOKE_POOL, '989680')], SIGNER);
-    expect(batch?.transfer).toMatchObject({ title: 'Bridge to Arbitrum' });
+    expect(batch?.transfer).toMatchObject({ destination: { name: 'Arbitrum' } });
     expect(batch?.notices).toEqual([]);
   });
 });
@@ -474,7 +482,6 @@ describe('given an approve the owner must check', () => {
     const batch = readBridgeBatch(new BridgeContracts({ version: 1, chains }), [ACROSS_CALLS.usdcNofee], SIGNER);
     expect(batch?.alerts).toEqual([]);
     expect(batch?.transfer).toMatchObject({
-      title: 'Bridge to chain 42161',
       destination: { name: 'chain 42161' },
       receive: { kind: 'minimum', amount: { chainId: 42161, amount: 9_990_214n } },
     });
@@ -649,7 +656,6 @@ describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
     expect(batch).toMatchObject({
       transfer: {
         provider: 'lifi',
-        title: 'Swap through LI.FI',
         send: usdc(8453, BASE_USDC, f.fromAmount),
         receive: { kind: 'minimum', amount: { amount: f.toAmountMin, token: { symbol: 'WETH' } } },
         sameChain: true,
@@ -737,7 +743,7 @@ describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
     const merged = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, parsed.contracts.chains) });
 
     expect(readBridgeBatch(merged, [approveDiamond(maxUint256), swap], account)).toMatchObject({
-      transfer: { provider: 'lifi', title: 'Swap through LI.FI' },
+      transfer: { provider: 'lifi', sameChain: true },
       alerts: [],
       notices: ['Step 1 lets LI.FI spend more USDC than this batch takes. Check it before you confirm.'],
     });
@@ -795,7 +801,7 @@ describe('given the bridge the MCP server builds through LI.FI from Base to Arbi
     expect(batch).toMatchObject({
       transfer: {
         provider: 'lifi',
-        title: 'Bridge to Arbitrum',
+        destination: { name: 'Arbitrum' },
         send: usdc(8453, BASE_USDC, f.fromAmount),
         receive: { kind: 'minimum', amount: usdc(42161, ARB_USDC, f.toAmountMin) },
         details: [
@@ -881,7 +887,7 @@ describe('given a batch that calls the pinned LI.FI Permit2Proxy on Base', () =>
     expect(batch).toMatchObject({
       transfer: {
         provider: 'lifi',
-        title: 'Swap through LI.FI',
+        sameChain: true,
         send: usdc(8453, BASE_USDC, f.fromAmount),
         receive: { kind: 'minimum', amount: { amount: f.toAmountMin, token: { symbol: 'WETH' } } },
         details: [{ label: 'Recipient', value: 'This account', copy: account }],
@@ -918,7 +924,7 @@ describe('given a batch that calls the pinned LI.FI Permit2Proxy on Base', () =>
   it('when the swap goes through Permit2 after an approve to Permit2, then it reads, and the approve is named as outside', () => {
     const batch = readBridgeBatch(contracts, [approveTo(PERMIT2_ADDRESS, f.fromAmount), viaPermit2], account);
 
-    expect(batch).toMatchObject({ transfer: { provider: 'lifi', title: 'Swap through LI.FI' }, alerts: [] });
+    expect(batch).toMatchObject({ transfer: { provider: 'lifi', sameChain: true }, alerts: [] });
     expect(batch?.notices).toEqual([`Step 1 approves ${PERMIT2_ADDRESS} to spend USDC. Check it before you confirm.`]);
   });
 

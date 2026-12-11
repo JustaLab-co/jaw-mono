@@ -142,9 +142,10 @@ describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
   ])('on %s, shows what the swap takes and the least it pays, and lets the account confirm', async (_, f) => {
     const root = await render([approve(f), swap(f)]);
 
-    expect(title(root)).toBe('Swap through LI.FI');
+    expect(title(root)).toBe('Swap');
+    expect(root.querySelector('[data-bridge-provider]')?.textContent).toBe('via LI.FI');
     expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
-    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
+    expect(column(root, 'You get')).toMatch(/WETH.*≥ 0\.0006\$/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(notices(root)).toEqual([]);
     expect(confirm(root)?.disabled).toBe(false);
@@ -154,9 +155,9 @@ describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
     const f = robinhoodUsdgWeth;
     const root = await render([approve(f), swap(f)], { networkName: 'Robinhood Chain' });
 
-    expect(title(root)).toBe('Swap through LI.FI');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toMatch(/USDG.*−1/);
-    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006/);
+    expect(column(root, 'You get')).toMatch(/WETH.*≥ 0\.0006/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(notices(root)).toEqual([]);
     expect(confirm(root)?.disabled).toBe(false);
@@ -166,9 +167,9 @@ describe('TransactionDialog with a LI.FI swap LI.FI quoted', () => {
     const f = baseSepoliaSepoliaAcross;
     const root = await render([approve(f), swap(f)], { walletAddress: f.receiver });
 
-    expect(title(root)).toBe('Bridge to Sepolia');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
-    expect(column(root, 'You get via LI.FI')).toMatch(/USDC.*≥ 0\.997/);
+    expect(column(root, 'You get')).toMatch(/USDC.*≥ 0\.997/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(confirm(root)?.disabled).toBe(false);
   });
@@ -198,6 +199,34 @@ describe('TransactionDialog with a LI.FI call it cannot read', () => {
     expect(confirm(root)?.disabled).toBe(true);
     expect(visible(root)).toContain(BLOCKED);
     expect(title(root)).toBe('Review Transaction');
+    expect(root.querySelector('[data-bridge-provider]')).toBeNull();
+  });
+
+  it('titles a lone call it cannot read "Swap", since it goes to the pinned diamond, and keeps Confirm disabled', async () => {
+    const root = await render([unread]);
+
+    expect(title(root)).toBe('Swap');
+    expect(confirm(root)?.disabled).toBe(true);
+    expect(visible(root)).toContain(BLOCKED);
+    expect(root.querySelector('[data-bridge-provider]')).toBeNull();
+  });
+
+  it('keeps "Review Transaction" for a batch whose first call goes to the pinned diamond', async () => {
+    const root = await render([unread, approve(baseSepoliaUsdcWeth)]);
+
+    expect(title(root)).toBe('Review Transaction');
+  });
+
+  it('titles a lone value transfer to the pinned diamond "Swap", not a send', async () => {
+    const root = await render([{ ...unread, data: '0x', value: '0x1' }]);
+
+    expect(title(root)).toBe('Swap');
+  });
+
+  it('titles a lone call to the pinned diamond "Swap" while the account it runs as is not known yet', async () => {
+    const root = await render([unread], { onBehalfOfLoading: true });
+
+    expect(title(root)).toBe('Swap');
   });
 
   it('keeps Confirm disabled when the granter of a permission could not be looked up', async () => {
@@ -322,9 +351,9 @@ describe('TransactionDialog with a LI.FI swap sent through the Permit2Proxy', ()
     const f = through(baseUsdcWeth);
     const root = await render([approve(f), swap(f)]);
 
-    expect(title(root)).toBe('Swap through LI.FI');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toMatch(/USDC.*−1\$/);
-    expect(column(root, 'You get via LI.FI')).toMatch(/WETH.*≥ 0\.0006\$/);
+    expect(column(root, 'You get')).toMatch(/WETH.*≥ 0\.0006\$/);
     expect(visible(root)).not.toContain(BLOCKED);
     expect(notices(root)).toEqual([]);
     expect(confirm(root)?.disabled).toBe(false);

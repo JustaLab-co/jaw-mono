@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ethAddress, formatUnits, zeroAddress } from 'viem';
 import { ArrowDownLeft, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { AssetDelta, formatAssetAmount } from '../../utils/assetPreview';
-import { PROVIDER_NAME, type BridgeTransfer, type ChainLabel } from '../../utils/bridgeCalls/transfer';
+import type { BridgeTransfer, ChainLabel } from '../../utils/bridgeCalls/transfer';
 import { pinnedToken, type Received, type Token, type TokenAmount } from '../../utils/bridgeCalls/view';
 import type { BridgeContracts } from '../../utils/bridgeCalls/table';
 import { useChainIcons } from '../../hooks/useChainIcons';
@@ -173,7 +173,6 @@ function DeltaColumn({
   onBehalf,
   chain,
   heading,
-  via,
   prefix,
   noteWithheld,
   children,
@@ -188,8 +187,6 @@ function DeltaColumn({
   chain?: ChainBadge;
   /** Replaces the default heading, for funds that go to someone else. */
   heading?: string;
-  /** The bridge that carries the funds, named in the heading. */
-  via?: string;
   prefix?: string;
   /** Say so on a row whose symbol has a price that is not shown. */
   noteWithheld?: boolean;
@@ -210,12 +207,6 @@ function DeltaColumn({
             the subject is dropped and the "On behalf of" row above says whose they are. */}
         <span className="text-foreground text-heading flex min-w-0 items-baseline gap-1 whitespace-nowrap">
           <span className="min-w-0 truncate">{title}</span>
-          {via && (
-            <>
-              {' '}
-              <span className="text-muted-foreground text-body-xs min-w-0 shrink-[100] truncate">via {via}</span>
-            </>
-          )}
         </span>
         {overflow > 0 && (
           <button
@@ -351,7 +342,7 @@ function BridgeColumns({
   onBehalf?: boolean;
 }) {
   const icons = useChainIcons(apiKey);
-  const { send, receive, provider, otherRecipient } = bridge;
+  const { send, receive, otherRecipient } = bridge;
   const crossChain = !!receive && receive.amount.chainId !== send.chainId;
   const badge = (label: ChainLabel | undefined, chainId: number) =>
     crossChain && label ? { name: label.name, icon: icons[chainId] } : undefined;
@@ -379,7 +370,6 @@ function BridgeColumns({
           deltas={received}
           chain={badge(bridge.destination, destination)}
           heading={otherRecipient && 'They get'}
-          via={PROVIDER_NAME[provider]}
           prefix="≥ "
           {...columnProps}
           chainId={destination}
