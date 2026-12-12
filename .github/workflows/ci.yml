@@ -59,6 +59,9 @@ jobs:
       - name: Test the release script
         run: node --test tools/ci/release.test.mjs
 
+      - name: Test the PR rules and commit message checks
+        run: node --test tools/pr-rules/pr-rules.test.mjs tools/commits/check-commits.test.mjs tools/commits/scopes.test.mjs
+
       - uses: nrwl/nx-set-shas@v4
 
       # e2e is published-e2e: the SDK packages installed from a local registry.

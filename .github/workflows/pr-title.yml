@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  contents: read
   pull-requests: read
 
 jobs:
@@ -16,6 +17,38 @@ jobs:
     name: pr-title
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            tools/commits
+            commitlint.config.mjs
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+          sparse-checkout: tools/commits
+
+      # The allowed scopes are the scope-enum of commitlint.config.mjs on the
+      # base commit, as in commits.yml, so a PR cannot widen the scopes its own
+      # title is checked against. A scope a PR adds is allowed once it merges.
+      - name: Read allowed scopes
+        id: scopes
+        run: |
+          script=base/tools/commits/scopes.mjs
+          [ -f "$script" ] || script=head/tools/commits/scopes.mjs
+          [ -f "$script" ] || { echo "::error::tools/commits/scopes.mjs is missing"; exit 2; }
+          # Not in the group below, so a failure to read the config fails the step.
+          scopes=$(node "$script" base/commitlint.config.mjs)
+          {
+            echo 'list<<EOF'
+            echo "$scopes"
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       - uses: amannn/action-semantic-pull-request@v5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -32,17 +65,7 @@ jobs:
             build
             ci
             revert
-          scopes: |
-            core
-            wagmi
-            ui
-            playground
-            demo
-            keys
-            docs
-            deps
-            ci
-            repo
+          scopes: ${{ steps.scopes.outputs.list }}
           requireScope: false
           subjectPattern: ^(?![A-Z]).+$
           subjectPatternError: |
