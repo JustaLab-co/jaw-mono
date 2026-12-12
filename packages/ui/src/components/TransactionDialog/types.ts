@@ -39,8 +39,9 @@ export interface TransactionDialogProps {
   assetsOut?: AssetDelta[];
   assetsIn?: AssetDelta[];
   assetPreviewError?: boolean;
-  /** The asset simulation answered, so `assetPreviewWillRevert` is its verdict. */
+  /** @deprecated Not read. A simulation that runs adds no warning, so its verdict is unused. */
   assetPreviewSimulated?: boolean;
+  /** @deprecated Not read, for the same reason. */
   assetPreviewWillRevert?: boolean;
 
   /**
