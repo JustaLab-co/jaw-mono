@@ -120,7 +120,7 @@ jaw config set x402.allowedPayTo 0xabc...,0xdef...
 | Field                 | Type       | Description                                                   |
 | --------------------- | ---------- | ------------------------------------------------------------- |
 | `maxAmountPerPayment` | `string`   | Max base units for a single payment (default: 1 USDC)         |
-| `maxTotalPerSession`  | `string`   | Max base units across the session (default: 10 USDC)          |
+| `maxTotalPerSession`  | `string`   | Max base units across the session. Unset means no session cap |
 | `topUpFloat`          | `string`   | Refill target for the payer. Unset tops up the shortfall only |
 | `allowedAssets`       | `string[]` | Allowed token addresses. Defaults to the registry USDC        |
 | `allowedNetworks`     | `string[]` | Allowed CAIP-2 networks. Defaults to the supported networks   |

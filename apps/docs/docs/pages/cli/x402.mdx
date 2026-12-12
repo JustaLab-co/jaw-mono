@@ -112,13 +112,13 @@ Every payment is bounded by a policy plus the per call ceiling. Nothing is unbou
 | Cap                   | Default | Where it comes from             |
 | --------------------- | ------- | ------------------------------- |
 | `maxAmountPerPayment` | 1 USDC  | Config, or the built in default |
-| `maxTotalPerSession`  | 10 USDC | Config, or the built in default |
+| `maxTotalPerSession`  | none    | Config only                     |
 | per period            | none    | Seeded from the on chain grant  |
 | `--max-amount`        | none    | One call only                   |
 
 Under `upto` every one of these measures the ceiling the challenge advertised. See [Fixed Prices and Ceilings](#fixed-prices-and-ceilings).
 
-The per-period caps mirror the permission and reset with it, so they are not settable from the CLI. A grant seeds one for every spend limit the permission puts on the token, and they replace the 10 USDC session default. `JustaPermissionManager` charges every limit matching a token rather than stopping at the first, so all of them apply and the tightest is what binds: a session holding 50 a day and 100 a month can move 50 today and no more than 100 across the month. `jaw x402 status` reports each one with its own used figure and reset time. A `maxTotalPerSession` you set explicitly still applies on top.
+The per-period caps mirror the permission and reset with it, so they are not settable from the CLI. A grant seeds one for every spend limit the permission puts on the token. `JustaPermissionManager` charges every limit matching a token rather than stopping at the first, so all of them apply and the tightest is what binds: a session holding 50 a day and 100 a month can move 50 today and no more than 100 across the month. `jaw x402 status` reports each one with its own used figure and reset time. A `maxTotalPerSession` applies only when you set it in config, and then on top of them. A session without one, and without a USDC spend limit in its grant, is bounded by the 1 USDC per payment cap and the payer balance, since a top-up still has to pass the on chain permission.
 
 `maxTotalPerSession` is not a per-process cap. The running total is rebuilt from the ledger, so it survives restarts.
 
