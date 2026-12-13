@@ -98,6 +98,7 @@ export function useRuleCheckers(
         client
           .getCode({ address: call.checker as Address })
           .then((code) => !cancelled && setCodes((prev) => ({ ...prev, [chainKey(call.checker)]: code ?? '0x' })))
+          // eslint-disable-next-line ci-checks/no-swallowed-errors -- the screen shows the call without this detail
           .catch(() => undefined);
       }
     }
@@ -171,6 +172,7 @@ export function useRuleCheckers(
           const descriptor = { formatKey: match.formatKey, fields: flattenFields(match.format.fields) };
           setDescriptors((prev) => ({ ...prev, [chainKey(target, selector)]: descriptor }));
         })
+        // eslint-disable-next-line ci-checks/no-swallowed-errors -- the screen shows the call without this detail
         .catch(() => undefined);
       if (isErc20Function(selector)) {
         resolveToken(target)
@@ -181,6 +183,7 @@ export function useRuleCheckers(
               [chainKey(target)]: { decimals: token.decimals, symbol: token.symbol.slice(0, MAX_SYMBOL) },
             }));
           })
+          // eslint-disable-next-line ci-checks/no-swallowed-errors -- the screen shows the call without this detail
           .catch(() => undefined);
       }
     }

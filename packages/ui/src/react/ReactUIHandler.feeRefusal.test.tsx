@@ -83,6 +83,7 @@ async function confirmWith(request: unknown) {
     void handler
       .request(request as Parameters<ReactUIHandler['request']>[0])
       .finally(() => (settled = true))
+      // eslint-disable-next-line ci-checks/no-swallowed-errors -- the test reads the outcome through settled
       .catch(() => undefined);
   });
   await act(() => confirm());

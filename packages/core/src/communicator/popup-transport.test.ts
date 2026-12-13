@@ -537,6 +537,7 @@ describe('PopupTransport', () => {
 
         it('stops reaching out once the transport is destroyed', async () => {
             mockPopup.postMessage = vi.fn() as Window['postMessage'];
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- the transport is destroyed before it is ready
             transport.ensureReady().catch(() => undefined);
             await vi.advanceTimersByTimeAsync(2_000);
 

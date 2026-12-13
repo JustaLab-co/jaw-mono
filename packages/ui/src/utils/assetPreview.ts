@@ -368,7 +368,7 @@ export async function simulateAssetChanges({
   const units = await resolveTokenUnits(client, assetChanges, blockNumber, {
     account,
     calls: normalizedCalls,
-  }).catch(() => undefined);
+  }).catch(() => undefined); // eslint-disable-line ci-checks/no-swallowed-errors -- no units marks the preview unreadable below
   if (!units) return { deltas: [], willRevert: false, unreadable: true, gasUsed };
   return {
     deltas: mapAssetChanges(units.changes, units.erc721, resolveNativeSymbol({ chainId })),

@@ -101,6 +101,7 @@ async function open(request: unknown, state: Record<string, unknown>) {
   await act(async () => {
     void handler
       .request(request as Parameters<InstanceType<typeof ReactUIHandler>['request']>[0])
+      // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
       .catch(() => undefined);
   });
   return { estimate: snapshot(estimateInputs), dialog: snapshot(dialogProps, DISPLAY_PROPS) };

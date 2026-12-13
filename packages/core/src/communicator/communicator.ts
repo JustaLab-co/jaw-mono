@@ -137,6 +137,7 @@ export class Communicator {
         const refresh = this.trustedHosts
             .refreshFrom(this.url)
             .then(() => undefined)
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- on failure the baseline trusted hosts stand
             .catch(() => undefined);
         const timeout = new Promise<void>((resolve) => setTimeout(resolve, TRUSTED_HOSTS_READY_TIMEOUT_MS));
         this.trustedHostsReady = Promise.race([refresh, timeout]);

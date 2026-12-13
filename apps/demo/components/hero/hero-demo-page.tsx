@@ -195,7 +195,9 @@ export function HeroDemoPage() {
         const active = curRef.current;
         resetJaw()?.provider.setTheme(active.theme ?? DEFAULT_THEME);
       }
-    })().catch(() => {});
+    })().catch(() => {
+      // Best effort: if the logout fails, the demo keeps the current session.
+    });
     return () => {
       cancelled = true;
     };

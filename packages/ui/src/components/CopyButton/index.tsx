@@ -47,10 +47,15 @@ export function CopyButton({
       onClick={(e) => {
         e.stopPropagation();
         if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-        navigator.clipboard.writeText(value).catch(() => undefined);
-        setCopied(true);
-        if (resetTimer.current) clearTimeout(resetTimer.current);
-        resetTimer.current = setTimeout(() => setCopied(false), resetAfterMs);
+        // A refused write leaves the copy icon, so the user can tell it failed.
+        navigator.clipboard.writeText(value).then(
+          () => {
+            setCopied(true);
+            if (resetTimer.current) clearTimeout(resetTimer.current);
+            resetTimer.current = setTimeout(() => setCopied(false), resetAfterMs);
+          },
+          () => setCopied(false)
+        );
       }}
     >
       {copied ? (

@@ -86,6 +86,7 @@ async function openGrant(swapDestination?: unknown, calls = [CALL]) {
   let response: Promise<unknown> = Promise.resolve();
   await act(async () => {
     response = h.request(request as Parameters<ReactUIHandler['request']>[0]);
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the test awaits the response later
     response.catch(() => undefined);
   });
   return { response };
