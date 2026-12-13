@@ -47,6 +47,13 @@ let snapshot: BridgeContracts | undefined;
 export const snapshotContracts = (): BridgeContracts =>
   (snapshot ??= new BridgeContracts({ version: 3, chains: BRIDGE_CHAINS }, 'snapshot'));
 
+/** One of Relay's approval proxies on that chain. */
+export function isRelayApprovalProxy(contracts: BridgeContracts, chainId: number, to: string): boolean {
+  if (!isAddress(to, { strict: false })) return false;
+  const proxies = contracts.chain(chainId)?.relay?.approvalProxies ?? [];
+  return proxies.some(({ proxy }) => isAddressEqual(proxy, to));
+}
+
 /** A contract an account calls to bridge or swap on that chain. Relayer-side contracts and tokens are not. */
 export function isBridgeTarget(contracts: BridgeContracts, chainId: number, to: string): boolean {
   const chain = contracts.chain(chainId);

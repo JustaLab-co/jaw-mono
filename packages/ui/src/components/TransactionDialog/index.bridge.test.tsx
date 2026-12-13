@@ -633,9 +633,10 @@ describe('TransactionDialog names the provider of a swap it read, small, below t
     }
   );
 
-  it('titles a lone call to the pinned Relay approval proxy "Swap" even in a shape it does not read', () => {
+  it('gives a lone call to the pinned Relay approval proxy the contract call title in a shape it does not read', () => {
     const root = render([{ ...RELAY_SWAP, value: '0x1' }], { walletAddress: RELAY_SWAP_ACCOUNT });
-    expect(title(root)).toBe('Swap');
+    // The mocked decoder names every call other than approve "deposit".
+    expect(title(root)).toBe('Deposit');
     expect(providerLine(root)).toBeNull();
   });
 
@@ -727,6 +728,12 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetPreviewSimulated: true,
     });
     expect(title(root)).not.toBe('Swap');
+    expect(root.textContent).not.toContain('via Relay');
+  });
+
+  it('gives a lone proxy call whose inner call pays another address the contract call title', () => {
+    const root = render([payOut], { walletAddress: RELAY_SWAP_ACCOUNT });
+    expect(title(root)).toBe('Deposit');
     expect(root.textContent).not.toContain('via Relay');
   });
 

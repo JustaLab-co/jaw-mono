@@ -7,7 +7,7 @@ export type TitleInput = {
   /** The bridge reader read one transfer in the batch. */
   transfer: boolean;
   nativeSend: boolean;
-  /** A lone call to a contract an account calls to bridge or swap, read or not. */
+  /** A lone call to a contract an account calls to bridge or swap, read or not, other than Relay's approval proxy. */
   singleBridgeCall: boolean;
   /** The clear-signed intent of a lone call. */
   intent: string | null;

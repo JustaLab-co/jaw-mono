@@ -30,7 +30,7 @@ import { resolveFeeBlock, SPEND_SHORT_ERROR } from '../../utils/transactionFailu
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
 import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
-import { isBridgeTarget } from '../../utils/bridgeCalls/table';
+import { isBridgeTarget, isRelayApprovalProxy } from '../../utils/bridgeCalls/table';
 import {
   BatchStep,
   BridgeAlerts,
@@ -202,10 +202,13 @@ export const TransactionDialog = ({
   const title = screenTitle({
     transfer: !!transfer,
     nativeSend: isNativeSend,
+    // A proxy call reads "Swap" only through the transfer the swap reader read; any other proxy call
+    // can pay someone else, so it keeps the contract call title.
     singleBridgeCall:
       isSingleTransaction &&
       !!currentTransaction &&
-      isBridgeTarget(bridgeContracts, currentTransaction.chainId, currentTransaction.to),
+      isBridgeTarget(bridgeContracts, currentTransaction.chainId, currentTransaction.to) &&
+      !isRelayApprovalProxy(bridgeContracts, currentTransaction.chainId, currentTransaction.to),
     intent: (isSingleCall && singleCallDecode.clearSigned?.intent) || null,
     callName: isSingleCall ? callTitle(singleCallDecode) : null,
   });

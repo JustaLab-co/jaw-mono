@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BRIDGE_CHAINS } from './contracts';
-import { BridgeContracts, isBridgeTarget, snapshotContracts } from './table';
+import { BridgeContracts, isBridgeTarget, isRelayApprovalProxy, snapshotContracts } from './table';
 
 const contracts = snapshotContracts();
 const relayChains = Object.entries(BRIDGE_CHAINS).flatMap(([id, chain]) =>
@@ -63,6 +63,21 @@ describe('given a call target, whether it is a pinned bridge contract an account
   it.each(targets)('when it is %i %s, then it is one, in any letter case', (chainId, address) => {
     expect(isBridgeTarget(contracts, chainId, address)).toBe(true);
     expect(isBridgeTarget(contracts, chainId, address.toLowerCase())).toBe(true);
+  });
+
+  it('when it is a Relay approval proxy, then it is one in any letter case, and no other bridge target is', () => {
+    const proxies = relayChains.flatMap(({ id, relay }) =>
+      (relay.approvalProxies ?? []).map(({ proxy }) => [id, proxy] as const)
+    );
+    expect(proxies.length).toBeGreaterThan(0);
+    for (const [chainId, proxy] of proxies) {
+      expect(isRelayApprovalProxy(contracts, chainId, proxy)).toBe(true);
+      expect(isRelayApprovalProxy(contracts, chainId, proxy.toLowerCase())).toBe(true);
+    }
+    const base = BRIDGE_CHAINS[8453];
+    for (const other of [base.relay?.depository, base.across?.spokePool, base.lifi?.diamond, 'not an address'])
+      expect(isRelayApprovalProxy(contracts, 8453, other as string)).toBe(false);
+    expect(isRelayApprovalProxy(contracts, 999_999, proxies[0][1])).toBe(false);
   });
 
   it('when it is a pinned token, the multicall handler or the event emitter, then it is not', () => {
