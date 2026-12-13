@@ -73,6 +73,9 @@ jobs:
       - name: Test the release script
         run: node --test tools/ci/release.test.mjs
 
+      - name: Test the Nx task inputs
+        run: node --test tools/ci/nx-inputs.test.mjs
+
       - uses: nrwl/nx-set-shas@v4
 
       # e2e is published-e2e: the SDK packages installed from a local registry.

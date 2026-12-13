@@ -17,7 +17,7 @@
   },
   "targetDefaults": {
     "typecheck": {
-      "inputs": ["default", "^production", { "externalDependencies": ["typescript"] }]
+      "inputs": ["default", "^production"]
     },
     "test": {
       "dependsOn": ["^generate-sdk-info", "^build"]
