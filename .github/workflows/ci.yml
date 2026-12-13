@@ -59,6 +59,9 @@ jobs:
       - name: Test the release script
         run: node --test tools/ci/release.test.mjs
 
+      - name: Test the mutation targets script
+        run: node --test tools/ci/mutation-targets.test.mjs
+
       - name: Test the PR rules and commit message checks
         run: node --test tools/pr-rules/pr-rules.test.mjs tools/commits/check-commits.test.mjs tools/commits/scopes.test.mjs
 
