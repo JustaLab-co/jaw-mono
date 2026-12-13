@@ -2,8 +2,9 @@
 // covers, relative to the project root, for `stryker run --mutate`. Test files and
 // test helpers are left out. An optional shard `i/n` keeps every n-th file, so a
 // large project can run as n jobs. With MUTATION_BASE set to a commit, only the
-// files changed since it count, and no file is not an error: a PR run uses it to
-// skip a project its change does not reach.
+// files the branch changed since it left that commit count, and no file is not an
+// error: tools/verify/mutate-changed.sh uses it to skip a project the branch does
+// not reach.
 // Usage: node tools/ci/mutation-targets.mjs <project-root> [i/n]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
