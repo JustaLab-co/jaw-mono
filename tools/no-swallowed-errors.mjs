@@ -59,8 +59,7 @@ const rule = {
   },
 };
 
-// Starts as a warning; switch to 'error' once the repo's existing hits are fixed.
 export const noSwallowedErrors = {
   plugins: { 'ci-checks': { rules: { 'no-swallowed-errors': rule } } },
-  rules: { 'ci-checks/no-swallowed-errors': 'warn' },
+  rules: { 'ci-checks/no-swallowed-errors': 'error' },
 };
