@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const tools = fileURLToPath(new URL('..', import.meta.url));
 
 // A throwaway repo with the two scripts, one risky project and a bunx stub
-// that records its arguments instead of running nx.
+// that records each call instead of running nx or the mutation tool.
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'mutate-changed-'));
   const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -20,7 +20,6 @@ function repo() {
   cpSync(join(tools, 'ci/mutation-targets.mjs'), join(dir, 'tools/ci/mutation-targets.mjs'));
   cpSync(join(tools, 'verify/mutate-changed.sh'), join(dir, 'tools/verify/mutate-changed.sh'));
   write('.github/risky-paths', 'pkg/src/pay/**\n');
-  write('pkg/package.json', '{ "name": "@test/pkg" }\n');
   write('pkg/stryker.config.json', '{ "inPlace": true }\n');
   write('pkg/src/pay/send.ts', 'export const send = 1;\n');
   write('pkg/src/pay/fee.ts', 'export const fee = 1;\n');
@@ -31,7 +30,7 @@ function repo() {
   git('add', '.');
   git('commit', '-qm', 'base');
   git('checkout', '-qb', 'branch');
-  write('bin/bunx', `#!/bin/sh\necho "$*" > "${join(dir, 'bunx.args')}"\n`);
+  write('bin/bunx', `#!/bin/sh\necho "$*" >> "${join(dir, 'bunx.args')}"\n`);
   chmodSync(join(dir, 'bin/bunx'), 0o755);
   return { dir, git, write };
 }
@@ -43,7 +42,8 @@ const run = (dir) =>
     env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}` },
   });
 
-const args = (dir) => readFileSync(join(dir, 'bunx.args'), 'utf8').trim();
+const calls = (dir) => readFileSync(join(dir, 'bunx.args'), 'utf8').trim().split('\n');
+const SDK_INFO = 'nx run-many -t generate-sdk-info --outputStyle=static';
 
 test('a changed risky file is mutated alone, with two workers', () => {
   const { dir, git, write } = repo();
@@ -52,7 +52,7 @@ test('a changed risky file is mutated alone, with two workers', () => {
   git('commit', '-qam', 'change');
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(args(dir), 'nx run @test/pkg:mutation --outputStyle=static -- --mutate src/pay/fee.ts --concurrency 2');
+  assert.deepEqual(calls(dir), [SDK_INFO, 'stryker run --mutate src/pay/fee.ts --concurrency 2']);
 });
 
 test('a risky file changed only on the base after the fork is not mutated', () => {
@@ -65,7 +65,7 @@ test('a risky file changed only on the base after the fork is not mutated', () =
   git('commit', '-qam', 'change');
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(args(dir), 'nx run @test/pkg:mutation --outputStyle=static -- --mutate src/pay/fee.ts --concurrency 2');
+  assert.deepEqual(calls(dir), [SDK_INFO, 'stryker run --mutate src/pay/fee.ts --concurrency 2']);
 });
 
 test('no risky change runs nothing and passes', () => {
@@ -87,4 +87,14 @@ test('an in-place project with uncommitted source changes is refused', () => {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /runs in place/);
   assert.equal(existsSync(join(dir, 'bunx.args')), false);
+});
+
+test('a bracket in a changed path reaches the mutation tool escaped, not expanded by a shell', () => {
+  const { dir, git, write } = repo();
+  write('pkg/src/pay/[id]/route.ts', 'export const route = 1;\n');
+  git('add', '.');
+  git('commit', '-qm', 'add');
+  const r = run(dir);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(calls(dir), [SDK_INFO, 'stryker run --mutate src/pay/[[]id]/route.ts --concurrency 2']);
 });

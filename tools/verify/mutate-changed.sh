@@ -33,6 +33,10 @@ if [ -z "$changed" ]; then
   exit 0
 fi
 
-project=$(node -p "require('./$root/package.json').name")
-echo "Mutating in $project: $changed"
-bunx nx run "$project:mutation" --outputStyle=static -- --mutate "$changed" --concurrency 2
+# Not through `nx run <project>:mutation -- --mutate`: nx joins the arguments
+# into a shell line, and the shell expands the [[] escape of a route folder
+# such as [id] back to [id], which the mutation tool then matches to nothing.
+bunx nx run-many -t generate-sdk-info --outputStyle=static
+echo "Mutating: $changed"
+cd "$root"
+bunx stryker run --mutate "$changed" --concurrency 2
