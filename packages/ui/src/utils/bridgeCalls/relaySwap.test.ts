@@ -125,6 +125,10 @@ describe('given the Relay quote for a same-chain swap on Base, 10 USDC to ETH', 
     expect(batch?.notices).toEqual([]);
   });
 
+  it('when the call alone is read, then it is a Relay swap of exactly 10 USDC', () => {
+    expect(readRelaySwap(contracts, RELAY_SWAP, account)).toEqual({ kind: 'swap', provider: 'relay', send: tenUsdc });
+  });
+
   it('when no approve comes before it, then it is a Relay swap that sends exactly 10 USDC', () => {
     const batch = readBridgeBatch(contracts, [RELAY_SWAP], account);
     expect(batch?.transfer).toMatchObject({ provider: 'relay', sameChain: true, send: tenUsdc });
@@ -145,6 +149,11 @@ describe('given a call to the Relay approval proxy in a shape this screen does n
 
   it('when both go to a pinned solver, as on a same-chain swap, then it is not read as a bridge', () => {
     expectNotRead([RELAY_SWAP_APPROVE, swapWith({ refundTo: SOLVER, nftRecipient: SOLVER })]);
+  });
+
+  it('when it names one token and two amounts, or two tokens and one amount, then it stays a plain call', () => {
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ tokens: [BASE_USDC], amounts: [10_000_000n, 1n] })]);
+    expectNotRead([RELAY_SWAP_APPROVE, swapWith({ tokens: [BASE_USDC, BASE_WETH], amounts: [10_000_000n] })]);
   });
 
   it('when the swap pulls a second token, then it stays a plain call', () => {
@@ -452,6 +461,30 @@ describe('given the Relay quote for a same-chain swap on Base out of the native 
   it('when the router is not pinned on that chain, then it is not read', () => {
     notRead({ ...RELAY_NATIVE_SWAP, to: OTHER });
     notRead({ ...RELAY_NATIVE_SWAP, chainId: 999_999 });
+  });
+
+  it('when the call has no calldata, then it is not read', () => {
+    notRead({ ...RELAY_NATIVE_SWAP, data: undefined });
+  });
+
+  it('when half a byte follows the request id, then it is not read', () => {
+    notRead({ ...RELAY_NATIVE_SWAP, data: `${RELAY_NATIVE_SWAP.data}0` });
+  });
+
+  it('when the arguments decode but are not encoded the canonical way, then it is not read', () => {
+    // One spare word after the head, with both offsets moved past it: the same values, other bytes.
+    const hex = RELAY_NATIVE_SWAP.data!.slice(10);
+    const words = hex.slice(0, 256).match(/.{64}/g)!;
+    const bump = (w: string) => (BigInt(`0x${w}`) + 32n).toString(16).padStart(64, '0');
+    const head = [bump(words[0]), words[1], words[2], bump(words[3])].join('');
+    const data = `${RELAY_NATIVE_SWAP.data!.slice(0, 10)}${head}${'0'.repeat(64)}${hex.slice(256)}`;
+    expect(decodeFunctionData({ abi: ROUTER_ABI, data: data as `0x${string}` }).args).toEqual(native);
+    notRead({ ...RELAY_NATIVE_SWAP, data });
+  });
+
+  it('when the chain has no Relay contracts pinned, then it is not read', () => {
+    expect(BRIDGE_CHAINS[421614].relay).toBeUndefined();
+    notRead({ ...RELAY_NATIVE_SWAP, chainId: 421614 });
   });
 
   it('when the account is another one, then it is not read', () => {
