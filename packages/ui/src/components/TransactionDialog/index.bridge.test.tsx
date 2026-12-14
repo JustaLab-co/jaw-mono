@@ -13,6 +13,8 @@ import {
   RELAY_OTHER_RECIPIENT_APPROVE,
   RELAY_OTHER_RECIPIENT_DEPOSIT,
   RELAY_OTHER_RECIPIENT_DEPOSITOR,
+  RELAY_NATIVE_SWAP,
+  RELAY_NATIVE_SWAP_ACCOUNT,
   RELAY_OTHER_RECIPIENT_ORDER,
   RELAY_SWAP,
   RELAY_SWAP_ACCOUNT,
@@ -728,6 +730,19 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetPreviewSimulated: true,
     });
     expect(title(root)).not.toBe('Swap');
+    expect(root.textContent).not.toContain('via Relay');
+  });
+
+  it('titles a lone native-coin swap through the router "Swap", with ETH under You send and "via Relay"', () => {
+    const root = render([RELAY_NATIVE_SWAP], { walletAddress: RELAY_NATIVE_SWAP_ACCOUNT });
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You send')).toMatch(/ETH.*−0\.003/);
+    expect(root.querySelector('[data-bridge-provider]')?.textContent).toContain('via Relay');
+  });
+
+  it('gives a lone router call that pays another account the contract call title', () => {
+    const root = render([RELAY_NATIVE_SWAP], { walletAddress: OTHER });
+    expect(title(root)).toBe('Deposit');
     expect(root.textContent).not.toContain('via Relay');
   });
 

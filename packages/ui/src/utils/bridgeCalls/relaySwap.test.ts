@@ -5,6 +5,8 @@ import { readRelaySwap } from './relay';
 import { BRIDGE_CHAINS } from './contracts';
 import {
   RELAY_BRIDGE_SWAP,
+  RELAY_NATIVE_SWAP,
+  RELAY_NATIVE_SWAP_ACCOUNT,
   RELAY_BRIDGE_SWAP_APPROVE,
   RELAY_SWAP,
   RELAY_SWAP_ACCOUNT,
@@ -354,5 +356,105 @@ describe('given a call read directly as a Relay swap', () => {
   it('when its target is the proxy in mixed letter case that is not the checksum, then it is still a swap', () => {
     const to = '0x5567954cD026CEbFE486062cb75848e0f1c12e58';
     expect(readRelaySwap(contracts, { ...RELAY_SWAP, to }, account)).toMatchObject({ kind: 'swap', send: tenUsdc });
+  });
+});
+
+describe('given the Relay quote for a same-chain swap on Base out of the native coin, 0.003 ETH to USDC', () => {
+  const ROUTER_ABI = parseAbi([
+    'function multicall((address target, bool allowFailure, uint256 value, bytes callData)[] calls, address refundTo, address nftRecipient, bytes metadata)',
+    'function cleanupErc20s(address[] tokens, address[] recipients, uint256[] amounts, bytes metadata)',
+  ]);
+  const payTokens = (recipients: Address[]) =>
+    encodeFunctionData({
+      abi: ROUTER_ABI,
+      functionName: 'cleanupErc20s',
+      args: [recipients.map(() => BASE_USDC), recipients, recipients.map(() => 0n), '0x'],
+    });
+  const swapper = RELAY_NATIVE_SWAP_ACCOUNT as Address;
+  const requestId = RELAY_NATIVE_SWAP.data!.slice(-64);
+  const native = decodeFunctionData({ abi: ROUTER_ABI, data: RELAY_NATIVE_SWAP.data as `0x${string}` }).args;
+  const [nativeCalls] = native;
+  const routerWith = (change: Change): BridgeCall => {
+    const [calls, refundTo, nftRecipient, metadata] = native;
+    const args = [
+      change.calls ?? calls,
+      change.refundTo ?? refundTo,
+      change.nftRecipient ?? nftRecipient,
+      metadata,
+    ] as const;
+    return { ...RELAY_NATIVE_SWAP, data: encodeFunctionData({ abi: ROUTER_ABI, args }) + requestId };
+  };
+  const notRead = (call: BridgeCall) => expect(readRelaySwap(contracts, call, swapper)).toBeUndefined();
+  const threeMilliEth = {
+    chainId: 8453,
+    amount: 3_000_000_000_000_000n,
+    token: { address: '0x0000000000000000000000000000000000000000', known: true, symbol: 'ETH', decimals: 18 },
+  };
+
+  it('when it is read, then it is a Relay swap that sends exactly the value of the call', () => {
+    const batch = readBridgeBatch(contracts, [RELAY_NATIVE_SWAP], swapper);
+    expect(batch?.transfer).toEqual({
+      provider: 'relay',
+      send: threeMilliEth,
+      origin: { name: 'Base', nativeSymbol: 'ETH' },
+      sameChain: true,
+      details: [],
+    });
+    expect(batch?.alerts).toEqual([]);
+    expect(batch?.notices).toEqual([]);
+  });
+
+  it('when leftovers and mints go to the account itself, then it reads the same', () => {
+    expect(readRelaySwap(contracts, routerWith({ refundTo: swapper, nftRecipient: swapper }), swapper)).toMatchObject({
+      kind: 'swap',
+      provider: 'relay',
+    });
+  });
+
+  it('when the previous pinned router is called and pays, then it reads the same', () => {
+    const paid = { ...nativeCalls.at(-1)!, target: OLD_ROUTER as Address };
+    const call = { ...routerWith({ calls: [...nativeCalls.slice(0, -1), paid] }), to: OLD_ROUTER };
+    expect(readRelaySwap(contracts, call, swapper)).toMatchObject({ kind: 'swap', provider: 'relay' });
+  });
+
+  it('when the router pays the swap out to another address, then it is not read', () => {
+    notRead(
+      routerWith({ calls: [...nativeCalls.slice(0, -1), { ...nativeCalls.at(-1)!, callData: payTokens([OTHER]) }] })
+    );
+  });
+
+  it('when another pinned router pays, not the one called, then it is not read', () => {
+    notRead(
+      routerWith({ calls: [...nativeCalls.slice(0, -1), { ...nativeCalls.at(-1)!, target: OLD_ROUTER as Address }] })
+    );
+  });
+
+  it('when leftovers refund to another address, then it is not read', () => {
+    notRead(routerWith({ refundTo: OTHER }));
+  });
+
+  it('when mints go to another address, then it is not read', () => {
+    notRead(routerWith({ nftRecipient: OTHER }));
+  });
+
+  it('when the call carries no value, then it is not read', () => {
+    notRead({ ...RELAY_NATIVE_SWAP, value: '0' });
+  });
+
+  it('when it has no inner calls, then it is not read', () => {
+    notRead(routerWith({ calls: [] }));
+  });
+
+  it('when the calldata stops short, then it is not read', () => {
+    notRead({ ...RELAY_NATIVE_SWAP, data: RELAY_NATIVE_SWAP.data!.slice(0, 600) });
+  });
+
+  it('when the router is not pinned on that chain, then it is not read', () => {
+    notRead({ ...RELAY_NATIVE_SWAP, to: OTHER });
+    notRead({ ...RELAY_NATIVE_SWAP, chainId: 999_999 });
+  });
+
+  it('when the account is another one, then it is not read', () => {
+    expect(readRelaySwap(contracts, routerWith({ refundTo: swapper }), OTHER as Address)).toBeUndefined();
   });
 });
