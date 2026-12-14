@@ -97,6 +97,9 @@
           "{projectRoot}/vitest.config.ts",
           "{workspaceRoot}/vitest.setup.localstorage.ts"
         ],
+        "outputs": [
+          "{workspaceRoot}/coverage/{projectRoot}"
+        ],
         "executor": "nx:run-commands",
         "options": {
           "cwd": "{projectRoot}",
