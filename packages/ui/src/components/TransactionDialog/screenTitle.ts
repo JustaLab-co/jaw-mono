@@ -7,17 +7,16 @@ export type TitleInput = {
   /** The bridge reader read one transfer in the batch. */
   transfer: boolean;
   nativeSend: boolean;
-  /** A lone call to a contract an account calls to bridge or swap, read or not, other than Relay's approval proxy. */
-  singleBridgeCall: boolean;
   /** The clear-signed intent of a lone call. */
   intent: string | null;
   /** The clear-signed intent, else the decoded function name. */
   callName: string | null;
 };
 
-// A decoded function name comes from any contract, so it reads "Swap" only through singleBridgeCall.
-export function screenTitle({ transfer, nativeSend, singleBridgeCall, intent, callName }: TitleInput): string {
-  if (transfer || singleBridgeCall) return SWAP;
+// "Swap" only for what a reader proved: a transfer it read or a reviewed swap intent. A decoded
+// function name or a pinned target proves nothing, so the call keeps its own title.
+export function screenTitle({ transfer, nativeSend, intent, callName }: TitleInput): string {
+  if (transfer) return SWAP;
   if (nativeSend) return "You're Sending";
   if (intent && SWAP_INTENTS.has(intent)) return SWAP;
   return callName ?? 'Review Transaction';

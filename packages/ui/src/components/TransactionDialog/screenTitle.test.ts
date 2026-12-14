@@ -4,7 +4,7 @@ import type { DecodeResult } from '../../hooks/useDecodedCalldata';
 import { screenTitle } from './screenTitle';
 import { NOT_A_SWAP, REGISTRY_SWAP_INTENTS } from './screenTitle.fixtures';
 
-const none = { transfer: false, nativeSend: false, singleBridgeCall: false, intent: null, callName: null };
+const none = { transfer: false, nativeSend: false, intent: null, callName: null };
 const intent = (name: string) => ({ ...none, intent: name, callName: name });
 const decoded = (name: string) => ({ ...none, callName: name });
 
@@ -21,14 +21,8 @@ describe('the signing screen title', () => {
     expect(screenTitle({ ...none, nativeSend: true })).toBe("You're Sending");
   });
 
-  it('is "Swap" for a single call to a pinned bridge contract the screen cannot read', () => {
-    expect(screenTitle({ ...intent('Bridge via Stargate'), singleBridgeCall: true })).toBe('Swap');
-    expect(screenTitle({ ...decoded('Deposit to Relay'), singleBridgeCall: true })).toBe('Swap');
-    expect(screenTitle({ ...none, singleBridgeCall: true })).toBe('Swap');
-  });
-
-  it('is "Swap" for value sent alone to a pinned bridge contract, not a send', () => {
-    expect(screenTitle({ ...none, nativeSend: true, singleBridgeCall: true })).toBe('Swap');
+  it('is "Swap" for a read transfer sent with value', () => {
+    expect(screenTitle({ ...none, transfer: true, nativeSend: true })).toBe('Swap');
   });
 
   const swaps = REGISTRY_SWAP_INTENTS.filter((name) => !(NOT_A_SWAP as readonly string[]).includes(name));
@@ -51,11 +45,7 @@ describe('the signing screen title', () => {
     'swap_exact_in',
   ];
 
-  it.each(swapNames)('is "Swap" for the decoded name "%s" on a pinned bridge contract', (name) => {
-    expect(screenTitle({ ...decoded(name), singleBridgeCall: true })).toBe('Swap');
-  });
-
-  it.each(swapNames)('keeps the decoded name "%s" on any other contract', (name) => {
+  it.each(swapNames)('keeps the decoded name "%s", since no reader read a transfer', (name) => {
     expect(screenTitle(decoded(name))).toBe(name);
   });
 

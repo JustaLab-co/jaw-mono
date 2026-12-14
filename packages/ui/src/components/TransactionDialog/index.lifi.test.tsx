@@ -206,10 +206,10 @@ describe('TransactionDialog with a LI.FI call it cannot read', () => {
     expect(root.querySelector('[data-bridge-provider]')).toBeNull();
   });
 
-  it('titles a lone call it cannot read "Swap", since it goes to the pinned diamond, and keeps Confirm disabled', async () => {
+  it('does not title a lone call it cannot read "Swap", though it goes to the pinned diamond, and keeps Confirm disabled', async () => {
     const root = await render([unread]);
 
-    expect(title(root)).toBe('Swap');
+    expect(title(root)).toBe('Review Transaction');
     expect(confirm(root)?.disabled).toBe(true);
     expect(visible(root)).toContain(BLOCKED);
     expect(root.querySelector('[data-bridge-provider]')).toBeNull();
@@ -221,16 +221,16 @@ describe('TransactionDialog with a LI.FI call it cannot read', () => {
     expect(title(root)).toBe('Review Transaction');
   });
 
-  it('titles a lone value transfer to the pinned diamond "Swap", not a send', async () => {
+  it('titles a lone value transfer to the pinned diamond as a send, not "Swap"', async () => {
     const root = await render([{ ...unread, data: '0x', value: '0x1' }]);
 
-    expect(title(root)).toBe('Swap');
+    expect(title(root)).toBe("You're Sending");
   });
 
-  it('titles a lone call to the pinned diamond "Swap" while the account it runs as is not known yet', async () => {
+  it('does not title a lone call to the pinned diamond "Swap" while the account it runs as is not known yet', async () => {
     const root = await render([unread], { onBehalfOfLoading: true });
 
-    expect(title(root)).toBe('Swap');
+    expect(title(root)).toBe('Review Transaction');
   });
 
   it('keeps Confirm disabled when the granter of a permission could not be looked up', async () => {

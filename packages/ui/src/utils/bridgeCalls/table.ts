@@ -1,4 +1,3 @@
-import { isAddress, isAddressEqual } from 'viem';
 import { BRIDGE_CHAINS, type BridgeChain, type RelayContracts } from './contracts';
 
 export type BridgeTable = { version: number; chains: Readonly<Record<number, BridgeChain>> };
@@ -46,29 +45,3 @@ let snapshot: BridgeContracts | undefined;
 
 export const snapshotContracts = (): BridgeContracts =>
   (snapshot ??= new BridgeContracts({ version: 3, chains: BRIDGE_CHAINS }, 'snapshot'));
-
-/** One of Relay's approval proxies on that chain. */
-export function isRelayApprovalProxy(contracts: BridgeContracts, chainId: number, to: string): boolean {
-  if (!isAddress(to, { strict: false })) return false;
-  const proxies = contracts.chain(chainId)?.relay?.approvalProxies ?? [];
-  return proxies.some(({ proxy }) => isAddressEqual(proxy, to));
-}
-
-/** A contract an account calls to bridge or swap on that chain. Relayer-side contracts and tokens are not. */
-export function isBridgeTarget(contracts: BridgeContracts, chainId: number, to: string): boolean {
-  const chain = contracts.chain(chainId);
-  if (!chain || !isAddress(to, { strict: false })) return false;
-  const { across, relay, lifi } = chain;
-  const targets = [
-    across?.spokePool,
-    across?.periphery,
-    across?.previousPeriphery,
-    across?.prefundedStore,
-    relay?.depository,
-    ...(relay?.erc20Routers ?? []),
-    ...(relay?.approvalProxies ?? []).map(({ proxy }) => proxy),
-    lifi?.diamond,
-    lifi?.permit2Proxy,
-  ];
-  return targets.some((target) => target !== undefined && isAddressEqual(target, to));
-}

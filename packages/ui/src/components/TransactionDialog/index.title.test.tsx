@@ -9,6 +9,7 @@ vi.mock('../../hooks', () => ({ useChainIconURI: () => undefined, useFeeTokenPri
 vi.mock('../../hooks/useDecodedCalldata', () => ({ useDecodedCalldata: () => decode.result }));
 vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 
+import { BRIDGE_CHAINS } from '../../utils/bridgeCalls/contracts';
 import { TransactionDialog } from './index';
 
 // Not a pinned bridge contract on Base Sepolia.
@@ -32,7 +33,7 @@ const title = (transactions = [call]) => {
       networkName="Base Sepolia"
     />
   );
-  return out.match(/<h2[^>]*>([^<]*)<\/h2>/)?.[1];
+  return out.match(/<h2[^>]*>([^<]*)<\/h2>/)?.[1]?.replaceAll('&#x27;', "'");
 };
 
 const intent = (name: string) => ({ clearSigned: { intent: name, rows: [] }, decoded: null, isLoading: false });
@@ -70,5 +71,36 @@ describe('TransactionDialog title of a lone call to a contract outside the bridg
   it('reads no intent when the batch has more than one call', () => {
     decode.result = intent('Swap tokens');
     expect(title([call, call])).toBe('Review Transaction');
+  });
+});
+
+describe('TransactionDialog title of a lone call to a pinned bridge contract no reader read', () => {
+  const pinned = (chainId: 8453 | 84532) => {
+    const { across, relay } = BRIDGE_CHAINS[chainId];
+    return [
+      ['Relay ERC-20 router', relay?.erc20Routers[0]],
+      ['Across SpokePool', across?.spokePool],
+    ].map(([name, to]) => [chainId, name, to as string] as const);
+  };
+
+  beforeEach(() => {
+    decode.result = { clearSigned: null, decoded: null, isLoading: false };
+  });
+
+  it.each([...pinned(8453), ...pinned(84532)])('on %i, a call to the %s keeps its own title', (chainId, _, to) => {
+    decode.result = fn('multicall');
+    expect(title([{ to, data: '0x12345678', chainId }])).toBe('Multicall');
+  });
+
+  it.each([...pinned(8453), ...pinned(84532)])(
+    'on %i, a call to the %s with a swap intent is "Swap"',
+    (chainId, _, to) => {
+      decode.result = intent('Swap tokens');
+      expect(title([{ to, data: '0x12345678', chainId }])).toBe('Swap');
+    }
+  );
+
+  it.each([...pinned(8453), ...pinned(84532)])('on %i, value sent alone to the %s is a send', (chainId, _, to) => {
+    expect(title([{ to, data: '0x', chainId, value: '0x1' } as typeof call])).toBe("You're Sending");
   });
 });
