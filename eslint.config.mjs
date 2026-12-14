@@ -1,4 +1,5 @@
 import nx from '@nx/eslint-plugin';
+import { noSwallowedErrors } from './tools/no-swallowed-errors.mjs';
 
 export default [
   ...nx.configs['flat/base'],
@@ -36,6 +37,7 @@ export default [
       ],
     },
   },
+  noSwallowedErrors,
   {
     files: ['**/*.ts', '**/*.tsx', '**/*.cts', '**/*.mts', '**/*.js', '**/*.jsx', '**/*.cjs', '**/*.mjs'],
     // Override or add rules here
