@@ -8,6 +8,7 @@
     "test": {
       "cache": true,
       "inputs": ["default", "^production", "{projectRoot}/vitest.config.mts"],
+      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
       "executor": "nx:run-commands",
       "options": {
         "cwd": "{projectRoot}",
