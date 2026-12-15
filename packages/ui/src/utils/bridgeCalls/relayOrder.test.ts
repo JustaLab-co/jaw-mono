@@ -221,6 +221,17 @@ describe('given the relay-usdc batch and the order the MCP sends with it', () =>
     }
   );
 
+  it('when a matching order pays out a token outside the table, then the terms show with the amount in base units', () => {
+    const order = edit((o) => (o.output.payments[0].currency = OTHER));
+    const batch = usdcBatch(order, { rehash: true });
+    expect(batch?.transfer?.receive?.amount).toMatchObject({
+      chainId: 42161,
+      token: { address: OTHER.toLowerCase(), known: false },
+    });
+    expect(batch?.transfer?.receive?.amount.token).not.toHaveProperty('unverified');
+    expect(batch?.notices).toEqual([]);
+  });
+
   it.each([
     [
       'a fee',
@@ -241,11 +252,6 @@ describe('given the relay-usdc batch and the order the MCP sends with it', () =>
       edit((o) => o.output.payments.push({ ...o.output.payments[0], recipient: OTHER })),
     ],
     ['a destination call', includes('destination calls'), edit((o) => (o.output.calls as string[]).push('0x12345678'))],
-    [
-      'an output token outside the table',
-      includes('an unrecognized token'),
-      edit((o) => (o.output.payments[0].currency = OTHER)),
-    ],
     [
       'a 32-byte output token',
       includes('an unrecognized token'),

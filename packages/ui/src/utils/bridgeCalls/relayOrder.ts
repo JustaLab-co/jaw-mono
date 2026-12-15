@@ -1,9 +1,9 @@
-import { hashStruct, isAddressEqual, pad, zeroAddress, type Address, type Hex } from 'viem';
+import { hashStruct, isAddressEqual, pad, type Address, type Hex } from 'viem';
 import { z } from 'zod';
 import type { RelayContracts } from './contracts';
 import type { RelayDeposit } from './relay';
 import type { BridgeContracts } from './table';
-import { tokenAmount, tokenOf, unreadableCapability, type TokenAmount, type TokenRef } from './view';
+import { tokenAmount, unreadableCapability, type TokenAmount } from './view';
 
 export const ORDER_TYPES = {
   Order: [
@@ -117,12 +117,10 @@ export type RelayOrder = {
   refunds: Refund[];
 };
 export type Refund = { chainId: number; to: Address };
-/** `token` is the one whose symbol and decimals would let the terms show. */
-export type OrderUnshown = { kind: 'unshown'; reason: string; token?: TokenRef };
+export type OrderUnshown = { kind: 'unshown'; reason: string };
 
-const unshown = (reason: string, token?: TokenRef): OrderUnshown => ({ kind: 'unshown', reason, token });
-const includes = (what: string, token?: TokenRef) =>
-  unshown(`This Relay order includes ${what}, so its terms are not shown.`, token);
+const unshown = (reason: string): OrderUnshown => ({ kind: 'unshown', reason });
+const includes = (what: string) => unshown(`This Relay order includes ${what}, so its terms are not shown.`);
 const MISMATCH = unshown('The Relay order details do not match this deposit, so this screen does not show them.');
 const UNKNOWN_ROUTE = unshown(
   'This Relay order uses a solver or route this screen does not recognize, so its terms are not shown.'
@@ -190,10 +188,6 @@ function termsOf(contracts: BridgeContracts, order: Order): RelayOrder | OrderUn
   const destination = contracts.relayByProtocolChain(output.chainId)?.chainId;
   if (destination === undefined || !isAddress(recipient)) return undefined;
   if (!isAddress(currency)) return includes('an unrecognized token');
-  const token = tokenOf(contracts, destination, currency);
-  if (currency !== zeroAddress && !token.known && !token.unverified) {
-    return includes('an unrecognized token', { chainId: destination, address: currency });
-  }
   const refunds = refundsOf(contracts, order);
   if (!refunds) return undefined;
   return {

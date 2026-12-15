@@ -142,11 +142,16 @@ describe('given a Relay order that pays out a token', () => {
     expect(batch?.notices).toEqual([]);
   });
 
-  it('when that token cannot be read, then the order stays hidden as an unrecognized token', async () => {
+  it('when that token cannot be read, then the terms show with the amount in base units and no notice', async () => {
     const order = toToken('robinhood', AAPL.toLowerCase(), '2500000000000000000');
     const batch = await batchFor(order, answer(AAPL, { code: false }));
-    expect(batch?.transfer?.receive).toBeUndefined();
-    expect(batch?.notices).toContain('This Relay order includes an unrecognized token, so its terms are not shown.');
+    expect(batch?.transfer?.destination?.name).toBe('Robinhood Chain');
+    expect(batch?.transfer?.receive?.amount).toMatchObject({
+      chainId: 4663,
+      amount: 2_500_000_000_000_000_000n,
+      token: { known: false },
+    });
+    expect(batch?.notices).toEqual([]);
   });
 
   it('when the order hides a token, then the batch asks for it on its own chain', () => {
@@ -177,10 +182,10 @@ describe('given an order Across signed that pays out a token outside the table',
     return readBridgeBatch(contracts.withReads(reads), calls, ACCOUNT, undefined, order);
   };
 
-  it('when the token is not read yet, then the order is hidden and the batch asks for the token on its own chain', () => {
+  it('when the token is not read yet, then the terms show and the batch asks for the token on its own chain', () => {
     const first = readBridgeBatchWithUnread(contracts, calls, ACCOUNT, undefined, order);
-    expect(first?.batch.transfer).toBeDefined();
-    expect(first?.batch.transfer?.receive).toBeUndefined();
+    expect(first?.batch.transfer?.receive?.amount).toMatchObject({ chainId: 4663, token: { known: false } });
+    expect(first?.batch.notices).toEqual([]);
     expect(first?.unread).toEqual([{ chainId: 4663, address: order.token }]);
   });
 
@@ -190,14 +195,14 @@ describe('given an order Across signed that pays out a token outside the table',
     expect(batch?.transfer?.receive?.amount.token).toMatchObject({ known: false, unverified: true, symbol: 'AAPL' });
   });
 
-  it('when that token cannot be read, then the order stays hidden as an unrecognized token, as a Relay order does', async () => {
+  it('when that token cannot be read, then the terms show with the amount in base units and no notice, as a Relay order does', async () => {
     const batch = await batchFor(answer(BOUGHT, { code: false }));
-    expect(batch?.transfer).toBeDefined();
-    expect(batch?.transfer?.receive).toBeUndefined();
-    expect(batch?.transfer?.receive).toBeUndefined();
-    expect(batch?.notices).toEqual([
-      'This Across order includes an unrecognized token, so its terms are not shown.',
-      'Across keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.',
-    ]);
+    expect(batch?.transfer?.receive?.amount).toMatchObject({
+      chainId: 4663,
+      amount: 334_811_360_978_098_553n,
+      token: { known: false },
+    });
+    expect(batch?.transfer?.details.map((d) => d.label)).toContain('Recipient');
+    expect(batch?.notices).toEqual([]);
   });
 });
