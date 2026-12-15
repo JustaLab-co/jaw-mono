@@ -350,9 +350,8 @@ export const TransactionDialog = ({
               )}
             </div>
 
-            {/* A certain revert named before signing — or, for a failed lookup, the honest
-                admission that we couldn't check. Only the former disables Confirm. */}
-            {permissionProblem && (
+            {/* A certain revert, named before signing. */}
+            {permissionProblem && isBlockingPermissionProblem(permissionProblem) && (
               <div>
                 <InlineWarning
                   text={PERMISSION_PROBLEM_TEXT[permissionProblem].text}

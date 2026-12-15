@@ -207,9 +207,10 @@ describe('validatePermissionExecution', () => {
       expect(check(selfDelegated, [transferCall], SPENDER, 1)).toBe('chain-mismatch');
     });
 
-    it('its copy does not claim an on-chain rejection', () => {
-      expect(PERMISSION_PROBLEM_TEXT['self-delegated'].detail).not.toMatch(/rejected on-chain/i);
-      expect(PERMISSION_PROBLEM_TEXT['self-delegated'].detail).toMatch(/will execute/i);
+    it('has no copy, like every finding that does not block, since the screen does not show it', () => {
+      for (const p of ['self-delegated', 'lookup-failed', 'unknown-chain']) {
+        expect(PERMISSION_PROBLEM_TEXT).not.toHaveProperty(p);
+      }
     });
   });
 });
