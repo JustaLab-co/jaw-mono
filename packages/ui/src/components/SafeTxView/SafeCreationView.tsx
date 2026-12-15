@@ -127,12 +127,8 @@ export function SafeCreationView({
               </span>
             )}
           </div>
-          {newSafe.status !== 'known' && (
-            <p className="text-muted-foreground text-body-sm mt-1">
-              {newSafe.status === 'loading'
-                ? 'Working out the address…'
-                : "Couldn't work out the address. A Safe with these settings may exist already, in which case this fails."}
-            </p>
+          {newSafe.status === 'loading' && (
+            <p className="text-muted-foreground text-body-sm mt-1">Working out the address…</p>
           )}
         </div>
         {owners.map((owner, index) => {
