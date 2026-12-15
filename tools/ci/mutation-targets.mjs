@@ -8,7 +8,7 @@
 // Usage: node tools/ci/mutation-targets.mjs <project-root> [i/n]
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 const NOT_SOURCE = /\.(test|spec)\.tsx?$|\.test-utils\.ts$|\/fixtures\//;
 
@@ -23,12 +23,15 @@ const toRegex = (glob) =>
       '$'
   );
 
-const [root, shard = '1/1'] = process.argv.slice(2);
-if (!root) {
+const [arg, shard = '1/1'] = process.argv.slice(2);
+if (!arg) {
   console.error('usage: mutation-targets.mjs <project-root> [i/n]');
   process.exit(2);
 }
 const [index, count] = shard.split('/').map(Number);
+// `./apps/x/` and `apps/x` name the same project, and the globs below are
+// matched against `apps/x/src/`.
+const root = posix.normalize(arg).replace(/\/+$/, '');
 
 const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
 const globs = readFileSync(join(top, '.github/risky-paths'), 'utf8')

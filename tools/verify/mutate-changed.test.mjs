@@ -35,8 +35,8 @@ function repo() {
   return { dir, git, write };
 }
 
-const run = (dir) =>
-  spawnSync('sh', ['tools/verify/mutate-changed.sh', 'pkg', 'main'], {
+const run = (dir, root = 'pkg') =>
+  spawnSync('sh', ['tools/verify/mutate-changed.sh', root, 'main'], {
     cwd: dir,
     encoding: 'utf8',
     env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH}` },
@@ -97,4 +97,13 @@ test('a bracket in a changed path reaches the mutation tool escaped, not expande
   const r = run(dir);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(calls(dir), [SDK_INFO, 'stryker run --mutate src/pay/[[]id]/route.ts --concurrency 2']);
+});
+
+test('a root with a trailing slash, as tab completion gives it, still mutates the changed file', () => {
+  const { dir, git, write } = repo();
+  write('pkg/src/pay/fee.ts', 'export const fee = 2;\n');
+  git('commit', '-qam', 'change');
+  const r = run(dir, 'pkg/');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(calls(dir), [SDK_INFO, 'stryker run --mutate src/pay/fee.ts --concurrency 2']);
 });

@@ -30,8 +30,8 @@ function repo() {
   return { dir, git, write, base: git('rev-parse', 'HEAD') };
 }
 
-const run = (dir, env = {}) =>
-  spawnSync('node', [script, 'pkg'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
+const run = (dir, env = {}, root = 'pkg') =>
+  spawnSync('node', [script, root], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...env } });
 
 test('without a base, every risky source file is listed', () => {
   const { dir } = repo();
@@ -87,3 +87,14 @@ test('a bracket in a path is escaped, since --mutate reads globs', () => {
   assert.equal(r.status, 0);
   assert.equal(r.stdout.trim(), 'src/pay/[[]id]/route.ts');
 });
+
+for (const root of ['pkg/', './pkg', './pkg/']) {
+  test(`the root ${root} lists the same files as pkg`, () => {
+    const { dir, git, write, base } = repo();
+    write('pkg/src/pay/fee.ts', 'export const fee = 2;\n');
+    git('commit', '-qam', 'change');
+    const r = run(dir, { MUTATION_BASE: base }, root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), 'src/pay/fee.ts');
+  });
+}
