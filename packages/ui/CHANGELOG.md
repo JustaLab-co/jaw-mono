@@ -1,3 +1,13 @@
+## 1.25.1 (2026-12-15)
+
+### 🩹 Fixes
+
+- **ui:** drop extra-check warnings from the signing screen ([#755](https://github.com/JustaLab-co/jaw-mono/pull/755))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.25.0 (2026-12-10)
 
 ### 🚀 Features
