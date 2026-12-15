@@ -83,6 +83,7 @@ export async function applyAccountHint(hint: unknown, options: ApplyAccountHintO
     const lookupPromise = lookup(hint.credentialId, apiKey);
     // A rejection landing after the timeout won the race must not surface as
     // an unhandled rejection.
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the race below reports the failure
     lookupPromise.catch(() => undefined);
     const passkey = await Promise.race([
       lookupPromise,

@@ -272,6 +272,7 @@ async function open(request: unknown): Promise<{ answer: Promise<unknown> }> {
   let answer!: Promise<unknown>;
   await act(async () => {
     answer = handler.request(request as Parameters<ReactUIHandler['request']>[0]);
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the test awaits the response later
     answer.catch(() => undefined);
   });
   await settle();

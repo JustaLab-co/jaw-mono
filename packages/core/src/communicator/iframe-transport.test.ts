@@ -254,12 +254,14 @@ describe('IframeTransport', () => {
         it('keeps only one keys dialog when a second transport mounts', () => {
             // First transport mounts (ensureReady mounts synchronously).
             const first = createTransport();
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- only the mount matters here
             first.ensureReady().catch(() => undefined);
             expect(document.querySelectorAll('dialog[data-jaw]').length).toBe(1);
             expect(first.isAlive()).toBe(false); // mounted, handshake not done yet
 
             // A second transport mounts → the first is torn down, not leaked.
             const second = createTransport();
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- only the mount matters here
             second.ensureReady().catch(() => undefined);
 
             expect(document.querySelectorAll('dialog[data-jaw]').length).toBe(1);
@@ -270,10 +272,12 @@ describe('IframeTransport', () => {
 
         it('a new mount tears down the previous instance (destroy is called)', () => {
             const first = createTransport();
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- only the mount matters here
             first.ensureReady().catch(() => undefined);
             const destroySpy = vi.spyOn(first, 'destroy');
 
             const second = createTransport();
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- only the mount matters here
             second.ensureReady().catch(() => undefined);
 
             expect(destroySpy).toHaveBeenCalledTimes(1);

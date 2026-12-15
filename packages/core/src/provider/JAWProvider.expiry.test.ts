@@ -304,7 +304,8 @@ describe('a throwaway signer settling after a real connect', () => {
         dialogs[2]();
         await connect;
         dialogs[1](refusal);
-        await signing.catch(() => undefined);
+        if (refusal) await expect(signing).rejects.toThrow();
+        else await signing;
 
         await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([ACCOUNT]);
         expect(loadSignerType()).toBe('appSpecific');

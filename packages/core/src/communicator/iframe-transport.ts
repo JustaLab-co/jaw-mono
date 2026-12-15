@@ -86,6 +86,7 @@ export class IframeTransport implements IframeTransportContract {
         // so the reload below never stomps a live acquire.
         const settledReady = async (): Promise<boolean> => {
             if (this.ready) return true;
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request that owns the handshake reports its failure
             if (this.readyPromise) await this.readyPromise.catch(() => undefined);
             return this.ready;
         };
@@ -251,6 +252,7 @@ export class IframeTransport implements IframeTransportContract {
         // Don't stomp an in-flight handshake (ensureReady/prewarm): let it
         // settle first so its listeners aren't orphaned by a second one.
         if (this.readyPromise) {
+            // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request that owns the handshake reports its failure
             await this.readyPromise.catch(() => undefined);
         }
 
@@ -484,6 +486,7 @@ export class IframeTransport implements IframeTransportContract {
         // onMessage(PopupReady) listener. rejectPending() (below) rejects it so
         // the listener is cleaned up — swallow that late rejection here so it
         // doesn't surface as an unhandled rejection.
+        // eslint-disable-next-line ci-checks/no-swallowed-errors -- the timeout below reports the failure
         handshake.catch(() => undefined);
 
         const timeout = new Promise<never>((_, reject) => {

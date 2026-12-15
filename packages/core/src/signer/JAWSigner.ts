@@ -225,6 +225,7 @@ export abstract class JAWSigner implements Signer {
                 });
                 // Marked handled, so a request that fails before a signer awaits it reports only its
                 // own error. Awaiting it still throws the read's.
+                // eslint-disable-next-line ci-checks/no-swallowed-errors -- the signer awaits it later and gets the error
                 callRulesDeployed.catch(() => undefined);
                 return { method: 'wallet_grantPermissions', params: filled, callRulesDeployed };
             }

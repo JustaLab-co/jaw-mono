@@ -72,7 +72,7 @@ export function reportBridgeClient(client: string) {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ client }),
-    }).catch(() => undefined);
+    }).catch(() => undefined); // eslint-disable-line ci-checks/no-swallowed-errors -- the count is optional
   } catch {
     // The count is optional; the bridge carries on without it.
   }

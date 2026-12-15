@@ -83,6 +83,7 @@ async function openGrant(note?: unknown) {
   let response: Promise<unknown> = Promise.resolve();
   await act(async () => {
     response = handler().request(request as Parameters<ReactUIHandler['request']>[0]);
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the test awaits the response later
     response.catch(() => undefined);
   });
   return { response };
@@ -174,6 +175,7 @@ describe('ReactUIHandler and the note of a revoke', () => {
           timestamp: 0,
           data: { permissionId: '0x' + 'ab'.repeat(32), address: ACCOUNT, chainId: 8453 },
         } as Parameters<ReactUIHandler['request']>[0])
+        // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
         .catch(() => undefined);
     });
     await vi.waitFor(() => expect(dialogProps.mode).toBe('revoke'));

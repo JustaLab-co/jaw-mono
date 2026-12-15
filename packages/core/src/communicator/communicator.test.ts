@@ -274,7 +274,7 @@ describe('Communicator', () => {
 
         it('should remove its message listener when the timeout elapses', async () => {
             const before = removeEventListenerCallCount;
-            await communicator.onMessage(() => false, { timeout: 50 }).catch(() => undefined);
+            await expect(communicator.onMessage(() => false, { timeout: 50 })).rejects.toThrow(/Timed out/);
             expect(removeEventListenerCallCount).toBe(before + 1);
         }, 1000);
 

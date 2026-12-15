@@ -64,6 +64,7 @@ async function read(safe?: Address) {
   const container = document.createElement('div');
   root = createRoot(container);
   await act(async () => root?.render(createElement(Probe, { safe })));
+  // eslint-disable-next-line ci-checks/no-swallowed-errors -- a probe still loading is returned as it is
   await vi.waitFor(() => expect(seen?.status).not.toBe('loading'), { timeout: 200 }).catch(() => undefined);
   return seen;
 }

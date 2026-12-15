@@ -473,6 +473,7 @@ export async function estimateErc20PaymasterCosts(
     // cached per-chain client when the chain is registered in the store. Best-effort:
     // without a base fee the display falls back to the ceiling price.
     const publicClient = getClient(chain.id) ?? createPublicClient({ transport: jawHttp(chain.rpcUrl) });
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- without a base fee the display uses the ceiling price
     const blockPromise = publicClient.getBlock({ blockTag: 'latest' }).catch(() => null);
 
     // A token the paymaster refuses after the calls is tried no further: the

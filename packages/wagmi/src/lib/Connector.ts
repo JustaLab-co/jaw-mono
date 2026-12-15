@@ -122,7 +122,9 @@ export function jaw(parameters: JawParameters) {
       // Handle reconnection
       if (isReconnecting) {
         [accounts, currentChainId] = await Promise.all([
+          // eslint-disable-next-line ci-checks/no-swallowed-errors -- a failed read reconnects with no account
           this.getAccounts().catch(() => []),
+          // eslint-disable-next-line ci-checks/no-swallowed-errors -- a missing chain id fails below as ChainNotConfiguredError
           this.getChainId().catch(() => undefined),
         ]);
 

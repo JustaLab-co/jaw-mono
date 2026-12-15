@@ -446,6 +446,7 @@ describe('handshake routing over the iframe transport', () => {
     const { keysWin, deliver } = createKeysWindow();
     const keysApp = new PopupCommunicator(keysWin);
 
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request is refused; the test checks the lock
     void sdk.postRequestAndWaitForResponse(handshakeRequest('hs-4a', 'eth_sendRawTransaction')).catch(() => undefined);
     await bridgeIframe(deliver);
     const router = bootKeysRouter(keysApp, new Set([DAPP_ORIGIN]));
@@ -462,6 +463,7 @@ describe('handshake routing over the iframe transport', () => {
     const { keysWin, deliver } = createKeysWindow();
     const keysApp = new PopupCommunicator(keysWin);
 
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request is refused; the test checks the lock
     void sdk.postRequestAndWaitForResponse({ id: 'hs-5', sender: 'peer', content: {} }).catch(() => undefined);
     await bridgeIframe(deliver);
     const router = bootKeysRouter(keysApp, new Set([DAPP_ORIGIN]));

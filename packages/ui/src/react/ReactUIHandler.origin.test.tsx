@@ -57,6 +57,7 @@ async function open(request: unknown, options?: { originLabel?: string }) {
     appName: 'Test app',
   };
   await act(async () => {
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
     void handler.request(request as Parameters<ReactUIHandler['request']>[0]).catch(() => undefined);
   });
 }

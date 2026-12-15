@@ -27,6 +27,7 @@ function open(request: unknown) {
   act(() => {
     // The promise settles only when the user acts on the dialog; the dialog
     // itself is what we assert on, so it is left pending and torn down below.
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
     void handler.request(request as Parameters<ReactUIHandler['request']>[0]).catch(() => undefined);
   });
   return {

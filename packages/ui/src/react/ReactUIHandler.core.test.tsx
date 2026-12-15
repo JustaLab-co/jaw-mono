@@ -80,6 +80,7 @@ async function shown(method: string, params: unknown[]): Promise<string> {
 
   // Settles only when the user acts, so it is left pending.
   await act(async () => {
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
     void provider.request({ method, params }).catch(() => undefined);
   });
   await vi.waitFor(() => expect(document.querySelector('[data-slot="dialog-content"]')).not.toBeNull(), {

@@ -88,6 +88,7 @@ describe('the /cli-bridge grant screen for a swap grant', () => {
           timestamp: 0,
           data: { ...fixtureParams, address: ACCOUNT, chainId: 8453 },
         } as Parameters<ReactUIHandler['request']>[0])
+        // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
         .catch(() => undefined);
     });
 

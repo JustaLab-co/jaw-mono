@@ -98,6 +98,7 @@ async function openGrant(capabilities?: Record<string, unknown>, permissions?: R
     data: { ...REQUEST.data, capabilities, ...(permissions ? { permissions } : {}) },
   };
   await act(async () => {
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
     void handler.request(request as Parameters<ReactUIHandler['request']>[0]).catch(() => undefined);
   });
   return handler;
