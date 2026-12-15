@@ -125,7 +125,16 @@ for (const [id, entry] of Object.entries(BRIDGE_CHAINS)) {
       ...new Set(versions.flatMap((c) => (c?.[key] ? [c[key].toLowerCase()] : []))),
     ];
     compareSet(chainId, 'relay.erc20Routers', entry.relay.erc20Routers, listed('erc20Router'));
-    compareSet(chainId, 'relay.approvalProxies', entry.relay.approvalProxies ?? [], listed('approvalProxy'));
+    // A proxy hands the token to one router, so each pair is compared, not the two lists apart.
+    const pairs = versions.flatMap((c) =>
+      c?.approvalProxy ? [`${c.approvalProxy} > ${c.erc20Router ?? 'no router'}`.toLowerCase()] : []
+    );
+    compareSet(
+      chainId,
+      'relay.approvalProxies',
+      (entry.relay.approvalProxies ?? []).map(({ proxy, router }) => `${proxy} > ${router}`),
+      [...new Set(pairs)]
+    );
     compareSet(chainId, 'relay.solvers', entry.relay.solvers, live?.solverAddresses ?? []);
   }
 }

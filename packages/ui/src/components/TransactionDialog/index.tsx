@@ -53,8 +53,6 @@ export const TransactionDialog = ({
   assetsOut,
   assetsIn,
   assetPreviewError,
-  assetPreviewSimulated,
-  assetPreviewWillRevert,
   onBehalfOf,
   onBehalfOfLoading,
   permissionProblem,
@@ -379,8 +377,6 @@ export const TransactionDialog = ({
                 error={assetPreviewError ?? false}
                 nativeSymbol={nativeSymbol}
                 chainId={currentTransaction?.chainId}
-                simulated={assetPreviewSimulated}
-                willRevert={assetPreviewWillRevert}
                 bridge={transfer}
                 contracts={bridgeContracts}
                 apiKey={apiKey}

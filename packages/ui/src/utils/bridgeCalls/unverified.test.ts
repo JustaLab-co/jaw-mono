@@ -39,7 +39,7 @@ async function read(calls: BridgeCall[], tokens: Record<string, Answer>, order?:
 const answer = (address: string, a: Answer) => ({ [address.toLowerCase()]: a });
 
 describe('given an Across swap that buys a token outside the table', () => {
-  it('when the token answers, then the batch asks for it and shows its amount in its own units, with a notice', async () => {
+  it('when the token answers, then the batch asks for it and shows its amount in its own units, with no notice about it', async () => {
     const first = readBridgeBatchWithUnread(contracts, swapToStock, SIGNER);
     expect(first?.unread).toEqual([{ chainId: 4663, address: BOUGHT }]);
 
@@ -47,10 +47,7 @@ describe('given an Across swap that buys a token outside the table', () => {
     const token = batch?.transfer?.receive?.amount.token;
     expect(token).toEqual({ address: BOUGHT, known: false, unverified: true, symbol: 'AAPL', decimals: 18 });
     expect(batch?.transfer?.details.find((d) => d.label === 'Fee')?.value).toMatch(/^0\.\d+ AAPL to JAW$/);
-    expect(batch?.notices).toEqual([
-      ...NOT_ACCOUNT,
-      `This screen has not verified the token AAPL (${BOUGHT.slice(0, 6)}...${BOUGHT.slice(-4)}). Check it before you confirm.`,
-    ]);
+    expect(batch?.notices).toEqual(NOT_ACCOUNT);
   });
 
   it.each([
@@ -61,17 +58,14 @@ describe('given an Across swap that buys a token outside the table', () => {
     const batch = await read(swapToStock, answer(BOUGHT, a));
     expect(batch).toEqual(readBridgeBatch(contracts, swapToStock, SIGNER));
     expect(batch?.transfer?.receive?.amount.token).toEqual({ address: BOUGHT, known: false });
-    expect(batch?.notices).toEqual([
-      ...NOT_ACCOUNT,
-      `This screen does not know the token ${BOUGHT}. Check it before you confirm.`,
-    ]);
+    expect(batch?.notices).toEqual(NOT_ACCOUNT);
   });
 
   it('when the token calls itself USDC, then it is still unverified and still named by its address', async () => {
     const batch = await read(swapToStock, answer(BOUGHT, { symbol: 'USDC', decimals: 6n }));
     const token = batch?.transfer?.receive?.amount.token;
     expect(token).toMatchObject({ known: false, unverified: true, symbol: 'USDC' });
-    expect(batch?.notices?.[NOT_ACCOUNT.length]).toContain(`not verified the token USDC (${BOUGHT.slice(0, 6)}`);
+    expect(batch?.notices).toEqual(NOT_ACCOUNT);
   });
 
   it('when the token is pinned, then nothing is asked and its symbol is trusted', () => {
@@ -133,7 +127,7 @@ describe('given a Relay order that pays out a token', () => {
     expect(amount).toMatchObject({ chainId: 1, token: { known: true, symbol: 'EURe', decimals: 18 } });
   });
 
-  it('when it pays a token that answers, then the terms show with a notice, not the order is hidden', async () => {
+  it('when it pays a token that answers, then the terms show with no notice about it, not the order is hidden', async () => {
     const order = toToken('robinhood', AAPL.toLowerCase(), '2500000000000000000');
     const first = readBridgeBatchWithUnread(contracts, [RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT], SIGNER);
     expect(first?.unread).toEqual([]);
@@ -145,9 +139,7 @@ describe('given a Relay order that pays out a token', () => {
       amount: 2_500_000_000_000_000_000n,
       token: { known: false, unverified: true, symbol: 'AAPL', decimals: 18 },
     });
-    expect(
-      batch?.notices.some((n) => n.startsWith('This screen has not verified the token AAPL (0xaF3D...93f9)'))
-    ).toBe(true);
+    expect(batch?.notices).toEqual([]);
   });
 
   it('when that token cannot be read, then the order stays hidden as an unrecognized token', async () => {

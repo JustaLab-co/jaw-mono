@@ -20,6 +20,14 @@ const PROXY_ABI = parseAbi([
   'function transferAndMulticall(address[] tokens, uint256[] amounts, (address target, bool allowFailure, uint256 value, bytes callData)[] calls, address refundTo, address nftRecipient, bytes metadata)',
 ]);
 
+// How Relay's router pays a same-chain swap's output out, as the last call of its quotes.
+const PAYOUT_ABI = parseAbi([
+  'function cleanupNative(uint256 amount, address recipient, bytes metadata)',
+  'function cleanupErc20s(address[] tokens, address[] recipients, uint256[] amounts, bytes metadata)',
+]);
+
+type InnerCall = { target: Address; allowFailure: boolean; value: bigint; callData: Hex };
+
 export type RelayDeposit = { kind: 'deposit'; provider: 'relay'; send: TokenAmount; depositor: Address; orderId: Hex };
 
 export function readRelayCall(
@@ -31,27 +39,42 @@ export function readRelayCall(
   return depositOf(contracts, call) ?? { kind: 'unreadable', what: 'deposit' };
 }
 
-/** A same-chain swap through Relay's approval proxy. What it pulls is read; what it pays out is not in the call. */
+/** A same-chain swap through Relay's approval proxy. What it pulls is read, and who its last call pays; not how much. */
 export type RelaySwap = { kind: 'swap'; provider: 'relay'; send: TokenAmount };
 
 /**
  * The proxy pulls exactly `tokens` and `amounts` from the account into Relay's router, which runs
  * the inner calls with only those funds and returns only leftover native token to `refundTo`.
- * ERC-20 leftovers move through the inner calls, which are not read, so the summary claims nothing
- * about them. Only the same-chain shape is read: one token, no value, and refundTo and nftRecipient
- * both the account. Any other call to the proxy is left to the generic review screen.
+ * Only the same-chain shape is read: one token, no value, refundTo and nftRecipient both the
+ * account, and a last inner call in which the proxy's own router pays this account. The inner calls before
+ * it are not read, so the summary claims nothing about them or about the amount paid. Any other
+ * call to the proxy is left to the generic review screen.
  */
 export function readRelaySwap(contracts: BridgeContracts, call: BridgeCall, account: Address): RelaySwap | undefined {
   const proxies = contracts.chain(call.chainId)?.relay?.approvalProxies ?? [];
   const { to } = call;
-  if (!isAddress(to, { strict: false }) || !proxies.some((proxy) => isAddressEqual(proxy, to))) return undefined;
+  if (!isAddress(to, { strict: false })) return undefined;
+  const pinned = proxies.find(({ proxy }) => isAddressEqual(proxy, to));
+  if (!pinned) return undefined;
 
   const swap = decodeSwap(call.data);
   if (!swap || callValue(call.value) !== 0n) return undefined;
-  const [tokens, amounts, , refundTo, nftRecipient] = swap.args;
+  const [tokens, amounts, calls, refundTo, nftRecipient] = swap.args;
   if (tokens.length !== 1 || amounts.length !== 1) return undefined;
   if (!isAddressEqual(refundTo, account) || !isAddressEqual(nftRecipient, account)) return undefined;
+  const last = calls.at(-1);
+  if (!last || !paysAccount(pinned.router, last, account)) return undefined;
   return { kind: 'swap', provider: 'relay', send: tokenAmount(contracts, call.chainId, tokens[0], amounts[0]) };
+}
+
+// The router named is the proxy's own: only it holds what the swap bought.
+function paysAccount(router: Address, call: InnerCall, account: Address): boolean {
+  if (call.allowFailure || call.value !== 0n || !isAddressEqual(router, call.target)) return false;
+  const payout = decodePayout(call.callData);
+  if (!payout) return false;
+  if (payout.functionName === 'cleanupNative') return isAddressEqual(payout.args[1], account);
+  const recipients = payout.args[1];
+  return recipients.length > 0 && recipients.every((recipient) => isAddressEqual(recipient, account));
 }
 
 function depositOf(contracts: BridgeContracts, call: BridgeCall): RelayDeposit | Inert | undefined {
@@ -89,6 +112,16 @@ function decodeExact(data: string | undefined) {
   try {
     const call = decodeFunctionData({ abi: DEPOSITORY_ABI, data: hex });
     return encodeFunctionData({ abi: DEPOSITORY_ABI, ...call }) === hex ? call : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function decodePayout(data: Hex) {
+  const hex = data.toLowerCase() as Hex;
+  try {
+    const call = decodeFunctionData({ abi: PAYOUT_ABI, data: hex });
+    return encodeFunctionData({ abi: PAYOUT_ABI, ...call }) === hex ? call : undefined;
   } catch {
     return undefined;
   }

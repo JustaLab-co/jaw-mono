@@ -335,7 +335,7 @@ describe('given an Across deposit that swaps on one side', () => {
     });
     expect(batch?.steps).toEqual([PLAIN_STEP, PLAIN_STEP]);
     expect(batch?.alerts).toEqual([]);
-    expect(batch?.notices).toEqual([`This screen does not know the token ${ARB}. Check it before you confirm.`]);
+    expect(batch?.notices).toEqual([]);
   });
 
   it('when the deposit is cut short, then its step and the batch carry the red alert', () => {
@@ -482,7 +482,6 @@ describe('given an approve the owner must check', () => {
     expect(batch?.transfer?.otherRecipient).toBe(SIGNER_CHECKSUM);
     expect(batch?.notices).toEqual([
       'This screen does not know chain 42161 and cannot confirm that the recipient there is this account. Check it before you confirm.',
-      `This screen does not know the token ${ARB_USDC}. Check it before you confirm.`,
     ]);
   });
 });
@@ -744,13 +743,12 @@ describe('given a batch that calls the pinned LI.FI diamond on Base', () => {
     });
   });
 
-  it('when the swap takes a token outside the table, then the notices name it by address', () => {
+  it('when the swap takes a token outside the table, then only the allowance notice names it, by address', () => {
     const unknown = '0x5555555555555555555555555555555555555555';
     const swapUnknown = { ...swap, data: f.data.replaceAll(f.fromToken.slice(2).toLowerCase(), unknown.slice(2)) };
     const approveUnknown = { ...approveDiamond(maxUint256), to: unknown };
 
     expect(readBridgeBatch(contracts, [approveUnknown, swapUnknown], account)?.notices).toEqual([
-      `This screen does not know the token ${getAddress(unknown)}. Check it before you confirm.`,
       `Step 1 lets LI.FI spend more ${getAddress(unknown)} than this batch takes. Check it before you confirm.`,
     ]);
   });

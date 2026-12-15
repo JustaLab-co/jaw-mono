@@ -615,7 +615,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     amountFormatted: '0.003',
     isNative: true,
   };
-  // The shape the summary reads as a swap, whose only inner call hands the pulled USDC to someone else.
+  // A proxy call whose only inner call hands the pulled USDC to someone else.
   const payOut: BridgeCall = {
     chainId: 8453,
     to: PROXY,
@@ -659,25 +659,37 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     expect(root.textContent).not.toContain(NOTHING_ARRIVES);
   });
 
-  it('says the simulation sees nothing arriving when the swap pays nothing back to the account', () => {
+  it('does not show a swap whose last inner call does not pay the account', () => {
     const root = render([approve(PROXY), payOut], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [usdcOut],
       assetsIn: [],
       assetPreviewSimulated: true,
     });
+    expect(title(root)).not.toBe('Swap through Relay');
+    expect(root.textContent).not.toContain('Swap through Relay');
+  });
+
+  it('shows no receive side and no warning when the simulation sees nothing paid back to the account', () => {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
+      walletAddress: RELAY_SWAP_ACCOUNT,
+      assetsOut: [usdcOut],
+      assetsIn: [],
+      assetPreviewSimulated: true,
+    });
     expect(title(root)).toBe('Swap through Relay');
-    expect(column(root, 'You get')).toContain(NOTHING_ARRIVES);
-    expect(root.textContent).not.toContain(SIMULATED_ONLY);
+    expect(root.textContent).not.toContain('You get');
+    expect(root.textContent).not.toContain(NOTHING_ARRIVES);
+    expect(root.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('says nothing about what arrives while the simulation runs', () => {
-    const root = render([approve(PROXY), payOut], { walletAddress: RELAY_SWAP_ACCOUNT });
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], { walletAddress: RELAY_SWAP_ACCOUNT });
     expect(root.textContent).not.toContain('You get');
   });
 
   it('says nothing about what arrives when the simulation failed', () => {
-    const root = render([approve(PROXY), payOut], {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
       assetsIn: [],
@@ -689,7 +701,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
   });
 
   it('says nothing about what arrives when the simulation sees the batch revert', () => {
-    const root = render([approve(PROXY), payOut], {
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
       walletAddress: RELAY_SWAP_ACCOUNT,
       assetsOut: [],
       assetsIn: [],
@@ -753,7 +765,7 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
     chain.hang = false;
   });
 
-  it('shows the amount in the token units, warns, and leaves Confirm enabled', async () => {
+  it('shows the amount in the token units, with no notice about the token, and leaves Confirm enabled', async () => {
     chain.tokens[BOUGHT] = { symbol: 'AAPL', decimals: 18n };
     const root = await renderLive(batch);
     const get = column(root, 'They get via Across');
@@ -762,7 +774,10 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
     expect(get).toMatch(/≥ 0\.0128/);
     expect(root.textContent).not.toContain('base units');
     await open(root);
-    expect(root.textContent).toContain('This screen has not verified the token AAPL (0xd060...9EEC).');
+    expect(root.textContent).not.toContain('has not verified the token');
+    const notices = root.querySelector('[role="alert"]');
+    expect(notices).not.toBeNull();
+    expect(notices?.textContent).not.toContain('AAPL');
     expect(confirm(root).disabled).toBe(false);
   });
 
@@ -777,6 +792,7 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
     const root = await renderLive(batch);
     expect(column(root, 'They get via Across')).toContain('≥ 12801829359864708 base units');
     expect(root.textContent).not.toContain('unverified');
+    expect(root.textContent).not.toContain('does not know the token');
     expect(confirm(root).disabled).toBe(false);
   });
 });
@@ -1007,9 +1023,7 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
     const root = await checked(robinhood);
     expect(title(root)).toBe('Bridge to Robinhood Chain');
     expect(column(root, 'You get via Across')).toMatch(/AAPL.*≥ 0\.3348/);
-    expect(yellow(root)).toEqual([
-      'This screen has not verified the token AAPL (0xd060...9EEC). Check it before you confirm.',
-    ]);
+    expect(yellow(root)).toEqual([]);
   });
 
   it('keeps the terms hidden, as for a Relay order, when the token they pay out in cannot be read', async () => {

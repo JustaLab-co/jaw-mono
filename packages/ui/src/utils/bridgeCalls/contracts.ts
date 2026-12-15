@@ -28,13 +28,16 @@ export type AcrossContracts = {
  * through one of erc20Routers by one of the solvers; testnet orders may leave the router out.
  * erc20Routers holds every router Relay lists for the chain, since quotes and older orders
  * name different versions. approvalProxies are the contracts a same-chain swap pulls the token
- * through. They come only from the build: the live table's are dropped when it is parsed.
+ * through, each with the router it hands the token to, which is the one that pays the swap out.
+ * They come only from the build: the live table's are dropped when it is parsed.
  */
+export type RelayApprovalProxy = { proxy: Address; router: Address };
+
 export type RelayContracts = {
   depository: Address;
   protocolChain: string;
   erc20Routers: readonly Address[];
-  approvalProxies?: readonly Address[];
+  approvalProxies?: readonly RelayApprovalProxy[];
   solvers: readonly Address[];
   testnet?: true;
 };
@@ -77,14 +80,15 @@ const LINEA_ROUTERS = [
   '0x6328ea02d28131e58B28E55c6258258A30d90E05',
   '0x9EF6d3c2F60d7b9008D74CAb1FC0F899c957C819',
 ] as const;
-const RELAY_PROXIES = [
-  '0x5567954cD026CEbFE486062cb75848e0f1c12E58',
-  '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE',
-] as const;
-const LINEA_PROXIES = [
-  '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B',
-  '0x8754Bc615047de01228a7527B712806A71A8dc9a',
-] as const;
+// Each proxy with its router, as api.relay.link/chains pairs them under v3.2 and v3.
+const RELAY_PROXIES: readonly RelayApprovalProxy[] = [
+  { proxy: '0x5567954cD026CEbFE486062cb75848e0f1c12E58', router: RELAY_ROUTERS[0] },
+  { proxy: '0xCcC88a9d1B4ED6b0EABA998850414b24f1c315bE', router: RELAY_ROUTERS[1] },
+];
+const LINEA_PROXIES: readonly RelayApprovalProxy[] = [
+  { proxy: '0xE4DfBd5E6784dB1058124E2c87554C0591f0Fb7B', router: LINEA_ROUTERS[0] },
+  { proxy: '0x8754Bc615047de01228a7527B712806A71A8dc9a', router: LINEA_ROUTERS[1] },
+];
 // LI.FI's diamonds as lifinance/contracts lists them in deployments/<network>.json (LiFiDiamond) at
 // 42f4cee8a93ec45b507ca53240f7fdc4bb1a231a.
 const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
@@ -634,7 +638,9 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       depository: RELAY_TESTNET_DEPOSITORY,
       protocolChain: 'sepolia',
       erc20Routers: ['0xA1BEa5fe917450041748Dbbbe7E9AC57A4bBEBaB'],
-      approvalProxies: ['0x77A917df7A084b7B3E43517Ae28373C2a5492625'],
+      approvalProxies: [
+        { proxy: '0x77A917df7A084b7B3E43517Ae28373C2a5492625', router: '0xA1BEa5fe917450041748Dbbbe7E9AC57A4bBEBaB' },
+      ],
       solvers: ['0x3e34b27a9bf37D8424e1a58aC7fc4D06914B76B9'],
       testnet: true,
     },
@@ -660,7 +666,9 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
       depository: RELAY_TESTNET_DEPOSITORY,
       protocolChain: 'base-sepolia',
       erc20Routers: ['0xF5042e6ffaC5a625D4E7848e0b01373D8eB9e222'],
-      approvalProxies: ['0xBBbfD134E9b44BfB5123898BA36b01dE7ab93d98'],
+      approvalProxies: [
+        { proxy: '0xBBbfD134E9b44BfB5123898BA36b01dE7ab93d98', router: '0xF5042e6ffaC5a625D4E7848e0b01373D8eB9e222' },
+      ],
       solvers: ['0x3e34b27a9bf37D8424e1a58aC7fc4D06914B76B9'],
       testnet: true,
     },
