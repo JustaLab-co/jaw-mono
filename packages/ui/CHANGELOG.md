@@ -1,3 +1,13 @@
+## 1.26.0 (2026-12-15)
+
+### 🚀 Features
+
+- **ui:** title swaps and bridges Swap, provider below ([#756](https://github.com/JustaLab-co/jaw-mono/pull/756))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.25.1 (2026-12-15)
 
 ### 🩹 Fixes
