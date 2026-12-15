@@ -81,7 +81,10 @@ export type PermissionProblem =
  * `lookup-failed` and `unknown-chain` do block, because there the call is built from the record we
  * couldn't read.
  */
-export type BlockingPermissionProblem = Exclude<PermissionProblem, 'lookup-failed' | 'self-delegated' | 'unknown-chain'>;
+export type BlockingPermissionProblem = Exclude<
+  PermissionProblem,
+  'lookup-failed' | 'self-delegated' | 'unknown-chain'
+>;
 
 export function isBlockingPermissionProblem(problem: PermissionProblem): problem is BlockingPermissionProblem {
   return problem !== 'lookup-failed' && problem !== 'self-delegated' && problem !== 'unknown-chain';

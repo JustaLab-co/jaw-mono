@@ -4,13 +4,7 @@ import { useMemo, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { SUPPORTED_CHAINS } from '@jaw.id/core';
 import { CopyButton } from '../CopyButton';
-import {
-  formatUnixDate,
-  groupNumber,
-  isStartField,
-  isUnixTimestamp,
-  maxUintFor,
-} from '../../utils/displayFormat';
+import { formatUnixDate, groupNumber, isStartField, isUnixTimestamp, maxUintFor } from '../../utils/displayFormat';
 
 // EIP-712 TypedData structure (mirrors the dialog's local type).
 interface TypedData {
