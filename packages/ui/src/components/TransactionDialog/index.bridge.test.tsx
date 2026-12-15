@@ -834,11 +834,11 @@ describe('TransactionDialog prices on the generic screen', () => {
     expect(column(root, 'You get')).toContain('$10.00');
   });
 
-  it('does not price a token outside the table by the symbol it reports, and says so', async () => {
+  it('does not price a token outside the table by the symbol it reports, and adds no note', async () => {
     const root = await renderLive([plainCall], { assetsIn: [tokenIn(CHAIN_SOL, 'USDC')] });
     expect(column(root, 'You get')).toContain('USDC');
     expect(column(root, 'You get')).not.toContain('$');
-    expect(column(root, 'You get')).toContain('Unverified token, so no USD value.');
+    expect(column(root, 'You get')).not.toContain('Unverified token, so no USD value.');
   });
 });
 
@@ -1134,6 +1134,7 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
     expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([]);
     expect(column(root, 'You get on Robinhood Chain')).toContain('≥ 334811360978098553 base units');
+    expect(column(root, 'You get on Robinhood Chain')).not.toContain('Could not read this token.');
   });
 
   it('falls back to the hidden-terms notice once the quote expires', async () => {

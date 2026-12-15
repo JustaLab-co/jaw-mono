@@ -257,13 +257,13 @@ describe('AssetPreview generic screen prices only pinned tokens', () => {
   const UNPRICED = 'Unverified token, so no USD value.';
   const fakeSol = simulatedRows('0x000000000000000000000000000000000000ad01', 10_000_000_000n, 6, 'SOL');
 
-  it('does not price a token at an address outside the table by the symbol it reports, and says so', async () => {
+  it('does not price a token at an address outside the table by the symbol it reports, and adds no note', async () => {
     prices.fetch.mockImplementation(async (s) => (s === 'SOL' ? 150 : 0));
     await mount({ assetsIn: fakeSol, ...onBase });
     await settle();
     expect(host.textContent).toContain('+10000');
     expect(host.textContent).not.toContain('$');
-    expect(host.textContent).toContain(UNPRICED);
+    expect(host.textContent).not.toContain(UNPRICED);
   });
 
   it('adds no note to a token outside the table whose symbol has no price either', async () => {
@@ -286,7 +286,7 @@ describe('AssetPreview generic screen prices only pinned tokens', () => {
     await settle();
     expect(host.textContent!.match(/\$/g)).toHaveLength(1);
     expect(host.textContent).toContain('$0.02');
-    expect(host.textContent).toContain(UNPRICED);
+    expect(host.textContent).not.toContain(UNPRICED);
   });
 });
 
@@ -337,9 +337,9 @@ describe('AssetPreview bridge receive side for a token read from the chain', () 
     expect(out).not.toContain('unverified');
   });
 
-  it('says the token could not be read when it is in base units', () => {
+  it('adds no note when the token is in base units', () => {
     const out = html({ bridge: transferTo({ address: AAPL, known: false }) });
-    expect(get(out)).toContain('Could not read this token.');
+    expect(get(out)).not.toContain('Could not read this token.');
   });
 });
 
@@ -416,10 +416,10 @@ describe('AssetPreview bridge send side when the simulation could not read the t
 describe('AssetPreview simulated rows with unusable decimals', () => {
   const raw: AssetDelta = { ...usdcOut, decimals: 0, amountFormatted: '1234567', baseUnits: true };
 
-  it('shows the amount in base units, right after it, with the note', async () => {
+  it('shows the amount in base units, right after it, with no note', async () => {
     await mount({ assetsOut: [raw] });
     expect(host.textContent).toContain('\u22121234567 base units');
-    expect(host.textContent).toContain('Could not read the decimals.');
+    expect(host.textContent).not.toContain('Could not read the decimals.');
     expect(host.textContent).not.toContain('In base units');
   });
 
@@ -787,11 +787,11 @@ describe('AssetPreview bridge rows of a token that names itself after a pinned o
     });
   });
 
-  it('the generic screen keeps its own note and adds no second line', async () => {
+  it('the generic screen adds no note to a token outside the table', async () => {
     prices.fetch.mockResolvedValue(1);
     await mount({ assetsIn: [arriving('USDC')], ...onBase });
     await settle();
-    expect(host.textContent).toContain('Unverified token, so no USD value.');
+    expect(host.textContent).not.toContain('Unverified token, so no USD value.');
     expect(host.textContent).not.toContain(LOOKALIKE);
   });
 });

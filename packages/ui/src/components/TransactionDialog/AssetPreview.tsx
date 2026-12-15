@@ -92,7 +92,6 @@ function AssetRow({
   price,
   chain,
   prefix,
-  withheld,
   lookalike,
 }: {
   delta: AssetDelta;
@@ -102,8 +101,6 @@ function AssetRow({
   chain?: ChainBadge;
   /** Replaces the sign, for a figure that is a bound rather than an exact amount. */
   prefix?: string;
-  /** Its symbol has a price, but the token is not pinned, so the price is not shown. */
-  withheld?: boolean;
   /** Not pinned, yet it calls itself after a token that is, or after the native coin. */
   lookalike?: boolean;
 }) {
@@ -155,9 +152,7 @@ function AssetRow({
           amount
         )}
         {usd > 0 && <span className="text-muted-foreground text-body-xs">{formatUsd(usd)}</span>}
-        {delta.baseUnits && <RowNote>Could not read the decimals.</RowNote>}
       </div>
-      {withheld && <span className="text-muted-foreground text-body-xs basis-full text-right">{UNPRICED}</span>}
       {lookalike && <span className="text-muted-foreground text-body-xs basis-full text-right">{LOOKALIKE}</span>}
     </div>
   );
@@ -178,7 +173,6 @@ function DeltaColumn({
   chain,
   heading,
   prefix,
-  noteWithheld,
   namesPinned,
   children,
 }: {
@@ -193,8 +187,6 @@ function DeltaColumn({
   /** Replaces the default heading, for funds that go to someone else or land on another chain. */
   heading?: string;
   prefix?: string;
-  /** Say so on a row whose symbol has a price that is not shown. */
-  noteWithheld?: boolean;
   /** Whether a symbol is pinned on this column's chain, to mark an unverified row that takes one. */
   namesPinned?: (symbol: string) => boolean;
   children?: ReactNode;
@@ -238,7 +230,6 @@ function DeltaColumn({
               price={d.unverified ? undefined : price}
               chain={chain}
               prefix={prefix}
-              withheld={noteWithheld && d.unverified && price > 0}
               lookalike={d.unverified && !!d.symbol && !!namesPinned?.(d.symbol)}
             />
           );
@@ -249,8 +240,6 @@ function DeltaColumn({
 }
 
 const SIMULATED_ONLY = 'Simulated, not guaranteed.';
-
-const UNPRICED = 'Unverified token, so no USD value.';
 
 const LOOKALIKE = 'Unverified token.';
 
@@ -379,7 +368,6 @@ function BridgeColumns({
         {out.length === 0 && (
           <PlainRow chainId={send.chainId} token={send.token} chain={origin}>
             <span className="text-value text-negative break-all font-mono">−{send.amount.toString()} base units</span>
-            <RowNote>Could not read this token.</RowNote>
           </PlainRow>
         )}
       </DeltaColumn>
@@ -405,7 +393,6 @@ function BridgeColumns({
               <span className="text-value text-positive break-all font-mono">
                 ≥ <SubText>{`${receive.amount.amount} base units`}</SubText>
               </span>
-              <RowNote>Could not read this token.</RowNote>
             </PlainRow>
           )}
         </DeltaColumn>
@@ -509,8 +496,8 @@ export const AssetPreview = ({
   // the full width rather than leaving a gap.
   return (
     <div className="flex items-stretch gap-3">
-      {genericOut.length > 0 && <DeltaColumn direction="out" deltas={genericOut} noteWithheld {...columnProps} />}
-      {genericIn.length > 0 && <DeltaColumn direction="in" deltas={genericIn} noteWithheld {...columnProps} />}
+      {genericOut.length > 0 && <DeltaColumn direction="out" deltas={genericOut} {...columnProps} />}
+      {genericIn.length > 0 && <DeltaColumn direction="in" deltas={genericIn} {...columnProps} />}
     </div>
   );
 };
