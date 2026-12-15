@@ -59,7 +59,7 @@ bunx nx release
 
 ## Risky paths
 
-`.github/risky-paths` lists, one glob per line, the code that builds the calls an owner signs. A change touching it needs a person to read it, so keep it in its own small PR. Its entries are mirrored in `.github/CODEOWNERS`.
+`.github/risky-paths` lists, one glob per line, the code that builds the calls an owner signs. A change touching it needs a person to read it, so keep it in its own small PR. Its entries are mirrored in `.github/CODEOWNERS`. Before pushing a change to one, run `sh tools/verify/mutate-changed.sh apps/keys-jaw-id` to mutate only the risky files the branch changed (see `tools/verify/SKILL.md`).
 
 ## Bridge wire contract
 

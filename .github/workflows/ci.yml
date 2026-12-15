@@ -73,6 +73,9 @@ jobs:
       - name: Test the release script
         run: node --test tools/ci/release.test.mjs
 
+      - name: Test the mutation targets and local mutation scripts
+        run: node --test tools/ci/mutation-targets.test.mjs tools/verify/mutate-changed.test.mjs
+
       - name: Test the Nx task inputs
         run: node --test tools/ci/nx-inputs.test.mjs
 
