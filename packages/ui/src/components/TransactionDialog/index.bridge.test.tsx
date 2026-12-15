@@ -765,6 +765,27 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
     expect(root.querySelector('[role="alert"]')).toBeNull();
   });
 
+  it('shows an unpinned token and native dust that a clean simulation sees arrive, with no nothing-arrives note', () => {
+    const nvdaxIn: AssetDelta = {
+      address: '0x2222222222222222222222222222222222222222',
+      symbol: 'NVDAx',
+      decimals: 18,
+      diff: 5_000_000_000_000_000n,
+      direction: 'in',
+      amountFormatted: '0.005',
+      isNative: false,
+    };
+    const dustIn: AssetDelta = { ...ethIn, diff: 1n, amountFormatted: '0.000000000000000001' };
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
+      walletAddress: RELAY_SWAP_ACCOUNT,
+      assetsOut: [usdcOut],
+      assetsIn: [nvdaxIn, dustIn],
+      assetPreviewSimulated: true,
+    });
+    expect(column(root, 'You get')).toContain('NVDAx');
+    expect(root.textContent).not.toContain(NOTHING_ARRIVES);
+  });
+
   it('says nothing about what arrives while the simulation runs', () => {
     const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], { walletAddress: RELAY_SWAP_ACCOUNT });
     expect(root.textContent).not.toContain('You get');
