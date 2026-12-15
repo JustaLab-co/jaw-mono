@@ -4,15 +4,12 @@ import { useMemo, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { SUPPORTED_CHAINS } from '@jaw.id/core';
 import { CopyButton } from '../CopyButton';
-import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import {
-  dateTone,
   formatUnixDate,
   groupNumber,
   isStartField,
   isUnixTimestamp,
   maxUintFor,
-  type DateTone,
 } from '../../utils/displayFormat';
 
 // EIP-712 TypedData structure (mirrors the dialog's local type).
@@ -30,9 +27,8 @@ type TreeNode = {
   kind: 'leaf' | 'group';
   badge?: string; // solidity type (leaves)
   value?: string; // formatted, truncated value (leaves)
-  tone?: DateTone; // warning state (leaves): expired → destructive, far/Unlimited/No-expiry → warning
+  tone?: 'far'; // Unlimited or No expiry (leaves), shown in the warning color
   copyValue?: string; // full untruncated value to copy (address/bytes leaves)
-  note?: string; // hover-tooltip text explaining the tone (leaves)
   children?: TreeNode[];
 };
 
@@ -57,12 +53,9 @@ function networkLabel(id: number): string {
  */
 interface FormattedLeaf {
   text: string;
-  tone?: DateTone;
+  tone?: 'far';
   // Raw value to copy when `text` is a derived form (e.g. a date hiding its unix integer).
   copyValue?: string;
-  // Hover-tooltip text explaining the tone. Semantic per case (an Unlimited amount and a
-  // far-future date both use tone 'far' but must NOT share the same message).
-  note?: string;
 }
 
 export function formatValue(type: string, value: unknown, fieldName = ''): FormattedLeaf {
@@ -108,18 +101,7 @@ export function formatValue(type: string, value: unknown, fieldName = ''): Forma
     // A start of 0 means valid from the first block, not from 1 Jan 1970.
     if (isStart && big === 0n) return { text: 'Immediately', copyValue: '0' };
     if (isTimestamp && isUnixTimestamp(big)) {
-      const tone = dateTone(big, isStart ? 'start' : 'deadline');
-      return {
-        text: formatUnixDate(big),
-        tone: tone === 'normal' ? undefined : tone,
-        copyValue: big.toString(),
-        note:
-          tone === 'expired'
-            ? 'This date is in the past.'
-            : tone === 'far'
-              ? 'More than a year in the future.'
-              : undefined,
-      };
+      return { text: formatUnixDate(big), copyValue: big.toString() };
     }
 
     return { text: groupNumber(big.toString()) };
@@ -186,7 +168,6 @@ function buildNode(
     badge: type,
     value: formatted.text,
     tone: formatted.tone,
-    note: formatted.note,
     // Derived leaves (dates) carry their own raw copy value; else the truncation rule.
     copyValue: formatted.copyValue ?? (copyable ? raw : undefined),
   };
@@ -209,38 +190,12 @@ function Spines({ depth }: { depth: number }) {
   );
 }
 
-/** Right-aligned leaf value with an optional copy button (address/bytes) and deadline tone. */
-function LeafValue({
-  display,
-  copyValue,
-  tone,
-  note,
-}: {
-  display?: string;
-  copyValue?: string;
-  tone?: DateTone;
-  note?: string;
-}) {
-  const toneClass = tone === 'expired' ? 'text-destructive' : tone === 'far' ? 'text-warning' : 'text-foreground';
-  const showIcon = tone === 'expired' || tone === 'far';
+/** Right-aligned leaf value with an optional copy button (address/bytes), and an icon on Unlimited or No expiry. */
+function LeafValue({ display, copyValue, tone }: { display?: string; copyValue?: string; tone?: 'far' }) {
+  const toneClass = tone === 'far' ? 'text-warning' : 'text-foreground';
   return (
     <span className="ml-auto flex min-w-0 items-center justify-end gap-1">
-      {showIcon &&
-        (note ? (
-          // Icon reveals the note on hover (dates: why it's flagged).
-          <Tooltip>
-            <TooltipTrigger asChild>
-              {/* Hover-only (no tabIndex) so it doesn't auto-open when a dialog focuses in. */}
-              <span aria-label={note} className="flex-none cursor-help">
-                <TriangleAlert className={`size-3 ${toneClass}`} strokeWidth={2} />
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{note}</TooltipContent>
-          </Tooltip>
-        ) : (
-          // Self-explanatory (Unlimited / No expiry) — icon only, no note.
-          <TriangleAlert className={`size-3 flex-none ${toneClass}`} strokeWidth={2} />
-        ))}
+      {tone === 'far' && <TriangleAlert className={`size-3 flex-none ${toneClass}`} strokeWidth={2} />}
       <span className={`text-body-xs min-w-0 break-all text-right font-mono font-medium ${toneClass}`}>{display}</span>
       {copyValue && <CopyButton value={copyValue} size={12} resetAfterMs={1500} label="Copy value" />}
     </span>
@@ -334,7 +289,7 @@ export function Eip712Tree({ typedData }: { typedData: TypedData }) {
                     {r.badge}
                   </span>
                 )}
-                <LeafValue display={r.value} copyValue={r.copyValue} tone={r.tone} note={r.note} />
+                <LeafValue display={r.value} copyValue={r.copyValue} tone={r.tone} />
               </div>
             </div>
           );

@@ -95,14 +95,18 @@ describe('ClearSignedView date rows', () => {
     }));
   }
 
-  it('does not flag a start in the past, and still flags a deadline in the past', async () => {
+  it('shows every date plainly: a start or a deadline in the past, and a date more than a year ahead', async () => {
+    const inTwoYears = String(Math.floor(Date.now() / 1000) + 2 * 365 * 24 * 60 * 60);
     const shown = await rowsShown([
       { label: 'Valid after', value: '', kind: 'date', rawValue: twoDaysAgo, dateKind: 'start' },
       { label: 'Valid before', value: '', kind: 'date', rawValue: twoDaysAgo },
+      { label: 'Expires', value: '', kind: 'date', rawValue: inTwoYears },
     ]);
     expect(shown).toEqual([
       { label: 'Valid after', warns: false },
-      { label: 'Valid before', warns: true },
+      { label: 'Valid before', warns: false },
+      { label: 'Expires', warns: false },
     ]);
+    expect(container.querySelector('svg')).toBeNull();
   });
 });
