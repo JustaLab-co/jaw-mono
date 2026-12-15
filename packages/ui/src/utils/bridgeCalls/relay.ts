@@ -8,7 +8,7 @@ import {
   type Address,
   type Hex,
 } from 'viem';
-import type { BridgeContracts } from './table';
+import { snapshotContracts, type BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Inert, type TokenAmount, type Unreadable } from './view';
 
 const DEPOSITORY_ABI = parseAbi([
@@ -79,7 +79,7 @@ function proxySwap(contracts: BridgeContracts, call: BridgeCall, to: Address, ac
  * A swap out of the native coin is one call to the router with the coin as its value. The router runs the inner
  * calls and refunds leftover coin to refundTo, or to the caller when it is zero (RelayRouter.cleanupNative). Read
  * like the proxy: refundTo and nftRecipient the account or zero, and a last inner call in which this router pays
- * this account.
+ * this account. Only the build's routers count, as with the proxies.
  */
 function routerSwap(
   contracts: BridgeContracts,
@@ -87,7 +87,7 @@ function routerSwap(
   to: Address,
   account: Address
 ): RelaySwap | undefined {
-  const routers = contracts.chain(call.chainId)?.relay?.erc20Routers ?? [];
+  const routers = snapshotContracts().chain(call.chainId)?.relay?.erc20Routers ?? [];
   const router = routers.find((router) => isAddressEqual(router, to));
   if (!router) return undefined;
 

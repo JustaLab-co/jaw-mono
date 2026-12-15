@@ -3,6 +3,7 @@ import { decodeFunctionData, encodeFunctionData, parseAbi, type Address } from '
 import { readBridgeBatch } from './batch';
 import { readRelaySwap } from './relay';
 import { BRIDGE_CHAINS } from './contracts';
+import { overlay } from './overlay';
 import {
   RELAY_BRIDGE_SWAP,
   RELAY_NATIVE_SWAP,
@@ -456,6 +457,18 @@ describe('given the Relay quote for a same-chain swap on Base out of the native 
 
   it('when the calldata stops short, then it is not read', () => {
     notRead({ ...RELAY_NATIVE_SWAP, data: RELAY_NATIVE_SWAP.data!.slice(0, 600) });
+  });
+
+  it('when only a live table lists the router, then it is not read, since that contract decides where the coin goes', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const live = new BridgeContracts({
+      version: 2,
+      chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay: { ...base.relay!, erc20Routers: [OTHER] } } }),
+    });
+    const paid = { ...nativeCalls.at(-1)!, target: OTHER as Address };
+    const call = { ...routerWith({ calls: [...nativeCalls.slice(0, -1), paid] }), to: OTHER };
+    expect(readRelaySwap(live, call, swapper)).toBeUndefined();
+    expect(readRelaySwap(live, RELAY_NATIVE_SWAP, swapper)).toMatchObject({ kind: 'swap', provider: 'relay' });
   });
 
   it('when the router is not pinned on that chain, then it is not read', () => {
