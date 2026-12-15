@@ -46,11 +46,10 @@ export function useBridgeBatch(
         : (first?.batch ?? null),
     [first, reads, contracts, transactions, owner, relayCapability, across.order]
   );
-  const tokensRead = !wantedKey || reads !== undefined;
   // Read from the calls alone, so it holds while `bridge` waits for the account.
   const lifiBlocked = useMemo(() => lifiBlocks(contracts, transactions), [contracts, transactions]);
-  // Confirm waits until the tokens outside the table are read and the Across quote's signature is checked.
-  return { bridge, tokensAndQuoteChecked: across.checked && tokensRead, lifiBlocked };
+  // Confirm waits for the Across quote's signature. The token reads only name tokens, so it does not wait for them.
+  return { bridge, quoteChecked: across.checked, lifiBlocked };
 }
 
 // setTimeout fires at once past this, and no dialog stays open that long.

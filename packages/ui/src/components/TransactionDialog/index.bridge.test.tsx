@@ -884,10 +884,10 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
     expect(confirm(root).disabled).toBe(false);
   });
 
-  it('keeps Confirm disabled until the token answers', async () => {
+  it('leaves Confirm enabled while the token has not answered, showing base units', async () => {
     chain.hang = true;
     const root = await renderLive(batch);
-    expect(confirm(root).disabled).toBe(true);
+    expect(confirm(root).disabled).toBe(false);
     expect(column(root, 'They get')).toContain('base units');
   });
 

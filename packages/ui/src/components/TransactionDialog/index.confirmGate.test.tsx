@@ -11,7 +11,7 @@ vi.mock('../../hooks/useBridgeContracts', async () => {
   return { useBridgeContracts: () => ({ contracts: snapshotContracts(), settled: true }) };
 });
 vi.mock('../../hooks/useBridgeBatch', () => ({
-  useBridgeBatch: () => ({ bridge: undefined, tokensAndQuoteChecked: true }),
+  useBridgeBatch: () => ({ bridge: undefined, quoteChecked: true }),
 }));
 vi.mock('../../hooks/useAddressIdentities', () => ({
   useAddressIdentity: () => ({}),

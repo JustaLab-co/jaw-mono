@@ -181,7 +181,7 @@ export const TransactionDialog = ({
     apiKey
   );
   // Under a permission the granter's funds move; until it is known, the batch is not read.
-  const { bridge, tokensAndQuoteChecked, lifiBlocked } = useBridgeBatch(
+  const { bridge, quoteChecked, lifiBlocked } = useBridgeBatch(
     bridgeContracts,
     transactions,
     isPermissioned ? onBehalfOf : walletAddress,
@@ -195,7 +195,7 @@ export const TransactionDialog = ({
     !erc20CannotPay &&
     !permissionBlocks &&
     bridgeSettled &&
-    tokensAndQuoteChecked &&
+    quoteChecked &&
     !lifiBlocked;
   const transfer = bridge?.transfer;
   const title = screenTitle({
