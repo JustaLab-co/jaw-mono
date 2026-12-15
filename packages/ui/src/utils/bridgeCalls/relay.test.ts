@@ -52,7 +52,6 @@ describe('given a Relay depositNative on the pinned Base Depository', () => {
     expect(relayTransfer(PROD_RELAY_DEPOSIT)).toEqual({
       transfer: {
         provider: 'relay',
-        title: 'Deposit to Relay',
         origin: { name: 'Base', nativeSymbol: 'ETH' },
         send: eth(10_000_000_000_000_000n),
         details: [
@@ -70,7 +69,8 @@ describe('given a Relay depositNative on the pinned Base Depository', () => {
 
   it('when the relay-native fixture is read, then its order id is its own', () => {
     const read = relayTransfer(RELAY_NATIVE_DEPOSIT);
-    expect(read).toMatchObject({ transfer: { title: 'Deposit to Relay' } });
+    expect(read.transfer.provider).toBe('relay');
+    expect(read.transfer).not.toHaveProperty('receive');
     expect(read).toHaveProperty('transfer.details.1', {
       label: 'Order',
       value: '0x61fb…536e',
@@ -118,7 +118,6 @@ describe('given a Relay depositErc20 on the pinned Base Depository', () => {
     expect(relayTransfer(RELAY_USDC_DEPOSIT)).toEqual({
       transfer: {
         provider: 'relay',
-        title: 'Deposit to Relay',
         origin: { name: 'Base', nativeSymbol: 'ETH' },
         send: usdc(10_000_000n),
         details: [

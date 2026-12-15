@@ -65,13 +65,14 @@ describe('a Relay order with one to three refunds on any chains, to any addresse
         const batch = read(order, withId(order));
 
         if (new Set(refunds.map(({ chain }) => chain)).size !== refunds.length) {
-          expect(batch?.transfer?.title).toBe('Deposit to Relay');
+          expect(batch?.transfer).toBeDefined();
+          expect(batch?.transfer?.receive).toBeUndefined();
           expect(batch?.notices).toEqual([RELAY_HIDDEN]);
           return;
         }
 
         expect(batch?.transfer).toMatchObject({
-          title: 'Bridge to Arbitrum',
+          destination: { name: 'Arbitrum' },
           otherRecipient: RECIPIENT,
           receive: { kind: 'minimum', amount: { chainId: 42161, amount: 1_910_824n } },
         });
@@ -105,14 +106,16 @@ describe('an order edited after the quote', () => {
     ['the minimum out, under the old id', change((o) => (o.output.payments[0].minimumAmount = '1'))],
   ])('when it changes %s, then the mismatch shows and no terms', (_, order) => {
     const batch = read(order, RELAY_OTHER_RECIPIENT_DEPOSIT);
-    expect(batch?.transfer?.title).toBe('Deposit to Relay');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([MISMATCH, RELAY_HIDDEN]);
   });
 
   it('when a refund moves to a chain outside the route and the id is taken again, then the route warning shows and no terms', () => {
     const order = change((o) => (o.inputs[0].refunds[0].chainId = 'optimism'));
     const batch = read(order, withId(order));
-    expect(batch?.transfer?.title).toBe('Deposit to Relay');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([UNKNOWN_ROUTE, RELAY_HIDDEN]);
   });
 
@@ -131,7 +134,8 @@ describe('an order edited after the quote', () => {
       fc.property(fc.integer({ min: 0, max: 1 }), fc.uint8Array({ minLength: 32, maxLength: 32 }), (at, bytes) => {
         const order = change((o) => (o.inputs[0].refunds[at].recipient = toHex(bytes)));
         const batch = read(order, withId(order));
-        expect(batch?.transfer?.title).toBe('Deposit to Relay');
+        expect(batch?.transfer).toBeDefined();
+        expect(batch?.transfer?.receive).toBeUndefined();
         expect(batch?.notices).toEqual([RELAY_HIDDEN]);
       }),
       { numRuns: 30 }
@@ -142,7 +146,8 @@ describe('an order edited after the quote', () => {
     fc.assert(
       fc.property(fc.jsonValue(), (orderData) => {
         const batch = read(orderData, RELAY_OTHER_RECIPIENT_DEPOSIT);
-        expect(batch?.transfer?.title).toBe('Deposit to Relay');
+        expect(batch?.transfer).toBeDefined();
+        expect(batch?.transfer?.receive).toBeUndefined();
         expect(batch?.notices).toEqual([MISMATCH, RELAY_HIDDEN]);
       })
     );

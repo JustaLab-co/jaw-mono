@@ -680,9 +680,12 @@ describe('SafeRequestCall, creating a Safe', () => {
     expect(alerts()).toEqual([]);
   });
 
-  it('says when the address cannot be worked out, as when the Safe exists already', async () => {
+  it('shows no address and no line when the address cannot be worked out, as when the Safe exists already', async () => {
     await render(creating(create()));
-    await vi.waitFor(() => expect(text()).toContain("Couldn't work out the address."));
+    await vi.waitFor(() => expect(text()).not.toContain('Working out the address'));
+    expect(text()).toContain('Creates a Safe');
+    expect(text()).not.toContain("Couldn't work out the address.");
+    expect(document.querySelector(`[title="${NEW_SAFE}"]`)).toBeNull();
   });
 
   it('warns about a delegatecall during setup and a payment to whoever submits it', async () => {

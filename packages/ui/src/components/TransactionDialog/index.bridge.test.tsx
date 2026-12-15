@@ -13,6 +13,8 @@ import {
   RELAY_OTHER_RECIPIENT_APPROVE,
   RELAY_OTHER_RECIPIENT_DEPOSIT,
   RELAY_OTHER_RECIPIENT_DEPOSITOR,
+  RELAY_NATIVE_SWAP,
+  RELAY_NATIVE_SWAP_ACCOUNT,
   RELAY_OTHER_RECIPIENT_ORDER,
   RELAY_SWAP,
   RELAY_SWAP_ACCOUNT,
@@ -209,20 +211,26 @@ const visibleText = (root: HTMLElement) => {
 };
 const before = (first?: Element | null, second?: Element | null) =>
   !!first && !!second && !!(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
+// A transfer to another chain heads its receive side with the chain, as in "You get on Arbitrum".
+const isHeading = (text: string | null, heading: string) => text === heading || !!text?.startsWith(`${heading} on `);
+const headings = (root: HTMLElement) => [...root.querySelectorAll('.text-heading')].map((e) => e.textContent);
 const box = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box');
-const column = (root: HTMLElement, heading: string) =>
-  [...root.querySelectorAll('.text-heading')].find((e) => e.textContent === heading)?.closest('.rounded-box')
-    ?.textContent ?? '';
+  [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading))?.closest('.rounded-box');
+// The column's text without its heading, so a check for "on Arbitrum" reads the chain badge.
+const column = (root: HTMLElement, heading: string) => {
+  const head = [...root.querySelectorAll('.text-heading')].find((e) => isHeading(e.textContent, heading));
+  return head?.closest('.rounded-box')?.textContent?.replace(head.textContent ?? '', '') ?? '';
+};
 
 describe('TransactionDialog with a bridge deposit', () => {
   it('shows the Across deposit in You send and You get, each asset on its chain, with the terms folded away', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.prod]);
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toContain('USDC');
     expect(column(root, 'You send')).toContain('on Base');
-    expect(column(root, 'You get via Across')).toContain('≥ 9.9609');
-    expect(column(root, 'You get via Across')).toContain('on Arbitrum');
+    expect(column(root, 'You get')).toContain('≥ 9.9609');
+    expect(column(root, 'You get')).toContain('on Arbitrum');
+    expect(headings(root)).toContain('You get on Arbitrum');
     expect(root.textContent).toContain('Details');
     expect(root.textContent).not.toContain('to JAW');
     expect(red(root)).toEqual([]);
@@ -233,7 +241,7 @@ describe('TransactionDialog with a bridge deposit', () => {
 
   it('lays You get out like You send: token address, amount, chain and a USD value', async () => {
     const root = await renderLive([approve(SPOKE_POOL), ACROSS_CALLS.prod]);
-    const get = column(root, 'You get via Across');
+    const get = column(root, 'You get');
     expect(get).toContain('0xaf88...5831');
     expect(get).toContain('≥ 9.9609');
     expect(get).toContain('$9.96');
@@ -242,7 +250,7 @@ describe('TransactionDialog with a bridge deposit', () => {
 
   it('prices the token bought on the other chain by its own symbol', async () => {
     const root = await renderLive([approve(PERIPHERY), ACROSS_CALLS.usdcToWeth]);
-    expect(column(root, 'You get via Across')).toMatch(/≥ 0\.0041.*\$1\d\.\d\d/);
+    expect(column(root, 'You get')).toMatch(/≥ 0\.0041.*\$1\d\.\d\d/);
   });
 
   it('keeps simulated incoming tokens out of the receive column', () => {
@@ -256,8 +264,8 @@ describe('TransactionDialog with a bridge deposit', () => {
       isNative: false,
     };
     const own = render([approve(SPOKE_POOL), ACROSS_CALLS.prod], { assetsIn: [usdt] });
-    expect(column(own, 'You get via Across')).not.toContain('USDT');
-    expect(column(own, 'You get via Across')).toContain('≥ 9.9609');
+    expect(column(own, 'You get')).not.toContain('USDT');
+    expect(column(own, 'You get')).toContain('≥ 9.9609');
     const other = render([approve(SPOKE_POOL), ACROSS_CALLS.usdcOtherRecipient], { assetsIn: [usdt] });
     expect(other.textContent).not.toContain('USDT');
   });
@@ -279,20 +287,20 @@ describe('TransactionDialog with a bridge deposit', () => {
   it('reads a swap on the origin as the token sent and the token bought on the other chain', () => {
     const root = render([approve(PERIPHERY), ACROSS_CALLS.usdcToWeth]);
     expect(column(root, 'You send')).toContain('USDC');
-    expect(column(root, 'You get via Across')).toContain('WETH');
-    expect(column(root, 'You get via Across')).toContain('≥ 0.0041');
+    expect(column(root, 'You get')).toContain('WETH');
+    expect(column(root, 'You get')).toContain('≥ 0.0041');
   });
 
   it('cuts the minimum rather than rounding it up, so it never reads more than the deposit promises', () => {
     const root = render([ACROSS_CALLS.nativeEth]);
-    expect(column(root, 'You get via Across')).toContain('≥ 0.0099');
-    expect(column(root, 'You get via Across')).not.toContain('0.01');
+    expect(column(root, 'You get')).toContain('≥ 0.0099');
+    expect(column(root, 'You get')).not.toContain('0.01');
   });
 
   it('names the token of a swap on the destination and the least of it the router floor promises', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.usdcToArb]);
-    expect(column(root, 'You get via Across')).toContain('0x912C...6548');
-    expect(column(root, 'You get via Across')).toContain('≥ 52534325335448453260 base units');
+    expect(column(root, 'You get')).toContain('0x912C...6548');
+    expect(column(root, 'You get')).toContain('≥ 52534325335448453260 base units');
     expect(red(root)).toEqual([]);
   });
 
@@ -305,16 +313,17 @@ describe('TransactionDialog with a bridge deposit', () => {
   it('heads what arrives with the recipient when it is not this account, not "You get"', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.usdcOtherRecipient]);
     expect(root.textContent).not.toContain('You get');
-    expect(column(root, 'They get via Across')).toContain('≥ 9.9902');
+    expect(headings(root)).toContain('They get on Arbitrum');
+    expect(column(root, 'They get')).toContain('≥ 9.9902');
   });
 
   it('shows a minimum below 0.0001 with its first significant digits, never as 0', () => {
     const root = render([approve(SPOKE_POOL), nofeeWith((a) => (a[5] = 98_765n))]);
-    expect(column(root, 'You get via Across')).toContain('≥ 0.0987');
+    expect(column(root, 'You get')).toContain('≥ 0.0987');
     const dust = render([approve(SPOKE_POOL), nofeeWith((a) => (a[5] = 9n))]);
     // The row writes 0.000009 as 0.0₅9, the subscript counting the zeros, as every other screen does.
-    expect(column(dust, 'You get via Across')).toContain('≥ 0.059');
-    expect(column(dust, 'You get via Across')).not.toContain('≥ 0 ');
+    expect(column(dust, 'You get')).toContain('≥ 0.059');
+    expect(column(dust, 'You get')).not.toContain('≥ 0 ');
   });
 
   it('shows an unknown token sent in base units, since its decimals are unknown', () => {
@@ -339,8 +348,8 @@ describe('TransactionDialog with a bridge deposit', () => {
 
   it('shows a plain deposit to a chain the table lacks by its id, with a notice and no red', () => {
     const root = render([approve(SPOKE_POOL), nofeeWith((a) => (a[6] = 999n))]);
-    expect(title(root)).toBe('Bridge to chain 999');
-    expect(box(root, 'They get via Across')).toBeDefined();
+    expect(title(root)).toBe('Swap');
+    expect(box(root, 'They get')).toBeDefined();
     expect(yellow(root)).toContain(
       'This screen does not know chain 999 and cannot confirm that the recipient there is this account. Check it before you confirm.'
     );
@@ -364,7 +373,7 @@ describe('TransactionDialog with a bridge deposit', () => {
 
   it('shows a Relay deposit without its order as You send only, with the reason in yellow', () => {
     const root = render([RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT]);
-    expect(title(root)).toBe('Deposit to Relay');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toContain('USDC');
     expect(root.textContent).not.toContain('You get');
     expect(yellow(root)).toEqual([RELAY_HIDDEN]);
@@ -380,7 +389,7 @@ describe('TransactionDialog with a bridge deposit', () => {
       data: `0x1e04ce08${word(orderId)}${word(BASE_USDC)}${word('989680')}`,
     };
     const root = render([approve(store), deposit]);
-    expect(title(root)).toBe('Deposit to Across');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toMatch(/USDC.*−10/);
     expect(root.textContent).not.toContain('You get');
     expect(yellow(root)).toEqual([
@@ -392,9 +401,9 @@ describe('TransactionDialog with a bridge deposit', () => {
   it('shows a Relay deposit with its order like an Across one: the minimum via Relay on the other chain', () => {
     const capabilities = { jawRelayOrder: { optional: true, orderData: RELAY_USDC_ORDER } };
     const root = render([RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT], { capabilities });
-    expect(title(root)).toBe('Bridge to Arbitrum');
-    expect(column(root, 'You get via Relay')).toContain('≥ 9.7764');
-    expect(column(root, 'You get via Relay')).toContain('on Arbitrum');
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You get')).toContain('≥ 9.7764');
+    expect(column(root, 'You get')).toContain('on Arbitrum');
     expect(yellow(root)).toEqual([]);
     expect(red(root)).toEqual([]);
   });
@@ -405,9 +414,9 @@ describe('TransactionDialog with a bridge deposit', () => {
       walletAddress: RELAY_OTHER_RECIPIENT_DEPOSITOR,
       capabilities: { jawRelayOrder: { optional: true, orderData: RELAY_OTHER_RECIPIENT_ORDER } },
     });
-    expect(title(root)).toBe('Bridge to Arbitrum');
-    expect(column(root, 'They get via Relay')).toContain('≥ 1.9108');
-    expect(column(root, 'They get via Relay')).toContain('on Arbitrum');
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'They get')).toContain('≥ 1.9108');
+    expect(column(root, 'They get')).toContain('on Arbitrum');
     expect(yellow(root)).toEqual([`The recipient is not this account: ${recipient}.`]);
     expect(red(root)).toEqual([]);
   });
@@ -433,7 +442,7 @@ describe('TransactionDialog with a bridge deposit', () => {
   it('keeps the bridge view with no simulation notice when the simulation fails', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.prod], { assetPreviewError: true });
     expect(root.textContent).not.toContain('Could not simulate');
-    expect(column(root, 'You get via Across')).toContain('≥ 9.9609');
+    expect(column(root, 'You get')).toContain('≥ 9.9609');
   });
 });
 
@@ -461,7 +470,7 @@ describe('TransactionDialog notices around a bridge deposit', () => {
 
   it('names a call outside the bridge next to a clean looking deposit', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.prod, extraCall]);
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([OUTSIDE]);
     expect(red(root)).toEqual([]);
   });
@@ -481,7 +490,7 @@ describe('TransactionDialog notices around a bridge deposit', () => {
     const root = render([approve(SPOKE_POOL), ACROSS_CALLS.prod, extraCall]);
     const line = notice(root, OUTSIDE);
     expect(before(box(root, 'You send'), line)).toBe(true);
-    expect(before(box(root, 'You get via Across'), line)).toBe(true);
+    expect(before(box(root, 'You get'), line)).toBe(true);
   });
 
   it('keeps the header icon above You send', () => {
@@ -493,7 +502,7 @@ describe('TransactionDialog notices around a bridge deposit', () => {
   it('keeps the header icon when a readable deposit sits beside an approve it cannot read', () => {
     const odd = { ...RELAY_USDC_APPROVE, data: RELAY_USDC_APPROVE.data + '00' };
     const root = render([odd, RELAY_USDC_DEPOSIT]);
-    expect(title(root)).toBe('Deposit to Relay');
+    expect(title(root)).toBe('Swap');
     expect(headerIcons(root).map((e) => e.getAttribute('aria-label'))).toEqual([
       `This screen cannot read the approval in step 1. ${RAW}`,
     ]);
@@ -563,8 +572,8 @@ describe('TransactionDialog with a destination swap that pays the JAW fee', () =
     ['LiFi', ACROSS_CALLS.usdcToNvdaLifiFee, '≥ 431045955026407396 base units'],
   ])('reads as a bridge to Robinhood Chain through %s', (_, call, receive) => {
     const root = render([approve(SPOKE_POOL), call]);
-    expect(title(root)).toBe('Bridge to Robinhood Chain');
-    expect(column(root, 'They get via Across')).toContain(receive);
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'They get')).toContain(receive);
     expect(root.textContent).not.toContain(UNREADABLE);
     expect(red(root)).toEqual([]);
   });
@@ -587,6 +596,60 @@ describe('BridgeDetails', () => {
     expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Recipient', 'Fee']);
     expect(root.querySelector('[aria-label="Copy recipient"]')).not.toBeNull();
     expect(root.querySelector('[aria-label="Copy fee"]')).toBeNull();
+  });
+});
+
+describe('TransactionDialog names the provider of a swap it read, small, below the amounts', () => {
+  const providerLine = (root: HTMLElement) => root.querySelector('[data-bridge-provider]');
+  const headings = (root: HTMLElement) => [...root.querySelectorAll('.text-heading')].map((e) => e.textContent);
+
+  it.each([
+    ['an Across deposit', 'Across', () => render([approve(SPOKE_POOL), ACROSS_CALLS.prod])],
+    [
+      'a Relay deposit with its order',
+      'Relay',
+      () =>
+        render([RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT], {
+          capabilities: { jawRelayOrder: { optional: true, orderData: RELAY_USDC_ORDER } },
+        }),
+    ],
+    ['a Relay deposit without its order', 'Relay', () => render([RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT])],
+    [
+      'a same-chain Relay swap',
+      'Relay',
+      () => render([RELAY_SWAP_APPROVE, RELAY_SWAP], { walletAddress: RELAY_SWAP_ACCOUNT }),
+    ],
+  ])(
+    'for %s: title "Swap", one line "via %s" with its logo after You send, and no heading names it',
+    (_, name, show) => {
+      const root = show();
+      expect(title(root)).toBe('Swap');
+      const line = providerLine(root);
+      expect(line?.textContent).toBe(`via ${name}`);
+      const logo = line?.querySelector('img');
+      expect(logo?.getAttribute('src')).toMatch(/^data:image\/svg\+xml/);
+      expect(logo?.getAttribute('alt')).toBe('');
+      expect(before(box(root, 'You send'), line)).toBe(true);
+      expect(headings(root).some((h) => h?.includes('via'))).toBe(false);
+      expect(root.querySelectorAll('[data-bridge-provider]')).toHaveLength(1);
+    }
+  );
+
+  it('gives a lone call to the pinned Relay approval proxy the contract call title in a shape it does not read', () => {
+    const root = render([{ ...RELAY_SWAP, value: '0x1' }], { walletAddress: RELAY_SWAP_ACCOUNT });
+    // The mocked decoder names every call other than approve "deposit".
+    expect(title(root)).toBe('Deposit');
+    expect(providerLine(root)).toBeNull();
+  });
+
+  it('shows no provider when the bridge call could not be read', () => {
+    const root = render([approve(SPOKE_POOL), cut(ACROSS_CALLS.prod)]);
+    expect(providerLine(root)).toBeNull();
+  });
+
+  it('shows no provider on a call outside the bridges', () => {
+    const root = render([{ chainId: 8453, to: OTHER, value: '0x0', data: '0x12345678' }]);
+    expect(providerLine(root)).toBeNull();
   });
 });
 
@@ -643,7 +706,7 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
 
   it('shows the swap with no Details section, since it has no terms to list', () => {
     const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], { walletAddress: RELAY_SWAP_ACCOUNT });
-    expect(title(root)).toBe('Swap through Relay');
+    expect(title(root)).toBe('Swap');
     expect([...root.querySelectorAll('button')].map((b) => b.textContent)).not.toContain('Details');
   });
 
@@ -666,8 +729,27 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetsIn: [],
       assetPreviewSimulated: true,
     });
-    expect(title(root)).not.toBe('Swap through Relay');
-    expect(root.textContent).not.toContain('Swap through Relay');
+    expect(title(root)).not.toBe('Swap');
+    expect(root.textContent).not.toContain('via Relay');
+  });
+
+  it('titles a lone native-coin swap through the router "Swap", with ETH under You send and "via Relay"', () => {
+    const root = render([RELAY_NATIVE_SWAP], { walletAddress: RELAY_NATIVE_SWAP_ACCOUNT });
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You send')).toMatch(/ETH.*−0\.003/);
+    expect(root.querySelector('[data-bridge-provider]')?.textContent).toContain('via Relay');
+  });
+
+  it('gives a lone router call that pays another account the contract call title', () => {
+    const root = render([RELAY_NATIVE_SWAP], { walletAddress: OTHER });
+    expect(title(root)).toBe('Deposit');
+    expect(root.textContent).not.toContain('via Relay');
+  });
+
+  it('gives a lone proxy call whose inner call pays another address the contract call title', () => {
+    const root = render([payOut], { walletAddress: RELAY_SWAP_ACCOUNT });
+    expect(title(root)).toBe('Deposit');
+    expect(root.textContent).not.toContain('via Relay');
   });
 
   it('shows no receive side and no warning when the simulation sees nothing paid back to the account', () => {
@@ -677,10 +759,31 @@ describe('TransactionDialog with a same-chain Relay swap', () => {
       assetsIn: [],
       assetPreviewSimulated: true,
     });
-    expect(title(root)).toBe('Swap through Relay');
+    expect(title(root)).toBe('Swap');
     expect(root.textContent).not.toContain('You get');
     expect(root.textContent).not.toContain(NOTHING_ARRIVES);
     expect(root.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('shows an unpinned token and native dust that a clean simulation sees arrive, with no nothing-arrives note', () => {
+    const nvdaxIn: AssetDelta = {
+      address: '0x2222222222222222222222222222222222222222',
+      symbol: 'NVDAx',
+      decimals: 18,
+      diff: 5_000_000_000_000_000n,
+      direction: 'in',
+      amountFormatted: '0.005',
+      isNative: false,
+    };
+    const dustIn: AssetDelta = { ...ethIn, diff: 1n, amountFormatted: '0.000000000000000001' };
+    const root = render([RELAY_SWAP_APPROVE, RELAY_SWAP], {
+      walletAddress: RELAY_SWAP_ACCOUNT,
+      assetsOut: [usdcOut],
+      assetsIn: [nvdaxIn, dustIn],
+      assetPreviewSimulated: true,
+    });
+    expect(column(root, 'You get')).toContain('NVDAx');
+    expect(root.textContent).not.toContain(NOTHING_ARRIVES);
   });
 
   it('says nothing about what arrives while the simulation runs', () => {
@@ -731,11 +834,11 @@ describe('TransactionDialog prices on the generic screen', () => {
     expect(column(root, 'You get')).toContain('$10.00');
   });
 
-  it('does not price a token outside the table by the symbol it reports, and says so', async () => {
+  it('does not price a token outside the table by the symbol it reports, and adds no note', async () => {
     const root = await renderLive([plainCall], { assetsIn: [tokenIn(CHAIN_SOL, 'USDC')] });
     expect(column(root, 'You get')).toContain('USDC');
     expect(column(root, 'You get')).not.toContain('$');
-    expect(column(root, 'You get')).toContain('Unverified token, so no USD value.');
+    expect(column(root, 'You get')).not.toContain('Unverified token, so no USD value.');
   });
 });
 
@@ -768,7 +871,7 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
   it('shows the amount in the token units, with no notice about the token, and leaves Confirm enabled', async () => {
     chain.tokens[BOUGHT] = { symbol: 'AAPL', decimals: 18n };
     const root = await renderLive(batch);
-    const get = column(root, 'They get via Across');
+    const get = column(root, 'They get');
     expect(get).toContain('AAPL');
     expect(get).not.toContain('unverified');
     expect(get).toMatch(/≥ 0\.0128/);
@@ -781,16 +884,16 @@ describe('TransactionDialog with a bridge into a token outside the table', () =>
     expect(confirm(root).disabled).toBe(false);
   });
 
-  it('keeps Confirm disabled until the token answers', async () => {
+  it('leaves Confirm enabled while the token has not answered, showing base units', async () => {
     chain.hang = true;
     const root = await renderLive(batch);
-    expect(confirm(root).disabled).toBe(true);
-    expect(column(root, 'They get via Across')).toContain('base units');
+    expect(confirm(root).disabled).toBe(false);
+    expect(column(root, 'They get')).toContain('base units');
   });
 
   it('when the token cannot be read, then it reads in base units and Confirm is enabled', async () => {
     const root = await renderLive(batch);
-    expect(column(root, 'They get via Across')).toContain('≥ 12801829359864708 base units');
+    expect(column(root, 'They get')).toContain('≥ 12801829359864708 base units');
     expect(root.textContent).not.toContain('unverified');
     expect(root.textContent).not.toContain('does not know the token');
     expect(confirm(root).disabled).toBe(false);
@@ -983,10 +1086,10 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
 
   it('reads like a verified Relay order: the chain, at least the signed minimum, and no stated refund', async () => {
     const root = await checked(erc20);
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(title(root)).toBe('Swap');
     expect(column(root, 'You send')).toMatch(/USDC.*−10/);
-    expect(column(root, 'You get via Across')).toContain('≥ 9.89');
-    expect(column(root, 'You get via Across')).toContain('on Arbitrum');
+    expect(column(root, 'You get')).toContain('≥ 9.89');
+    expect(column(root, 'You get')).toContain('on Arbitrum');
     expect(yellow(root)).toEqual([]);
     expect(red(root)).toEqual([]);
     expect(await details(root)).toEqual(['Recipient: This account', 'Refund: Not stated', 'Order: 0xaba4…aec5']);
@@ -994,7 +1097,7 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
 
   it('names the chain a signed refund pays out on', async () => {
     const root = await checked(native);
-    expect(column(root, 'You get via Across')).toContain('≥ 0.0049');
+    expect(column(root, 'You get')).toContain('≥ 0.0049');
     expect(await details(root)).toEqual([
       'Recipient: This account',
       'Refund on Base: This account',
@@ -1006,7 +1109,7 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
     const [signedApprove] = erc20.calls;
     const reset = { ...signedApprove, data: `0x095ea7b3${word(signedApprove.data.slice(34, 74))}${word('0')}` };
     const root = await checked(erc20, { calls: [reset, ...erc20.calls] });
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([]);
     expect(red(root)).toEqual([]);
   });
@@ -1014,33 +1117,30 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
   it('reads a native deposit whose value arrives as a hex quantity', async () => {
     const [store] = native.calls;
     const root = await checked(native, { calls: [{ ...store, value: `0x${BigInt(store.value).toString(16)}` }] });
-    expect(title(root)).toBe('Bridge to Arbitrum');
-    expect(column(root, 'You get via Across')).toContain('≥ 0.0049');
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You get')).toContain('≥ 0.0049');
   });
 
   it('reads a token outside the table from its chain once the quote is verified', async () => {
     chain.tokens['0xd0601ce157db5bdc3162bbac2a2c8af5320d9eec'] = { symbol: 'AAPL', decimals: 18n };
     const root = await checked(robinhood);
-    expect(title(root)).toBe('Bridge to Robinhood Chain');
-    expect(column(root, 'You get via Across')).toMatch(/AAPL.*≥ 0\.3348/);
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You get')).toMatch(/AAPL.*≥ 0\.3348/);
     expect(yellow(root)).toEqual([]);
   });
 
-  it('keeps the terms hidden, as for a Relay order, when the token they pay out in cannot be read', async () => {
+  it('shows the terms with the amount in base units and no notice when the token they pay out in cannot be read', async () => {
     const root = await checked(robinhood);
-    expect(title(root)).toBe('Deposit to Across');
-    expect(yellow(root)).toEqual([
-      'This Across order includes an unrecognized token, so its terms are not shown.',
-      ACROSS_HIDDEN,
-    ]);
-    expect(root.textContent).not.toContain('You get');
-    expect(root.textContent).not.toContain('base units');
+    expect(title(root)).toBe('Swap');
+    expect(yellow(root)).toEqual([]);
+    expect(column(root, 'You get on Robinhood Chain')).toContain('≥ 334811360978098553 base units');
+    expect(column(root, 'You get on Robinhood Chain')).not.toContain('Could not read this token.');
   });
 
   it('falls back to the hidden-terms notice once the quote expires', async () => {
     vi.setSystemTime(Number(erc20.attestation.typedData.message.expiresAt) * 1000);
     const root = await checked(erc20);
-    expect(title(root)).toBe('Deposit to Across');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([ACROSS_HIDDEN]);
     expect(root.textContent).not.toContain('You get');
   });
@@ -1051,13 +1151,15 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(ACROSS_QUOTES_LIVE_AT);
     const root = await checked(erc20);
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(title(root)).toBe('Swap');
+    expect(column(root, 'You get')).toContain('on Arbitrum');
 
     const expiry = Number(erc20.attestation.typedData.message.expiresAt) * 1000;
     await act(async () => vi.advanceTimersByTime(expiry - 1000 - Date.now()));
-    expect(title(root)).toBe('Bridge to Arbitrum');
+    expect(column(root, 'You get')).toContain('on Arbitrum');
+    expect(yellow(root)).toEqual([]);
     await act(async () => vi.advanceTimersByTime(1000));
-    expect(title(root)).toBe('Deposit to Across');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([ACROSS_HIDDEN]);
     expect(root.textContent).not.toContain('You get');
     expect(confirm(root).disabled).toBe(false);
@@ -1076,13 +1178,13 @@ describe('TransactionDialog with an Across deposit and the quote Across signed f
       release();
       expect(await stale).toMatchObject({ orderId: erc20.attestation.typedData.message.orderId });
     });
-    expect(title(root)).toBe('Deposit to Across');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([ACROSS_HIDDEN]);
   });
 
   it('keeps the hidden-terms notice when the quote was not signed for this account', async () => {
     const root = await checked(erc20, { walletAddress: SIGNER });
-    expect(title(root)).toBe('Deposit to Across');
+    expect(title(root)).toBe('Swap');
     expect(yellow(root)).toEqual([ACROSS_HIDDEN]);
     expect(root.textContent).not.toContain('You get');
   });

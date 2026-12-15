@@ -25,11 +25,20 @@ import { TokenIcon } from '../TokenIcon';
 import { SubText } from '../SubText';
 import { AssetPreview } from './AssetPreview';
 import { callTitle } from './DecodedCalldata';
+import { screenTitle } from './screenTitle';
 import { resolveFeeBlock, SPEND_SHORT_ERROR } from '../../utils/transactionFailure';
 import { allowanceFlag } from '../../utils/allowances';
 import { isBlockingPermissionProblem, PERMISSION_PROBLEM_TEXT } from '../../utils/permissionExecution';
 import { LIFI_BLOCKED } from '../../utils/bridgeCalls/lifi';
-import { BatchStep, BridgeAlerts, BridgeDetails, BridgeNotices, NAME_SOURCES, SingleCallData } from './CallSections';
+import {
+  BatchStep,
+  BridgeAlerts,
+  BridgeDetails,
+  BridgeNotices,
+  NAME_SOURCES,
+  ProviderLine,
+  SingleCallData,
+} from './CallSections';
 import { SafeRequestCall, safeCallTarget } from '../SafeTxView';
 import { isKnownSafe, useSafeRead } from '../../hooks/useSafeRead';
 import { safeSummaryText } from '../../utils/safeTxText';
@@ -172,7 +181,7 @@ export const TransactionDialog = ({
     apiKey
   );
   // Under a permission the granter's funds move; until it is known, the batch is not read.
-  const { bridge, tokensAndQuoteChecked, lifiBlocked } = useBridgeBatch(
+  const { bridge, quoteChecked, lifiBlocked } = useBridgeBatch(
     bridgeContracts,
     transactions,
     isPermissioned ? onBehalfOf : walletAddress,
@@ -186,11 +195,15 @@ export const TransactionDialog = ({
     !erc20CannotPay &&
     !permissionBlocks &&
     bridgeSettled &&
-    tokensAndQuoteChecked &&
+    quoteChecked &&
     !lifiBlocked;
   const transfer = bridge?.transfer;
-  const title =
-    transfer?.title ?? (isNativeSend ? "You're Sending" : (callTitle(singleCallDecode) ?? 'Review Transaction'));
+  const title = screenTitle({
+    transfer: !!transfer,
+    nativeSend: isNativeSend,
+    intent: (isSingleCall && singleCallDecode.clearSigned?.intent) || null,
+    callName: isSingleCall ? callTitle(singleCallDecode) : null,
+  });
 
   // Allowances move no balance, so the asset preview can't show them: each call carries its own flag.
   const allowanceFlags = transactions.map(allowanceFlag);
@@ -337,9 +350,8 @@ export const TransactionDialog = ({
               )}
             </div>
 
-            {/* A certain revert named before signing — or, for a failed lookup, the honest
-                admission that we couldn't check. Only the former disables Confirm. */}
-            {permissionProblem && (
+            {/* A certain revert, named before signing. */}
+            {permissionProblem && isBlockingPermissionProblem(permissionProblem) && (
               <div>
                 <InlineWarning
                   text={PERMISSION_PROBLEM_TEXT[permissionProblem].text}
@@ -382,6 +394,8 @@ export const TransactionDialog = ({
                 apiKey={apiKey}
               />
             )}
+
+            {transfer && <ProviderLine provider={transfer.provider} />}
 
             {bridge && <BridgeNotices messages={bridge.notices} />}
 

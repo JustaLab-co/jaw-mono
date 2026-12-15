@@ -196,9 +196,11 @@ describe('Eip712Dialog, ERC-3009 payment', () => {
     ).toBeTruthy();
   });
 
-  it('flags a deadline already in the past', async () => {
+  it('shows a deadline already in the past as a plain date', async () => {
     await render(erc3009TypedData({ message: { validBefore: '1700000000' } }));
-    expect(rowOf('Valid until')?.querySelector('[aria-label="This date is in the past."]')).toBeTruthy();
+    expect(rowValue('Valid until')).toContain('2023');
+    expect(rowOf('Valid until')?.querySelector('[aria-label="This date is in the past."]')).toBeNull();
+    expect(rowOf('Valid until')?.querySelector('svg')).toBeNull();
   });
 
   it('shows a start date only when the authorization is not usable yet', async () => {

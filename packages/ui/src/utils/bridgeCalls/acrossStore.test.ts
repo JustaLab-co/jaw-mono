@@ -86,7 +86,6 @@ describe('given the Across v1 batch, approve to the prefunded store then store',
     expect(readBridgeBatch(contracts, [APPROVE, USDC_STORE], SIGNER)).toEqual({
       transfer: {
         provider: 'across',
-        title: 'Deposit to Across',
         send: expect.objectContaining({ amount: 5_000_000n }),
         origin: { name: 'Base', nativeSymbol: 'ETH' },
         details: [{ label: 'Order', value: '0x4336…fcb4', copy: ORDER_ID }],
@@ -99,7 +98,8 @@ describe('given the Across v1 batch, approve to the prefunded store then store',
 
   it('when the native store is alone, then the transfer shows with only the Across notice', () => {
     const batch = readBridgeBatch(contracts, [ETH_STORE], SIGNER);
-    expect(batch?.transfer?.title).toBe('Deposit to Across');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([ACROSS_HIDDEN]);
   });
 
@@ -123,13 +123,14 @@ describe('given the Across v1 batch and an order Across signed', () => {
 
   it('when it is the order the store names, then the screen shows the bridge it signed', () => {
     const batch = readBridgeBatch(contracts, [APPROVE, USDC_STORE], SIGNER, undefined, signed(ORDER_ID));
-    expect(batch?.transfer?.title).toBe('Bridge to Arbitrum');
+    expect(batch?.transfer?.destination?.name).toBe('Arbitrum');
     expect(batch?.notices).toEqual([]);
   });
 
   it('when it is another order, then the screen keeps the hidden terms notice', () => {
     const batch = readBridgeBatch(contracts, [APPROVE, USDC_STORE], SIGNER, undefined, signed(`0x${'ab'.repeat(32)}`));
-    expect(batch?.transfer?.title).toBe('Deposit to Across');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([ACROSS_HIDDEN]);
   });
 
@@ -140,7 +141,8 @@ describe('given the Across v1 batch and an order Across signed', () => {
     const refund = { recipient: SIGNER, tokens: chains.map((chainId) => ({ chainId, address: zeroAddress })) };
     const order = { ...signed(ORDER_ID), refund };
     const batch = readBridgeBatch(contracts, [APPROVE, USDC_STORE], SIGNER, undefined, order);
-    expect(batch?.transfer?.title).toBe('Deposit to Across');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.notices).toEqual([ACROSS_HIDDEN]);
     expect(batch?.transfer?.details.map((detail) => detail.value)).not.toContain('This account');
   });
@@ -148,7 +150,7 @@ describe('given the Across v1 batch and an order Across signed', () => {
   it('when its refund pays this account on Base, then the screen names that refund', () => {
     const refund = { recipient: SIGNER, tokens: [{ chainId: 8453, address: zeroAddress }] };
     const batch = readBridgeBatch(contracts, [APPROVE, USDC_STORE], SIGNER, undefined, { ...signed(ORDER_ID), refund });
-    expect(batch?.transfer?.title).toBe('Bridge to Arbitrum');
+    expect(batch?.transfer?.destination?.name).toBe('Arbitrum');
     expect(batch?.transfer?.details).toContainEqual({ label: 'Refund on Base', value: 'This account', copy: SIGNER });
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ethAddress, formatUnits, zeroAddress } from 'viem';
 import { ArrowDownLeft, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { AssetDelta, formatAssetAmount } from '../../utils/assetPreview';
-import { PROVIDER_NAME, type BridgeTransfer, type ChainLabel } from '../../utils/bridgeCalls/transfer';
+import type { BridgeTransfer, ChainLabel } from '../../utils/bridgeCalls/transfer';
 import { pinnedSymbol, pinnedToken, type Received, type Token, type TokenAmount } from '../../utils/bridgeCalls/view';
 import type { BridgeContracts } from '../../utils/bridgeCalls/table';
 import { useChainIcons } from '../../hooks/useChainIcons';
@@ -92,7 +92,6 @@ function AssetRow({
   price,
   chain,
   prefix,
-  withheld,
   lookalike,
 }: {
   delta: AssetDelta;
@@ -102,8 +101,6 @@ function AssetRow({
   chain?: ChainBadge;
   /** Replaces the sign, for a figure that is a bound rather than an exact amount. */
   prefix?: string;
-  /** Its symbol has a price, but the token is not pinned, so the price is not shown. */
-  withheld?: boolean;
   /** Not pinned, yet it calls itself after a token that is, or after the native coin. */
   lookalike?: boolean;
 }) {
@@ -155,9 +152,7 @@ function AssetRow({
           amount
         )}
         {usd > 0 && <span className="text-muted-foreground text-body-xs">{formatUsd(usd)}</span>}
-        {delta.baseUnits && <RowNote>Could not read the decimals.</RowNote>}
       </div>
-      {withheld && <span className="text-muted-foreground text-body-xs basis-full text-right">{UNPRICED}</span>}
       {lookalike && <span className="text-muted-foreground text-body-xs basis-full text-right">{LOOKALIKE}</span>}
     </div>
   );
@@ -177,9 +172,7 @@ function DeltaColumn({
   onBehalf,
   chain,
   heading,
-  via,
   prefix,
-  noteWithheld,
   namesPinned,
   children,
 }: {
@@ -191,13 +184,9 @@ function DeltaColumn({
   /** The balances belong to another account (a permissioned execution), so not "you". */
   onBehalf?: boolean;
   chain?: ChainBadge;
-  /** Replaces the default heading, for funds that go to someone else. */
+  /** Replaces the default heading, for funds that go to someone else or land on another chain. */
   heading?: string;
-  /** The bridge that carries the funds, named in the heading. */
-  via?: string;
   prefix?: string;
-  /** Say so on a row whose symbol has a price that is not shown. */
-  noteWithheld?: boolean;
   /** Whether a symbol is pinned on this column's chain, to mark an unverified row that takes one. */
   namesPinned?: (symbol: string) => boolean;
   children?: ReactNode;
@@ -215,15 +204,8 @@ function DeltaColumn({
         <Arrow className={`size-3 flex-none ${out ? 'text-negative' : 'text-positive'}`} strokeWidth={2.7} />
         {/* Under a permission the funds move from the granter, not the signer reading this —
             the subject is dropped and the "On behalf of" row above says whose they are. */}
-        <span className="text-foreground text-heading flex min-w-0 items-baseline gap-1 whitespace-nowrap">
-          <span className="min-w-0 truncate">{title}</span>
-          {via && (
-            <>
-              {' '}
-              <span className="text-muted-foreground text-body-xs min-w-0 shrink-[100] truncate">via {via}</span>
-            </>
-          )}
-        </span>
+        {/* Wraps rather than truncates, so a long destination chain stays readable on a phone. */}
+        <span className="text-foreground text-heading min-w-0">{title}</span>
         {overflow > 0 && (
           <button
             type="button"
@@ -248,7 +230,6 @@ function DeltaColumn({
               price={d.unverified ? undefined : price}
               chain={chain}
               prefix={prefix}
-              withheld={noteWithheld && d.unverified && price > 0}
               lookalike={d.unverified && !!d.symbol && !!namesPinned?.(d.symbol)}
             />
           );
@@ -259,8 +240,6 @@ function DeltaColumn({
 }
 
 const SIMULATED_ONLY = 'Simulated, not guaranteed.';
-
-const UNPRICED = 'Unverified token, so no USD value.';
 
 const LOOKALIKE = 'Unverified token.';
 
@@ -363,7 +342,7 @@ function BridgeColumns({
   onBehalf?: boolean;
 }) {
   const icons = useChainIcons(apiKey);
-  const { send, receive, provider, otherRecipient } = bridge;
+  const { send, receive, otherRecipient } = bridge;
   const crossChain = !!receive && receive.amount.chainId !== send.chainId;
   const badge = (label: ChainLabel | undefined, chainId: number) =>
     crossChain && label ? { name: label.name, icon: icons[chainId] } : undefined;
@@ -371,6 +350,11 @@ function BridgeColumns({
   const destination = receive?.amount.chainId;
   const namesPinnedOn = (chainId: number) => (symbol: string) =>
     !!contracts && pinnedSymbol(contracts, chainId, symbol);
+  // The badge is only an icon, so the heading names the chain the funds land on.
+  const landsOn = crossChain && bridge.destination ? ` on ${bridge.destination.name}` : '';
+  let getHeading: string | undefined;
+  if (otherRecipient) getHeading = `They get${landsOn}`;
+  else if (landsOn && !columnProps.onBehalf) getHeading = `You get${landsOn}`;
 
   return (
     <div className="flex items-stretch gap-3">
@@ -384,7 +368,6 @@ function BridgeColumns({
         {out.length === 0 && (
           <PlainRow chainId={send.chainId} token={send.token} chain={origin}>
             <span className="text-value text-negative break-all font-mono">−{send.amount.toString()} base units</span>
-            <RowNote>Could not read this token.</RowNote>
           </PlainRow>
         )}
       </DeltaColumn>
@@ -398,8 +381,7 @@ function BridgeColumns({
           direction="in"
           deltas={received}
           chain={badge(bridge.destination, destination)}
-          heading={otherRecipient && 'They get'}
-          via={PROVIDER_NAME[provider]}
+          heading={getHeading}
           prefix="≥ "
           namesPinned={namesPinnedOn(destination)}
           {...columnProps}
@@ -411,7 +393,6 @@ function BridgeColumns({
               <span className="text-value text-positive break-all font-mono">
                 ≥ <SubText>{`${receive.amount.amount} base units`}</SubText>
               </span>
-              <RowNote>Could not read this token.</RowNote>
             </PlainRow>
           )}
         </DeltaColumn>
@@ -515,8 +496,8 @@ export const AssetPreview = ({
   // the full width rather than leaving a gap.
   return (
     <div className="flex items-stretch gap-3">
-      {genericOut.length > 0 && <DeltaColumn direction="out" deltas={genericOut} noteWithheld {...columnProps} />}
-      {genericIn.length > 0 && <DeltaColumn direction="in" deltas={genericIn} noteWithheld {...columnProps} />}
+      {genericOut.length > 0 && <DeltaColumn direction="out" deltas={genericOut} {...columnProps} />}
+      {genericIn.length > 0 && <DeltaColumn direction="in" deltas={genericIn} {...columnProps} />}
     </div>
   );
 };

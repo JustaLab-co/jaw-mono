@@ -19,11 +19,14 @@ describe('formatValue — a start date is not a warning', () => {
     }
   });
 
-  it('still warns on a deadline in the past', () => {
-    expect(formatValue('uint256', twoDaysAgo, 'validBefore')).toMatchObject({
-      tone: 'expired',
-      note: 'This date is in the past.',
-    });
+  it('shows a deadline in the past, or more than a year ahead, as a plain date', () => {
+    const inTwoYears = String(Math.floor(Date.now() / 1000) + 2 * 365 * 24 * 60 * 60);
+    for (const raw of [twoDaysAgo, inTwoYears]) {
+      const leaf = formatValue('uint256', raw, 'validBefore');
+      expect(leaf.copyValue).toBe(raw);
+      expect(leaf.tone).toBeUndefined();
+      expect(leaf.note).toBeUndefined();
+    }
   });
 
   it('shows a start of 0 as "Immediately", not the number 0', () => {
