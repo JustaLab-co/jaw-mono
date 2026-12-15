@@ -16,6 +16,9 @@
     "sharedGlobals": ["{workspaceRoot}/.github/workflows/ci.yml"]
   },
   "targetDefaults": {
+    "typecheck": {
+      "inputs": ["default", "^production"]
+    },
     "test": {
       "dependsOn": ["^generate-sdk-info", "^build"]
     },

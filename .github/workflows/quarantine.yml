@@ -1,0 +1,53 @@
+# from ci-checks@cca68ba workflows/quarantine.yml
+# Keeps skipped tests visible. Every test skipped outright needs an entry in
+# quarantine.json with an issue, an owner and a deadline; an expired entry,
+# more than 3 entries, or a test retry setting above 0 is flagged. Skips
+# behind a condition (skipIf, test.skip(cond, reason)) do not count.
+# Findings warn; add --mode block to fail the job.
+#
+# The tests and quarantine.json come from the PR, since quarantining a test
+# edits both. The script runs from the base commit, so a PR cannot loosen the
+# copy that checks it, except the PR that adds it, which runs its own copy.
+# This file itself comes from the PR, so the ruleset should require review of
+# .github/.
+
+name: Quarantine
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  quarantine:
+    name: Quarantine
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Checked out after the PR, which would otherwise clean it away.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .quarantine-base
+          persist-credentials: false
+          sparse-checkout: tools/quarantine
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check quarantine
+        run: |
+          script=.quarantine-base/tools/quarantine/quarantine-check.mjs
+          [ -f "$script" ] || script=tools/quarantine/quarantine-check.mjs
+          [ -f "$script" ] || { echo "::error::tools/quarantine/quarantine-check.mjs is missing"; exit 2; }
+          node "$script"

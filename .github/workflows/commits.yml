@@ -1,0 +1,71 @@
+# from ci-checks@d721340 workflows/commits.yml
+# Checks the messages of the commits a PR adds, for commits the owner wrote:
+# a conventional header, at most 10 words in the subject, no body, and no AI
+# trailer or session link. Teammates' commits and merge commits are not
+# checked; a commit with no linked GitHub user gets ai-attribution only.
+# ai-attribution fails the job; every other rule warns.
+#
+# The commits are read with gh, so the PR's files are never run. The script
+# runs from the base commit, so a PR cannot loosen the copy that checks it,
+# except the PR that adds it, which runs its own copy.
+#
+# Before turning a rule to block, replay it over past commits from a clone:
+#   node tools/commits/check-commits.mjs --replay <owner/repo> --since <YYYY-MM-DD> --ref main --owner <login>
+
+name: Commits
+
+on:
+  pull_request:
+    # edited covers a change of base branch, which changes the commit list.
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  commits:
+    name: Commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # list the PR's commits
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            tools/commits
+            commitlint.config.mjs
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+          sparse-checkout: tools/commits
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      # The allowed scopes are the scope-enum of commitlint.config.mjs on the
+      # base commit, read by tools/commits/scopes.mjs. pr-title.yml reads the
+      # same copy, so a scope a PR adds is allowed in its title and commits
+      # once it merges.
+      - name: Check commit messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          script=base/tools/commits/check-commits.mjs
+          [ -f "$script" ] || script=head/tools/commits/check-commits.mjs
+          [ -f "$script" ] || { echo "::error::tools/commits/check-commits.mjs is missing"; exit 2; }
+          # Not piped, so a failure to read the config fails the step.
+          scopes=$(node "$(dirname "$script")/scopes.mjs" base/commitlint.config.mjs)
+          scopes=$(paste -sd, - <<< "$scopes")
+          node "$script" --owner mariano-aguero --scopes "$scopes" --block ai-attribution
