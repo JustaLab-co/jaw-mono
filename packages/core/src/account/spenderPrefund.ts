@@ -41,8 +41,9 @@ import { withApprovalMargin } from './erc20Paymaster.js';
  * the requester wrote. The paymaster's exchange rate turns this into that token.
  *
  * Priced with the approval margin it is also the gate: a permission whose
- * allowance is under it is too tight to fund, since the spender could not
- * cover the approve the paymaster checks for this operation.
+ * allowance is under it is too tight to fund. In an ERC-20 the spender could not
+ * cover the approve the paymaster checks for this operation; a native permission
+ * is held to the same bar.
  */
 const DISCONNECT_OP_GAS = 860_000n;
 
@@ -133,8 +134,8 @@ export interface SpenderPrefund {
 /**
  * What `quoteSpenderPrefund` found. `transfer` is one to show and send.
  * `below-one-operation` is the decline a person can act on, by granting more:
- * the allowance is under what one operation costs, so no transfer the
- * permission allows could fund the session.
+ * the allowance is under what one operation costs with the approval margin, so
+ * no transfer the permission allows could fund the session.
  */
 export type SpenderPrefundQuote =
     | ({ kind: 'transfer' } & SpenderPrefund)

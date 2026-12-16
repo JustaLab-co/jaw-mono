@@ -177,17 +177,17 @@ describe('quoteSpenderPrefund', () => {
     // the permission, in the one case where the session could not have run on it
     // anyway. Said rather than silent: it is the decline a person can act on.
     it('names the decline when one operation costs more than the permission allows', async () => {
-        const mainnetGas = 30_000_000_000n; // 30 gwei
+        const mainnetMaxFee = 30_000_000_000n; // 30 gwei
         const result = await quote(
             usdcSpend, // 10 USDC per day
-            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(mainnetGas))
+            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(mainnetMaxFee))
         );
 
         expect(result).toEqual({
             kind: 'below-one-operation',
             token: USDC,
             allowance: 10_000_000n,
-            operationCost: gateAt(mainnetGas),
+            operationCost: gateAt(mainnetMaxFee),
         });
     });
 
@@ -331,8 +331,9 @@ describe('quoteSpenderPrefund', () => {
     });
 
     it('holds a native prefund to the native allowance', async () => {
-        // Wei to wei, and no postOp without a paymaster.
-        const NATIVE_GATE = gateAt(MAX_FEE, 10n ** 18n, 0n);
+        // 860k gas at the 0.002 gwei max fee, wei to wei and no postOp without a
+        // paymaster, with the same 1.25 margin.
+        const NATIVE_GATE = 2_150_000_000_000n;
         const tight: PermissionsDetail = {
             spends: [{ token: NATIVE_TOKEN, allowance: (NATIVE_GATE - 1n).toString(), unit: 'day' as never }],
         };
