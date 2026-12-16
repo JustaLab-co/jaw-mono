@@ -237,11 +237,24 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     if (ceiling === null) return null;
     const floor = prefundFloor(args.chainId, token);
 
+    // What goes out, once it is known: nothing to a spender that still holds it
+    // from the last grant (the CLI re-grants to the same key whenever it
+    // recreates a session), and nothing the account could not send. The fee
+    // comes on top of this and is checked at the grant.
+    const send = async (amount: bigint): Promise<SpenderPrefundQuote | null> => {
+        if (amount === 0n) return null;
+        if ((await args.read.balanceOf(token, args.spender)) >= amount) return null;
+        if ((await args.read.balanceOf(token, args.account)) < amount) return null;
+        return { kind: 'transfer', token, spender: args.spender, amount };
+    };
+
     // `exchangeRate` is wei to the token's smallest unit, which is what turns
     // an amount of gas into an amount of this token on this chain right now.
     // Native gas needs no paymaster, so there is no postOp on top.
     const quote = isNative(token) ? { exchangeRate: 10n ** 18n, postOpGas: 0n } : await args.read.paymasterQuote(token);
-    if (quote === null) return null;
+    // The fixed USDC prefund needs no price, so a paymaster that will not quote
+    // does not hold it back.
+    if (quote === null) return floor > 0n ? await send(floor) : null;
     const maxFeePerGas = await args.read.maxFeePerGas();
     // Multiplied before dividing, every time: the rate is wei to the token's
     // smallest unit, so a per-gas price rounds to zero on a cheap chain.
@@ -251,31 +264,21 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // A permission that cannot cover one operation is one no transfer can fix:
     // the spender would hold the whole allowance, outside the permission where
     // nothing meters it, and still not land an op. Refused rather than trimmed
-    // to the allowance, which is what sent all of it. A fixed USDC prefund lands
-    // the op whatever the allowance, while it covers it.
+    // to the allowance, which is what sent all of it.
+    //
+    // Not for the fixed USDC prefund: it goes out whatever the fee is at the
+    // grant, the session waits out a spike, and declining it would leave the
+    // spender with nothing at all.
     const operationCost = withApprovalMargin(priceOf(disconnectGas));
-    if (operationCost > larger(ceiling, floor)) {
+    if (floor === 0n && operationCost > ceiling) {
         return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
     }
 
-    // It can cover an operation, so ask for the paymaster's max for a disconnect
-    // with its margin, and settle for the allowance. Trimming here funds a
-    // session that runs. Never under the fixed USDC prefund.
+    // Ask for the paymaster's max for a disconnect with its margin, and settle
+    // for the allowance. Trimming here funds a session that runs. Never under
+    // the fixed USDC prefund.
     const priced = priceOf(disconnectGas * PREFUND_MARGIN);
-    const amount = larger(priced < ceiling ? priced : ceiling, floor);
-    if (amount === 0n) return null;
-
-    // Re-granting to the same spender, which the CLI does whenever a session is
-    // recreated with the same key. It still holds the last one.
-    const spenderBalance = await args.read.balanceOf(token, args.spender);
-    if (spenderBalance >= amount) return null;
-
-    // Nothing to show for a transfer the account could not make. The fee comes
-    // on top of this and is checked at the grant.
-    const accountBalance = await args.read.balanceOf(token, args.account);
-    if (accountBalance < amount) return null;
-
-    return { kind: 'transfer', token, spender: args.spender, amount };
+    return await send(larger(priced < ceiling ? priced : ceiling, floor));
 }
 
 /** The transfer a prefund sends, for the grant and for estimating it. */
@@ -324,11 +327,8 @@ export async function checkSpenderPrefund(args: PrefundCheckArgs): Promise<{ to:
         throw new Error(`The spender prefund is in ${prefund.token}, which is not the token this permission spends.`);
     }
     const ceiling = ceilingFor(args.permissions, token);
-    if (
-        prefund.amount <= 0n ||
-        ceiling === null ||
-        prefund.amount > larger(ceiling, prefundFloor(args.chainId, token))
-    ) {
+    const floor = prefundFloor(args.chainId, token);
+    if (prefund.amount <= 0n || ceiling === null || prefund.amount > larger(ceiling, floor)) {
         throw new Error('The spender prefund is larger than the permission allows.');
     }
 
