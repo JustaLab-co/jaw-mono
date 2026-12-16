@@ -253,8 +253,8 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // Native gas needs no paymaster, so there is no postOp on top.
     const quote = isNative(token) ? { exchangeRate: 10n ** 18n, postOpGas: 0n } : await args.read.paymasterQuote(token);
     // The fixed USDC prefund needs no price, so a paymaster that will not quote
-    // does not hold it back.
-    if (quote === null) return floor > 0n ? await send(floor) : null;
+    // does not hold it back. Any other token has no floor, and sends nothing.
+    if (quote === null) return await send(floor);
     const maxFeePerGas = await args.read.maxFeePerGas();
     // Multiplied before dividing, every time: the rate is wei to the token's
     // smallest unit, so a per-gas price rounds to zero on a cheap chain.
