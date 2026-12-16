@@ -56,10 +56,10 @@ const DISCONNECT_OP_GAS = 860_000n;
  * What the prefund sends over the paymaster's max for that operation at the
  * grant's prices. The disconnect comes later, at whatever the max fee is then,
  * and the paymaster refuses an op whose allowance is under the max it computes
- * when it signs. On Base Sepolia the max fee went from 14e6 to 32e6 between
- * reads, 2.3 times, and a payer sized at the gas price was refused for 35,931
- * holding 19,247. Three times covers that swing. What the spender does not
- * spend is returned at disconnect.
+ * when it signs. On Base Sepolia the max fee was seen at 32e6 and at 14e6 on
+ * different days, 2.3 times apart, and a payer sized at the gas price was
+ * refused for 35,931 holding 19,247. Three times covers that spread. What the
+ * spender does not spend is returned at disconnect.
  */
 const PREFUND_MARGIN = 3n;
 

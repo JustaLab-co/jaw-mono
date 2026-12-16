@@ -114,10 +114,10 @@ describe('quoteSpenderPrefund', () => {
 
     // Base Sepolia, measured 2026-12-16 with a fresh spender: first op with the
     // 7702 authorization, one revoke and the approve. The old sizing sent 17,432
-    // at these reads; the paymaster's max for that op at the max fee a later
-    // disconnect carried (32e6) was 38,358, and the recorded refusal asked for
-    // 35,931 against 19,247 held.
-    it('covers the paymaster max of a disconnect after the max fee more than doubles', async () => {
+    // at these reads. The same op measured 38,358 at a max fee of 32e6, the level
+    // an earlier run disconnected at, where the recorded refusal asked for 35,931
+    // against 19,247 held.
+    it('covers the paymaster max of a disconnect at a max fee 2.3 times higher', async () => {
         const rate = 1_452_725_194n;
         const result = await quote(
             { spends: [{ token: USDC, allowance: '10000000', unit: 'day' as never }] },
