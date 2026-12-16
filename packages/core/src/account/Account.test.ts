@@ -2215,8 +2215,10 @@ describe('Account — prefunding the spender in the grant', () => {
     async function makeAccount({
         balance = 5_000_000n,
         walletPaymasterUrl = PAYMASTER_URL,
+        chainId = 1,
     }: {
         balance?: bigint;
+        chainId?: number;
         /**
          * The chain's paymaster, which arrives on the request from the dapp's
          * own config. Null is the CLI bridge, which sends none.
@@ -2251,7 +2253,7 @@ describe('Account — prefunding the spender in the grant', () => {
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
 
         return await Account.fromLocalAccount(
-            { chainId: 1, apiKey: 'test', paymasterUrl: walletPaymasterUrl ?? undefined } as never,
+            { chainId, apiKey: 'test', paymasterUrl: walletPaymasterUrl ?? undefined } as never,
             { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
         );
     }
@@ -2365,13 +2367,13 @@ describe('Account — prefunding the spender in the grant', () => {
     // Celo and Linea carry their own fee rules in the viem chain, and a send
     // estimates with them, so the quote has to as well.
     it('estimates the max fee on the listed viem chain', async () => {
-        const account = await makeAccount();
+        const account = await makeAccount({ chainId: 11155111 });
         await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never);
         const client = vi.mocked(createPublicClient)({} as never) as unknown as {
             estimateFeesPerGas: ReturnType<typeof vi.fn>;
         };
 
-        const listed = { id: 1, name: 'Ethereum' };
+        const listed = { id: 11155111, name: 'Sepolia' };
         expect(vi.mocked(createPublicClient)).toHaveBeenCalledWith(expect.objectContaining({ chain: listed }));
         expect(client.estimateFeesPerGas).toHaveBeenCalledWith(expect.objectContaining({ type: 'eip1559' }));
     });
