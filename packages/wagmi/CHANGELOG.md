@@ -1,3 +1,17 @@
+## 1.3.3 (2026-12-16)
+
+### 🩹 Fixes
+
+- **wagmi:** keep the chain id error as cause on reconnect ([#768](https://github.com/JustaLab-co/jaw-mono/pull/768))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.21.2
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.3.2 (2026-12-15)
 
 ### 🩹 Fixes
