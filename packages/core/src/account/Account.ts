@@ -138,7 +138,8 @@ export interface SendCallsOptions {
      * The EntryPoint nonce key (uint192) to send the userOp under, at that
      * key's next sequence. Without it each op gets a fresh key, so two sends of
      * the same intent can both land. Under one key only one op per sequence
-     * can land.
+     * can land. Key 9999 is the account's replayable key, which it refuses for
+     * these calls.
      */
     nonceKey?: bigint;
 }

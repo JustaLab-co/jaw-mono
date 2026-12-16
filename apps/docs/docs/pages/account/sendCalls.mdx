@@ -51,7 +51,7 @@ interface SendCallsOptions {
 
 `onSigned` is called with the userOp hash once the userOp is signed and before it goes to the bundler. It is awaited, and a rejection stops the send. Record the hash here when you need to find the operation on chain even if the bundler's answer is lost.
 
-`nonceKey` sends the userOp under that EntryPoint nonce key (a `uint192`), at the key's next sequence. By default every send uses a fresh key, so two sends of the same intent can both land. Under one key, only one op per sequence can land: retrying with the same key is safe, and the bundler refuses a second op at a sequence it already holds with `-32602` (`User op cannot be replaced: fee too low`). Once an op lands, `EntryPoint.getNonce(account, key)` has moved past that sequence.
+`nonceKey` sends the userOp under that EntryPoint nonce key (a `uint192`), at the key's next sequence. By default every send uses a fresh key, so two sends of the same intent can both land. Under one key, only one op per sequence can land: retrying with the same key is safe, and the bundler refuses a second op at a sequence it already holds with `-32602` (`User op cannot be replaced: fee too low`). Once an op lands, `EntryPoint.getNonce(account, key)` has moved past that sequence. Do not use key `9999`: the account reserves it for replayable calls and refuses it here.
 
 ### paymasterUrlOverride (optional)
 
