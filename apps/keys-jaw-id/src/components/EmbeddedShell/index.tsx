@@ -101,8 +101,8 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
   // iframe, so the request continues in a popup. The SDK opens it from the
   // host page, which shares the user activation of the click that started the
   // prompt: while that activation lasts (5s in Chromium) the popup opens with
-  // no further click, measured in Chromium and Brave. Later than that it would
-  // be blocked and the request would fail, so the user gets a button instead.
+  // no further click. Later than that it would be blocked and the request
+  // would fail, so the user gets a button instead.
   // A refused create keeps the create view in the popup.
   useEffect(() => {
     // No credentials container outside a secure context: nothing to hold.
