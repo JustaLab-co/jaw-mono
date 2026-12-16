@@ -2514,7 +2514,9 @@ describe('Account — prefunding the spender in the grant', () => {
             const { grantPermissions } = await import('../rpc/permissions.js');
             await grantSmall(await makeAccount({ chainId: 84532 }), 81_250n);
 
-            expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[8]).toEqual([spenderPrefundCall(prefundOf(81_250n))]);
+            expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[8]).toEqual([
+                spenderPrefundCall(prefundOf(81_250n)),
+            ]);
         });
 
         it('refuses one unit more, before sending', async () => {

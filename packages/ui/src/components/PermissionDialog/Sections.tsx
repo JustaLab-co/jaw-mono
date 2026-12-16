@@ -136,7 +136,7 @@ function SpendRow({
 /**
  * The transfer a grant sends to the spender on top of the permission. Its own section rather
  * than a spend row: a limit is something the spender may do later, this leaves the account the
- * moment the grant lands, and revoking the permission does not bring it back.
+ * moment the grant lands, can be more than the limit, and only a disconnect brings it back.
  */
 export function SpenderPrefundNotice({
   prefund,
@@ -179,8 +179,9 @@ export function SpenderPrefundNotice({
           {prefund.amount} {prefund.symbol}
         </span>
         <span className="text-muted-foreground text-body-sm">
-          So the spender can pay fees for its first transactions. It leaves your account immediately, and revoking the
-          permission doesn&apos;t return it.
+          A separate transfer, on top of the spend limit, so the spender can pay its own fees. It leaves your account
+          now. What it doesn&apos;t use is returned to your account when the session disconnects. Revoking the
+          permission alone doesn&apos;t return it.
         </span>
       </div>
     </div>

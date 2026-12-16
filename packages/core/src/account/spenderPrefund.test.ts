@@ -765,7 +765,12 @@ describe('the USDC prefund on Base', () => {
     // allowance and the fixed amount, nothing the grant sends could land it.
     it('declines when one operation costs more than the allowance and the prefund', async () => {
         const result = await quote(allowing(22_000n), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(40_000_000n)));
-        expect(result).toEqual({ kind: 'below-one-operation', token: USDC, allowance: 22_000n, operationCost: 132_000n });
+        expect(result).toEqual({
+            kind: 'below-one-operation',
+            token: USDC,
+            allowance: 22_000n,
+            operationCost: 132_000n,
+        });
     });
 
     // A million gas at a max fee of one wei, so the rate sets the op's cost to the unit.
@@ -773,7 +778,10 @@ describe('the USDC prefund on Base', () => {
         const at = (rate: bigint) =>
             reader(
                 { [ACCOUNT]: 10n ** 30n },
-                { maxFeePerGas: async () => 1n, paymasterQuote: async () => ({ exchangeRate: rate, postOpGas: 140_000n }) }
+                {
+                    maxFeePerGas: async () => 1n,
+                    paymasterQuote: async () => ({ exchangeRate: rate, postOpGas: 140_000n }),
+                }
             );
         expect(gateAt(1n, 65_000n * 10n ** 12n, 140_000n)).toBe(81_250n);
         expect(await quote(allowing(1n), at(65_000n * 10n ** 12n))).toMatchObject({ kind: 'transfer' });
@@ -786,7 +794,10 @@ describe('the USDC prefund on Base', () => {
                 fc.bigInt({ min: 1n, max: 2n ** 200n }),
                 fc.bigInt({ min: 1n, max: 10n ** 12n }),
                 async (allowance, maxFee) => {
-                    const result = await quote(allowing(allowance), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(maxFee)));
+                    const result = await quote(
+                        allowing(allowance),
+                        reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(maxFee))
+                    );
                     if (result?.kind !== 'transfer') return;
                     expect(result.amount).toBeGreaterThanOrEqual(81_250n);
                     expect(result.amount <= (allowance > 81_250n ? allowance : 81_250n)).toBe(true);

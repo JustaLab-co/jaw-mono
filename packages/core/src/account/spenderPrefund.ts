@@ -59,6 +59,33 @@ const DISCONNECT_OP_GAS = 860_000n;
 const PREFUND_MARGIN = 3n;
 
 /**
+ * The least a USDC grant on Base sends, whatever its allowance: what the JAW
+ * server keeps at the payer for a session's first op (50,000 units) and then for
+ * a delegated disconnect at its ceiling (25,000 with a 1.25 margin, 31,250).
+ * Below it a first op that is also the disconnect cannot sweep in one op.
+ *
+ * A fixed number of the token is safe here and nowhere else, because USDC is a
+ * known dollar and the server's reserves are written in it. It goes out as its
+ * own transfer on the grant screen, can be more than the allowance, and comes
+ * back at disconnect with whatever the session did not spend.
+ */
+const USDC_PREFUND = 81_250n;
+
+/** Circle's USDC on the chains the JAW server runs sessions on. */
+const USDC_BY_CHAIN: Record<number, Address> = {
+    8453: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    84532: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
+};
+
+/** The fixed least a prefund in `token` sends on `chainId`, or 0 when it is sized from gas alone. */
+function prefundFloor(chainId: number, token: Address): bigint {
+    const usdc = USDC_BY_CHAIN[chainId];
+    return usdc && isSameToken(usdc, token) ? USDC_PREFUND : 0n;
+}
+
+const larger = (a: bigint, b: bigint) => (a > b ? a : b);
+
+/**
  * The ceiling on what the prefund may move, and the reason it is the
  * permission's own allowance rather than a number.
  *
@@ -97,6 +124,9 @@ const PREFUND_MARGIN = 3n;
  *
  * A permission too tight to cover one operation is refused outright by
  * `quoteSpenderPrefund` rather than trimmed to it.
+ *
+ * USDC on Base is the exception, see `USDC_PREFUND`: the ceiling bounds what is
+ * priced from gas, and the fixed amount goes out even above it.
  */
 function ceilingFor(permissions: PermissionsDetail, token: Address): bigint | null {
     let tightest: bigint | null = null;
@@ -178,6 +208,8 @@ export interface PrefundReader {
 }
 
 export interface PrefundQuoteArgs {
+    /** The chain the grant lands on, which decides whether `USDC_PREFUND` applies. */
+    chainId: number;
     /** The account granting the permission, which the transfer comes out of. */
     account: Address;
     /** The address being approved as spender, and the only possible destination. */
@@ -203,6 +235,7 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
 
     const ceiling = ceilingFor(args.permissions, token);
     if (ceiling === null) return null;
+    const floor = prefundFloor(args.chainId, token);
 
     // `exchangeRate` is wei to the token's smallest unit, which is what turns
     // an amount of gas into an amount of this token on this chain right now.
@@ -218,17 +251,18 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // A permission that cannot cover one operation is one no transfer can fix:
     // the spender would hold the whole allowance, outside the permission where
     // nothing meters it, and still not land an op. Refused rather than trimmed
-    // to the allowance, which is what sent all of it.
+    // to the allowance, which is what sent all of it. A fixed USDC prefund lands
+    // the op whatever the allowance, while it covers it.
     const operationCost = withApprovalMargin(priceOf(disconnectGas));
-    if (operationCost > ceiling) {
+    if (operationCost > larger(ceiling, floor)) {
         return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
     }
 
     // It can cover an operation, so ask for the paymaster's max for a disconnect
     // with its margin, and settle for the allowance. Trimming here funds a
-    // session that runs.
+    // session that runs. Never under the fixed USDC prefund.
     const priced = priceOf(disconnectGas * PREFUND_MARGIN);
-    const amount = priced < ceiling ? priced : ceiling;
+    const amount = larger(priced < ceiling ? priced : ceiling, floor);
     if (amount === 0n) return null;
 
     // Re-granting to the same spender, which the CLI does whenever a session is
@@ -255,6 +289,7 @@ export function spenderPrefundCall(prefund: SpenderPrefund): { to: Address; valu
 }
 
 export interface PrefundCheckArgs {
+    chainId: number;
     prefund: SpenderPrefund;
     account: Address;
     spender: Address;
@@ -275,7 +310,8 @@ export interface PrefundCheckArgs {
  *
  * The quote reaches here through the caller, so it is held to the same rules it
  * was built under: the destination is the spender being approved, the token is
- * the one the permission spends, and the amount fits inside its allowance.
+ * the one the permission spends, and the amount fits inside its allowance, or
+ * inside the fixed USDC prefund when that is larger.
  */
 export async function checkSpenderPrefund(args: PrefundCheckArgs): Promise<{ to: Address; value: bigint; data: Hex }> {
     const { prefund } = args;
@@ -288,7 +324,11 @@ export async function checkSpenderPrefund(args: PrefundCheckArgs): Promise<{ to:
         throw new Error(`The spender prefund is in ${prefund.token}, which is not the token this permission spends.`);
     }
     const ceiling = ceilingFor(args.permissions, token);
-    if (prefund.amount <= 0n || ceiling === null || prefund.amount > ceiling) {
+    if (
+        prefund.amount <= 0n ||
+        ceiling === null ||
+        prefund.amount > larger(ceiling, prefundFloor(args.chainId, token))
+    ) {
         throw new Error('The spender prefund is larger than the permission allows.');
     }
 

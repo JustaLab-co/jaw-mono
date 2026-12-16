@@ -1257,6 +1257,7 @@ export class Account {
         // and a grant that cannot send exactly that fails here, before signing.
         const prefundCall = options?.prefund
             ? await checkSpenderPrefund({
+                  chainId: this._chain.id,
                   prefund: options.prefund,
                   account: smartAccount.address,
                   spender,
@@ -1313,6 +1314,7 @@ export class Account {
     ): Promise<SpenderPrefundQuote | null> {
         const smartAccount = await this.resolveSmartAccount(address);
         return await quoteSpenderPrefund({
+            chainId: this._chain.id,
             account: smartAccount.address,
             spender,
             permissions,
