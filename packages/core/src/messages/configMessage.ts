@@ -39,10 +39,18 @@ export type DialogVisibilityData = {
     visible: boolean;
 };
 
-/** Payload of a SwitchTransport config message. */
+/**
+ * Payload of a SwitchTransport config message. The popup gets the reason on its
+ * URL as `switch-reason`:
+ * - `user`: the user chose to continue in a new window.
+ * - `visibility`: the dialog is covered by the page.
+ * - `webauthn-unsupported`: the iframe cannot create a passkey, so the popup opens on the create view.
+ * - `webauthn-blocked`: a passkey sign-in or signature was refused in the iframe, by a password
+ *   manager extension or the page's Permissions Policy.
+ */
 export type SwitchTransportData = {
     to: 'popup';
-    reason: 'user' | 'visibility' | 'webauthn-unsupported';
+    reason: 'user' | 'visibility' | 'webauthn-unsupported' | 'webauthn-blocked';
 };
 
 /**

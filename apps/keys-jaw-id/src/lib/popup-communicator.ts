@@ -173,7 +173,7 @@ export class PopupCommunicator {
    * Ask the SDK to continue the current flow in a popup (iframe escape
    * hatch: occluded UI, WebAuthn limitations).
    */
-  requestSwitchToPopup(reason: 'user' | 'visibility' | 'webauthn-unsupported'): void {
+  requestSwitchToPopup(reason: 'user' | 'visibility' | 'webauthn-unsupported' | 'webauthn-blocked'): void {
     if (this.context !== 'embedded') return;
     this.postMessage({
       id: crypto.randomUUID(),

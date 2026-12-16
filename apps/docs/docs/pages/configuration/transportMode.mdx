@@ -68,6 +68,7 @@ Even with `transportMode: 'iframe'`, the SDK falls back to a popup **per request
 | **Safari + passkey creation** (`eth_requestAccounts`, `wallet_connect`) | Safari does not support creating passkeys inside cross-origin iframes. Sign-in still happens in the iframe; only first-time credential creation uses a popup.                                                                                        |
 | **Non-HTTPS origin** (incl. `http://localhost` dev servers)             | The iframe transport requires a real **HTTPS** origin. Any `http://` page — including `http://localhost` and `http://127.0.0.1`, which browsers treat as secure contexts — falls back to the popup. HTTPS (and `https://localhost`) gets the iframe. |
 | **Occluded / untrusted embedding**                                      | If the dialog's visibility can't be verified (no IntersectionObserver v2) and the embedder isn't a trusted host, the SDK uses a popup to prevent clickjacking. The user can also choose "Continue in new window" at any time.                        |
+| **Passkey prompt refused in the iframe**                                | Bitwarden refuses passkeys in an iframe added after the page loaded, as the SDK's is, and so does a `Permissions-Policy` that denies them. The request continues in a popup, on its own or after a **Continue in new window** click.                 |
 
 In the worst case, `'iframe'` degrades to exactly the popup behavior — it never does worse than today.
 
