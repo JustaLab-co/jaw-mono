@@ -125,6 +125,14 @@ export interface SendCallsOptions {
      * the caller failed to keep.
      */
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
+    /**
+     * The EntryPoint nonce key (uint192) to send the userOp under, at that
+     * key's next sequence. Without it each op gets a fresh key, so two sends of
+     * the same intent can both land. Under one key only one op per sequence
+     * can land. Key 9999 is the account's replayable key, which it refuses for
+     * these calls.
+     */
+    nonceKey?: bigint;
 }
 
 /**
@@ -1035,7 +1043,8 @@ export class Account {
                     localAccount,
                     approvalCall ?? undefined,
                     permissionCall,
-                    options.onSigned
+                    options.onSigned,
+                    options.nonceKey
                 );
             } else {
                 // Standard execution (EIP-7702 handled inside sendSmartAccountCalls)
@@ -1054,7 +1063,8 @@ export class Account {
                     paymaster.url,
                     paymaster.context,
                     localAccount,
-                    options?.onSigned
+                    options?.onSigned,
+                    options?.nonceKey
                 );
             }
         } catch (error) {

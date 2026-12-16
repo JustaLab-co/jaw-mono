@@ -417,13 +417,15 @@ async function submitUserOperation(
     chainId: number,
     calls: Array<{ to: Address; value: bigint; data: Hex }>,
     authorization: PreparedCalls['authorization'],
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    nonceKey?: bigint
 ): Promise<Hash> {
     // The union over entry point versions does not narrow here; viem casts the same way.
     const prepared = (await bundlerClient.prepareUserOperation({
         account: smartAccount,
         calls,
         ...(authorization ? { authorization } : {}),
+        ...(nonceKey === undefined ? {} : { nonce: await smartAccount.getNonce({ key: nonceKey }) }),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
     const { address, version } = smartAccount.entryPoint;
@@ -452,7 +454,8 @@ export async function sendCalls(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     localAccount?: LocalAccount,
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    nonceKey?: bigint
 ): Promise<BundledTransactionResult> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
@@ -469,7 +472,8 @@ export async function sendCalls(
         chain.id,
         finalCalls,
         authorization,
-        onSigned
+        onSigned,
+        nonceKey
     );
 
     return {
@@ -544,7 +548,8 @@ export async function sendCallsWithPermission(
     localAccount?: LocalAccount,
     approvalCall?: { to: Address; value?: bigint; data: Hex },
     permissionCall?: { to: Address; value: bigint; data: Hex },
-    onSigned?: OnUserOpSigned
+    onSigned?: OnUserOpSigned,
+    nonceKey?: bigint
 ): Promise<BundledTransactionResult> {
     // A caller that sized an ERC-20 paymaster approval already built this call to
     // size it over; reuse it rather than fetching the permission a second time and
@@ -584,7 +589,8 @@ export async function sendCallsWithPermission(
         chain.id,
         finalCalls,
         authorization,
-        onSigned
+        onSigned,
+        nonceKey
     );
 
     return {

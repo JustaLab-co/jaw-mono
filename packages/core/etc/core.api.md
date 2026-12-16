@@ -1387,6 +1387,7 @@ export const SDK_VERSION: string;
 // @public
 export interface SendCallsOptions {
     from?: Address_2;
+    nonceKey?: bigint;
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
     permissionId?: Hex;
 }
