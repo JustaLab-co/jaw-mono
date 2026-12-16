@@ -14,6 +14,8 @@ import { NATIVE_TOKEN, type PermissionsDetail } from '../rpc/permissions.js';
 const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as Address;
 const ACCOUNT = '0x1111111111111111111111111111111111111111' as Address;
 const SPENDER = '0x2222222222222222222222222222222222222222' as Address;
+/** A chain with no fixed prefund for the token, so it is sized from gas alone. */
+const OTHER_CHAIN = 1;
 
 /**
  * The `maxFeePerGas` a bundled userOp carries at a Base-ish 0.001 gwei (twice the
@@ -64,7 +66,7 @@ const pricedAt = (maxFee: bigint): Partial<PrefundReader> => ({ maxFeePerGas: as
 
 describe('quoteSpenderPrefund', () => {
     const quote = (permissions: PermissionsDetail, read: PrefundReader) =>
-        quoteSpenderPrefund({ account: ACCOUNT, spender: SPENDER, permissions, read });
+        quoteSpenderPrefund({ chainId: OTHER_CHAIN, account: ACCOUNT, spender: SPENDER, permissions, read });
 
     it('sizes a transfer of an operation of gas, priced in the token the permission names', async () => {
         expect(await quote(usdcSpend, reader({ [ACCOUNT]: 5_000_000n }))).toEqual({
@@ -480,6 +482,7 @@ describe('checkSpenderPrefund', () => {
     const prefund: SpenderPrefund = { token: USDC, spender: SPENDER, amount: PREFUND };
     const check = (overrides: Partial<Parameters<typeof checkSpenderPrefund>[0]> = {}) =>
         checkSpenderPrefund({
+            chainId: OTHER_CHAIN,
             prefund,
             account: ACCOUNT,
             spender: SPENDER,
@@ -676,5 +679,154 @@ describe('checkSpenderPrefund', () => {
                 /not the token this permission spends/
             );
         }
+    });
+});
+
+/**
+ * On Base the JAW server keeps 50,000 units for a session's first op and
+ * 31,250 for a delegated disconnect at its ceiling. A USDC grant sends at least
+ * both, as its own transfer, whatever the allowance: the prefund is the owner's
+ * and comes back at disconnect.
+ */
+describe('the USDC prefund on Base', () => {
+    const BASE_SEPOLIA = 84532;
+    const BASE = 8453;
+    const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as Address;
+    const MAX_UINT256 = 2n ** 256n - 1n;
+    const allowing = (allowance: bigint | string, token: Address = USDC): PermissionsDetail => ({
+        spends: [{ token, allowance: String(allowance), unit: 'day' as never }],
+    });
+    const quote = (permissions: PermissionsDetail, read: PrefundReader, chainId = BASE_SEPOLIA) =>
+        quoteSpenderPrefund({ chainId, account: ACCOUNT, spender: SPENDER, permissions, read });
+    const rich = reader({ [ACCOUNT]: 10n ** 30n });
+    const transfer = (amount: bigint, token: Address = USDC) => ({ kind: 'transfer', token, spender: SPENDER, amount });
+
+    it.each([
+        ['0', 0n, null],
+        ['1', 1n, transfer(81_250n)],
+        ['the minimum grant', 22_000n, transfer(81_250n)],
+        ['one under the prefund', 81_249n, transfer(81_250n)],
+        ['the prefund exactly', 81_250n, transfer(81_250n)],
+        ['one over the prefund', 81_251n, transfer(81_250n)],
+        ['uint256 max', MAX_UINT256, transfer(81_250n)],
+    ] as const)('an allowance of %s', async (_, allowance, expected) => {
+        expect(await quote(allowing(allowance), rich)).toEqual(expected);
+    });
+
+    it('sends the same on Base mainnet USDC', async () => {
+        expect(await quote(allowing(22_000n, BASE_USDC), rich, BASE)).toEqual(transfer(81_250n, BASE_USDC));
+    });
+
+    it('holds only Circle USDC on that chain to it', async () => {
+        expect(await quote(allowing(22_000n, BASE_USDC), rich, BASE_SEPOLIA)).toEqual(transfer(PREFUND, BASE_USDC));
+        expect(await quote(allowing(22_000n), rich, BASE)).toEqual(transfer(PREFUND));
+    });
+
+    it.each([
+        ['0', 0n, true],
+        ['1', 1n, true],
+        ['one under the prefund', 81_249n, true],
+        ['the prefund exactly', 81_250n, false],
+        ['one over the prefund', 81_251n, false],
+        ['uint256 max', MAX_UINT256, false],
+    ] as const)('a spender already holding %s', async (_, held, sends) => {
+        const result = await quote(allowing(22_000n), reader({ [ACCOUNT]: 10n ** 30n, [SPENDER]: held }));
+        expect(result).toEqual(sends ? transfer(81_250n) : null);
+    });
+
+    it.each([
+        [81_249n, false],
+        [81_250n, true],
+    ])('an account holding %s', async (held, sends) => {
+        expect(await quote(allowing(22_000n), reader({ [ACCOUNT]: held }))).toEqual(sends ? transfer(81_250n) : null);
+    });
+
+    // At a 0.02 gwei max fee one op costs 66,000 units with its margin and the
+    // gas-priced transfer is 158,400, past the fixed amount. The allowance still
+    // bounds what goes over it.
+    describe('when gas prices the transfer above it', () => {
+        const dear = (balances: Partial<Record<Address, bigint>>) => reader(balances, pricedAt(20_000_000n));
+
+        it('sends the priced amount under a wide allowance', async () => {
+            expect(gateAt(20_000_000n)).toBe(66_000n);
+            expect(await quote(allowing(10_000_000n), dear({ [ACCOUNT]: 10n ** 30n }))).toEqual(transfer(158_400n));
+        });
+
+        it('trims to the allowance between the two', async () => {
+            expect(await quote(allowing(100_000n), dear({ [ACCOUNT]: 10n ** 30n }))).toEqual(transfer(100_000n));
+        });
+
+        it('sends the fixed amount when the allowance is under it', async () => {
+            expect(await quote(allowing(81_249n), dear({ [ACCOUNT]: 10n ** 30n }))).toEqual(transfer(81_250n));
+        });
+    });
+
+    // One op costs 132,000 units with its margin at 0.04 gwei: past both the
+    // allowance and the fixed amount, nothing the grant sends could land it.
+    it('declines when one operation costs more than the allowance and the prefund', async () => {
+        const result = await quote(allowing(22_000n), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(40_000_000n)));
+        expect(result).toEqual({ kind: 'below-one-operation', token: USDC, allowance: 22_000n, operationCost: 132_000n });
+    });
+
+    // A million gas at a max fee of one wei, so the rate sets the op's cost to the unit.
+    it('funds one operation that costs exactly the prefund', async () => {
+        const at = (rate: bigint) =>
+            reader(
+                { [ACCOUNT]: 10n ** 30n },
+                { maxFeePerGas: async () => 1n, paymasterQuote: async () => ({ exchangeRate: rate, postOpGas: 140_000n }) }
+            );
+        expect(gateAt(1n, 65_000n * 10n ** 12n, 140_000n)).toBe(81_250n);
+        expect(await quote(allowing(1n), at(65_000n * 10n ** 12n))).toMatchObject({ kind: 'transfer' });
+        expect(await quote(allowing(1n), at(65_001n * 10n ** 12n))).toMatchObject({ kind: 'below-one-operation' });
+    });
+
+    it('sends at least the prefund and never past the larger of it and the allowance', async () => {
+        await fc.assert(
+            fc.asyncProperty(
+                fc.bigInt({ min: 1n, max: 2n ** 200n }),
+                fc.bigInt({ min: 1n, max: 10n ** 12n }),
+                async (allowance, maxFee) => {
+                    const result = await quote(allowing(allowance), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(maxFee)));
+                    if (result?.kind !== 'transfer') return;
+                    expect(result.amount).toBeGreaterThanOrEqual(81_250n);
+                    expect(result.amount <= (allowance > 81_250n ? allowance : 81_250n)).toBe(true);
+                }
+            ),
+            { numRuns: 300 }
+        );
+    });
+
+    describe('at the grant', () => {
+        const check = (amount: bigint, allowance: bigint, chainId = BASE_SEPOLIA) =>
+            checkSpenderPrefund({
+                chainId,
+                prefund: { token: USDC, spender: SPENDER, amount },
+                account: ACCOUNT,
+                spender: SPENDER,
+                permissions: allowing(allowance),
+                read: reader({ [ACCOUNT]: 10n ** 30n }),
+            });
+
+        it('sends the prefund over the allowance', async () => {
+            const call = await check(81_250n, 22_000n);
+            expect(decodeFunctionData({ abi: erc20Abi, data: call.data }).args).toEqual([SPENDER, 81_250n]);
+        });
+
+        it('refuses one unit more', async () => {
+            await expect(check(81_251n, 22_000n)).rejects.toThrow(/larger than the permission allows/);
+        });
+
+        it('holds a larger amount to the allowance', async () => {
+            await expect(check(200_000n, 200_000n)).resolves.toBeDefined();
+            await expect(check(200_001n, 200_000n)).rejects.toThrow(/larger than the permission allows/);
+        });
+
+        it('refuses it over the allowance on a chain with no fixed prefund', async () => {
+            await expect(check(81_250n, 22_000n, OTHER_CHAIN)).rejects.toThrow(/larger than the permission allows/);
+        });
+
+        it('refuses it under a zero allowance', async () => {
+            await expect(check(81_250n, 0n)).rejects.toThrow(/larger than the permission allows/);
+        });
     });
 });

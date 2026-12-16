@@ -2490,6 +2490,42 @@ describe('Account — prefunding the spender in the grant', () => {
         await expect(grant(await makeAccount(), { prefund: elsewhere })).rejects.toThrow(/not to the spender/);
         expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
     });
+
+    // On Base Sepolia a USDC grant funds the server's first op and its disconnect,
+    // 81,250 units, as its own transfer over an allowance smaller than that.
+    describe('the USDC prefund on Base Sepolia', () => {
+        const SMALL = { spends: [{ token: TOKEN, allowance: '22000', unit: 'day' }] };
+        const prefundOf = (amount: bigint) => ({ token: TOKEN, spender: SPENDER, amount });
+        const grantSmall = (account: Account, amount: bigint) =>
+            account.grantPermissions(9999999999, SPENDER, SMALL as never, undefined, undefined, undefined, {
+                prefund: prefundOf(amount),
+            });
+
+        it('quotes 81,250 over a 22,000 allowance', async () => {
+            const account = await makeAccount({ chainId: 84532 });
+
+            expect(await account.quoteSpenderPrefund(SPENDER, SMALL as never)).toEqual({
+                kind: 'transfer',
+                ...prefundOf(81_250n),
+            });
+        });
+
+        it('sends it in the grant', async () => {
+            const { grantPermissions } = await import('../rpc/permissions.js');
+            await grantSmall(await makeAccount({ chainId: 84532 }), 81_250n);
+
+            expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[8]).toEqual([spenderPrefundCall(prefundOf(81_250n))]);
+        });
+
+        it('refuses one unit more, before sending', async () => {
+            const { grantPermissions } = await import('../rpc/permissions.js');
+
+            await expect(grantSmall(await makeAccount({ chainId: 84532 }), 81_251n)).rejects.toThrow(
+                /larger than the permission allows/
+            );
+            expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+        });
+    });
 });
 
 describe('Account — making a call rule in the grant', () => {

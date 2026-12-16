@@ -23,11 +23,24 @@ describe('the grant screen states the transfer to the spender', () => {
     expect(html).not.toContain('→');
   });
 
-  it('says that revoking does not return it', () => {
-    const html = markup({ prefund: { kind: 'transfer', amount: '0.0188', symbol: 'USDC' } });
+  it('says that revoking alone does not return it', () => {
+    const html = markup({ prefund: { kind: 'transfer', amount: '0.08125', symbol: 'USDC' } });
 
-    expect(html).toContain('It leaves your account immediately');
-    expect(html).toContain('revoking the permission doesn&#x27;t return it');
+    expect(html).toContain('Revoking the permission alone doesn&#x27;t return it');
+  });
+
+  // The prefund can be larger than the limit the screen just showed, so it says it is not part of it.
+  it('says it is sent apart from the spend limit', () => {
+    const html = markup({ prefund: { kind: 'transfer', amount: '0.08125', symbol: 'USDC' } });
+
+    expect(html).toContain('0.08125 USDC');
+    expect(html).toContain('separate transfer, on top of the spend limit');
+  });
+
+  it('says what is not used comes back at disconnect', () => {
+    const html = markup({ prefund: { kind: 'transfer', amount: '0.08125', symbol: 'USDC' } });
+
+    expect(html).toContain('returned to your account when the session disconnects');
   });
 
   it('names the decline a person can act on, by granting more', () => {
