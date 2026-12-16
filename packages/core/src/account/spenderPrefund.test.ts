@@ -362,6 +362,26 @@ describe('quoteSpenderPrefund', () => {
         expect(await quote(usdcSpend, reader({ [ACCOUNT]: PREFUND - 1n }))).toBeNull();
     });
 
+    // The token arrives as the requester wrote it.
+    it('reads a spend token with surrounding space as the token itself', async () => {
+        const spaced: PermissionsDetail = {
+            spends: [{ token: `  ${USDC}  ` as Address, allowance: '10000000', unit: 'day' as never }],
+        };
+
+        expect(await quote(spaced, reader({ [ACCOUNT]: 5_000_000n }))).toMatchObject({ kind: 'transfer', token: USDC });
+    });
+
+    it('takes a spend with the token left out for a native one', async () => {
+        const omitted = {
+            spends: [{ allowance: (10n ** 18n).toString(), unit: 'day' }],
+        } as unknown as PermissionsDetail;
+
+        expect(await quote(omitted, reader({ [ACCOUNT]: 10n ** 18n }))).toMatchObject({
+            kind: 'transfer',
+            token: NATIVE_TOKEN,
+        });
+    });
+
     describe('boundaries', () => {
         const GATE = gateAt(MAX_FEE);
         const UINT160_MAX = 2n ** 160n - 1n;
@@ -488,6 +508,16 @@ describe('checkSpenderPrefund', () => {
         });
 
         expect(call).toEqual({ to: SPENDER, value: native.amount, data: '0x' });
+    });
+
+    it('sends a native prefund as value however its token is spaced or cased', async () => {
+        const spaced: SpenderPrefund = {
+            token: ` ${NATIVE_TOKEN.toLowerCase()} ` as Address,
+            spender: SPENDER,
+            amount: 5n,
+        };
+
+        expect(spenderPrefundCall(spaced)).toEqual({ to: SPENDER, value: 5n, data: '0x' });
     });
 
     it('refuses a native prefund the account no longer holds', async () => {
@@ -617,5 +647,34 @@ describe('checkSpenderPrefund', () => {
                 read: reader({ [ACCOUNT]: PREFUND + 49_999n }),
             })
         ).rejects.toThrow(/with the fee on top/);
+    });
+
+    // The message is what the person reads at the grant, so it names the way out.
+    it('names the way out when the fee cannot be sized', async () => {
+        await expect(check({ paymasterContext: { token: USDC, gas: 'not a number' } })).rejects.toThrow(
+            'Could not size the fee this grant pays in the prefund token, so the prefund cannot be checked. ' +
+                'Estimate the grant with the prefund included, or pay the fee in another token.'
+        );
+    });
+
+    it('says what it no longer holds, with the fee only when there is one', async () => {
+        await expect(check({ read: reader({ [ACCOUNT]: PREFUND - 1n }) })).rejects.toThrow(
+            `The account no longer holds the ${PREFUND} of ${USDC} shown for the spender. Nothing was sent.`
+        );
+        await expect(
+            check({ paymasterContext: { token: USDC, gas: '50000' }, read: reader({ [ACCOUNT]: PREFUND }) })
+        ).rejects.toThrow(
+            `The account no longer holds the ${PREFUND} of ${USDC} shown for the spender, with the fee on top. Nothing was sent.`
+        );
+    });
+
+    // A permission that spends nothing has no token, so even a native prefund is not one it spends.
+    it('refuses a native prefund for a permission that spends nothing', async () => {
+        const native: SpenderPrefund = { token: NATIVE_TOKEN, spender: SPENDER, amount: 1n };
+        for (const permissions of [{}, { spends: [] }] satisfies PermissionsDetail[]) {
+            await expect(check({ prefund: native, permissions })).rejects.toThrow(
+                /not the token this permission spends/
+            );
+        }
     });
 });

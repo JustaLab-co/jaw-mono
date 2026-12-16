@@ -2379,6 +2379,67 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(client.estimateFeesPerGas).toHaveBeenCalledWith(expect.objectContaining({ type: 'eip1559' }));
     });
 
+    type MockClient = {
+        readContract: ReturnType<typeof vi.fn>;
+        getBalance?: ReturnType<typeof vi.fn>;
+    };
+    // The mocked client is one object, handed to every caller.
+    const mockClient = () => vi.mocked(createPublicClient)({} as never) as unknown as MockClient;
+
+    it('reads token balances with balanceOf on the token', async () => {
+        const account = await makeAccount();
+        await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never);
+
+        expect(mockClient().readContract).toHaveBeenCalledWith(
+            expect.objectContaining({ address: TOKEN, functionName: 'balanceOf', args: [SPENDER] })
+        );
+    });
+
+    // Native gas needs no paymaster, and native balances are the chain's own.
+    it('reads native balances from the chain for a native prefund', async () => {
+        const account = await makeAccount();
+        const client = mockClient();
+        client.getBalance = vi.fn(async ({ address }: { address: string }) =>
+            address.toLowerCase() === SPENDER.toLowerCase() ? 0n : 10n ** 18n
+        );
+        const { NATIVE_TOKEN } = await import('../rpc/permissions.js');
+        const native = { spends: [{ token: NATIVE_TOKEN, allowance: (10n ** 18n).toString(), unit: 'day' }] };
+
+        expect(await account.quoteSpenderPrefund(SPENDER, native as never)).toMatchObject({
+            kind: 'transfer',
+            token: NATIVE_TOKEN,
+        });
+        expect(client.getBalance).toHaveBeenCalledWith({ address: SPENDER });
+        expect(client.readContract).not.toHaveBeenCalled();
+    });
+
+    // A paymaster that will not quote is not a reason to fail the grant, and it is said.
+    it('grants without a prefund, and says so, when the paymaster cannot quote', async () => {
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+        const account = await makeAccount();
+        vi.mocked(fetchTokenQuotes).mockRejectedValue(new Error('paymaster down'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
+        expect(warn).toHaveBeenCalledWith(
+            'Could not price the spender prefund, granting without it:',
+            expect.anything()
+        );
+        warn.mockRestore();
+    });
+
+    // A quote without an address is one for some other token, not a failure.
+    it('skips a quote that names no token', async () => {
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+        const account = await makeAccount();
+        vi.mocked(fetchTokenQuotes).mockResolvedValue([
+            { exchangeRate: 1n, postOpGas: 0n },
+            { tokenAddress: TOKEN, exchangeRate: 3_000_000_000n, postOpGas: 20_000n },
+        ] as never);
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({ amount: 15_840n });
+    });
+
     // Only a chain without EIP-1559 falls back; any other failure is not a price.
     it('lets a failed fee estimate through rather than pricing at the gas price', async () => {
         const account = await makeAccount();
