@@ -118,14 +118,17 @@ export function jaw(parameters: JawParameters) {
       let accounts: `0x${string}`[] = [];
       let accountsWithCapabilities: AccountWithCapabilities[] = [];
       let currentChainId: number | undefined;
+      let chainIdError: unknown;
 
       // Handle reconnection
       if (isReconnecting) {
         [accounts, currentChainId] = await Promise.all([
           // eslint-disable-next-line ci-checks/no-swallowed-errors -- a failed read reconnects with no account
           this.getAccounts().catch(() => []),
-          // eslint-disable-next-line ci-checks/no-swallowed-errors -- a missing chain id fails below as ChainNotConfiguredError
-          this.getChainId().catch(() => undefined),
+          this.getChainId().catch((error) => {
+            chainIdError = error;
+            return undefined;
+          }),
         ]);
 
         if (targetChainId && currentChainId !== targetChainId) {
@@ -163,7 +166,11 @@ export function jaw(parameters: JawParameters) {
           currentChainId = await this.getChainId();
         }
 
-        if (!currentChainId) throw new ChainNotConfiguredError();
+        if (!currentChainId) {
+          const error = new ChainNotConfiguredError();
+          if (chainIdError !== undefined) error.cause = chainIdError;
+          throw error;
+        }
 
         // Manage EIP-1193 event listeners
         if (connect) {
