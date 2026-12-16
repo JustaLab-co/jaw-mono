@@ -2355,7 +2355,36 @@ describe('Account — prefunding the spender in the grant', () => {
             { tokenAddress: '0x9999999999999999999999999999999999999999', exchangeRate: 1n },
         ] as never);
 
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/does not quote/));
+        warn.mockRestore();
+    });
+
+    // Celo and Linea carry their own fee rules in the viem chain, and a send
+    // estimates with them, so the quote has to as well.
+    it('estimates the max fee on the listed viem chain', async () => {
+        const account = await makeAccount();
+        await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never);
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+
+        const listed = { id: 1, name: 'Ethereum' };
+        expect(vi.mocked(createPublicClient)).toHaveBeenCalledWith(expect.objectContaining({ chain: listed }));
+        expect(client.estimateFeesPerGas).toHaveBeenCalledWith(expect.objectContaining({ type: 'eip1559' }));
+    });
+
+    // Only a chain without EIP-1559 falls back; any other failure is not a price.
+    it('lets a failed fee estimate through rather than pricing at the gas price', async () => {
+        const account = await makeAccount();
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+        client.estimateFeesPerGas.mockRejectedValue(new Error('rpc down'));
+
+        await expect(account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).rejects.toThrow('rpc down');
     });
 
     // A wallet does not move funds nobody asked it to move.
