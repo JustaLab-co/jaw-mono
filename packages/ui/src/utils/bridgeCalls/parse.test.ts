@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Address } from 'viem';
 import { BRIDGE_CHAINS, type BridgeChain } from './contracts';
 import { parse, tableProblem } from './parse';
 
@@ -16,6 +17,7 @@ const reason = (raw: unknown) => {
 
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const PROXY = '0x5567954cD026CEbFE486062cb75848e0f1c12E58';
+const paired = (proxy: Address) => ({ proxy, router: '0x0729E2a4716d9f7dD17858d5d504426D228697f7' as Address });
 const STORE = '0x794dBdbDBFd3f8A3b887F4513bf5FF29edD04a94';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 
@@ -73,9 +75,9 @@ describe('given the body the proxy serves for the bridge table', () => {
   });
 
   it.each([
-    ['a lowercase one', (c: BridgeChain) => (c.relay!.approvalProxies = [PROXY.toLowerCase() as typeof PROXY])],
-    ['one listed twice', (c: BridgeChain) => (c.relay!.approvalProxies = [PROXY, PROXY])],
-    ['the depository', (c: BridgeChain) => (c.relay!.approvalProxies = [c.relay!.depository])],
+    ['a lowercase one', (c: BridgeChain) => (c.relay!.approvalProxies = [paired(PROXY.toLowerCase() as typeof PROXY)])],
+    ['one listed twice', (c: BridgeChain) => (c.relay!.approvalProxies = [paired(PROXY), paired(PROXY)])],
+    ['the depository', (c: BridgeChain) => (c.relay!.approvalProxies = [paired(c.relay!.depository)])],
   ])('when it carries %s as a Relay approval proxy, then it is accepted without the proxies', (_name, change) => {
     const result = parse(body((b) => change(b.chains['8453'])));
     expect(result.ok && result.contracts.chain(8453)?.relay).not.toHaveProperty('approvalProxies');
@@ -208,19 +210,19 @@ describe('given a merged table whose Relay approval proxies come from the build'
   };
 
   it('when a proxy is also the depository, then it is rejected', () => {
-    expect(problem((c) => (c.relay!.approvalProxies = [c.relay!.depository]))).toBe(
+    expect(problem((c) => (c.relay!.approvalProxies = [paired(c.relay!.depository)]))).toBe(
       'chain 8453: an address holds two roles'
     );
   });
 
   it('when a proxy is also a Relay router, then it is rejected', () => {
-    expect(problem((c) => (c.relay!.approvalProxies = [...c.relay!.erc20Routers]))).toBe(
+    expect(problem((c) => (c.relay!.approvalProxies = c.relay!.erc20Routers.map(paired)))).toBe(
       'chain 8453: an address holds two roles'
     );
   });
 
   it('when a proxy is listed twice, then it is rejected as a repeated proxy', () => {
-    expect(problem((c) => (c.relay!.approvalProxies = [PROXY, PROXY]))).toBe(
+    expect(problem((c) => (c.relay!.approvalProxies = [paired(PROXY), paired(PROXY)]))).toBe(
       'chain 8453: a Relay approval proxy is listed twice'
     );
   });

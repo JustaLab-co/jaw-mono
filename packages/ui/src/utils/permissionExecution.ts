@@ -40,7 +40,7 @@ export interface ExecutionPermission {
 /**
  * Something worth saying about a permissioned execution before the user signs. Most entries are
  * guaranteed on-chain reverts named up front rather than surfacing as "estimation failed"; see
- * `isBlockingPermissionProblem` for the two that warn without blocking.
+ * `isBlockingPermissionProblem` for the three that neither block nor show.
  */
 export type PermissionProblem =
   /** The relay answered 404: the permission was revoked, or never granted. */
@@ -75,30 +75,27 @@ export type PermissionProblem =
   | 'call-not-allowed';
 
 /**
- * A blocking problem is a certain on-chain revert and disables Confirm. The two exceptions warn
- * and let the user proceed: `lookup-failed` is uncertainty about our own lookup, not about the
- * permission, and `self-delegated` executes fine on-chain — it is merely unusual. One predicate
- * so the dialog and the copy can never disagree on that line.
+ * A blocking problem is a certain on-chain revert: it disables Confirm and is the only kind the
+ * screen names. `lookup-failed` and `unknown-chain` are uncertainty about a check of ours, and
+ * `self-delegated` executes fine on-chain, so none of them blocks or shows. On the revocation side
+ * `lookup-failed` and `unknown-chain` do block, because there the call is built from the record we
+ * couldn't read.
  */
-export function isBlockingPermissionProblem(problem: PermissionProblem): boolean {
-  // `unknown-chain` joins the warn-only set for the same reason as `lookup-failed`: it is
-  // uncertainty about a check of ours, not a certain revert. The manager still enforces the chain
-  // on-chain, so the execution may well succeed. On the revocation side the same finding DOES
-  // block, because there the call is built from the record we couldn't read.
+export type BlockingPermissionProblem = Exclude<
+  PermissionProblem,
+  'lookup-failed' | 'self-delegated' | 'unknown-chain'
+>;
+
+export function isBlockingPermissionProblem(problem: PermissionProblem): problem is BlockingPermissionProblem {
   return problem !== 'lookup-failed' && problem !== 'self-delegated' && problem !== 'unknown-chain';
 }
 
 /** Short label for the fee row, and the tooltip detail behind it. */
-export const PERMISSION_PROBLEM_TEXT: Record<PermissionProblem, { text: string; detail: string }> = {
+export const PERMISSION_PROBLEM_TEXT: Record<BlockingPermissionProblem, { text: string; detail: string }> = {
   revoked: {
     text: 'Permission unavailable',
     detail:
       'The relay has no record of this permission — it was revoked or never granted. Executing it would be rejected on-chain.',
-  },
-  'lookup-failed': {
-    text: 'Permission couldn’t be verified',
-    detail:
-      'The permission lookup failed, so its details couldn’t be checked. You can still submit, but if the permission is invalid the execution will be rejected on-chain.',
   },
   'not-yet-valid': {
     text: 'Permission not active yet',
@@ -112,11 +109,6 @@ export const PERMISSION_PROBLEM_TEXT: Record<PermissionProblem, { text: string; 
     text: 'Wrong network',
     detail: 'This permission was granted on a different network than the one this transaction targets.',
   },
-  'unknown-chain': {
-    text: 'Permission network unreadable',
-    detail:
-      'The network this permission was granted on could not be read from the stored record, so it can’t be checked against this transaction. Executing it may be rejected on-chain.',
-  },
   'targets-manager': {
     text: 'Calls the permission manager',
     detail:
@@ -126,11 +118,6 @@ export const PERMISSION_PROBLEM_TEXT: Record<PermissionProblem, { text: string; 
     text: 'Calls the granting account',
     detail:
       'This transaction calls the account that granted the permission, which the manager forbids. Executing it would be rejected on-chain.',
-  },
-  'self-delegated': {
-    text: 'Self-granted permission',
-    detail:
-      'This permission was granted by an account to itself. It will execute, but routing a transaction through the permission manager back to your own account is unusual and may be unintended.',
   },
   'wrong-spender': {
     text: 'Not the spender',

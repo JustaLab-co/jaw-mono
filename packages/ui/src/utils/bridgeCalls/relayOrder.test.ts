@@ -70,7 +70,6 @@ const orderDetail = (id: string) => ({ label: 'Order', value: `${id.slice(0, 6)}
 const BASE = { name: 'Base', nativeSymbol: 'ETH' };
 const withoutOrder = (id: string) => ({
   provider: 'relay',
-  title: 'Deposit to Relay',
   origin: BASE,
   send: {
     chainId: 8453,
@@ -82,7 +81,6 @@ const withoutOrder = (id: string) => ({
 const toArbitrum = { receive: { kind: 'minimum', amount: { chainId: 42161 } } };
 const USDC_ORDER_TRANSFER = {
   provider: 'relay',
-  title: 'Bridge to Arbitrum',
   send: withoutOrder(USDC_ORDER_ID).send,
   origin: BASE,
   destination: { name: 'Arbitrum', nativeSymbol: 'ETH' },
@@ -223,6 +221,17 @@ describe('given the relay-usdc batch and the order the MCP sends with it', () =>
     }
   );
 
+  it('when a matching order pays out a token outside the table, then the terms show with the amount in base units', () => {
+    const order = edit((o) => (o.output.payments[0].currency = OTHER));
+    const batch = usdcBatch(order, { rehash: true });
+    expect(batch?.transfer?.receive?.amount).toMatchObject({
+      chainId: 42161,
+      token: { address: OTHER.toLowerCase(), known: false },
+    });
+    expect(batch?.transfer?.receive?.amount.token).not.toHaveProperty('unverified');
+    expect(batch?.notices).toEqual([]);
+  });
+
   it.each([
     [
       'a fee',
@@ -243,11 +252,6 @@ describe('given the relay-usdc batch and the order the MCP sends with it', () =>
       edit((o) => o.output.payments.push({ ...o.output.payments[0], recipient: OTHER })),
     ],
     ['a destination call', includes('destination calls'), edit((o) => (o.output.calls as string[]).push('0x12345678'))],
-    [
-      'an output token outside the table',
-      includes('an unrecognized token'),
-      edit((o) => (o.output.payments[0].currency = OTHER)),
-    ],
     [
       'a 32-byte output token',
       includes('an unrecognized token'),
@@ -337,7 +341,6 @@ describe('given a live Relay quote that pays another address on Arbitrum', () =>
   it('when the order refunds each chain to its own side, then the transfer shows destination, recipient, minimum and both refunds', () => {
     const batch = read(RELAY_OTHER_RECIPIENT_ORDER);
     expect(batch?.transfer).toMatchObject({
-      title: 'Bridge to Arbitrum',
       destination: { name: 'Arbitrum', nativeSymbol: 'ETH' },
       receive: { kind: 'minimum', amount: { chainId: 42161, amount: 1_910_824n, token: { symbol: 'USDC' } } },
       otherRecipient: RECIPIENT,
@@ -384,7 +387,8 @@ describe('given a live Relay quote that pays another address on Arbitrum', () =>
     ['Arbitrum', 'arbitrum'],
   ])('when both refunds name %s, then the terms are not shown', (_, chain) => {
     const batch = rehashed((o) => o.inputs[0].refunds.forEach((r) => (r.chainId = chain)));
-    expect(batch?.transfer?.title).toBe('Deposit to Relay');
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.transfer?.receive).toBeUndefined();
     expect(batch?.transfer?.otherRecipient).toBeUndefined();
     expect(batch?.notices).toEqual([RELAY_HIDDEN]);
   });
@@ -395,7 +399,6 @@ describe('given the relay-native deposit and its order', () => {
     const batch = readBridgeBatch(contracts, [RELAY_NATIVE_DEPOSIT], SIGNER, capability(RELAY_NATIVE_ORDER));
     expect(batch?.transfer).toEqual({
       provider: 'relay',
-      title: 'Bridge to Ethereum',
       origin: BASE,
       destination: { name: 'Ethereum', nativeSymbol: 'ETH' },
       send: {

@@ -51,7 +51,7 @@ function spenderProvider(chain: BridgeChain, spender: string): BridgeProvider | 
     ? [across.spokePool, across.periphery, across.previousPeriphery, across.prefundedStore]
     : [];
   if (acrossSpenders.some((address) => address && isAddressEqual(address, spender))) return 'across';
-  const relaySpenders = relay ? [relay.depository, ...(relay.approvalProxies ?? [])] : [];
+  const relaySpenders = relay ? [relay.depository, ...(relay.approvalProxies ?? []).map(({ proxy }) => proxy)] : [];
   if (relaySpenders.some((address) => isAddressEqual(address, spender))) return 'relay';
   return undefined;
 }

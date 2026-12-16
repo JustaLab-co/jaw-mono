@@ -1,3 +1,17 @@
+## 1.3.2 (2026-12-15)
+
+### 🩹 Fixes
+
+- **repo:** surface or annotate errors swallowed by catch handlers ([#761](https://github.com/JustaLab-co/jaw-mono/pull/761))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.21.1
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.3.1 (2026-12-10)
 
 ### 🧱 Updated Dependencies

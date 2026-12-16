@@ -11,7 +11,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/
 import { useAddressIdentities } from '../../hooks/useAddressIdentities';
 import { ENS_ONLY } from '../../utils/addressIdentity';
 import { createTokenResolver, type TokenInfo } from '../../utils/clearSigning';
-import { dateTone, formatUnixDateTime, groupNumber, TS_MAX, type DateKind } from '../../utils/displayFormat';
+import { formatUnixDateTime, groupNumber, TS_MAX, type DateKind } from '../../utils/displayFormat';
 import { formatAddress, identityKey } from '../../utils';
 import { sanitizeDisplayName } from '../../utils/sanitize';
 import type { Erc3009Authorization } from '../../utils/erc3009';
@@ -154,28 +154,21 @@ export function Erc3009PaymentView({
 function ValidityRow({ label, at, kind }: { label: string; at: bigint; kind: DateKind }) {
   // Past 2100 is the max-uint "no deadline" convention, not a real date.
   const never = kind === 'deadline' && at > TS_MAX;
-  const tone = never ? 'far' : dateTone(at, kind);
-  const toneClass = tone === 'expired' ? 'text-destructive' : tone === 'far' ? 'text-warning' : 'text-foreground';
-  const note = never
-    ? NEVER_EXPIRES_NOTE
-    : tone === 'expired'
-      ? 'This date is in the past.'
-      : tone === 'far'
-        ? 'More than a year in the future.'
-        : undefined;
   return (
     <div className="min-w-0">
       <Eyebrow>{label}</Eyebrow>
-      <div className={`text-body-sm mt-1 flex min-w-0 items-center gap-1.5 font-mono ${toneClass}`}>
+      <div
+        className={`text-body-sm mt-1 flex min-w-0 items-center gap-1.5 font-mono ${never ? 'text-warning' : 'text-foreground'}`}
+      >
         {never ? 'Never expires' : formatUnixDateTime(at)}
-        {note && (
+        {never && (
           <Tooltip>
             <TooltipTrigger asChild>
-              <span aria-label={note} className="flex-none cursor-help">
+              <span aria-label={NEVER_EXPIRES_NOTE} className="flex-none cursor-help">
                 <TriangleAlert className="size-3.5" strokeWidth={2} />
               </span>
             </TooltipTrigger>
-            <TooltipContent className="max-w-[240px]">{note}</TooltipContent>
+            <TooltipContent className="max-w-[240px]">{NEVER_EXPIRES_NOTE}</TooltipContent>
           </Tooltip>
         )}
       </div>

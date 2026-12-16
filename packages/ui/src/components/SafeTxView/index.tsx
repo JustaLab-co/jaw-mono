@@ -214,8 +214,6 @@ export function SafeTxView({
           error={assets.error}
           nativeSymbol={nativeSymbol}
           chainId={chainId}
-          simulated={assets.simulated}
-          willRevert={assets.willRevert}
           apiKey={apiKey}
         />
       )}

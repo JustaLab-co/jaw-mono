@@ -21,7 +21,7 @@ const address = fc
 const diff = fc.bigInt({ min: -(2n ** 256n), max: 2n ** 256n }).filter((d) => d !== 0n);
 
 describe('a simulated token row on the signing screen', () => {
-  it('is scaled by its decimals, or shown in base units with the note and no price', async () => {
+  it('is scaled by its decimals, or shown in base units with no note and no price', async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     await fc.assert(
       fc.asyncProperty(address, hostileDecimals, diff, async (token, decimals, d) => {
@@ -47,7 +47,7 @@ describe('a simulated token row on the signing screen', () => {
         if (delta.baseUnits) {
           expect(delta.amountFormatted).toBe(magnitude.toString());
           expect(text).toContain(`${magnitude} base units`);
-          expect(text).toContain('Could not read the decimals.');
+          expect(text).not.toContain('Could not read the decimals.');
           expect(text).not.toContain('$');
         } else {
           expect(delta.amountFormatted).toBe(formatUnits(magnitude, decimals as number));
