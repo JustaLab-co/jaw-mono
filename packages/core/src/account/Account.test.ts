@@ -2320,6 +2320,7 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(vi.mocked(fetchTokenQuotes)).toHaveBeenCalled();
         for (const call of vi.mocked(fetchTokenQuotes).mock.calls) {
             expect(call[0]).toBe(jawPaymasterUrl(1, 'test'));
+            expect(call[2]).toEqual([TOKEN]);
         }
     });
 
