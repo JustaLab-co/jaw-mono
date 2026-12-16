@@ -2207,8 +2207,9 @@ describe('Account — prefunding the spender in the grant', () => {
     const TOKEN = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as `0x${string}`;
     const SPENDER = '0x2222222222222222222222222222222222222222' as `0x${string}`;
     const PERMISSIONS = { spends: [{ token: TOKEN, allowance: '10000000', unit: 'day' }] };
-    // PREFUND_GAS at 0.001 gwei and three thousand a coin, six decimals.
-    const PREFUND = { token: TOKEN, spender: SPENDER, amount: 6_000n };
+    // Three disconnect ops (860k gas plus 20k postOp) at the userOp's max fee of
+    // 0.002 gwei, twice the 0.001 gwei estimate, and three thousand a coin, six decimals.
+    const PREFUND = { token: TOKEN, spender: SPENDER, amount: 15_840n };
 
     async function makeAccount({
         balance = 5_000_000n,
@@ -2239,10 +2240,13 @@ describe('Account — prefunding the spender in the grant', () => {
             ),
             // 0.001 gwei, the order Base charges.
             getGasPrice: vi.fn().mockResolvedValue(1_000_000n),
+            estimateFeesPerGas: vi.fn().mockResolvedValue({ maxFeePerGas: 1_000_000n, maxPriorityFeePerGas: 100_000n }),
         } as never);
         // The paymaster's rate is what turns an amount of gas into an amount of
         // this token. Three thousand a coin, six decimals.
-        vi.mocked(fetchTokenQuotes).mockResolvedValue([{ tokenAddress: TOKEN, exchangeRate: 3_000_000_000n }] as never);
+        vi.mocked(fetchTokenQuotes).mockResolvedValue([
+            { tokenAddress: TOKEN, exchangeRate: 3_000_000_000n, postOpGas: 20_000n },
+        ] as never);
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
 
         return await Account.fromLocalAccount(
@@ -2323,7 +2327,7 @@ describe('Account — prefunding the spender in the grant', () => {
 
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({
             kind: 'transfer',
-            amount: 6_000n,
+            amount: 15_840n,
         });
     });
 
@@ -2348,7 +2352,7 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(prepended).toEqual([spenderPrefundCall(PREFUND)]);
         const decoded = decodeFunctionData({ abi: erc20Abi, data: prepended[0].data as `0x${string}` });
         expect(decoded.functionName).toBe('transfer');
-        expect(decoded.args).toEqual([SPENDER, 6_000n]);
+        expect(decoded.args).toEqual([SPENDER, 15_840n]);
     });
 
     // Priced again, the amount could differ from the one the user approved.

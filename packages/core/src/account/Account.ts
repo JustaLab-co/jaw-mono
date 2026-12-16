@@ -13,6 +13,7 @@ import {
     calculateGas,
     getBundlerClient,
     createSmartAccountEip7702,
+    SUPPORTED_CHAINS,
     type BundledTransactionResult,
 } from './smartAccount.js';
 import {
@@ -1320,8 +1321,11 @@ export class Account {
      * whole allowance and lands it outside the permission.
      */
     private prefundReader(): PrefundReader {
+        // The viem chain, when listed, so the fee estimate applies the same chain rules a send does.
         const publicClient = createPublicClient({
-            chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
+            chain:
+                SUPPORTED_CHAINS.find((c) => c.id === this._chain.id) ??
+                ({ id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain']),
             transport: jawHttp(this._chain.rpcUrl),
         });
 
@@ -1336,23 +1340,26 @@ export class Account {
                           args: [owner],
                       }),
             gasPrice: () => publicClient.getGasPrice(),
-            exchangeRate: async (token: Address) => {
+            // Twice the estimate, as viem's prepareUserOperation fills a userOp the
+            // bundler client sends without fees, which is how the spender's ops go out.
+            maxFeePerGas: async () =>
+                2n *
+                (await publicClient.estimateFeesPerGas({ chain: publicClient.chain, type: 'eip1559' })).maxFeePerGas,
+            paymasterQuote: async (token: Address) => {
                 const url = jawPaymasterUrl(this._chain.id, this._apiKey);
                 try {
                     const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
                     const quotes = await fetchTokenQuotes(url, this._chain.id, [token]);
-                    const rate = quotes.find(
-                        (q) => q.tokenAddress?.toLowerCase() === token.toLowerCase()
-                    )?.exchangeRate;
+                    const quote = quotes.find((q) => q.tokenAddress?.toLowerCase() === token.toLowerCase());
                     // A paymaster that answers but does not take this token.
                     // Said out loud: otherwise it is a grant screen with no
                     // prefund on it and a session that cannot pay, with nothing
                     // connecting the two.
-                    if (rate === undefined) {
+                    if (quote === undefined) {
                         console.warn(`The paymaster does not quote ${token}, so the spender will not be funded.`);
                         return null;
                     }
-                    return rate;
+                    return { exchangeRate: quote.exchangeRate, postOpGas: quote.postOpGas };
                 } catch (error) {
                     // The grant is what the user came to do; a paymaster that
                     // will not quote is not a reason to fail it. It is a reason
