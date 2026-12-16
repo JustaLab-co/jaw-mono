@@ -1,3 +1,13 @@
+## 1.21.2 (2026-12-16)
+
+### 🩹 Fixes
+
+- **keys:** continue in a popup when a passkey is refused in the iframe ([#764](https://github.com/JustaLab-co/jaw-mono/pull/764))
+
+### ❤️ Thank You
+
+- Ghadi @Ghadi8
+
 ## 1.21.1 (2026-12-15)
 
 ### 🩹 Fixes
