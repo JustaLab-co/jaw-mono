@@ -37,8 +37,9 @@ and any registry override in it are never read.
 
 ## Playwright suites (real browser, SDK and keys together)
 
-`connect-flows.spec.ts` and `iframe-transport.spec.ts` run the SDK and the keys
-app together through the playground, with Playwright Test. The config starts
+`connect-flows.spec.ts`, `iframe-transport.spec.ts` and `passkey-blocked.spec.ts`
+run the SDK and the keys app together through the playground, with Playwright
+Test. The config starts
 both apps (or reuses them if they are already up) and mocks everything they
 call on `api.justaname.id`, so no API key and no network are needed.
 
@@ -71,6 +72,17 @@ through, reveal gating (hidden until a request), no broken frame when the keys
 app is unreachable, and the clickjacking guard that keeps an untrusted host on
 the popup where the browser cannot prove the iframe is visible
 (IntersectionObserver v2 is Chromium only). Runs on chromium, firefox and webkit.
+
+### passkey-blocked
+
+The Bitwarden extension refuses every passkey prompt in an iframe the page added
+after it loaded, with the error Permissions Policy gives
+(bitwarden/clients#22777). The spec makes the keys iframe refuse the same way and
+holds keys to moving the request to a popup, where the virtual authenticator
+answers. A sign in and a signature continue in the popup on their own. A refusal
+that comes after the click's user activation has expired shows a **Continue in
+new window** button instead, since the browser would block the popup. Over https
+only, Chromium only.
 
 ### cli-bridge
 
