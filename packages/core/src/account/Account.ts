@@ -1347,7 +1347,6 @@ export class Account {
                           functionName: 'balanceOf',
                           args: [owner],
                       }),
-            gasPrice: () => publicClient.getGasPrice(),
             // As viem's prepareUserOperation fills a userOp sent without fees, which is
             // how the spender's ops go out: twice the estimate, or the gas price on a
             // chain without EIP-1559 fees, where the paymaster's gas price read fills them.

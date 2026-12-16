@@ -25,20 +25,6 @@ import { withApprovalMargin } from './erc20Paymaster.js';
  */
 
 /**
- * The gate: one operation at the chain's gas price. A permission whose allowance
- * is under it is too tight to fund. A million gas, the figure
- * `cli/x402/gas-reserve.ts` also holds.
- *
- * Gas rather than an amount of token, because a tenth of a token is $0.10 in
- * USDC and three hundred in WETH and the permission's spend token is whatever
- * the requester wrote. The paymaster's exchange rate turns this into that token.
- *
- * This is the bar the permission has to clear. Below it there is nothing a
- * transfer can do for the session.
- */
-const FIRST_OP_GAS = 1_000_000n;
-
-/**
  * The gas limits of the most expensive operation the spender has to pay for
  * itself: a disconnect that lands as its first op, carrying the EIP-7702
  * authorization, the permission manager set up as a co-owner, one
@@ -49,6 +35,14 @@ const FIRST_OP_GAS = 1_000_000n;
  * verification 75,000 and postOp 51,675, 858,262 in all. PreVerification moves
  * with the L1 data fee and came to 204k at a higher max fee, so this is the high
  * side. Each further revoke in the batch adds about 63k.
+ *
+ * Gas rather than an amount of token, because a tenth of a token is $0.10 in
+ * USDC and three hundred in WETH and the permission's spend token is whatever
+ * the requester wrote. The paymaster's exchange rate turns this into that token.
+ *
+ * Priced with the approval margin it is also the gate: a permission whose
+ * allowance is under it is too tight to fund, since the spender could not
+ * cover the approve the paymaster checks for this operation.
  */
 const DISCONNECT_OP_GAS = 860_000n;
 
@@ -170,8 +164,6 @@ export interface GrantPermissionsOptions {
 export interface PrefundReader {
     /** The native balance when `token` is `NATIVE_TOKEN`. */
     balanceOf(token: Address, owner: Address): Promise<bigint>;
-    /** Price per gas on this chain right now, in wei. */
-    gasPrice(): Promise<bigint>;
     /** The `maxFeePerGas` a userOp sent now would carry, which is what the paymaster charges at. */
     maxFeePerGas(): Promise<bigint>;
     /**
@@ -216,16 +208,17 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // Native gas needs no paymaster, so there is no postOp on top.
     const quote = isNative(token) ? { exchangeRate: 10n ** 18n, postOpGas: 0n } : await args.read.paymasterQuote(token);
     if (quote === null) return null;
-    const [gasPrice, maxFeePerGas] = await Promise.all([args.read.gasPrice(), args.read.maxFeePerGas()]);
+    const maxFeePerGas = await args.read.maxFeePerGas();
     // Multiplied before dividing, every time: the rate is wei to the token's
     // smallest unit, so a per-gas price rounds to zero on a cheap chain.
-    const priceOf = (gas: bigint, perGas: bigint) => (gas * perGas * quote.exchangeRate) / 10n ** 18n;
+    const priceOf = (gas: bigint) => (gas * maxFeePerGas * quote.exchangeRate) / 10n ** 18n;
+    const disconnectGas = DISCONNECT_OP_GAS + quote.postOpGas;
 
     // A permission that cannot cover one operation is one no transfer can fix:
     // the spender would hold the whole allowance, outside the permission where
     // nothing meters it, and still not land an op. Refused rather than trimmed
     // to the allowance, which is what sent all of it.
-    const operationCost = priceOf(FIRST_OP_GAS, gasPrice);
+    const operationCost = withApprovalMargin(priceOf(disconnectGas));
     if (operationCost > ceiling) {
         return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
     }
@@ -233,7 +226,7 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // It can cover an operation, so ask for the paymaster's max for a disconnect
     // with its margin, and settle for the allowance. Trimming here funds a
     // session that runs.
-    const priced = priceOf((DISCONNECT_OP_GAS + quote.postOpGas) * PREFUND_MARGIN, maxFeePerGas);
+    const priced = priceOf(disconnectGas * PREFUND_MARGIN);
     const amount = priced < ceiling ? priced : ceiling;
     if (amount === 0n) return null;
 

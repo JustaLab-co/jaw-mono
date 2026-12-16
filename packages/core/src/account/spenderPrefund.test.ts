@@ -16,18 +16,17 @@ const ACCOUNT = '0x1111111111111111111111111111111111111111' as Address;
 const SPENDER = '0x2222222222222222222222222222222222222222' as Address;
 
 /**
- * A Base-ish gas price at 0.001 gwei, the `maxFeePerGas` a bundled userOp carries
- * at that price (twice the estimate, as viem fills it), the paymaster's rate for
- * a 6-decimal stable with ether around three thousand, and the postOp gas it
- * quotes.
+ * The `maxFeePerGas` a bundled userOp carries at a Base-ish 0.001 gwei (twice the
+ * estimate, as viem fills it), the paymaster's rate for a 6-decimal stable with
+ * ether around three thousand, and the postOp gas it quotes.
  */
-const GAS_PRICE = 1_000_000n;
 const MAX_FEE = 2_000_000n;
 const RATE = 3_000_000_000n;
 const POST_OP_GAS = 20_000n;
 
-/** One operation for the gate: a million gas at the chain's price. */
-const gateAt = (gasPrice: bigint, rate = RATE) => (1_000_000n * gasPrice * rate) / 10n ** 18n;
+/** The gate: one disconnect op (860k gas) plus postOp at the max fee, with the 1.25 approval margin. */
+const gateAt = (maxFee: bigint, rate = RATE, postOp = POST_OP_GAS) =>
+    withApprovalMargin(((860_000n + postOp) * maxFee * rate) / 10n ** 18n);
 /** The transfer: three times the disconnect op (860k gas) plus postOp, at the max fee. */
 const prefundAt = (maxFee: bigint, rate = RATE, postOp = POST_OP_GAS) =>
     ((860_000n + postOp) * 3n * maxFee * rate) / 10n ** 18n;
@@ -35,13 +34,12 @@ const prefundAt = (maxFee: bigint, rate = RATE, postOp = POST_OP_GAS) =>
 const PREFUND = prefundAt(MAX_FEE);
 
 /**
- * At these prices one operation costs 6 USDC and the transfer about 31.7, so an
+ * At a 4 gwei max fee one operation costs 13.2 USDC and the transfer 31.68, so an
  * allowance can sit under the first (refused), between them (trimmed), or above
  * both (sent whole). The ceiling tests pick one of the three.
  */
-const TWO_GWEI = 2_000_000_000n;
 const FOUR_GWEI = 4_000_000_000n;
-const ONE_OP = gateAt(TWO_GWEI);
+const ONE_OP = gateAt(FOUR_GWEI);
 const BUFFERED = prefundAt(FOUR_GWEI);
 
 const usdcSpend: PermissionsDetail = {
@@ -55,18 +53,14 @@ const nativeSpend: PermissionsDetail = {
 function reader(balances: Partial<Record<Address, bigint>>, overrides: Partial<PrefundReader> = {}): PrefundReader {
     return {
         balanceOf: async (_token, owner) => balances[owner] ?? 0n,
-        gasPrice: async () => GAS_PRICE,
         maxFeePerGas: async () => MAX_FEE,
         paymasterQuote: async () => ({ exchangeRate: RATE, postOpGas: POST_OP_GAS }),
         ...overrides,
     };
 }
 
-/** The reads at a gas price of `gasPrice`, with the bundler's max fee at twice it. */
-const pricedAt = (gasPrice: bigint): Partial<PrefundReader> => ({
-    gasPrice: async () => gasPrice,
-    maxFeePerGas: async () => 2n * gasPrice,
-});
+/** The reads at a userOp max fee of `maxFee`. */
+const pricedAt = (maxFee: bigint): Partial<PrefundReader> => ({ maxFeePerGas: async () => maxFee });
 
 describe('quoteSpenderPrefund', () => {
     const quote = (permissions: PermissionsDetail, read: PrefundReader) =>
@@ -93,10 +87,6 @@ describe('quoteSpenderPrefund', () => {
 
         expect(cheap).toMatchObject({ amount: PREFUND });
         expect(dear).toMatchObject({ amount: prefundAt(2n * MAX_FEE) });
-        // The gas price moving alone leaves the transfer where it was.
-        expect(
-            await quote(usdcSpend, reader({ [ACCOUNT]: 5_000_000n }, { gasPrice: async () => 3n * GAS_PRICE }))
-        ).toMatchObject({ amount: PREFUND });
     });
 
     // The paymaster adds its own postOp gas on top of the limits.
@@ -124,7 +114,6 @@ describe('quoteSpenderPrefund', () => {
             reader(
                 { [ACCOUNT]: 10_000_000n },
                 {
-                    gasPrice: async () => 6_000_000n,
                     maxFeePerGas: async () => 14_000_000n,
                     paymasterQuote: async () => ({ exchangeRate: rate, postOpGas: 18_990n }),
                 }
@@ -137,6 +126,31 @@ describe('quoteSpenderPrefund', () => {
         expect(amount).toBeGreaterThanOrEqual(35_931n);
         // And still the paymaster max at the grant's own price, approval margin on top.
         expect(amount).toBeGreaterThanOrEqual(withApprovalMargin(17_841n));
+    });
+
+    // The minimum grant: at the same reads one disconnect op is 17,877 at the
+    // max fee, and the approve the paymaster checks adds a quarter.
+    it('refuses an allowance under one disconnect op with its approval margin', async () => {
+        const reads = reader(
+            { [ACCOUNT]: 10_000_000n },
+            {
+                maxFeePerGas: async () => 14_000_000n,
+                paymasterQuote: async () => ({ exchangeRate: 1_452_725_194n, postOpGas: 18_990n }),
+            }
+        );
+        const allowing = (allowance: bigint) => ({
+            spends: [{ token: USDC, allowance: String(allowance), unit: 'day' as never }],
+        });
+
+        expect(await quote(allowing(22_346n), reads)).toEqual({
+            kind: 'below-one-operation',
+            token: USDC,
+            allowance: 22_346n,
+            operationCost: 22_347n,
+        });
+        // The op without its margin is not enough.
+        expect(await quote(allowing(17_877n), reads)).toMatchObject({ kind: 'below-one-operation' });
+        expect(await quote(allowing(22_347n), reads)).toMatchObject({ kind: 'transfer', amount: 22_347n });
     });
 
     // The amount used to be a tenth of a token whatever the token was, which is
@@ -182,7 +196,7 @@ describe('quoteSpenderPrefund', () => {
     it('sizes the transfer when the allowance matches one operation exactly', async () => {
         const result = await quote(
             { spends: [{ token: USDC, allowance: String(ONE_OP), unit: 'day' as never }] },
-            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(TWO_GWEI))
+            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(FOUR_GWEI))
         );
 
         expect(result).toMatchObject({ kind: 'transfer', amount: ONE_OP });
@@ -192,13 +206,13 @@ describe('quoteSpenderPrefund', () => {
     // cover. An allowance between the two funds a session that runs, so trimming
     // to it beats refusing: the alternative here is a session that cannot pay.
     it('trims to the allowance when it covers an operation but not the buffer', async () => {
-        const between = 8_000_000n;
+        const between = 20_000_000n;
         expect(between).toBeGreaterThan(ONE_OP);
         expect(between).toBeLessThan(BUFFERED);
 
         const result = await quote(
             { spends: [{ token: USDC, allowance: String(between), unit: 'day' as never }] },
-            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(TWO_GWEI))
+            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(FOUR_GWEI))
         );
 
         expect(result).toMatchObject({ kind: 'transfer', amount: between });
@@ -210,7 +224,7 @@ describe('quoteSpenderPrefund', () => {
     it('takes the tightest allowance when a token carries several periods', async () => {
         const tight = { token: USDC, allowance: '1000000', unit: 'minute' as never };
         const loose = { token: USDC, allowance: '50000000', unit: 'day' as never };
-        const read = reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(TWO_GWEI));
+        const read = reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(FOUR_GWEI));
 
         expect(await quote({ spends: [tight, loose] }, read)).toMatchObject({ kind: 'below-one-operation' });
         expect(await quote({ spends: [loose, tight] }, read)).toMatchObject({ kind: 'below-one-operation' });
@@ -222,7 +236,7 @@ describe('quoteSpenderPrefund', () => {
 
     // A `forever` entry never renews, so no window is long enough for a wider
     // periodic one to matter: 5 USDC forever is all this permission authorises,
-    // and one operation costs 6. The 50 USDC daily entry beside it would have
+    // and one operation costs 13.2. The 50 USDC daily entry beside it would have
     // allowed the transfer.
     it('holds a forever allowance as the ceiling over a wider periodic one', async () => {
         const result = await quote(
@@ -232,7 +246,7 @@ describe('quoteSpenderPrefund', () => {
                     { token: USDC, allowance: '5000000', unit: 'forever' as never },
                 ],
             },
-            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(TWO_GWEI))
+            reader({ [ACCOUNT]: 10n ** 12n }, pricedAt(FOUR_GWEI))
         );
 
         expect(result).toMatchObject({ kind: 'below-one-operation', allowance: 5_000_000n });
@@ -317,17 +331,17 @@ describe('quoteSpenderPrefund', () => {
     });
 
     it('holds a native prefund to the native allowance', async () => {
+        // Wei to wei, and no postOp without a paymaster.
+        const NATIVE_GATE = gateAt(MAX_FEE, 10n ** 18n, 0n);
         const tight: PermissionsDetail = {
-            spends: [
-                { token: NATIVE_TOKEN, allowance: (1_000_000n * GAS_PRICE - 1n).toString(), unit: 'day' as never },
-            ],
+            spends: [{ token: NATIVE_TOKEN, allowance: (NATIVE_GATE - 1n).toString(), unit: 'day' as never }],
         };
 
         expect(await quote(tight, reader({ [ACCOUNT]: 10n ** 18n }))).toEqual({
             kind: 'below-one-operation',
             token: NATIVE_TOKEN,
-            allowance: 1_000_000n * GAS_PRICE - 1n,
-            operationCost: 1_000_000n * GAS_PRICE,
+            allowance: NATIVE_GATE - 1n,
+            operationCost: NATIVE_GATE,
         });
     });
 
@@ -348,7 +362,7 @@ describe('quoteSpenderPrefund', () => {
     });
 
     describe('boundaries', () => {
-        const GATE = gateAt(GAS_PRICE);
+        const GATE = gateAt(MAX_FEE);
         const UINT160_MAX = 2n ** 160n - 1n;
         const allowing = (allowance: bigint | string): PermissionsDetail => ({
             spends: [{ token: USDC, allowance: String(allowance), unit: 'day' as never }],
@@ -411,22 +425,20 @@ describe('quoteSpenderPrefund', () => {
                 fc.bigInt({ min: 0n, max: 2n ** 64n }),
                 fc.bigInt({ min: 0n, max: 2n ** 64n }),
                 fc.bigInt({ min: 1n, max: 10n ** 12n }),
-                fc.bigInt({ min: 1n, max: 10n ** 12n }),
                 fc.bigInt({ min: 1n, max: 10n ** 20n }),
                 fc.bigInt({ min: 0n, max: 10n ** 6n }),
-                async (allowance, spenderHeld, accountHeld, gasPrice, maxFee, rate, postOpGas) => {
+                async (allowance, spenderHeld, accountHeld, maxFee, rate, postOpGas) => {
                     const result = await quote(
                         { spends: [{ token: USDC, allowance: String(allowance), unit: 'day' as never }] },
                         reader(
                             { [ACCOUNT]: accountHeld, [SPENDER]: spenderHeld },
                             {
-                                gasPrice: async () => gasPrice,
                                 maxFeePerGas: async () => maxFee,
                                 paymasterQuote: async () => ({ exchangeRate: rate, postOpGas }),
                             }
                         )
                     );
-                    const gate = gateAt(gasPrice, rate);
+                    const gate = gateAt(maxFee, rate, postOpGas);
                     const priced = prefundAt(maxFee, rate, postOpGas);
                     const wanted = priced < allowance ? priced : allowance;
 
