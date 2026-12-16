@@ -761,31 +761,43 @@ describe('the USDC prefund on Base', () => {
         });
     });
 
-    // One op costs 132,000 units with its margin at 0.04 gwei: past both the
-    // allowance and the fixed amount, nothing the grant sends could land it.
-    it('declines when one operation costs more than the allowance and the prefund', async () => {
+    // At 0.04 gwei one op costs 132,000 units with its margin, past both the
+    // allowance and the fixed amount. The session waits out a spike, so the
+    // fixed amount still goes out rather than nothing.
+    it('sends it during a spike that prices one operation above it', async () => {
+        expect(gateAt(40_000_000n)).toBe(132_000n);
         const result = await quote(allowing(22_000n), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(40_000_000n)));
-        expect(result).toEqual({
-            kind: 'below-one-operation',
-            token: USDC,
-            allowance: 22_000n,
-            operationCost: 132_000n,
-        });
+        expect(result).toEqual(transfer(81_250n));
     });
 
-    // A million gas at a max fee of one wei, so the rate sets the op's cost to the unit.
-    it('funds one operation that costs exactly the prefund', async () => {
-        const at = (rate: bigint) =>
-            reader(
-                { [ACCOUNT]: 10n ** 30n },
-                {
-                    maxFeePerGas: async () => 1n,
-                    paymasterQuote: async () => ({ exchangeRate: rate, postOpGas: 140_000n }),
-                }
-            );
-        expect(gateAt(1n, 65_000n * 10n ** 12n, 140_000n)).toBe(81_250n);
-        expect(await quote(allowing(1n), at(65_000n * 10n ** 12n))).toMatchObject({ kind: 'transfer' });
-        expect(await quote(allowing(1n), at(65_001n * 10n ** 12n))).toMatchObject({ kind: 'below-one-operation' });
+    it('sends it when the paymaster will not quote the token', async () => {
+        const result = await quote(
+            allowing(22_000n),
+            reader({ [ACCOUNT]: 10n ** 30n }, { paymasterQuote: async () => null })
+        );
+        expect(result).toEqual(transfer(81_250n));
+    });
+
+    it('holds it to the balances when the paymaster will not quote', async () => {
+        const silent = { paymasterQuote: async () => null };
+        expect(await quote(allowing(22_000n), reader({ [ACCOUNT]: 81_249n }, silent))).toBeNull();
+        expect(
+            await quote(allowing(22_000n), reader({ [ACCOUNT]: 10n ** 30n, [SPENDER]: 81_250n }, silent))
+        ).toBeNull();
+    });
+
+    it('matches the USDC address however the request spaced or cased it', async () => {
+        const result = await quote(allowing(22_000n, `  ${USDC.toLowerCase()} ` as Address), rich);
+        expect(result).toMatchObject({ kind: 'transfer', amount: 81_250n });
+    });
+
+    // Only USDC gets the fixed amount on Base: the native coin keeps the gate.
+    it('keeps the gate for the native coin on the same chain', async () => {
+        const result = await quote(
+            { spends: [{ token: NATIVE_TOKEN, allowance: '1', unit: 'day' as never }] },
+            reader({ [ACCOUNT]: 10n ** 30n })
+        );
+        expect(result).toMatchObject({ kind: 'below-one-operation', allowance: 1n });
     });
 
     it('sends at least the prefund and never past the larger of it and the allowance', async () => {
