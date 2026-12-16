@@ -1,5 +1,13 @@
 import type { Address, Hash, Hex, TypedDataDefinition, TypedData, LocalAccount } from 'viem';
-import { isHex, encodeFunctionData, erc20Abi, createPublicClient, numberToHex, maxUint256 } from 'viem';
+import {
+    isHex,
+    encodeFunctionData,
+    erc20Abi,
+    createPublicClient,
+    numberToHex,
+    maxUint256,
+    Eip1559FeesNotSupportedError,
+} from 'viem';
 import { toWebAuthnAccount, type SmartAccount } from 'viem/account-abstraction';
 import {
     createSmartAccount,
@@ -1340,11 +1348,18 @@ export class Account {
                           args: [owner],
                       }),
             gasPrice: () => publicClient.getGasPrice(),
-            // Twice the estimate, as viem's prepareUserOperation fills a userOp the
-            // bundler client sends without fees, which is how the spender's ops go out.
-            maxFeePerGas: async () =>
-                2n *
-                (await publicClient.estimateFeesPerGas({ chain: publicClient.chain, type: 'eip1559' })).maxFeePerGas,
+            // As viem's prepareUserOperation fills a userOp sent without fees, which is
+            // how the spender's ops go out: twice the estimate, or the gas price on a
+            // chain without EIP-1559 fees, where the paymaster's gas price read fills them.
+            maxFeePerGas: async () => {
+                try {
+                    const fees = await publicClient.estimateFeesPerGas({ chain: publicClient.chain, type: 'eip1559' });
+                    return 2n * fees.maxFeePerGas;
+                } catch (error) {
+                    if (!(error instanceof Eip1559FeesNotSupportedError)) throw error;
+                    return await publicClient.getGasPrice();
+                }
+            },
             paymasterQuote: async (token: Address) => {
                 const url = jawPaymasterUrl(this._chain.id, this._apiKey);
                 try {

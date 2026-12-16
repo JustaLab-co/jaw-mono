@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+    Eip1559FeesNotSupportedError,
     InvalidParamsRpcError,
     RpcRequestError,
     createPublicClient,
@@ -2328,6 +2329,22 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({
             kind: 'transfer',
             amount: 15_840n,
+        });
+    });
+
+    // viem leaves the fees to the paymaster's gas price read on a chain without
+    // EIP-1559, so the userOp carries the gas price as its max fee.
+    it('prices at the gas price on a chain without EIP-1559 fees', async () => {
+        const account = await makeAccount();
+        // The mocked client is one object, handed to every caller.
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+        client.estimateFeesPerGas.mockRejectedValue(new Eip1559FeesNotSupportedError());
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({
+            kind: 'transfer',
+            amount: 7_920n,
         });
     });
 
