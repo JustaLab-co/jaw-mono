@@ -755,6 +755,31 @@ describe('Account', () => {
             expect(sendCallsWithPermission).not.toHaveBeenCalled();
             expect(storeCallStatus).toHaveBeenCalledWith(mockUserOpHash, 1, 'test-api-key');
         });
+
+        it.each([
+            ['without a permission', undefined],
+            ['under a permission', '0xabc123def456789012345678901234567890123456789012345678901234567890' as const],
+        ])('given a nonce key, when it sends %s, then the key reaches the send', async (_, permissionId) => {
+            const smartAccountModule = await import('./smartAccount.js');
+            const send = permissionId ? smartAccountModule.sendCallsWithPermission : smartAccountModule.sendCalls;
+            vi.mocked(smartAccountModule.createSmartAccount).mockResolvedValue({
+                address: '0x1234567890123456789012345678901234567890',
+                getAddress: vi.fn().mockResolvedValue('0x1234567890123456789012345678901234567890'),
+            } as never);
+            vi.mocked(send).mockResolvedValue({ id: '0xabc', chainId: 1 });
+            const account = await Account.fromLocalAccount({ chainId: 1, apiKey: 'test-api-key' }, {
+                address: '0xabcdef1234567890abcdef1234567890abcdef12',
+                type: 'local',
+                source: 'privateKey',
+            } as never);
+
+            await account.sendCalls([{ to: '0x1234567890123456789012345678901234567890' }], {
+                permissionId,
+                nonceKey: 0n,
+            });
+
+            expect(vi.mocked(send).mock.lastCall?.at(-1)).toBe(0n);
+        });
     });
 
     describe('React Native adapter options forwarding', () => {

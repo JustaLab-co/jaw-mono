@@ -466,6 +466,98 @@ describe('sendCalls hands over the userOp hash before the send', () => {
     });
 });
 
+describe('sendCalls with a nonce key', () => {
+    const CHAIN = { id: 84532, rpcUrl: 'https://rpc.example' } as never;
+    const CALLS = [{ to: MOCK_TARGET_ADDRESS, data: '0xabcd' as Hex }];
+    const KEY = 0xd4a1n;
+    // EntryPoint nonces are the key in the high 192 bits and the sequence in the low 64.
+    const atSequence = (key: bigint, seq: bigint) => (key << 64n) | seq;
+    let request: ReturnType<typeof vi.fn>;
+    let getNonce: ReturnType<typeof vi.fn>;
+    const signer = () => ({ ...(SIGNER as object), getNonce }) as never;
+    const sentNonce = (call = 0) => BigInt(request.mock.calls[call][0].params[0].nonce);
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        request = vi.fn(async () => '0xuserophash');
+        getNonce = vi.fn(async ({ key }: { key: bigint }) => atSequence(key, 2n));
+        vi.mocked(createBundlerClient).mockReturnValue({
+            prepareUserOperation: vi.fn(async (params: object) => ({ ...PREPARED, ...params })),
+            request,
+        } as never);
+        vi.mocked(encodeExecuteBatchWithPermission).mockReturnValue('0xencodedhere' as Hex);
+    });
+
+    it.each([
+        [
+            'without a permission',
+            () => sendCalls(signer(), CALLS, CHAIN, undefined, undefined, undefined, undefined, KEY),
+        ],
+        [
+            'under a permission',
+            () =>
+                sendCallsWithPermission(
+                    signer(),
+                    CALLS,
+                    CHAIN,
+                    '0xabc123',
+                    'key',
+                    undefined,
+                    undefined,
+                    undefined,
+                    undefined,
+                    { to: MOCK_TARGET_ADDRESS, value: 0n, data: '0xbeef' },
+                    undefined,
+                    KEY
+                ),
+        ],
+    ])('given key K, when it sends %s, then the op carries K at its next sequence', async (_, run) => {
+        await run();
+
+        expect(getNonce).toHaveBeenCalledWith({ key: KEY });
+        expect(sentNonce() >> 64n).toBe(KEY);
+        expect(sentNonce()).toBe(atSequence(KEY, 2n));
+    });
+
+    it('given key 0, then the op is sent at key 0 rather than a fresh one', async () => {
+        await sendCalls(signer(), CALLS, CHAIN, undefined, undefined, undefined, undefined, 0n);
+
+        expect(getNonce).toHaveBeenCalledWith({ key: 0n });
+        expect(sentNonce()).toBe(atSequence(0n, 2n));
+    });
+
+    it('given two sends with key K before either lands, then both take the same sequence', async () => {
+        await sendCalls(signer(), CALLS, CHAIN, undefined, undefined, undefined, undefined, KEY);
+        await sendCalls(
+            signer(),
+            [{ to: MOCK_TARGET_ADDRESS, data: '0xef01' as Hex }],
+            CHAIN,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            KEY
+        );
+
+        expect(sentNonce(1)).toBe(sentNonce(0));
+    });
+
+    it('given the hash is taken before the send, then it is the hash of the op at key K', async () => {
+        const onSigned = vi.fn();
+
+        await sendCalls(signer(), CALLS, CHAIN, undefined, undefined, undefined, onSigned, KEY);
+
+        expect(onSigned).toHaveBeenCalledWith(hashOf({ ...PREPARED, nonce: atSequence(KEY, 2n) }));
+    });
+
+    it('given no key, then the nonce is left to the account', async () => {
+        await sendCalls(signer(), CALLS, CHAIN);
+
+        expect(getNonce).not.toHaveBeenCalled();
+        expect(sentNonce()).toBe(PREPARED.nonce);
+    });
+});
+
 // The ERC-20 approval is sized over the permission-manager call the caller builds
 // with `buildPermissionManagerCall`. That only means anything if the call it sized
 // is the one that goes out, rather than one re-encoded here.
