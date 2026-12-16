@@ -303,6 +303,39 @@ export const keys = {
   close: (dialog: Dialog) => dialog.getByRole('button', { name: 'Cancel', exact: true }).first(),
 };
 
+/**
+ * Refuses every passkey ceremony in the embedded keys iframe the way the
+ * Bitwarden extension does for an iframe added after the page loaded
+ * (bitwarden/clients#22777): its own wrapper around navigator.credentials
+ * rejects a few milliseconds later with the NotAllowedError the browser gives
+ * when Permissions Policy denies the feature. A top-level keys page, the popup
+ * included, keeps the browser's WebAuthn. `afterMs` delays the refusal, to let
+ * the click that started the prompt lose its user activation (5s in Chromium).
+ */
+export async function refusePasskeysInKeysIframe(context: BrowserContext, { afterMs = 5 } = {}) {
+  await context.addInitScript(
+    ({ keysOrigin, afterMs }) => {
+      if (window === window.top || location.origin !== keysOrigin) return;
+      const refuse = (feature: string) => () =>
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () =>
+              reject(
+                new DOMException(
+                  `The '${feature}' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames.`,
+                  'NotAllowedError'
+                )
+              ),
+            afterMs
+          )
+        );
+      navigator.credentials.get = refuse('publickey-credentials-get');
+      navigator.credentials.create = refuse('publickey-credentials-create');
+    },
+    { keysOrigin: new URL(KEYS_URL).origin, afterMs }
+  );
+}
+
 /** Seeds the keys origin with the account the passkey belongs to. */
 async function seedAccount(context: BrowserContext, passkey: Passkey) {
   const page = await context.newPage();
