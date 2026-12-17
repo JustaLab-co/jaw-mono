@@ -11,6 +11,7 @@ import { fetchRPCRequest } from '../../utils/index.js';
 import { CALL_RULES_ADDRESS } from '../../constants.js';
 import { correlationIds } from '../../store/correlation-ids/store.js';
 import { getCallStatus, getCallStatusEIP5792 } from '../../rpc/wallet_sendCalls.js';
+import { getPermissionFromRelay, PermissionMismatchError } from '../../rpc/permissions.js';
 import { RECONNECT_REQUIRED } from '../../messages/index.js';
 import { standardErrors, standardErrorCodes } from '../../errors/index.js';
 
@@ -55,6 +56,11 @@ vi.mock('../../rpc/wallet_sendCalls.js', () => ({
     getCallStatusEIP5792: vi.fn(),
     waitForReceiptInBackground: vi.fn().mockResolvedValue(undefined),
     storeCallStatus: vi.fn(),
+}));
+
+vi.mock('../../rpc/permissions.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../rpc/permissions.js')>()),
+    getPermissionFromRelay: vi.fn(),
 }));
 
 const mockCryptoKey = {} as CryptoKey;
@@ -1658,6 +1664,32 @@ describe('CrossPlatformSigner', () => {
             expect(result).toEqual({ id: '0xbatchId', chainId: 1 });
             expect(mockCommunicator.postRequestAndWaitForResponse).toHaveBeenCalled();
         });
+
+        it.each([
+            [
+                'whose details do not match its id',
+                (id: `0x${string}`) => new PermissionMismatchError(id),
+                /do not match its id/,
+            ],
+            ['that is missing', () => new Error('404'), /^Permission not found/],
+        ])(
+            'Given a permission %s, When revoked, Then the dapp is told and no popup opens',
+            async (_, failure, message) => {
+                const id = `0x${'cd'.repeat(32)}` as `0x${string}`;
+                (getPermissionFromRelay as Mock).mockRejectedValue(failure(id));
+                const unauthenticatedSigner = new CrossPlatformSigner({
+                    metadata: mockMetadata,
+                    communicator: mockCommunicator,
+                    callback: mockCallback,
+                });
+
+                await expect(
+                    unauthenticatedSigner.request({ method: 'wallet_revokePermissions', params: [{ id }] })
+                ).rejects.toMatchObject({ code: -32602, message: expect.stringMatching(message) });
+
+                expect(mockCommunicator.postRequestAndWaitForResponse).not.toHaveBeenCalled();
+            }
+        );
 
         it('should reject an unsupported wallet_sendCalls version with -32602 before opening a popup', async () => {
             // Arrange

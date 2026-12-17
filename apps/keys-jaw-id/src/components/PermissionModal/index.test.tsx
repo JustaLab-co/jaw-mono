@@ -191,7 +191,9 @@ describe('PermissionModal revoke', () => {
       spends: [],
       chainId: '0x2105',
     };
-    const request = { ...REQUEST, params: [{ ...REQUEST.params[0], address: refusing.account.address }] };
+    // What getHash of the deployed JustaPermissionManager on Base gives the permission above.
+    const id = '0x479430c8a897b8612950e0188209a54276140679a47564b818b27ff468835de5';
+    const request = { ...REQUEST, params: [{ id, address: refusing.account.address }] };
     await act(async () => {
       root.render(
         <PermissionModal permissionRequest={request as never} chain={CHAIN} apiKey="test-key" onError={onError} />

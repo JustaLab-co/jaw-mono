@@ -2084,6 +2084,20 @@ describe('Account — ERC-20 paymaster approval', () => {
         expect(revokePermission).not.toHaveBeenCalled();
     });
 
+    it('Given details that do not match the id, When revoked, Then it says so and sends nothing', async () => {
+        const { getPermissionFromRelay, PermissionMismatchError, revokePermission } = await import(
+            '../rpc/permissions.js'
+        );
+        vi.mocked(getPermissionFromRelay).mockRejectedValue(new PermissionMismatchError(PERMISSION_ID));
+
+        const account = await makeAccount();
+
+        await expect(account.revokePermission(PERMISSION_ID)).rejects.toThrow(
+            /^The details of permission .* do not match its id/
+        );
+        expect(revokePermission).not.toHaveBeenCalled();
+    });
+
     it('does not carry the configured context to a paymaster named by override', async () => {
         const { sendCalls } = await import('./smartAccount.js');
         const account = await makeAccount();
