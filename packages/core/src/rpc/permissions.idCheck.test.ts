@@ -249,15 +249,17 @@ describe('revokePermission', () => {
                 fc.shuffledSubarray(FULL.calls),
                 fc.shuffledSubarray(FULL.spends),
                 async (calls, spends) => {
-                    const same = calls.every((call, i) => call === FULL.calls[i]) && calls.length === FULL.calls.length;
+                    const sameCalls =
+                        calls.every((call, i) => call === FULL.calls[i]) && calls.length === FULL.calls.length;
                     const sameSpends =
                         spends.every((spend, i) => spend === FULL.spends[i]) && spends.length === FULL.spends.length;
                     vi.clearAllMocks();
                     answerWith({ ...FULL, calls, spends });
 
-                    await revoke(FULL.permissionId).catch(() => undefined);
+                    const [outcome] = await Promise.allSettled([revoke(FULL.permissionId)]);
 
-                    expect(sendTransaction).toHaveBeenCalledTimes(same && sameSpends ? 1 : 0);
+                    expect(outcome.status).toBe(sameCalls && sameSpends ? 'fulfilled' : 'rejected');
+                    expect(sendTransaction).toHaveBeenCalledTimes(sameCalls && sameSpends ? 1 : 0);
                 }
             ),
             PROPERTY
