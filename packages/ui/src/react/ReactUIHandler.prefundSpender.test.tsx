@@ -151,6 +151,18 @@ describe('ReactUIHandler shows the prefund it was asked for, then sends exactly 
     expect(dialogProps.prefund).toMatchObject({ kind: 'transfer' });
   });
 
+  // The reserve goes out in the chain's USDC, which such a permission never names, so its
+  // decimals are not among the tokens the screen reads.
+  it('shows the reserve in USDC for a grant that spends another token', async () => {
+    quoteSpenderPrefund.mockResolvedValue({ kind: 'transfer', ...PREFUND, amount: 81_250n });
+    await openGrant(
+      { prefundSpender: true },
+      { spends: [{ ...REQUEST.data.permissions.spends[0], token: '0x9999999999999999999999999999999999999999' }] }
+    );
+
+    expect(dialogProps.prefund).toEqual({ kind: 'transfer', amount: '0.08125', symbol: 'USDC' });
+  });
+
   // The transfer is part of what the transaction costs, so an estimate without
   // it approves a batch one transfer short of the one that goes out.
   it('estimates the fee with the transfer in the batch', async () => {
