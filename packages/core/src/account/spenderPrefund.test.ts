@@ -8,6 +8,7 @@ import {
     type SpenderPrefund,
 } from './spenderPrefund.js';
 import { withApprovalMargin } from './erc20Paymaster.js';
+import { calculateTokenCostFromGas, disconnectOpGas } from './index.js';
 import fc from 'fast-check';
 import { NATIVE_TOKEN, type PermissionsDetail } from '../rpc/permissions.js';
 
@@ -851,5 +852,33 @@ describe('the USDC prefund on Base', () => {
         it('refuses it under a zero allowance', async () => {
             await expect(check(81_250n, 0n)).rejects.toThrow(/larger than the permission allows/);
         });
+    });
+});
+
+describe('disconnectOpGas', () => {
+    it('given the paymaster max formula, then one disconnect op prices at the gate before its margin', () => {
+        const cost = calculateTokenCostFromGas(disconnectOpGas(MAX_FEE), {
+            exchangeRate: RATE,
+            postOpGas: POST_OP_GAS,
+        });
+
+        expect(withApprovalMargin(cost)).toBe(gateAt(MAX_FEE));
+    });
+
+    it('given any max fee, rate and postOp gas, then it is 860k gas plus postOp at the max fee', () => {
+        fc.assert(
+            fc.property(
+                fc.bigInt({ min: 0n, max: 10n ** 12n }),
+                fc.bigInt({ min: 0n, max: 10n ** 24n }),
+                fc.bigInt({ min: 0n, max: 10n ** 6n }),
+                (maxFee, rate, postOp) => {
+                    const cost = calculateTokenCostFromGas(disconnectOpGas(maxFee), {
+                        exchangeRate: rate,
+                        postOpGas: postOp,
+                    });
+                    expect(cost).toBe(((860_000n + postOp) * maxFee * rate) / 10n ** 18n);
+                }
+            )
+        );
     });
 });
