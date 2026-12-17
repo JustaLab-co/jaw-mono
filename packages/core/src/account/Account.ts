@@ -1368,11 +1368,11 @@ export class Account {
                     const quotes = await fetchTokenQuotes(url, this._chain.id, [token]);
                     const quote = quotes.find((q) => q.tokenAddress?.toLowerCase() === token.toLowerCase());
                     // A paymaster that answers but does not take this token.
-                    // Said out loud: otherwise it is a grant screen with no
-                    // prefund on it and a session that cannot pay, with nothing
+                    // Said out loud: off Base it is a grant screen with no prefund
+                    // on it and a session that cannot pay, with nothing
                     // connecting the two.
                     if (quote === undefined) {
-                        console.warn(`The paymaster does not quote ${token}, so the spender will not be funded.`);
+                        console.warn(`The paymaster does not quote ${token}, so it cannot price the spender prefund.`);
                         return null;
                     }
                     return { exchangeRate: quote.exchangeRate, postOpGas: quote.postOpGas };
@@ -1380,7 +1380,7 @@ export class Account {
                     // The grant is what the user came to do; a paymaster that
                     // will not quote is not a reason to fail it. It is a reason
                     // to say so, for the same reason as above.
-                    console.warn('Could not price the spender prefund, granting without it:', withoutApiKey(error));
+                    console.warn('Could not price the spender prefund:', withoutApiKey(error));
                     return null;
                 }
             },

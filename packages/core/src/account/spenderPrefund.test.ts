@@ -780,10 +780,11 @@ describe('the USDC prefund on Base', () => {
 
     it('sends it when the gas price cannot be read, and says so', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-        const down = { maxFeePerGas: async () => Promise.reject(new Error('rpc down')) };
+        const down = { maxFeePerGas: async () => Promise.reject(new Error('down: https://rpc?api-key=sekret')) };
 
         expect(await quote(allowing(1_000_000n), reader({ [ACCOUNT]: 10n ** 30n }, down))).toEqual(transfer(81_250n));
-        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gas price/), expect.any(Error));
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gas price/), expect.stringMatching(/down/));
+        expect(String(warn.mock.calls[0])).not.toContain('sekret');
         warn.mockRestore();
     });
 

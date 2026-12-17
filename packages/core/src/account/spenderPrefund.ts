@@ -1,6 +1,7 @@
 import { encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
 import { NATIVE_TOKEN } from '../rpc/permissions.js';
 import type { PermissionsDetail } from '../rpc/permissions.js';
+import { withoutApiKey } from '../utils/redact.js';
 import { withApprovalMargin } from './erc20Paymaster.js';
 
 /**
@@ -272,7 +273,14 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // The fixed USDC prefund needs no price, so a paymaster that will not quote
     // does not hold it back. Any other token has no floor, and sends nothing.
     if (quote === null) return await send(floor);
-    const maxFeePerGas = await args.read.maxFeePerGas();
+    let maxFeePerGas: bigint;
+    try {
+        maxFeePerGas = await args.read.maxFeePerGas();
+    } catch (error) {
+        if (floor === 0n) throw error;
+        console.warn('Could not read the gas price, sending the fixed USDC prefund:', withoutApiKey(error));
+        return await send(floor);
+    }
     // Multiplied before dividing, every time: the rate is wei to the token's
     // smallest unit, so a per-gas price rounds to zero on a cheap chain.
     const priceOf = (gas: bigint) => (gas * maxFeePerGas * quote.exchangeRate) / 10n ** 18n;
@@ -295,7 +303,8 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // for the allowance. Trimming here funds a session that runs. Never under
     // the fixed USDC prefund.
     const priced = priceOf(disconnectGas * PREFUND_MARGIN);
-    return await send(larger(priced < cap ? priced : cap, floor));
+    // An account short of the priced amount still sends the fixed one.
+    return (await send(larger(priced < cap ? priced : cap, floor))) ?? (await send(floor));
 }
 
 /** The transfer a prefund sends, for the grant and for estimating it. */

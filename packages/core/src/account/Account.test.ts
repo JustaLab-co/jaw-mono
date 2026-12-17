@@ -2421,10 +2421,7 @@ describe('Account — prefunding the spender in the grant', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
-        expect(warn).toHaveBeenCalledWith(
-            'Could not price the spender prefund, granting without it:',
-            expect.anything()
-        );
+        expect(warn).toHaveBeenCalledWith('Could not price the spender prefund:', expect.anything());
         warn.mockRestore();
     });
 
