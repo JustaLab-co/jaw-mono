@@ -511,8 +511,8 @@ export const PermissionModal = ({
     if (!prefundQuote) return null;
     const token = prefundQuote.token.toLowerCase();
     const key = Object.keys(tokenInfoMap).find((address) => address.toLowerCase() === token);
-    return describeSpenderPrefund(prefundQuote, key ? tokenInfoMap[key] : undefined);
-  }, [prefundQuote, tokenInfoMap]);
+    return describeSpenderPrefund(prefundQuote, key ? tokenInfoMap[key] : undefined, chain?.id);
+  }, [prefundQuote, tokenInfoMap, chain?.id]);
 
   // Spender address
   const spenderAddress = useMemo(() => {
