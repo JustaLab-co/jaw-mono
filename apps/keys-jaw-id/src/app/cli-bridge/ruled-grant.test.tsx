@@ -9,8 +9,8 @@ import {
   encodeFunctionResult,
   erc20Abi,
   type Hex,
-  multicall3Abi,
   numberToHex,
+  parseAbi,
   toFunctionSelector,
 } from 'viem';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -53,18 +53,24 @@ import { answers, deliver, setUp, start, tearDown } from './test-harness';
 
 const DECIMALS = toFunctionSelector('decimals()');
 const SYMBOL = toFunctionSelector('symbol()');
+const AGGREGATE = toFunctionSelector('aggregate3((address,bool,bytes)[])');
+const multicallAbi = parseAbi([
+  'struct Call { address target; bool allowFailure; bytes callData; }',
+  'struct Result { bool success; bytes returnData; }',
+  'function aggregate3(Call[] calls) view returns (Result[])',
+]);
 
 /** The token reads of the dialog, alone or inside a Multicall3 batch. Any other read fails. */
 function readContract(data: Hex): Hex {
   if (data === DECIMALS) return encodeFunctionResult({ abi: erc20Abi, functionName: 'decimals', result: 6 });
   if (data === SYMBOL) return encodeFunctionResult({ abi: erc20Abi, functionName: 'symbol', result: 'USDC' });
-  if (!data.startsWith(toFunctionSelector('aggregate3((address,bool,bytes)[])'))) return '0x';
-  const { args } = decodeFunctionData({ abi: multicall3Abi, data });
-  const result = args![0].map(({ callData }) => {
+  if (!data.startsWith(AGGREGATE)) return '0x';
+  const { args } = decodeFunctionData({ abi: multicallAbi, data });
+  const result = args[0].map(({ callData }) => {
     const returnData = readContract(callData);
     return { success: returnData !== '0x', returnData };
   });
-  return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result });
+  return encodeFunctionResult({ abi: multicallAbi, functionName: 'aggregate3', result });
 }
 
 type Rpc = { id: number; method: string; params?: [{ data: Hex }] };
