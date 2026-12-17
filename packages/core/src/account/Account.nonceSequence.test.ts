@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBundlerClient } from 'viem/account-abstraction';
-import type { Address, Hex } from 'viem';
+import { pad, type Address, type Hex } from 'viem';
+import { getCode, readContract } from 'viem/actions';
 import { jawPaymasterUrl } from '../constants.js';
 import { Account, type SendCallsOptions } from './Account.js';
+import { NonceSequenceUsedError } from './nonceSequence.js';
 import { toJustanAccount } from './toJustanAccount.js';
 
 // Only the network and the passkey account are faked: what is asserted is the op the bundler receives.
@@ -63,7 +65,7 @@ const signAuthorization = vi.fn(async () => ({
     s: '0x2',
     yParity: 0,
 }));
-const signUserOperation = vi.fn(async () => '0x5151' as Hex);
+const signUserOperation = vi.fn(async (_op: { nonce: bigint }) => '0x5151' as Hex);
 const prepareUserOperation = vi.fn();
 const request = vi.fn();
 const onSigned = vi.fn();
@@ -83,6 +85,7 @@ async function send(options: SendCallsOptions, paymasterUrl?: string, paymasterC
 beforeEach(() => {
     vi.clearAllMocks();
     onChain = 2n;
+    vi.mocked(readContract).mockResolvedValue(TARGET);
     vi.mocked(toJustanAccount).mockResolvedValue({
         address: ACCOUNT,
         getAddress: async () => ACCOUNT,
@@ -114,7 +117,9 @@ describe.each([
     const pinned = (nonceSequence: bigint) => send({ permissionId, nonceKey: KEY, nonceSequence });
 
     const expectRefused = async (sending: Promise<unknown>, sequence: bigint, currentSequence: bigint) => {
-        await expect(sending).rejects.toMatchObject({
+        const error = await sending.catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(NonceSequenceUsedError);
+        expect(error).toMatchObject({
             name: 'NonceSequenceUsedError',
             nonceKey: KEY,
             nonceSequence: sequence,
@@ -152,6 +157,31 @@ describe.each([
         await pinned(2n);
 
         expect(sentNonces()).toEqual([nonceAt(2n)]);
+        expect(signUserOperation.mock.lastCall?.[0].nonce).toBe(nonceAt(2n));
+    });
+
+    // viem spreads the paymaster's answer over the op, nonce included.
+    it('given the paymaster answers with another nonce, then nothing is signed or sent', async () => {
+        prepareUserOperation.mockImplementationOnce(async (params: object) => ({ ...params, nonce: 77n << 64n }));
+
+        await expect(pinned(2n)).rejects.toThrow('nonce changed');
+        expect(signUserOperation).not.toHaveBeenCalled();
+        expect(onSigned).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    // Once a sweep has landed, estimating it again reverts. The caller has to see why, not the revert.
+    it('given the fee is paid in a token, then the refusal comes before the fee is estimated', async () => {
+        onChain = 3n;
+        const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in tests'));
+
+        await expectRefused(
+            send({ permissionId, nonceKey: KEY, nonceSequence: 2n }, jawPaymasterUrl(84532), { token: TARGET }),
+            2n,
+            3n
+        );
+        expect(fetch).not.toHaveBeenCalled();
+        fetch.mockRestore();
     });
 
     it('given the first op is still held, then both ops share the sequence and only one can land', async () => {
@@ -171,18 +201,6 @@ describe.each([
 });
 
 describe('Account.sendCalls nonce options', () => {
-    // Once a sweep has landed, estimating it again reverts. The caller has to see why, not the revert.
-    it('given the fee is paid in a token, then the refusal comes before the fee is estimated', async () => {
-        onChain = 3n;
-        const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('no network in tests'));
-
-        await expect(
-            send({ nonceKey: KEY, nonceSequence: 2n }, jawPaymasterUrl(84532), { token: TARGET })
-        ).rejects.toMatchObject({ name: 'NonceSequenceUsedError' });
-        expect(fetch).not.toHaveBeenCalled();
-        fetch.mockRestore();
-    });
-
     it('given sequence 0, then it is pinned like any other', async () => {
         onChain = 1n;
 
@@ -191,6 +209,41 @@ describe('Account.sendCalls nonce options', () => {
             currentSequence: 1n,
         });
         expect(request).not.toHaveBeenCalled();
+    });
+
+    it('given key 0 at sequence 0, then the op stays there when the first one lands after the check', async () => {
+        onChain = 0n;
+        getNonce.mockImplementationOnce(async () => {
+            onChain = 1n;
+            return 0n;
+        });
+
+        await send({ nonceKey: 0n, nonceSequence: 0n });
+
+        expect(sentNonces()).toEqual([0n]);
+    });
+
+    it('given another account in from, then the sequence is checked on that account', async () => {
+        const other: Address = '0x2222222222222222222222222222222222222222';
+        const otherNonce = vi.fn(async () => nonceAt(3n));
+        vi.mocked(toJustanAccount).mockImplementation(
+            async ({ address }) =>
+                ({
+                    address: address ?? ACCOUNT,
+                    getAddress: async () => address ?? ACCOUNT,
+                    getNonce: address === other ? otherNonce : getNonce,
+                }) as never
+        );
+        vi.mocked(getCode).mockResolvedValueOnce('0x01');
+        vi.mocked(readContract).mockImplementation((async (
+            _client: unknown,
+            { functionName }: { functionName: string }
+        ) => (functionName === 'nextOwnerIndex' ? 1n : pad(ACCOUNT))) as never);
+
+        await expect(send({ from: other, nonceKey: KEY, nonceSequence: 2n })).rejects.toBeInstanceOf(
+            NonceSequenceUsedError
+        );
+        expect(otherNonce).toHaveBeenCalledWith({ key: KEY });
     });
 
     it('given a key without a sequence, then the op takes the next one', async () => {

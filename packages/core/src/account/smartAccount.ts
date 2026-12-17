@@ -429,6 +429,10 @@ async function submitUserOperation(
         ...(authorization ? { authorization } : {}),
         ...(opNonce === undefined ? {} : { nonce: opNonce }),
     })) as UserOperation;
+    // viem spreads the paymaster's answer over the op, so it could carry another nonce.
+    if (opNonce !== undefined && prepared.nonce !== opNonce) {
+        throw new Error(`The userOp nonce changed from ${opNonce} to ${prepared.nonce} while it was prepared`);
+    }
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
     const { address, version } = smartAccount.entryPoint;
     await onSigned?.(
