@@ -8,14 +8,7 @@
  * and the event decode are real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-    decodeFunctionData,
-    encodeAbiParameters,
-    encodeEventTopics,
-    type AbiParameter,
-    type Address,
-    type Hex,
-} from 'viem';
+import { decodeFunctionData, toHex, type Address } from 'viem';
 import type { SmartAccount } from 'viem/account-abstraction';
 
 vi.mock('../account/smartAccount.js', () => ({
@@ -33,7 +26,7 @@ vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 import { sendTransaction } from '../account/smartAccount.js';
 import { getTransactionReceipt } from 'viem/actions';
 import { restCall } from '../api/index.js';
-import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
+import { approvalLog } from '../../testing/permissionId.js';
 import type { Chain } from '../store/index.js';
 import {
     checkGrantPermissionsParams,
@@ -45,15 +38,10 @@ import {
 const ACCOUNT: Address = '0x1111111111111111111111111111111111111111';
 const SPENDER: Address = '0x2222222222222222222222222222222222222222';
 const TARGET: Address = '0x3333333333333333333333333333333333333333';
-const PERMISSION_HASH: Hex = '0xabababababababababababababababababababababababababababababababab';
 
 const smartAccount = { address: ACCOUNT } as SmartAccount;
 const chain = { id: 84532 } as Chain;
 const calls = [{ target: TARGET, functionSignature: 'transfer(address,uint256)' }];
-
-const [approvedEvent] = SPEND_PERMISSIONS_MANAGER_ABI.filter(
-    (item) => item.type === 'event' && item.name === 'PermissionApproved'
-);
 
 function approvedPermission() {
     const approve = vi.mocked(sendTransaction).mock.calls.at(-1)?.[1].at(-1);
@@ -72,19 +60,9 @@ beforeEach(() => {
     vi.mocked(getTransactionReceipt)
         .mockReset()
         .mockImplementation(async () => {
-            const nonIndexed = approvedEvent.inputs.filter((input) => !('indexed' in input && input.indexed));
+            const { salt, ...permission } = approvedPermission();
             return {
-                logs: [
-                    {
-                        address: PERMISSIONS_MANAGER_ADDRESS,
-                        topics: encodeEventTopics({
-                            abi: [approvedEvent],
-                            eventName: 'PermissionApproved',
-                            args: { permissionHash: PERMISSION_HASH },
-                        }),
-                        data: encodeAbiParameters(nonIndexed as readonly AbiParameter[], [approvedPermission()]),
-                    },
-                ],
+                logs: [approvalLog({ ...permission, salt: toHex(salt), spends: [], chainId: '0x14a34' })],
             } as never;
         });
 });
