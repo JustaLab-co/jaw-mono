@@ -52,7 +52,11 @@ function grant(granted: Granted) {
 /** The id the relay was asked to keep the permission under, if it was asked at all. */
 const storedId = () => (vi.mocked(restCall).mock.calls[0]?.[2] as { permissionId: Hex } | undefined)?.permissionId;
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+    vi.clearAllMocks();
+    // The relay answers a store with the record it stored.
+    vi.mocked(restCall).mockImplementation(async (_route, _method, body) => body as never);
+});
 afterEach(() => vi.restoreAllMocks());
 
 const OTHERS: [string, Granted[]][] = [

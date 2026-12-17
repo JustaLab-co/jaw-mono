@@ -35,7 +35,7 @@ const NOT_APPROVED = {
     message: `Transaction ${TX} was sent, but its receipt has no approval of permission ${FULL.permissionId}. The permission may be active, so check the transaction before granting again.`,
 };
 
-type Save = 'ok' | 'lost answer' | 'never answers' | Error;
+type Save = 'ok' | 'ok without the record' | 'not saved' | 'lost answer' | 'never answers' | Error;
 
 const status = (code: number) => Object.assign(new Error(`status ${code}`), { status: code });
 const network = () => new AxiosError('Network Error', AxiosError.ERR_NETWORK);
@@ -58,9 +58,11 @@ async function answer(route: string, _method: string, body: unknown, _headers: u
 
     const save = saves.shift() ?? 'ok';
     if (save instanceof Error) throw save;
+    if (save === 'not saved') return {};
     const { permissionId } = body as { permissionId: string };
     if (relay.has(permissionId)) throw status(500);
     relay.set(permissionId, body);
+    if (save === 'ok without the record') return {};
     if (save === 'lost answer') throw network();
     if (save === 'never answers') return new Promise(() => undefined);
     return body;
@@ -132,6 +134,7 @@ describe('the receipt of a grant', () => {
         ['null logs', null],
         ['no logs', []],
         ['only the approval of another grant', [approvalLog({ ...FULL, salt: '0xfe' })]],
+        ['a log without topics', [{ address: B, data: '0x' }]],
     ])('Given a send whose receipt has %s', (_, logs) => {
         beforeEach(() => void sendAnswers(logs));
 
@@ -250,8 +253,41 @@ describe('the save of a grant', () => {
         expect(relay.size).toBe(1);
     });
 
+    test.each([409, 500])('Given a repeat refused with a %i, When granted, Then the save is found', async (code) => {
+        saves = ['lost answer', status(code)];
+        vi.mocked(restCall).mockImplementation((async (...args: Parameters<typeof answer>) => {
+            readsFail = savesSent().length === 1;
+            return answer(...args);
+        }) as never);
+
+        expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+        expect(savesSent()).toHaveLength(2);
+    });
+
+    test('Given an answer without the record, When it was saved, Then the grant succeeds', async () => {
+        saves = ['ok without the record'];
+
+        expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+        expect(savesSent()).toHaveLength(1);
+    });
+
+    test('Given answers without the record, When nothing was saved, Then the grant fails', async () => {
+        saves = Array.from({ length: ATTEMPTS }, () => 'not saved');
+
+        expect(await grant()).toMatchObject(NOT_SAVED);
+        expect(savesSent()).toHaveLength(ATTEMPTS);
+        expect(relay.size).toBe(0);
+    });
+
     test('Given any answers, When granted, Then it sends once and succeeds only if saved', async () => {
-        const passing = fc.constantFrom<Save>('lost answer', network(), timeout(), status(429), status(503));
+        const passing = fc.constantFrom<Save>(
+            'lost answer',
+            'not saved',
+            network(),
+            timeout(),
+            status(429),
+            status(503)
+        );
         const failures = fc.oneof(
             fc.constantFrom(0, 1, ATTEMPTS).chain((n) => fc.array(passing, { minLength: n, maxLength: n })),
             fc.array(fc.oneof(passing, fc.constant<Save>(status(400))), { maxLength: ATTEMPTS + 1 })

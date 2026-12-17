@@ -996,12 +996,13 @@ async function storePermissionInRelay(
 const RETRY = { delay: 1_000, retryCount: 2 };
 const TIMEOUT_MS = 5_000;
 const TIMED_OUT = new Error('No answer in time');
+const NO_RECORD = new Error('The relay answered without the permission');
 
 const inTime = <T>(call: () => Promise<T>) => withTimeout(call, { errorInstance: TIMED_OUT, timeout: TIMEOUT_MS });
 
-/** A network error, a timeout, a 429 or a 5xx. */
+/** A network error, a timeout, an answer without the record, a 429 or a 5xx. */
 function canPass(error: unknown): boolean {
-    if (error === TIMED_OUT) return true;
+    if (error === TIMED_OUT || error === NO_RECORD) return true;
     const { status, response } = error as { status?: number; response?: { status: number } };
     const code = status ?? response?.status;
     return code === undefined ? isAxiosError(error) : code === 429 || code >= 500;
@@ -1010,8 +1011,8 @@ function canPass(error: unknown): boolean {
 /**
  * Save a permission whose transaction was already sent, a fixed number of times at most.
  *
- * The relay keeps one record per id and refuses a repeat with a 5xx. So after a failure that can
- * pass, the record is read by its id: when it is there, an earlier save did go through.
+ * The relay keeps one record per id and refuses a repeat. So after a failure the record is read by
+ * its id: when it is there, a save did go through.
  */
 async function savePermission(
     txHash: Hex,
@@ -1021,12 +1022,13 @@ async function savePermission(
 ): Promise<StorePermissionApiResponse> {
     const saveOnce = async () => {
         try {
-            return await inTime(store);
+            const saved = await inTime(store);
+            if (saved?.permissionId === permissionId) return saved;
+            throw NO_RECORD;
         } catch (error) {
-            if (!canPass(error)) throw error;
             try {
                 const saved = await inTime(() => getPermissionFromRelay(permissionId, apiKey));
-                if (saved.permissionId === permissionId) return saved;
+                if (saved?.permissionId === permissionId) return saved;
             } catch (readError) {
                 console.warn(`Permission ${permissionId} could not be read back:`, withoutApiKey(readError));
             }
@@ -1072,8 +1074,8 @@ function hasApproval(receipt: TransactionReceipt, permissionId: Hex): boolean {
     const approvals = parseEventLogs({
         abi: SPEND_PERMISSIONS_MANAGER_ABI,
         eventName: 'PermissionApproved',
-        // viem types the logs as always there, but passes on the null of a bundler or a node.
-        logs: receipt.logs ?? [],
+        // viem types the logs and topics as always there, but passes on what a bundler leaves out.
+        logs: (receipt.logs ?? []).filter((log) => log.topics),
     });
     return approvals.some(
         (log) =>

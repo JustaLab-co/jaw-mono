@@ -53,7 +53,10 @@ function approvedPermission() {
 }
 
 beforeEach(() => {
-    vi.mocked(restCall).mockReset().mockResolvedValue(undefined);
+    // The relay answers a store with the record it stored.
+    vi.mocked(restCall)
+        .mockReset()
+        .mockImplementation(async (_route, _method, body) => body as never);
     // The receipt echoes back the permission that was approved, the way the manager emits it.
     vi.mocked(sendForReceipt)
         .mockReset()
