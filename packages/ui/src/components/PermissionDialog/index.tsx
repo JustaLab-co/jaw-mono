@@ -217,6 +217,9 @@ export const PermissionDialog = ({
     </div>
   );
 
+  // A revoke whose permission could not be read has no spender to name, nor access to list.
+  const nothingToRevoke = !isGrant && !spenderAddress && !isLoadingTokenInfo;
+
   const spenderRow = {
     label: 'Spender',
     value: spenderAddress ? (
@@ -231,7 +234,7 @@ export const PermissionDialog = ({
         <CopyButton value={spenderAddress} size={11} label="Copy spender address" />
       </>
     ) : (
-      <span className="text-muted-foreground">{isLoadingTokenInfo ? 'Loading…' : 'Unavailable'}</span>
+      <span className="text-muted-foreground">Loading…</span>
     ),
   };
 
@@ -270,7 +273,7 @@ export const PermissionDialog = ({
 
   const metaRows = [
     ...(fromRow ? [fromRow] : []),
-    ...(isGrant ? [] : [spenderRow]),
+    ...(isGrant || nothingToRevoke ? [] : [spenderRow]),
     ...(grantedDate ? [{ label: 'Granted', value: grantedDate }] : []),
     ...(expiryDate ? [{ label: 'Until', value: expiryDate }] : []),
     // The app's own words, last and in quotes, so it reads as theirs and never as a permission fact.
@@ -367,13 +370,15 @@ export const PermissionDialog = ({
               />
             )}
 
-            <p className="text-muted-foreground text-body-sm">
-              {isGrant
-                ? showSwapDestination
-                  ? 'Spend limits and allowed calls are enforced onchain, the swap token is not. Revoke anytime, one tap.'
-                  : 'Limits are enforced onchain. Revoke anytime, one tap.'
-                : 'Revoking is onchain and immediate. This spender loses all access above.'}
-            </p>
+            {!nothingToRevoke && (
+              <p className="text-muted-foreground text-body-sm">
+                {isGrant
+                  ? showSwapDestination
+                    ? 'Spend limits and allowed calls are enforced onchain, the swap token is not. Revoke anytime, one tap.'
+                    : 'Limits are enforced onchain. Revoke anytime, one tap.'
+                  : 'Revoking is onchain and immediate. This spender loses all access above.'}
+              </p>
+            )}
 
             {hasError && (
               <div className="bg-destructive/10 rounded-box p-3">

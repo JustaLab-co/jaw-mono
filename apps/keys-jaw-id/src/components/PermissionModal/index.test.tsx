@@ -17,6 +17,7 @@ type DialogProps = {
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
+  spenderAddress?: string;
 };
 let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
@@ -203,6 +204,14 @@ describe('PermissionModal revoke', () => {
 
     expect(refusing.prompt).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+  });
+
+  it('names no spender when there is no permission to show', async () => {
+    await act(async () => {
+      root.render(<PermissionModal permissionRequest={REQUEST as never} chain={CHAIN} apiKey="test-key" />);
+    });
+
+    expect(dialogProps.spenderAddress).toBe('');
   });
 
   it('tells the dapp the revoke succeeded when the relay had no row left to remove', async () => {
