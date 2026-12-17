@@ -1,0 +1,157 @@
+// @vitest-environment jsdom
+// Replays the grants with call rules that the CLI and the MCP server send through the real page, SDK,
+// UI handler and dialog. Only the network, the account and the gas estimate are fake.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act } from 'react';
+import {
+  decodeFunctionData,
+  encodeFunctionResult,
+  erc20Abi,
+  type Hex,
+  numberToHex,
+  parseAbi,
+  toFunctionSelector,
+} from 'viem';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+const OWNER = '0x1111111111111111111111111111111111111111';
+const grantPermissions = vi.fn();
+const estimatedCalls = vi.fn();
+
+// The owner is signed in already. The SDK reads this when it loads, so it is stored before the imports.
+vi.hoisted(() => {
+  const account = {
+    accounts: ['0x1111111111111111111111111111111111111111'],
+    chain: { id: 84532, rpcUrl: 'https://rpc.test' },
+  };
+  localStorage.setItem('jawsdk.store', JSON.stringify({ state: { account }, version: 0 }));
+  localStorage.setItem('JAWSDK:SignerConfig:SignerType', 'appSpecific');
+});
+
+vi.mock('next/navigation', async () => (await import('./harness-state')).navigationMock);
+vi.mock('../../../../../packages/ui/src/hooks/useGasEstimation', () => ({
+  useGasEstimation: ({ transactionCalls }: { transactionCalls: unknown[] }) => {
+    estimatedCalls(transactionCalls);
+    return {
+      gasFee: '0.0001',
+      gasFeeLoading: false,
+      gasEstimationError: '',
+      tokenEstimates: [],
+      estimatingTokenCosts: false,
+      selectedFeeToken: null,
+      setSelectedFeeToken: () => undefined,
+      isPayingWithErc20: false,
+      refetch: () => undefined,
+      markFeeRefused: () => false,
+    };
+  },
+}));
+
+import { Account } from '@jaw.id/core';
+import { answers, deliver, setUp, start, tearDown } from './test-harness';
+
+const DECIMALS = toFunctionSelector('decimals()');
+const SYMBOL = toFunctionSelector('symbol()');
+const AGGREGATE = toFunctionSelector('aggregate3((address,bool,bytes)[])');
+const multicallAbi = parseAbi([
+  'struct Call { address target; bool allowFailure; bytes callData; }',
+  'struct Result { bool success; bytes returnData; }',
+  'function aggregate3(Call[] calls) view returns (Result[])',
+]);
+
+/** The token reads of the dialog, alone or inside a Multicall3 batch. Any other read fails. */
+function readContract(data: Hex): Hex {
+  if (data === DECIMALS) return encodeFunctionResult({ abi: erc20Abi, functionName: 'decimals', result: 6 });
+  if (data === SYMBOL) return encodeFunctionResult({ abi: erc20Abi, functionName: 'symbol', result: 'USDC' });
+  if (!data.startsWith(AGGREGATE)) return '0x';
+  const { args } = decodeFunctionData({ abi: multicallAbi, data });
+  const result = args[0].map(({ callData }) => {
+    const returnData = readContract(callData);
+    return { success: returnData !== '0x', returnData };
+  });
+  return encodeFunctionResult({ abi: multicallAbi, functionName: 'aggregate3', result });
+}
+
+type Rpc = { id: number; method: string; params?: [{ data: Hex }] };
+
+/** A chain where every contract has code, so CallRules counts as deployed, and every token is USDC. */
+function rpcResult({ method, params }: Rpc) {
+  if (method === 'eth_getCode') return '0x6080';
+  if (method === 'eth_chainId') return numberToHex(84532);
+  if (method === 'eth_call') return readContract(params![0].data);
+  if (method === 'wallet_getCapabilities') return {};
+  return null;
+}
+
+const answerRpc = (rpc: Rpc) => ({ jsonrpc: '2.0', id: rpc.id, result: rpcResult(rpc) });
+
+async function fakeFetch(_url: unknown, options?: { body?: string }) {
+  const body = options?.body ? JSON.parse(options.body) : {};
+  const reply = Array.isArray(body) ? body.map(answerRpc) : answerRpc(body);
+  return new Response(JSON.stringify(reply), { headers: { 'content-type': 'application/json' } });
+}
+
+beforeEach(() => {
+  setUp();
+  // Before the expiry both fixtures carry. Only Date is fixed, timers stay real.
+  vi.setSystemTime('2026-12-17T12:00:00Z');
+  vi.stubGlobal('fetch', vi.fn(fakeFetch));
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+  estimatedCalls.mockReset();
+  grantPermissions.mockReset().mockResolvedValue({ permissionId: '0xabc' });
+  vi.spyOn(Account, 'get').mockResolvedValue({
+    address: OWNER,
+    grantPermissions,
+    quoteSpenderPrefund: async () => undefined,
+  } as unknown as Account);
+});
+
+afterEach(() => {
+  tearDown();
+  vi.useRealTimers();
+});
+
+type Grant = { spender: string; expiry: number; permissions: { calls: unknown[] } };
+type Frame = { type: string; id: string; params: [Grant] };
+const frameIn = (file: string): Frame => JSON.parse(readFileSync(join(__dirname, 'fixtures', file), 'utf8')).frame;
+
+it.each([
+  ['CLI', frameIn('rpc-request-cli-grant-rule.json')],
+  ['MCP server', frameIn('rpc-request-mcp-grant-rule.json')],
+])('shows the rules of a grant from the %s in words and grants them as sent', async (_client, frame) => {
+  const ws = await start();
+  // The session is on another chain than the grant, which names its own.
+  await deliver(ws, { type: 'init', chainId: 8453, apiKey: 'k' });
+  await deliver(ws, frame);
+
+  const ready = await vi.waitFor(
+    () => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Grant');
+      expect(button?.disabled).toBe(false);
+      return button!;
+    },
+    { timeout: 3_000 }
+  );
+  const text = document.querySelector('[role="dialog"]')!.textContent;
+  expect(text).toMatch(
+    /transfer\(address,uint256\)\s*To must be 0x0000\.\.\.1a4d\.\s*Amount at most 0\.25 USDC per call/
+  );
+  expect(text).toMatch(/approve\(address,uint256\)\s*Amount at most 4 USDC per call/);
+  expect(text).toMatch(/Spend limit.*USDC\s*10\/day/);
+  // One call creates each rule and the last one approves the permission.
+  expect(estimatedCalls.mock.lastCall![0]).toHaveLength(3);
+
+  await act(async () => ready.click());
+  await vi.waitFor(async () => expect(await answers(ws, frame.id)).toHaveLength(1));
+  expect(await answers(ws, frame.id)).toMatchObject([{ success: true, data: { permissionId: '0xabc' } }]);
+
+  const { expiry, spender, permissions } = frame.params[0];
+  expect(vi.mocked(Account.get).mock.lastCall![0]).toMatchObject({ chainId: 84532 });
+  expect(grantPermissions).toHaveBeenCalledOnce();
+  expect(grantPermissions.mock.calls[0].slice(0, 3)).toEqual([expiry, spender, permissions]);
+});
