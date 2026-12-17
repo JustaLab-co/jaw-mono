@@ -43,7 +43,7 @@ export default [
       '@nx/dependency-checks': [
         'error',
         {
-          ignoredFiles: ['{projectRoot}/eslint.config.{js,cjs,mjs,ts,cts,mts}'],
+          ignoredFiles: ['{projectRoot}/testing/**/*', '{projectRoot}/eslint.config.{js,cjs,mjs,ts,cts,mts}'],
           ignoredDependencies: ['vitest', 'viem', 'tsup', 'tslib'],
         },
       ],

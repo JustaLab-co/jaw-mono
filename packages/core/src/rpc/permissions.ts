@@ -2,9 +2,9 @@ import {
     encodeFunctionData,
     type Address,
     type Hex,
-    decodeEventLog,
     getAddress,
     hashTypedData,
+    parseEventLogs,
     parseAbiItem,
     toFunctionSelector,
     toFunctionSignature,
@@ -642,7 +642,7 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * This function:
  * 1. Converts API permissions to Permission struct
  * 2. Approves the permission on-chain (which returns the hash)
- * 3. Extracts the permission hash from the PermissionApproved event
+ * 3. Finds the PermissionApproved event of this permission in the receipt
  * 4. Stores the permission in the relay
  * 5. Returns the response to the dApp with the hash as permission ID
  *
@@ -682,6 +682,8 @@ export async function grantPermissions(
     const permission = apiPermissionsToPermission(account, spender, expiry, permissions);
 
     const approveCallData = encodeApprovePermission(permission);
+    // Computed before anything is sent, so a permission that cannot be hashed is never granted.
+    const permissionId = hashPermission(permission, chain.id);
 
     const permissionCall = { to: PERMISSIONS_MANAGER_ADDRESS as Address, data: approveCallData };
     const prepend = prependCalls ? (Array.isArray(prependCalls) ? prependCalls : [prependCalls]) : [];
@@ -696,8 +698,7 @@ export async function grantPermissions(
         apiKey
     );
 
-    // Extract the permission hash from the PermissionApproved event
-    const permissionHash = await extractPermissionHashFromTransaction(txHash, chain);
+    const permissionHash = await extractPermissionHashFromTransaction(txHash, permissionId, chain);
 
     // The note comes back as the relay kept it: a proxy from before notes drops the field, and the
     // dapp must not be told of a note wallet_getPermissions will never return.
@@ -1021,40 +1022,30 @@ async function deletePermissionFromRelay(permissionHash: Hex, apiKey?: string): 
 }
 
 /**
- * Extract the permission hash from the PermissionApproved event in a transaction receipt
+ * Find the approval of one permission in a transaction receipt and return its id.
+ *
+ * A receipt can hold approvals of other accounts and of other permissions of this one. The id is
+ * a hash over the account and the whole struct, so comparing it is enough to tell them apart.
  */
-async function extractPermissionHashFromTransaction(txHash: Hex, chain: Chain): Promise<Hex> {
-    const bundlerClient = getBundlerClient(chain);
+async function extractPermissionHashFromTransaction(txHash: Hex, permissionId: Hex, chain: Chain): Promise<Hex> {
+    const receipt = await getTransactionReceipt(getBundlerClient(chain), { hash: txHash });
 
-    const receipt = await getTransactionReceipt(bundlerClient, {
-        hash: txHash,
+    const approvals = parseEventLogs({
+        abi: SPEND_PERMISSIONS_MANAGER_ABI,
+        eventName: 'PermissionApproved',
+        logs: receipt.logs,
     });
+    const approved = approvals.some(
+        (log) =>
+            log.address.toLowerCase() === PERMISSIONS_MANAGER_ADDRESS.toLowerCase() &&
+            log.args.permissionHash.toLowerCase() === permissionId
+    );
+    if (approved) return permissionId;
 
-    // Find the PermissionApproved event in the logs
-    for (const log of receipt.logs) {
-        if (log.address.toLowerCase() !== PERMISSIONS_MANAGER_ADDRESS.toLowerCase()) {
-            continue;
-        }
-
-        try {
-            const decoded = decodeEventLog({
-                abi: SPEND_PERMISSIONS_MANAGER_ABI,
-                data: log.data,
-                topics: log.topics,
-            });
-
-            if (decoded.eventName === 'PermissionApproved') {
-                return decoded.args.permissionHash as Hex;
-            }
-        } catch {
-            // Skip logs that don't match our ABI
-            continue;
-        }
-    }
-
-    throw standardErrors.rpc.internal({
-        message: 'PermissionApproved event not found in transaction receipt',
-    });
+    throw standardErrors.rpc.internal(
+        `Transaction ${txHash} was sent, but its receipt has no approval of permission ${permissionId}. ` +
+            'The permission may be active, so check the transaction before granting again.'
+    );
 }
 
 /**
