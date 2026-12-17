@@ -698,6 +698,7 @@ describe('Account', () => {
                 // approval is sized over the shape that actually goes out.
                 { to: '0x0000000000000000000000000000000000009999', value: 0n, data: '0xbeefbeef' },
                 onSigned,
+                undefined,
                 undefined
             );
             expect(storeCallStatus).toHaveBeenCalledWith(mockUserOpHash, 1, 'test-api-key');
@@ -778,7 +779,7 @@ describe('Account', () => {
                 nonceKey: 0n,
             });
 
-            expect(vi.mocked(send).mock.lastCall?.at(-1)).toBe(0n);
+            expect(vi.mocked(send).mock.lastCall?.slice(-2)).toEqual([0n, undefined]);
         });
     });
 

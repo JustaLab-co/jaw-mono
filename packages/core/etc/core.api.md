@@ -976,6 +976,17 @@ export type NativePasskeyCreateFn = (options: NativePasskeyCreateOptions) => Pro
 export type NativePasskeyGetFn = (options: NativePasskeyGetOptions) => Promise<NativePasskeyGetResponse>;
 
 // @public
+export class NonceSequenceUsedError extends Error {
+    constructor(nonceKey: bigint,
+    nonceSequence: bigint,
+    currentSequence: bigint);
+    readonly currentSequence: bigint;
+    // (undocumented)
+    readonly nonceKey: bigint;
+    readonly nonceSequence: bigint;
+}
+
+// @public
 export function normalizeAddFundsParams(params: unknown): NormalizedAddFundsParams;
 
 // @public
@@ -1388,6 +1399,7 @@ export const SDK_VERSION: string;
 export interface SendCallsOptions {
     from?: Address_2;
     nonceKey?: bigint;
+    nonceSequence?: bigint;
     onSigned?: (userOpHash: Hash) => void | Promise<void>;
     permissionId?: Hex;
 }

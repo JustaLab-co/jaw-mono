@@ -8,6 +8,8 @@ export {
     type AccountMetadata,
 } from './Account.js';
 
+export { NonceSequenceUsedError } from './nonceSequence.js';
+
 // Call status types (EIP-5792)
 export { type CallReceipt, type CallStatusResponse } from '../rpc/wallet_sendCalls.js';
 

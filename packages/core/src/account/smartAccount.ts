@@ -418,14 +418,16 @@ async function submitUserOperation(
     calls: Array<{ to: Address; value: bigint; data: Hex }>,
     authorization: PreparedCalls['authorization'],
     onSigned?: OnUserOpSigned,
-    nonceKey?: bigint
+    nonceKey?: bigint,
+    nonce?: bigint
 ): Promise<Hash> {
+    const opNonce = nonce ?? (nonceKey === undefined ? undefined : await smartAccount.getNonce({ key: nonceKey }));
     // The union over entry point versions does not narrow here; viem casts the same way.
     const prepared = (await bundlerClient.prepareUserOperation({
         account: smartAccount,
         calls,
         ...(authorization ? { authorization } : {}),
-        ...(nonceKey === undefined ? {} : { nonce: await smartAccount.getNonce({ key: nonceKey }) }),
+        ...(opNonce === undefined ? {} : { nonce: opNonce }),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
     const { address, version } = smartAccount.entryPoint;
@@ -455,7 +457,8 @@ export async function sendCalls(
     paymasterContextOverride?: Record<string, unknown>,
     localAccount?: LocalAccount,
     onSigned?: OnUserOpSigned,
-    nonceKey?: bigint
+    nonceKey?: bigint,
+    nonce?: bigint
 ): Promise<BundledTransactionResult> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
@@ -473,7 +476,8 @@ export async function sendCalls(
         finalCalls,
         authorization,
         onSigned,
-        nonceKey
+        nonceKey,
+        nonce
     );
 
     return {
@@ -549,7 +553,8 @@ export async function sendCallsWithPermission(
     approvalCall?: { to: Address; value?: bigint; data: Hex },
     permissionCall?: { to: Address; value: bigint; data: Hex },
     onSigned?: OnUserOpSigned,
-    nonceKey?: bigint
+    nonceKey?: bigint,
+    nonce?: bigint
 ): Promise<BundledTransactionResult> {
     // A caller that sized an ERC-20 paymaster approval already built this call to
     // size it over; reuse it rather than fetching the permission a second time and
@@ -590,7 +595,8 @@ export async function sendCallsWithPermission(
         finalCalls,
         authorization,
         onSigned,
-        nonceKey
+        nonceKey,
+        nonce
     );
 
     return {

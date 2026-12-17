@@ -22,6 +22,7 @@ import {
     transformReceiptsToEIP5792,
     type CallStatusResponse,
 } from '../rpc/wallet_sendCalls.js';
+import { pinnedNonce } from './nonceSequence.js';
 import type { JustanAccountImplementation } from './toJustanAccount.js';
 import { type AccountRecord, deriveAccountRecordV1, resolveAccountRecord } from './accountRecord.js';
 import { jawHttp } from '../utils/jawHttp.js';
@@ -129,10 +130,18 @@ export interface SendCallsOptions {
      * The EntryPoint nonce key (uint192) to send the userOp under, at that
      * key's next sequence. Without it each op gets a fresh key, so two sends of
      * the same intent can both land. Under one key only one op per sequence
-     * can land. Key 9999 is the account's replayable key, which it refuses for
-     * these calls.
+     * can land. A retry also needs `nonceSequence`: the next sequence has moved
+     * once the first op lands. Key 9999 is the account's replayable key, which
+     * it refuses for these calls.
      */
     nonceKey?: bigint;
+    /**
+     * The sequence (uint64) under `nonceKey` to send the userOp at, instead of
+     * the key's next one. Retrying with the same key and sequence is safe: at
+     * most one of those ops can land. Throws `NonceSequenceUsedError`, with
+     * nothing signed, when the key has already moved past it.
+     */
+    nonceSequence?: bigint;
 }
 
 /**
@@ -990,6 +999,8 @@ export class Account {
     ): Promise<BundledTransactionResult> {
         const smartAccount = await this.resolveSmartAccount(options?.from);
         const isOverride = this.isAddressOverride(options?.from);
+        // First, because the fee estimate of calls that already landed can revert and hide the reason.
+        const nonce = await pinnedNonce(smartAccount, options?.nonceKey, options?.nonceSequence);
 
         const formattedCalls = calls.map((call) => ({
             to: call.to,
@@ -1044,7 +1055,8 @@ export class Account {
                     approvalCall ?? undefined,
                     permissionCall,
                     options.onSigned,
-                    options.nonceKey
+                    options.nonceKey,
+                    nonce
                 );
             } else {
                 // Standard execution (EIP-7702 handled inside sendSmartAccountCalls)
@@ -1064,7 +1076,8 @@ export class Account {
                     paymaster.context,
                     localAccount,
                     options?.onSigned,
-                    options?.nonceKey
+                    options?.nonceKey,
+                    nonce
                 );
             }
         } catch (error) {
