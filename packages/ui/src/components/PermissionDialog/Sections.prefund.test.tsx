@@ -93,6 +93,15 @@ describe('describeSpenderPrefund', () => {
     });
   });
 
+  it('does not put the symbol on base units when only the symbol could be read', () => {
+    expect(
+      describeSpenderPrefund(
+        { kind: 'transfer', token: TOKEN, spender: SPENDER, amount: 18_800n },
+        { decimals: null, symbol: 'USDC' }
+      )
+    ).toEqual({ kind: 'transfer', amount: '18800', symbol: 'base units' });
+  });
+
   it('names a token JAW knows on the chain without reading it', () => {
     const quote = { kind: 'transfer', token: TOKEN, spender: SPENDER, amount: 81_250n } as const;
     const usdc = { kind: 'transfer', amount: '0.08125', symbol: 'USDC' };
