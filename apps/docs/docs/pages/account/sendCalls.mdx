@@ -46,12 +46,41 @@ interface SendCallsOptions {
   from?: Address;
   onSigned?: (userOpHash: Hash) => void | Promise<void>;
   nonceKey?: bigint;
+  nonceSequence?: bigint;
 }
 ```
 
 `onSigned` is called with the userOp hash once the userOp is signed and before it goes to the bundler. It is awaited, and a rejection stops the send. Record the hash here when you need to find the operation on chain even if the bundler's answer is lost.
 
-`nonceKey` sends the userOp under that EntryPoint nonce key (a `uint192`), at the key's next sequence. By default every send uses a fresh key, so two sends of the same intent can both land. Under one key, only one op per sequence can land: retrying with the same key is safe, and the bundler refuses a second op at a sequence it already holds with `-32602` (`User op cannot be replaced: fee too low`). Once an op lands, `EntryPoint.getNonce(account, key)` has moved past that sequence. Do not use key `9999`: the account reserves it for replayable calls and refuses it here.
+`nonceKey` sends the userOp under that EntryPoint nonce key (a `uint192`), at the key's next sequence. By default every send uses a fresh key, so two sends of the same intent can both land. Under one key, only one op per sequence can land. Do not use key `9999`: the account reserves it for replayable calls and refuses it here.
+
+`nonceSequence` sends the userOp at that sequence (a `uint64`) of `nonceKey` instead of the next one. It needs a `nonceKey`.
+
+A retry is safe only with both. With `nonceKey` alone, a retry after the first op landed goes out at the next sequence and lands too, and reading the nonce before retrying does not prevent it, because the op can land between your read and the send. Read the sequence once, keep it with the intent, and pass the same pair on every attempt:
+
+```typescript
+import { NonceSequenceUsedError } from '@jaw.id/core';
+
+// Once per intent, before the first attempt. The sequence is the low 64 bits of the nonce.
+const nonce = await account.getSmartAccount().getNonce({ key: nonceKey });
+const nonceSequence = nonce & ((1n << 64n) - 1n);
+
+try {
+  await account.sendCalls(calls, { nonceKey, nonceSequence });
+} catch (error) {
+  if (error instanceof NonceSequenceUsedError) {
+    // An op already used this sequence. Nothing was signed or sent.
+  } else {
+    throw error;
+  }
+}
+```
+
+- When the key has already moved past the sequence, `sendCalls` throws `NonceSequenceUsedError` before it signs anything. It carries `nonceKey`, `nonceSequence` and `currentSequence`.
+- While the bundler holds the first op, it refuses the second with `-32602` (`User op cannot be replaced: fee too low`). If the second pays enough more in fees it replaces the first, and still only one lands.
+- When the first op lands after that check, the second fails in the estimate or at the bundler with their own error. It cannot land.
+
+The error says that an op used the sequence, not which one or whether its calls succeeded. Look up the hash from `onSigned` for that.
 
 ### paymasterUrlOverride (optional)
 
