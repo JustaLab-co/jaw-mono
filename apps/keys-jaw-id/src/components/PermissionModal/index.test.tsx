@@ -17,6 +17,7 @@ type DialogProps = {
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
+  spends?: Array<{ amount: string; token: string; duration: string; limit: string; decimalsUnknown?: boolean }>;
 };
 let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
@@ -255,6 +256,75 @@ describe('PermissionModal grant', () => {
     expect(dialogProps.calls?.[0].checker).toBe(CHECKER);
     expect(grantPermissions).toHaveBeenCalledTimes(1);
     expect(grantPermissions.mock.calls[0][2].calls[0].checker).toBe(CHECKER);
+  });
+});
+
+/** The limits an owner reads before signing a grant, and again before revoking it. */
+describe('PermissionModal shows the spend limits', () => {
+  const NATIVE = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE';
+  const TOKEN = '0x9999999999999999999999999999999999999999';
+  const ETH = 10n ** 18n;
+
+  async function open(request: unknown) {
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={request as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={vi.fn()}
+        />
+      );
+    });
+  }
+
+  it.each([
+    ['one day', { unit: 'day' }, '1 Day'],
+    ['several weeks', { unit: 'week', multiplier: 2 }, '2 Weeks'],
+    ['no renewal', { unit: 'forever' }, 'Forever'],
+  ])('of the native coin over %s, on the grant and on the revoke', async (_, period, duration) => {
+    const limit = { token: 'Native (ETH)', amount: '1', limit: '1 ETH', duration };
+    await open({
+      method: 'wallet_grantPermissions',
+      params: [
+        {
+          expiry: Math.floor(Date.now() / 1000) + 86_400,
+          spender: '0x2222222222222222222222222222222222222222',
+          permissions: { spends: [{ token: NATIVE, allowance: String(ETH), ...period }] },
+        },
+      ],
+    });
+    expect(dialogProps.spends).toMatchObject([limit]);
+
+    // The relay stores the allowance in hex.
+    storedPermission = {
+      spender: '0x2222222222222222222222222222222222222222',
+      start: 1_700_000_000,
+      end: 2_000_000_000,
+      salt: '0x2a',
+      calls: [],
+      spends: [{ token: NATIVE, allowance: `0x${ETH.toString(16)}`, ...period }],
+    };
+    await open(REQUEST);
+    expect(dialogProps.spends).toMatchObject([limit]);
+  });
+
+  // Scaled by a guessed 18, a 6-decimal limit would read a trillion times smaller.
+  it('in base units when the token decimals cannot be read', async () => {
+    await open({
+      method: 'wallet_grantPermissions',
+      params: [
+        {
+          expiry: Math.floor(Date.now() / 1000) + 86_400,
+          spender: '0x2222222222222222222222222222222222222222',
+          permissions: { spends: [{ token: TOKEN, allowance: '10000000', unit: 'day' }] },
+        },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(dialogProps.spends).toMatchObject([{ decimalsUnknown: true, limit: '10000000 base units' }])
+    );
   });
 });
 
