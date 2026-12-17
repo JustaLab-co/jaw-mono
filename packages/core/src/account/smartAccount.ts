@@ -16,6 +16,7 @@ import {
     encodeFunctionData,
     decodeFunctionResult,
     defineChain,
+    type TransactionReceipt,
 } from 'viem';
 import { call, getCode, getGasPrice, multicall, readContract } from 'viem/actions';
 import {
@@ -363,7 +364,8 @@ export async function prepareCallsForExecution(
     return prepareEip7702Calls(smartAccount, localAccount, formatted, chain);
 }
 
-export async function sendTransaction(
+/** Sends the calls in one user operation and answers with the receipt of its transaction. */
+export async function sendForReceipt(
     smartAccount: SmartAccount,
     calls: Array<{
         to: Address;
@@ -375,7 +377,7 @@ export async function sendTransaction(
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
     localAccount?: LocalAccount
-): Promise<Hash> {
+): Promise<TransactionReceipt> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(
@@ -404,7 +406,11 @@ export async function sendTransaction(
         apiKey,
     });
 
-    return receipt.receipt.transactionHash;
+    return receipt.receipt;
+}
+
+export async function sendTransaction(...args: Parameters<typeof sendForReceipt>): Promise<Hash> {
+    return (await sendForReceipt(...args)).transactionHash;
 }
 
 type OnUserOpSigned = (userOpHash: Hash) => void | Promise<void>;

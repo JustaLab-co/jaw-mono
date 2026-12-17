@@ -1,0 +1,219 @@
+/**
+ * What a grant does after its transaction is sent. Only the network is mocked: the bundler, the
+ * node and the relay. The relay below keeps one record per id and refuses a repeat with a 500.
+ */
+import { AxiosError } from 'axios';
+import fc from 'fast-check';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Address, Hex } from 'viem';
+import { getTransactionReceipt } from 'viem/actions';
+import { createBundlerClient, type SmartAccount } from 'viem/account-abstraction';
+import { restCall } from '../api/index.js';
+import { approvalLog, B, FULL } from '../../testing/permissionId.js';
+import { grantPermissions } from './permissions.js';
+
+vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
+vi.mock('viem/actions', async (original) => ({
+    ...(await original<typeof import('viem/actions')>()),
+    getTransactionReceipt: vi.fn(),
+}));
+vi.mock('viem/account-abstraction', async (original) => ({
+    ...(await original<typeof import('viem/account-abstraction')>()),
+    createBundlerClient: vi.fn(),
+}));
+
+const TX: Hex = `0x${'fe'.repeat(32)}`;
+const ATTEMPTS = 3;
+const MAX_WAIT_MS = 35_000;
+const NOT_SAVED = {
+    code: -32603,
+    message: `Transaction ${TX} was sent, but permission ${FULL.permissionId} could not be saved. The permission may be active, so check the transaction before granting again.`,
+};
+
+type Save = 'ok' | 'lost answer' | 'never answers' | Error;
+
+const status = (code: number) => Object.assign(new Error(`status ${code}`), { status: code });
+const network = () => new AxiosError('Network Error', AxiosError.ERR_NETWORK);
+const timeout = () => new AxiosError('timeout exceeded', AxiosError.ETIMEDOUT);
+const unparsed = (code: number) =>
+    new AxiosError('bad answer', AxiosError.ERR_BAD_RESPONSE, undefined, undefined, { status: code } as never);
+
+const send = vi.fn();
+const relay = new Map<string, unknown>();
+let saves: Save[];
+let readsFail: boolean;
+
+async function answer(route: string, _method: string, body: unknown, _headers: unknown, path?: { hash: string }) {
+    if (route === 'GET_PERMISSION') {
+        if (readsFail) throw network();
+        if (!relay.has(path!.hash)) throw status(404);
+        return relay.get(path!.hash);
+    }
+    if (route !== 'STORE_PERMISSION') return {};
+
+    const save = saves.shift() ?? 'ok';
+    if (save instanceof Error) throw save;
+    const { permissionId } = body as { permissionId: string };
+    if (relay.has(permissionId)) throw status(500);
+    relay.set(permissionId, body);
+    if (save === 'lost answer') throw network();
+    if (save === 'never answers') return new Promise(() => undefined);
+    return body;
+}
+
+const isRefusal = (save: Save) => save instanceof Error && 'status' in save && save.status === 400;
+const savesSent = () => vi.mocked(restCall).mock.calls.filter(([route]) => route === 'STORE_PERMISSION');
+
+/** Grants FULL with the clock running, and answers with the result or the error. */
+async function grant(paymasterUrl?: string, prepend?: { to: Address; data: Hex }[]) {
+    const digits = BigInt(FULL.salt).toString(16).padStart(64, '0');
+    let next = 0;
+    vi.spyOn(Math, 'random').mockImplementation(() => parseInt(digits[next++ % 64], 16) / 16);
+    vi.setSystemTime(FULL.start * 1000 + 500);
+    const settled = grantPermissions(
+        { address: FULL.account } as SmartAccount,
+        FULL.end,
+        FULL.spender as Address,
+        { calls: FULL.calls, spends: FULL.spends } as never,
+        { id: Number(FULL.chainId), rpcUrl: 'http://localhost' } as never,
+        undefined,
+        paymasterUrl,
+        undefined,
+        prepend
+    ).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+    return Promise.race([settled, Promise.resolve('still waiting')]);
+}
+
+beforeEach(() => {
+    vi.useFakeTimers();
+    vi.clearAllMocks();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    relay.clear();
+    saves = [];
+    readsFail = false;
+    send.mockResolvedValue(`0x${'0b'.repeat(32)}`);
+    vi.mocked(restCall).mockImplementation(answer as never);
+    vi.mocked(createBundlerClient).mockReturnValue({
+        sendUserOperation: send,
+        waitForUserOperationReceipt: async () => ({
+            success: true,
+            receipt: { transactionHash: TX, logs: [approvalLog(FULL)] },
+        }),
+    } as never);
+    vi.mocked(getTransactionReceipt).mockRejectedValue(new Error('receipt not found'));
+});
+afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+});
+
+describe('the receipt of a grant', () => {
+    test.each<[string, string | undefined, { to: Address; data: Hex }[] | undefined]>([
+        ['paid by the account', undefined, undefined],
+        ['sponsored', 'https://paymaster.example', undefined],
+        ['with its fee in a token', 'https://paymaster.example', [{ to: B, data: '0x095ea7b3' }]],
+    ])('Given a grant %s, When the node has no receipt, Then the one of the send is used', async (_, url, prepend) => {
+        expect(await grant(url, prepend)).toMatchObject({ permissionId: FULL.permissionId });
+        expect(getTransactionReceipt).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledOnce();
+        expect([...relay.keys()]).toEqual([FULL.permissionId]);
+    });
+});
+
+describe('the save of a grant', () => {
+    test.each<[string, Save]>([
+        ['a network error', network()],
+        ['a timeout', timeout()],
+        ['no answer', 'never answers'],
+        ['a 429', status(429)],
+        ['a 500', status(500)],
+        ['a 503 without our body', unparsed(503)],
+    ])('Given %s, When saved again, Then the grant succeeds with one send', async (_, failure) => {
+        saves = [failure];
+
+        expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+        expect(send).toHaveBeenCalledOnce();
+        expect([...relay.keys()]).toEqual([FULL.permissionId]);
+    });
+
+    test.each<[string, Error]>([
+        ['400', status(400)],
+        ['401', status(401)],
+        ['404', status(404)],
+        ['408', status(408)],
+        ['409', status(409)],
+        ['422 without our body', unparsed(422)],
+    ])('Given a %s, When saved, Then it fails without another save', async (_, failure) => {
+        saves = [failure];
+
+        expect(await grant()).toMatchObject(NOT_SAVED);
+        expect(savesSent()).toHaveLength(1);
+        expect(send).toHaveBeenCalledOnce();
+    });
+
+    test('Given a save that always fails, When granted, Then it stops and names the transaction', async () => {
+        saves = Array.from({ length: 20 }, () => status(503));
+
+        expect(await grant()).toMatchObject(NOT_SAVED);
+        expect(savesSent()).toHaveLength(ATTEMPTS);
+        expect(send).toHaveBeenCalledOnce();
+    });
+
+    test('Given a relay that never answers, When granted, Then it fails within the limit', async () => {
+        vi.mocked(restCall).mockImplementation((() => new Promise(() => undefined)) as never);
+        // The notice of the receipt goes through the same mock and is not awaited.
+        expect(await grant()).toMatchObject(NOT_SAVED);
+        expect(savesSent()).toHaveLength(ATTEMPTS);
+    });
+
+    test('Given a save whose answer was lost, When granted, Then the saved permission is the answer', async () => {
+        saves = ['lost answer'];
+
+        expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+        expect(savesSent()).toHaveLength(1);
+        expect(relay.size).toBe(1);
+    });
+
+    test('Given a repeat refused by the relay, When granted, Then the saved permission is the answer', async () => {
+        saves = ['lost answer'];
+        readsFail = true;
+        vi.mocked(restCall).mockImplementation((async (...args: Parameters<typeof answer>) => {
+            if (savesSent().length > 1) readsFail = false;
+            return answer(...args);
+        }) as never);
+
+        expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+        expect(savesSent()).toHaveLength(2);
+        expect(relay.size).toBe(1);
+    });
+
+    test('Given any answers, When granted, Then it sends once and succeeds only if saved', async () => {
+        const passing = fc.constantFrom<Save>('lost answer', network(), timeout(), status(429), status(503));
+        const failures = fc.oneof(
+            fc.constantFrom(0, 1, ATTEMPTS).chain((n) => fc.array(passing, { minLength: n, maxLength: n })),
+            fc.array(fc.oneof(passing, fc.constant<Save>(status(400))), { maxLength: ATTEMPTS + 1 })
+        );
+        await fc.assert(
+            fc.asyncProperty(failures, fc.boolean(), async (planned, unreadable) => {
+                vi.clearAllMocks();
+                relay.clear();
+                saves = [...planned];
+                readsFail = unreadable;
+
+                const result = await grant();
+
+                expect(send).toHaveBeenCalledOnce();
+                expect(savesSent().length).toBeLessThanOrEqual(ATTEMPTS);
+                const passes = !unreadable && planned.length < ATTEMPTS && !planned.some(isRefusal);
+                if (passes) expect(result).not.toBeInstanceOf(Error);
+                if (result instanceof Error) expect(result).toMatchObject(NOT_SAVED);
+                else {
+                    expect(result).toMatchObject({ permissionId: FULL.permissionId });
+                    expect([...relay.keys()]).toEqual([FULL.permissionId]);
+                }
+            }),
+            { seed: 0x1a7, numRuns: 200 }
+        );
+    });
+});

@@ -159,12 +159,12 @@ Returns permission grant result with generated permission ID.
 
 ## Errors
 
-| Code   | Description                                                                                                                                        |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 4001   | User rejected the request                                                                                                                          |
-| 4100   | Unauthorized (not authenticated)                                                                                                                   |
-| -32602 | Invalid params                                                                                                                                     |
-| -32603 | The transaction was sent, but its receipt has no approval of this permission. The message has the transaction hash: check it before granting again |
+| Code   | Description                                                                                                                                                                             |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                                                                                                                               |
+| 4100   | Unauthorized (not authenticated)                                                                                                                                                        |
+| -32602 | Invalid params                                                                                                                                                                          |
+| -32603 | The transaction was sent, but its receipt has no approval of this permission or the permission could not be saved. The message has the transaction hash: check it before granting again |
 
 ## Example
 

@@ -9,16 +9,20 @@ import {
     toFunctionSelector,
     toFunctionSignature,
     type AbiFunction,
+    type TransactionReceipt,
+    withRetry,
+    withTimeout,
     zeroAddress as ZERO_ADDRESS,
 } from 'viem';
-import { getTransactionReceipt } from 'viem/actions';
+import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
-import { sendTransaction, getBundlerClient } from '../account/smartAccount.js';
+import { sendForReceipt, sendTransaction } from '../account/smartAccount.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
 import { restCall } from '../api/index.js';
 import { buildHandleJawRpcUrl, fetchRPCRequest } from '../utils/index.js';
+import { withoutApiKey } from '../utils/redact.js';
 import type { RequestArguments } from '../provider/index.js';
 import {
     describeValue,
@@ -643,7 +647,7 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * 1. Converts API permissions to Permission struct
  * 2. Approves the permission on-chain (which returns the hash)
  * 3. Finds the PermissionApproved event of this permission in the receipt
- * 4. Stores the permission in the relay
+ * 4. Stores the permission in the relay, trying again when the failure can pass
  * 5. Returns the response to the dApp with the hash as permission ID
  *
  * @param smartAccount - Smart account to execute the approve transaction
@@ -689,7 +693,7 @@ export async function grantPermissions(
     const prepend = prependCalls ? (Array.isArray(prependCalls) ? prependCalls : [prependCalls]) : [];
     const calls: Array<{ to: Address; value?: bigint; data?: Hex }> = [...prepend, permissionCall];
 
-    const txHash = await sendTransaction(
+    const receipt = await sendForReceipt(
         smartAccount,
         calls,
         chain,
@@ -698,11 +702,13 @@ export async function grantPermissions(
         apiKey
     );
 
-    const permissionHash = await extractPermissionHashFromTransaction(txHash, permissionId, chain);
+    assertApproved(receipt, permissionId);
 
     // The note comes back as the relay kept it: a proxy from before notes drops the field, and the
     // dapp must not be told of a note wallet_getPermissions will never return.
-    const stored = await storePermissionInRelay(permissionHash, permission, chainId, apiKey, storedNote);
+    const stored = await savePermission(receipt.transactionHash, permissionId, apiKey, () =>
+        storePermissionInRelay(permissionId, permission, chainId, apiKey, storedNote)
+    );
     const keptNote = typeof stored?.note === 'string' && stored.note !== '' ? stored.note : undefined;
 
     // Convert internal Permission to JSON-serializable response format
@@ -727,7 +733,7 @@ export async function grantPermissions(
         salt: `0x${permission.salt.toString(16)}` as Hex,
         calls: responseCalls,
         spends: responseSpends,
-        permissionId: permissionHash,
+        permissionId,
         chainId: chainId as Hex,
         ...(keptNote ? { note: keptNote } : {}),
     };
@@ -985,6 +991,65 @@ async function storePermissionInRelay(
     );
 }
 
+const SAVE_ATTEMPTS = 3;
+const SAVE_RETRY_DELAY_MS = 1_000;
+const RELAY_TIMEOUT_MS = 5_000;
+
+const RELAY_TIMEOUT = new Error('The relay did not answer in time');
+
+/** A network error, a timeout, a 429 or a 5xx. */
+function canPass(error: unknown): boolean {
+    if (error === RELAY_TIMEOUT) return true;
+    const { status, response } = error as { status?: number; response?: { status: number } };
+    const code = status ?? response?.status;
+    return code === undefined ? isAxiosError(error) : code === 429 || code >= 500;
+}
+
+/**
+ * Save a permission whose transaction was already sent, a fixed number of times at most.
+ *
+ * The relay keeps one record per id and refuses a repeat with a 5xx. So after a failure that can
+ * pass, the record is read by its id: when it is there, an earlier save did go through.
+ */
+async function savePermission(
+    txHash: Hex,
+    permissionId: Hex,
+    apiKey: string | undefined,
+    store: () => Promise<StorePermissionApiResponse>
+): Promise<StorePermissionApiResponse> {
+    const inTime = <T>(call: () => Promise<T>) =>
+        withTimeout(call, { errorInstance: RELAY_TIMEOUT, timeout: RELAY_TIMEOUT_MS });
+
+    const saveOnce = async () => {
+        try {
+            return await inTime(store);
+        } catch (error) {
+            if (!canPass(error)) throw error;
+            try {
+                const saved = await inTime(() => getPermissionFromRelay(permissionId, apiKey));
+                if (saved.permissionId === permissionId) return saved;
+            } catch (readError) {
+                console.warn(`Permission ${permissionId} could not be read back:`, withoutApiKey(readError));
+            }
+            throw error;
+        }
+    };
+
+    try {
+        return await withRetry(saveOnce, {
+            delay: SAVE_RETRY_DELAY_MS,
+            retryCount: SAVE_ATTEMPTS - 1,
+            shouldRetry: ({ error }) => canPass(error),
+        });
+    } catch (error) {
+        console.warn(`Saving permission ${permissionId} failed:`, withoutApiKey(error));
+        throw standardErrors.rpc.internal(
+            `Transaction ${txHash} was sent, but permission ${permissionId} could not be saved. ` +
+                'The permission may be active, so check the transaction before granting again.'
+        );
+    }
+}
+
 /**
  * Delete permission from the relay using typed REST API call with path params
  */
@@ -1003,14 +1068,12 @@ async function deletePermissionFromRelay(permissionHash: Hex, apiKey?: string): 
 }
 
 /**
- * Find the approval of one permission in a transaction receipt and return its id.
+ * Check that a transaction receipt has the approval of one permission.
  *
  * A receipt can hold approvals of other accounts and of other permissions of this one. The id is
  * a hash over the account and the whole struct, so comparing it is enough to tell them apart.
  */
-async function extractPermissionHashFromTransaction(txHash: Hex, permissionId: Hex, chain: Chain): Promise<Hex> {
-    const receipt = await getTransactionReceipt(getBundlerClient(chain), { hash: txHash });
-
+function assertApproved(receipt: TransactionReceipt, permissionId: Hex): void {
     const approvals = parseEventLogs({
         abi: SPEND_PERMISSIONS_MANAGER_ABI,
         eventName: 'PermissionApproved',
@@ -1021,10 +1084,10 @@ async function extractPermissionHashFromTransaction(txHash: Hex, permissionId: H
             log.address.toLowerCase() === PERMISSIONS_MANAGER_ADDRESS.toLowerCase() &&
             log.args.permissionHash.toLowerCase() === permissionId
     );
-    if (approved) return permissionId;
+    if (approved) return;
 
     throw standardErrors.rpc.internal(
-        `Transaction ${txHash} was sent, but its receipt has no approval of permission ${permissionId}. ` +
+        `Transaction ${receipt.transactionHash} was sent, but its receipt has no approval of permission ${permissionId}. ` +
             'The permission may be active, so check the transaction before granting again.'
     );
 }
