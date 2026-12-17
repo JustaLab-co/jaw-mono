@@ -10,7 +10,9 @@ import {
   WEBAUTHN_IFRAME_UNSUPPORTED_EVENT,
   type EmbeddedPresentation,
 } from '../../lib/embedded-ui';
+import { holdBlockedPasskeyPrompts } from '../../lib/passkey-blocked';
 import { EnsureVisibility } from '../EnsureVisibility';
+import { PasskeyBlockedDialog } from '../PasskeyBlockedDialog';
 
 export interface EmbeddedShellProps {
   communicator: PopupCommunicator;
@@ -35,8 +37,10 @@ export interface EmbeddedShellProps {
  * centered floating dialog. The host never shows an unstyled frame because the
  * SDK keeps the iframe hidden until reveal gating fires (ready && visible). It
  * also owns the iframe escape hatches:
- * EnsureVisibility (clickjacking guard) and the WebAuthn-unsupported event
- * (Bitwarden/Firefox, Safari create()) — both switch the flow to a popup.
+ * EnsureVisibility (clickjacking guard), the WebAuthn-unsupported event
+ * (Bitwarden/Firefox, Safari create()) and a passkey prompt refused by
+ * Permissions Policy (Bitwarden on a dynamically added iframe) — all switch the
+ * flow to a popup.
  *
  * In popup/standalone contexts it renders children unchanged.
  */
@@ -54,6 +58,8 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
   // client render matches the SSR output (avoids a hydration mismatch);
   // the shell appears in the effect pass that follows.
   const [mounted, setMounted] = useState(false);
+  // A passkey prompt was refused here and the popup needs a click to open (see below).
+  const [blockedReason, setBlockedReason] = useState<'webauthn-blocked' | 'webauthn-unsupported' | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -75,7 +81,10 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
     if (!embedded) return;
     return communicator.onMessage((message) => {
       if (message.event !== 'DialogVisibility') return;
-      setRevealed(Boolean((message.data as { visible?: boolean } | undefined)?.visible));
+      const visible = Boolean((message.data as { visible?: boolean } | undefined)?.visible);
+      setRevealed(visible);
+      // A hide ends the flow (app/page.tsx), the blocked one included.
+      if (!visible) setBlockedReason(null);
     });
   }, [embedded, communicator]);
 
@@ -86,6 +95,23 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
     const onUnsupported = () => communicator.requestSwitchToPopup('webauthn-unsupported');
     window.addEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onUnsupported);
     return () => window.removeEventListener(WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, onUnsupported);
+  }, [embedded, communicator]);
+
+  // A passkey prompt refused by Permissions Policy cannot succeed in this
+  // iframe, so the request continues in a popup. The SDK opens it from the
+  // host page, which shares the user activation of the click that started the
+  // prompt: while that activation lasts (5s in Chromium) the popup opens with
+  // no further click. Later than that it would be blocked and the request
+  // would fail, so the user gets a button instead.
+  // A refused create keeps the create view in the popup.
+  useEffect(() => {
+    // No credentials container outside a secure context: nothing to hold.
+    if (!embedded || !navigator.credentials) return;
+    return holdBlockedPasskeyPrompts(navigator.credentials, (ceremony) => {
+      const reason = ceremony === 'create' ? 'webauthn-unsupported' : 'webauthn-blocked';
+      if (navigator.userActivation?.isActive) communicator.requestSwitchToPopup(reason);
+      else setBlockedReason(reason);
+    });
   }, [embedded, communicator]);
 
   // Active only after mount in an embedded context. The wrapper structure is
@@ -144,12 +170,14 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
   // Click on the empty area (the overlay itself, not the card) dismisses the
   // flow. requestClose('cancelled') makes the SDK reject the pending request
   // and hide the dialog, handing control back to the dApp underneath.
+  const cancelFlow = () => {
+    setBlockedReason(null);
+    onCancel?.();
+    communicator.requestClose('cancelled');
+  };
   const onOverlayClick = active
     ? (event: MouseEvent) => {
-        if (event.target === event.currentTarget) {
-          onCancel?.();
-          communicator.requestClose('cancelled');
-        }
+        if (event.target === event.currentTarget) cancelFlow();
       }
     : undefined;
 
@@ -174,7 +202,14 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
           data-jaw-ui
           className={
             // Transparent (no scrim): the dApp shows through around the card.
-            active ? 'fixed inset-0 z-50' : 'contents'
+            !active
+              ? 'contents'
+              : blockedReason
+                ? // The offer replaces the screen it interrupts, so two cards do not stack:
+                  // a portaled screen is hidden here, an inline one on the card below.
+                  // Hidden, not unmounted, because that screen holds the flow.
+                  'fixed inset-0 z-50 [&_[data-slot=dialog-content]:not(:has([data-jaw-passkey-blocked]))]:invisible'
+                : 'fixed inset-0 z-50'
           }
           onClick={onOverlayClick}
         >
@@ -188,7 +223,7 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
                   ? // Screens that bring their own DialogShell card (the revamped design)
                     // get no extra chrome — the shell IS the card. Legacy screens keep
                     // the classic card look until they migrate.
-                    `bg-background overflow-y-auto shadow-xl has-[[data-jaw-shell]]:!bg-transparent has-[[data-jaw-shell]]:!shadow-none [&_.min-h-screen]:min-h-0 ${card}`
+                    `bg-background overflow-y-auto shadow-xl has-[[data-jaw-shell]]:!bg-transparent has-[[data-jaw-shell]]:!shadow-none [&_.min-h-screen]:min-h-0 ${card} ${blockedReason ? 'invisible' : ''}`
                   : 'contents'
               }
             >
@@ -196,6 +231,15 @@ export function EmbeddedShell({ communicator, children, onCancel }: EmbeddedShel
                 {children}
               </EnsureVisibility>
             </div>
+            {blockedReason && (
+              <PasskeyBlockedDialog
+                onContinue={() => {
+                  setBlockedReason(null);
+                  communicator.requestSwitchToPopup(blockedReason);
+                }}
+                onCancel={cancelFlow}
+              />
+            )}
           </PortalContainerContext.Provider>
         </div>
       </DialogScrimContext.Provider>

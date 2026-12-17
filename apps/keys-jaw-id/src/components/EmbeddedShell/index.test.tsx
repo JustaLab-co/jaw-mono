@@ -12,6 +12,8 @@ import {
   useDialogMobileFullScreen,
 } from '@jaw.id/ui';
 
+import { Account, PasskeyManager } from '@jaw.id/core';
+
 import { EmbeddedShell } from './index';
 import { EMBEDDED_BREAKPOINT_PX } from '../../lib/embedded-ui';
 import type { PopupCommunicator, CommunicatorContext } from '../../lib/popup-communicator';
@@ -335,5 +337,198 @@ describe('EmbeddedShell — dialog anchor and drawer sheet presentation', () => 
       root.render(<FullScreenProbe />);
     });
     expect(container.innerHTML).toContain('fullscreen:true');
+  });
+});
+
+// Bitwarden refuses every passkey prompt in an iframe the page added after it
+// loaded, the keys iframe included, with the error the browser gives when
+// Permissions Policy denies the feature (bitwarden/clients#22777). The request
+// has to move to the popup, where the prompt runs top-level.
+describe('EmbeddedShell — a passkey prompt refused in the iframe', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const policyRefusal = (feature: string) =>
+    new DOMException(
+      `The '${feature}' feature is not enabled in this document. Permissions Policy may be used to delegate Web Authentication capabilities to cross-origin child frames.`,
+      'NotAllowedError'
+    );
+  const cancelled = () => new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError');
+
+  /** The browser's credentials container, answering every prompt with `refusal`. */
+  const browserRefusing = (refusal: () => Error) => {
+    const prompt = async () => {
+      throw refusal();
+    };
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: { get: prompt, create: prompt } });
+  };
+  /** Whether the click that started the prompt still grants user activation. */
+  const activation = (isActive: boolean) =>
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive } });
+
+  const communicatorIn = (context: CommunicatorContext) => {
+    const communicator = mockCommunicator(context);
+    return Object.assign(communicator, {
+      requestSwitchToPopup: vi.fn(),
+      requestClose: vi.fn(),
+    });
+  };
+
+  const mount = (communicator: ReturnType<typeof communicatorIn>, onCancel = vi.fn()) => {
+    act(() => {
+      root.render(
+        <EmbeddedShell communicator={communicator} onCancel={onCancel}>
+          {child}
+        </EmbeddedShell>
+      );
+    });
+    return { communicator, onCancel };
+  };
+
+  const PENDING = Symbol('pending');
+  /** Starts a prompt the way any caller does and returns what it settled to, or PENDING. */
+  const prompt = async (start: () => Promise<unknown>) => {
+    let outcome: unknown = PENDING;
+    await act(async () => {
+      start().then(
+        (value) => (outcome = { value }),
+        (error: unknown) => (outcome = { error })
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    return outcome;
+  };
+  const get = () => navigator.credentials.get({ publicKey: {} as PublicKeyCredentialRequestOptions });
+  const create = () => navigator.credentials.create({ publicKey: {} as PublicKeyCredentialCreationOptions });
+
+  const offer = () => document.body.querySelector('[data-jaw-shell]');
+  const button = (name: string) =>
+    [...document.body.querySelectorAll('button')].find((b) => b.textContent === name) as HTMLButtonElement;
+
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    act(() => {
+      root = createRoot(container);
+    });
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    delete (navigator as { credentials?: unknown }).credentials;
+    delete (navigator as { userActivation?: unknown }).userActivation;
+    localStorage.clear();
+  });
+
+  it('continues in the popup at once while the click that started the prompt is still active', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(true);
+    const { communicator } = mount(communicatorIn('embedded'));
+
+    expect(await prompt(get)).toBe(PENDING);
+
+    expect(communicator.requestSwitchToPopup).toHaveBeenCalledExactlyOnceWith('webauthn-blocked');
+    expect(offer()).toBeNull();
+  });
+
+  it('offers the popup behind a button once that activation is spent, since the popup would be blocked', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(false);
+    const { communicator } = mount(communicatorIn('embedded'));
+
+    expect(await prompt(get)).toBe(PENDING);
+    expect(communicator.requestSwitchToPopup).not.toHaveBeenCalled();
+    expect(offer()?.textContent).toContain('Continue in a new window.');
+
+    act(() => button('Continue in new window').click());
+
+    expect(communicator.requestSwitchToPopup).toHaveBeenCalledExactlyOnceWith('webauthn-blocked');
+    expect(offer()).toBeNull();
+  });
+
+  it('opens the popup on the create view for a refused create', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-create'));
+    activation(false);
+    const { communicator } = mount(communicatorIn('embedded'));
+
+    expect(await prompt(create)).toBe(PENDING);
+    act(() => button('Continue in new window').click());
+
+    expect(communicator.requestSwitchToPopup).toHaveBeenCalledExactlyOnceWith('webauthn-unsupported');
+  });
+
+  it.each([true, false])('leaves a cancelled or timed-out prompt to its caller (activation %s)', async (isActive) => {
+    browserRefusing(cancelled);
+    activation(isActive);
+    const { communicator } = mount(communicatorIn('embedded'));
+
+    const outcome = (await prompt(get)) as { error?: DOMException };
+
+    expect(outcome.error?.message).toBe('The operation either timed out or was not allowed.');
+    expect(communicator.requestSwitchToPopup).not.toHaveBeenCalled();
+    expect(offer()).toBeNull();
+  });
+
+  it('rejects the request when the user cancels the offer', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(false);
+    const { communicator, onCancel } = mount(communicatorIn('embedded'));
+    await prompt(get);
+
+    act(() => button('Cancel').click());
+
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(communicator.requestClose).toHaveBeenCalledExactlyOnceWith('cancelled');
+    expect(communicator.requestSwitchToPopup).not.toHaveBeenCalled();
+    expect(offer()).toBeNull();
+  });
+
+  it('drops the offer when the SDK hides the dialog, which ends the flow', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(false);
+    const { communicator } = mount(communicatorIn('embedded'));
+    await prompt(get);
+    expect(offer()).not.toBeNull();
+
+    act(() => communicator.emit({ event: 'DialogVisibility', data: { visible: false } }));
+
+    expect(offer()).toBeNull();
+  });
+
+  it('catches the sign-in prompt of a stored account, the one Bitwarden refused', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(true);
+    vi.stubGlobal('PublicKeyCredential', vi.fn());
+    new PasskeyManager().addAccountToList({
+      username: 'bitwarden-user',
+      credentialId: 'credential-1',
+      publicKey: `0x04${'11'.repeat(64)}`,
+      creationDate: new Date().toISOString(),
+      isImported: false,
+    });
+    const { communicator } = mount(communicatorIn('embedded'));
+
+    expect(await prompt(() => Account.get({ chainId: 84532 }, 'credential-1'))).toBe(PENDING);
+
+    expect(communicator.requestSwitchToPopup).toHaveBeenCalledExactlyOnceWith('webauthn-blocked');
+  });
+
+  it('leaves prompts alone outside the iframe, where the popup is already top-level', async () => {
+    browserRefusing(() => policyRefusal('publickey-credentials-get'));
+    activation(true);
+    const { communicator } = mount(communicatorIn('popup'));
+
+    const outcome = (await prompt(get)) as { error?: DOMException };
+
+    expect(outcome.error?.name).toBe('NotAllowedError');
+    expect(communicator.requestSwitchToPopup).not.toHaveBeenCalled();
   });
 });
