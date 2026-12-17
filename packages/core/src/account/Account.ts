@@ -1494,7 +1494,7 @@ export class Account {
             salt: relayResponse.salt as Hex,
             calls,
             spends,
-            permissionId: relayResponse.permissionId as Hex,
+            permissionId,
             chainId: relayResponse.chainId as Hex,
         };
     }

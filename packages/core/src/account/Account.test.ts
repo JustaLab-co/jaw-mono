@@ -2098,6 +2098,19 @@ describe('Account — ERC-20 paymaster approval', () => {
         expect(revokePermission).not.toHaveBeenCalled();
     });
 
+    it('Given a permission read by its id, Then the details carry the id that was asked for', async () => {
+        const { getPermissionFromRelay } = await import('../rpc/permissions.js');
+        vi.mocked(getPermissionFromRelay).mockResolvedValueOnce({
+            permissionId: `0x${'b'.repeat(64)}`,
+            calls: [],
+            spends: [],
+        } as never);
+
+        const account = await makeAccount();
+
+        await expect(account.getPermission(PERMISSION_ID)).resolves.toMatchObject({ permissionId: PERMISSION_ID });
+    });
+
     it('does not carry the configured context to a paymaster named by override', async () => {
         const { sendCalls } = await import('./smartAccount.js');
         const account = await makeAccount();
