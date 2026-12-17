@@ -14,9 +14,10 @@ import {
     withTimeout,
     zeroAddress as ZERO_ADDRESS,
 } from 'viem';
+import { getTransactionReceipt } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
-import { sendForReceipt, sendTransaction } from '../account/smartAccount.js';
+import { getBundlerClient, sendForReceipt, sendTransaction } from '../account/smartAccount.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -646,7 +647,7 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * This function:
  * 1. Converts API permissions to Permission struct
  * 2. Approves the permission on-chain (which returns the hash)
- * 3. Finds the PermissionApproved event of this permission in the receipt
+ * 3. Finds the PermissionApproved event of this permission in the receipt of the send, or in the node's
  * 4. Stores the permission in the relay, trying again when the failure can pass
  * 5. Returns the response to the dApp with the hash as permission ID
  *
@@ -702,7 +703,7 @@ export async function grantPermissions(
         apiKey
     );
 
-    assertApproved(receipt, permissionId);
+    await confirmApproval(receipt, permissionId, chain);
 
     // The note comes back as the relay kept it: a proxy from before notes drops the field, and the
     // dapp must not be told of a note wallet_getPermissions will never return.
@@ -991,15 +992,16 @@ async function storePermissionInRelay(
     );
 }
 
-const SAVE_ATTEMPTS = 3;
-const SAVE_RETRY_DELAY_MS = 1_000;
-const RELAY_TIMEOUT_MS = 5_000;
+/** Once the transaction is sent, each request of a grant gets 3 attempts of 5 seconds at most. */
+const RETRY = { delay: 1_000, retryCount: 2 };
+const TIMEOUT_MS = 5_000;
+const TIMED_OUT = new Error('No answer in time');
 
-const RELAY_TIMEOUT = new Error('The relay did not answer in time');
+const inTime = <T>(call: () => Promise<T>) => withTimeout(call, { errorInstance: TIMED_OUT, timeout: TIMEOUT_MS });
 
 /** A network error, a timeout, a 429 or a 5xx. */
 function canPass(error: unknown): boolean {
-    if (error === RELAY_TIMEOUT) return true;
+    if (error === TIMED_OUT) return true;
     const { status, response } = error as { status?: number; response?: { status: number } };
     const code = status ?? response?.status;
     return code === undefined ? isAxiosError(error) : code === 429 || code >= 500;
@@ -1017,9 +1019,6 @@ async function savePermission(
     apiKey: string | undefined,
     store: () => Promise<StorePermissionApiResponse>
 ): Promise<StorePermissionApiResponse> {
-    const inTime = <T>(call: () => Promise<T>) =>
-        withTimeout(call, { errorInstance: RELAY_TIMEOUT, timeout: RELAY_TIMEOUT_MS });
-
     const saveOnce = async () => {
         try {
             return await inTime(store);
@@ -1036,11 +1035,7 @@ async function savePermission(
     };
 
     try {
-        return await withRetry(saveOnce, {
-            delay: SAVE_RETRY_DELAY_MS,
-            retryCount: SAVE_ATTEMPTS - 1,
-            shouldRetry: ({ error }) => canPass(error),
-        });
+        return await withRetry(saveOnce, { ...RETRY, shouldRetry: ({ error }) => canPass(error) });
     } catch (error) {
         console.warn(`Saving permission ${permissionId} failed:`, withoutApiKey(error));
         throw standardErrors.rpc.internal(
@@ -1068,26 +1063,40 @@ async function deletePermissionFromRelay(permissionHash: Hex, apiKey?: string): 
 }
 
 /**
- * Check that a transaction receipt has the approval of one permission.
+ * Whether a transaction receipt has the approval of one permission.
  *
  * A receipt can hold approvals of other accounts and of other permissions of this one. The id is
  * a hash over the account and the whole struct, so comparing it is enough to tell them apart.
  */
-function assertApproved(receipt: TransactionReceipt, permissionId: Hex): void {
+function hasApproval(receipt: TransactionReceipt, permissionId: Hex): boolean {
     const approvals = parseEventLogs({
         abi: SPEND_PERMISSIONS_MANAGER_ABI,
         eventName: 'PermissionApproved',
-        logs: receipt.logs,
+        // viem types the logs as always there, but passes on the null of a bundler or a node.
+        logs: receipt.logs ?? [],
     });
-    const approved = approvals.some(
+    return approvals.some(
         (log) =>
             log.address.toLowerCase() === PERMISSIONS_MANAGER_ADDRESS.toLowerCase() &&
             log.args.permissionHash.toLowerCase() === permissionId
     );
-    if (approved) return;
+}
+
+/** Find the approval in the receipt of the send or, when it is not there, in the one the node has. */
+async function confirmApproval(sent: TransactionReceipt, permissionId: Hex, chain: Chain): Promise<void> {
+    if (hasApproval(sent, permissionId)) return;
+
+    const hash = sent.transactionHash;
+    const readReceipt = () => getTransactionReceipt(getBundlerClient(chain), { hash });
+    try {
+        const read = await withRetry(() => inTime(readReceipt), RETRY);
+        if (hasApproval(read, permissionId)) return;
+    } catch (error) {
+        console.warn(`The receipt of ${hash} could not be read:`, withoutApiKey(error));
+    }
 
     throw standardErrors.rpc.internal(
-        `Transaction ${receipt.transactionHash} was sent, but its receipt has no approval of permission ${permissionId}. ` +
+        `Transaction ${hash} was sent, but its receipt has no approval of permission ${permissionId}. ` +
             'The permission may be active, so check the transaction before granting again.'
     );
 }

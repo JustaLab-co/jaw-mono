@@ -24,10 +24,15 @@ vi.mock('viem/account-abstraction', async (original) => ({
 
 const TX: Hex = `0x${'fe'.repeat(32)}`;
 const ATTEMPTS = 3;
-const MAX_WAIT_MS = 35_000;
+const MAX_WAIT_MS = 50_000;
 const NOT_SAVED = {
     code: -32603,
     message: `Transaction ${TX} was sent, but permission ${FULL.permissionId} could not be saved. The permission may be active, so check the transaction before granting again.`,
+};
+
+const NOT_APPROVED = {
+    code: -32603,
+    message: `Transaction ${TX} was sent, but its receipt has no approval of permission ${FULL.permissionId}. The permission may be active, so check the transaction before granting again.`,
 };
 
 type Save = 'ok' | 'lost answer' | 'never answers' | Error;
@@ -43,11 +48,11 @@ const relay = new Map<string, unknown>();
 let saves: Save[];
 let readsFail: boolean;
 
-async function answer(route: string, _method: string, body: unknown, _headers: unknown, path?: { hash: string }) {
+async function answer(route: string, _method: string, body: unknown, _headers: unknown, { hash } = { hash: '' }) {
     if (route === 'GET_PERMISSION') {
         if (readsFail) throw network();
-        if (!relay.has(path!.hash)) throw status(404);
-        return relay.get(path!.hash);
+        if (!relay.has(hash)) throw status(404);
+        return relay.get(hash);
     }
     if (route !== 'STORE_PERMISSION') return {};
 
@@ -60,6 +65,13 @@ async function answer(route: string, _method: string, body: unknown, _headers: u
     if (save === 'never answers') return new Promise(() => undefined);
     return body;
 }
+
+const sendAnswers = (logs: unknown) =>
+    vi.mocked(createBundlerClient).mockReturnValue({
+        sendUserOperation: send,
+        waitForUserOperationReceipt: async () => ({ success: true, receipt: { transactionHash: TX, logs } }),
+    } as never);
+const nodeReceipt = (logs: unknown) => ({ transactionHash: TX, logs }) as never;
 
 const isRefusal = (save: Save) => save instanceof Error && 'status' in save && save.status === 400;
 const savesSent = () => vi.mocked(restCall).mock.calls.filter(([route]) => route === 'STORE_PERMISSION');
@@ -94,14 +106,8 @@ beforeEach(() => {
     readsFail = false;
     send.mockResolvedValue(`0x${'0b'.repeat(32)}`);
     vi.mocked(restCall).mockImplementation(answer as never);
-    vi.mocked(createBundlerClient).mockReturnValue({
-        sendUserOperation: send,
-        waitForUserOperationReceipt: async () => ({
-            success: true,
-            receipt: { transactionHash: TX, logs: [approvalLog(FULL)] },
-        }),
-    } as never);
-    vi.mocked(getTransactionReceipt).mockRejectedValue(new Error('receipt not found'));
+    sendAnswers([approvalLog(FULL)]);
+    vi.mocked(getTransactionReceipt).mockResolvedValue(nodeReceipt([approvalLog(FULL)]));
 });
 afterEach(() => {
     vi.useRealTimers();
@@ -114,10 +120,66 @@ describe('the receipt of a grant', () => {
         ['sponsored', 'https://paymaster.example', undefined],
         ['with its fee in a token', 'https://paymaster.example', [{ to: B, data: '0x095ea7b3' }]],
     ])('Given a grant %s, When the node has no receipt, Then the one of the send is used', async (_, url, prepend) => {
+        vi.mocked(getTransactionReceipt).mockRejectedValue(new Error('receipt not found'));
+
         expect(await grant(url, prepend)).toMatchObject({ permissionId: FULL.permissionId });
         expect(getTransactionReceipt).not.toHaveBeenCalled();
         expect(send).toHaveBeenCalledOnce();
         expect([...relay.keys()]).toEqual([FULL.permissionId]);
+    });
+
+    describe.each<[string, unknown]>([
+        ['null logs', null],
+        ['no logs', []],
+        ['only the approval of another grant', [approvalLog({ ...FULL, salt: '0xfe' })]],
+    ])('Given a send whose receipt has %s', (_, logs) => {
+        beforeEach(() => void sendAnswers(logs));
+
+        test('When the node has the approval, Then the grant succeeds with one send', async () => {
+            vi.mocked(getTransactionReceipt).mockResolvedValue(nodeReceipt([approvalLog(FULL)]));
+
+            expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+            expect(getTransactionReceipt).toHaveBeenCalledExactlyOnceWith(expect.anything(), { hash: TX });
+            expect(send).toHaveBeenCalledOnce();
+            expect([...relay.keys()]).toEqual([FULL.permissionId]);
+        });
+
+        test('When the node has it on the last attempt, Then the grant succeeds with one send', async () => {
+            vi.mocked(getTransactionReceipt)
+                .mockRejectedValueOnce(new Error('receipt not found'))
+                .mockReturnValueOnce(new Promise(() => undefined))
+                .mockResolvedValueOnce(nodeReceipt([approvalLog(FULL)]));
+
+            expect(await grant()).toMatchObject({ permissionId: FULL.permissionId });
+            expect(getTransactionReceipt).toHaveBeenCalledTimes(ATTEMPTS);
+            expect(send).toHaveBeenCalledOnce();
+        });
+
+        test.each<[string, () => Promise<never>, number]>([
+            ['has null logs too', async () => nodeReceipt(null), 1],
+            ['has no logs too', async () => nodeReceipt([]), 1],
+            ['never has the receipt', () => Promise.reject(new Error('receipt not found')), ATTEMPTS],
+            ['never answers', () => new Promise(() => undefined), ATTEMPTS],
+        ])('When the node %s, Then it fails with the transaction and saves nothing', async (_, read, reads) => {
+            vi.mocked(getTransactionReceipt).mockImplementation(read);
+
+            expect(await grant()).toMatchObject(NOT_APPROVED);
+            expect(getTransactionReceipt).toHaveBeenCalledTimes(reads);
+            expect(send).toHaveBeenCalledOnce();
+            expect(savesSent()).toHaveLength(0);
+        });
+    });
+
+    test('Given a node and a relay that need every attempt, When granted, Then it ends within the limit', async () => {
+        sendAnswers([]);
+        vi.mocked(getTransactionReceipt)
+            .mockReturnValueOnce(new Promise(() => undefined))
+            .mockReturnValueOnce(new Promise(() => undefined))
+            .mockResolvedValueOnce(nodeReceipt([approvalLog(FULL)]));
+        vi.mocked(restCall).mockImplementation((() => new Promise(() => undefined)) as never);
+
+        expect(await grant()).toMatchObject(NOT_SAVED);
+        expect(send).toHaveBeenCalledOnce();
     });
 });
 
