@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Address } from 'viem';
 import type { Account, PermissionsDetail, SpenderPrefundQuote } from '@jaw.id/core';
 import { formatSpendAmount } from '../utils/displayFormat';
+import { currentContracts } from '../utils/bridgeCalls/load';
+import { pinnedToken } from '../utils/bridgeCalls/view';
 import type { SpenderPrefundDisplay } from '../components/PermissionDialog/types';
 
 export interface UseSpenderPrefundArgs {
@@ -90,15 +92,21 @@ export function useSpenderPrefund({
  * A quote as the grant screen shows it, in the token's own units. Base units,
  * named as such, when the token's decimals could not be read: scaled by a
  * guessed 18 the figure would be wrong by the same factor as the spend limits.
+ *
+ * A token JAW knows on `chainId` needs no read. On Base the prefund is in USDC even
+ * when the permission never names it, so `tokenInfo` may have nothing on it.
  */
 export function describeSpenderPrefund(
   quote: SpenderPrefundQuote | null,
-  tokenInfo?: { decimals: number | null; symbol: string }
+  tokenInfo?: { decimals: number | null; symbol: string },
+  chainId?: number
 ): SpenderPrefundDisplay | null {
   if (!quote) return null;
+  const pinned = chainId === undefined ? undefined : pinnedToken(currentContracts(), chainId, quote.token);
+  const info = pinned ?? tokenInfo;
   const unit = (value: bigint) => {
-    const { amount, decimalsUnknown } = formatSpendAmount(value, tokenInfo?.decimals ?? null);
-    return { amount, symbol: decimalsUnknown || !tokenInfo?.symbol ? 'base units' : tokenInfo.symbol };
+    const { amount, decimalsUnknown } = formatSpendAmount(value, info?.decimals ?? null);
+    return { amount, symbol: decimalsUnknown || !info?.symbol ? 'base units' : info.symbol };
   };
 
   if (quote.kind === 'transfer') {

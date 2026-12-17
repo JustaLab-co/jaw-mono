@@ -1,6 +1,7 @@
 import { encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
 import { NATIVE_TOKEN } from '../rpc/permissions.js';
 import type { PermissionsDetail } from '../rpc/permissions.js';
+import { withoutApiKey } from '../utils/redact.js';
 import { calculateTokenCostFromGas, withApprovalMargin, type UserOpGasFields } from './erc20Paymaster.js';
 
 /**
@@ -15,12 +16,13 @@ import { calculateTokenCostFromGas, withApprovalMargin, type UserOpGasFields } f
  * grant, so what is sent is exactly what they saw.
  *
  * The destination is always the spender being approved and the token is always
- * one the permission itself authorises spending, neither of them anything a
- * caller supplies: the grant screen must not become a place a dapp can ask to
- * move funds.
+ * one picked here, neither of them anything a caller supplies: the grant screen
+ * must not become a place a dapp can ask to move funds.
  *
- * That token is the first ERC-20 the permission spends, or the native coin when
- * it spends nothing else. Native gas needs no paymaster, so a native prefund is
+ * On Base and Base Sepolia that token is USDC, whatever the permission spends,
+ * because it is what the paymaster charges the spender in. On any other chain it
+ * is the first ERC-20 the permission spends, or the native coin when it spends
+ * nothing else. Native gas needs no paymaster, so a native prefund is
  * priced wei to wei and sent as value.
  */
 
@@ -73,15 +75,15 @@ export function disconnectOpGas(maxFeePerGas: bigint): UserOpGasFields {
 const PREFUND_MARGIN = 3n;
 
 /**
- * The least a USDC grant on Base sends, whatever its allowance: what the JAW
- * server keeps at the payer for a session's first op (50,000 units) and then for
- * a delegated disconnect at its ceiling (25,000 with a 1.25 margin, 31,250).
- * Below it a first op that is also the disconnect cannot sweep in one op.
+ * The fee reserve: the least a grant on Base sends, whatever it allows and in
+ * whatever token. It is what the JAW server keeps at the payer for a session's
+ * first op (50,000 units) and then for a delegated disconnect at its ceiling
+ * (25,000 with a 1.25 margin, 31,250). Below it a first op that is also the disconnect cannot sweep in one op.
  *
  * A fixed number of the token is safe here and nowhere else, because USDC is a
  * known dollar and the server's reserves are written in it. It goes out as its
- * own transfer on the grant screen, can be more than the allowance, and comes
- * back at disconnect with whatever the session did not spend.
+ * own transfer on the grant screen, on top of the allowance, and what the session
+ * does not spend comes back at disconnect.
  */
 const USDC_PREFUND = 81_250n;
 
@@ -91,10 +93,9 @@ const USDC_BY_CHAIN: Record<number, Address> = {
     84532: '0x036CbD53842c5426634e7929541eC2318f3dCF7e',
 };
 
-/** The fixed least a prefund in `token` sends on `chainId`, or 0 when it is sized from gas alone. */
-function prefundFloor(chainId: number, token: Address): bigint {
-    const usdc = USDC_BY_CHAIN[chainId];
-    return usdc && isSameToken(usdc, token) ? USDC_PREFUND : 0n;
+/** The fixed least a prefund sends on `chainId`, or 0 when it is sized from gas alone. */
+function prefundFloor(chainId: number): bigint {
+    return USDC_BY_CHAIN[chainId] ? USDC_PREFUND : 0n;
 }
 
 const larger = (a: bigint, b: bigint) => (a > b ? a : b);
@@ -140,7 +141,7 @@ const larger = (a: bigint, b: bigint) => (a > b ? a : b);
  * `quoteSpenderPrefund` rather than trimmed to it.
  *
  * USDC on Base is the exception, see `USDC_PREFUND`: the ceiling bounds what is
- * priced from gas, and the fixed amount goes out even above it.
+ * priced from gas, and the fixed amount goes out even above it. See `capFor`.
  */
 function ceilingFor(permissions: PermissionsDetail, token: Address): bigint | null {
     let tightest: bigint | null = null;
@@ -162,12 +163,26 @@ function ceilingFor(permissions: PermissionsDetail, token: Address): bigint | nu
 }
 
 /**
+ * The most a prefund in `token` may move: the permission's allowance in it, or
+ * the fixed USDC prefund when that is larger or the permission spends no USDC.
+ * Null when the allowance cannot be read.
+ */
+function capFor(chainId: number, permissions: PermissionsDetail, token: Address): bigint | null {
+    const floor = prefundFloor(chainId);
+    const spendsIt = (permissions.spends ?? []).some((spend) => isSameToken(tokenOf(spend), token));
+    if (!spendsIt) return floor;
+
+    const ceiling = ceilingFor(permissions, token);
+    return ceiling === null ? null : larger(ceiling, floor);
+}
+
+/**
  * A transfer to the spender, sized before the grant screen renders so the screen
  * can show it. What it shows is what goes out: `Account.grantPermissions` sends
  * this amount as is and never prices it again.
  */
 export interface SpenderPrefund {
-    /** The permission's own spend token, and the one the transfer moves. `NATIVE_TOKEN` for the native coin. */
+    /** USDC on Base and Base Sepolia, else the permission's own spend token. `NATIVE_TOKEN` for the native coin. */
     token: Address;
     /** The spender being approved, and the only possible destination. */
     spender: Address;
@@ -242,14 +257,14 @@ export interface PrefundQuoteArgs {
  * includes this.
  */
 export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<SpenderPrefundQuote | null> {
-    const token = prefundToken(args.permissions);
-    // A permission that authorises no spend has no token to prefund in, and
-    // picking one ourselves would move funds the permission never mentioned.
+    const token = prefundToken(args.chainId, args.permissions);
+    // Off Base, a permission that authorises no spend has no token to prefund in,
+    // and picking one ourselves would move funds the permission never mentioned.
     if (!token) return null;
 
-    const ceiling = ceilingFor(args.permissions, token);
-    if (ceiling === null) return null;
-    const floor = prefundFloor(args.chainId, token);
+    const cap = capFor(args.chainId, args.permissions, token);
+    if (cap === null) return null;
+    const floor = prefundFloor(args.chainId);
 
     // What goes out, once it is known: nothing to a spender that still holds it
     // from the last grant (the CLI re-grants to the same key whenever it
@@ -269,7 +284,14 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // The fixed USDC prefund needs no price, so a paymaster that will not quote
     // does not hold it back. Any other token has no floor, and sends nothing.
     if (quote === null) return await send(floor);
-    const maxFeePerGas = await args.read.maxFeePerGas();
+    let maxFeePerGas: bigint;
+    try {
+        maxFeePerGas = await args.read.maxFeePerGas();
+    } catch (error) {
+        if (floor === 0n) throw error;
+        console.warn('Could not read the gas price, sending the fixed USDC prefund:', withoutApiKey(error));
+        return await send(floor);
+    }
     const disconnectMaxAt = (fee: bigint) => calculateTokenCostFromGas(disconnectOpGas(fee), quote);
 
     // A permission that cannot cover one operation is one no transfer can fix:
@@ -281,15 +303,16 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // grant, the session waits out a spike, and declining it would leave the
     // spender with nothing at all.
     const operationCost = withApprovalMargin(disconnectMaxAt(maxFeePerGas));
-    if (floor === 0n && operationCost > ceiling) {
-        return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
+    if (floor === 0n && operationCost > cap) {
+        return { kind: 'below-one-operation', token, allowance: cap, operationCost };
     }
 
     // Ask for the paymaster's max for a disconnect with its margin on the max
     // fee, and settle for the allowance. Trimming here funds a session that
     // runs. Never under the fixed USDC prefund.
     const priced = disconnectMaxAt(maxFeePerGas * PREFUND_MARGIN);
-    return await send(larger(priced < ceiling ? priced : ceiling, floor));
+    // An account short of the priced amount still sends the fixed one.
+    return (await send(larger(priced < cap ? priced : cap, floor))) ?? (await send(floor));
 }
 
 /** The transfer a prefund sends, for the grant and for estimating it. */
@@ -324,8 +347,7 @@ export interface PrefundCheckArgs {
  *
  * The quote reaches here through the caller, so it is held to the same rules it
  * was built under: the destination is the spender being approved, the token is
- * the one the permission spends, and the amount fits inside its allowance, or
- * inside the fixed USDC prefund when that is larger.
+ * the one `prefundToken` picks, and the amount fits inside `capFor`.
  */
 export async function checkSpenderPrefund(args: PrefundCheckArgs): Promise<{ to: Address; value: bigint; data: Hex }> {
     const { prefund } = args;
@@ -333,13 +355,14 @@ export async function checkSpenderPrefund(args: PrefundCheckArgs): Promise<{ to:
     if (prefund.spender.toLowerCase() !== args.spender.toLowerCase()) {
         throw new Error(`The spender prefund is addressed to ${prefund.spender}, not to the spender being approved.`);
     }
-    const token = prefundToken(args.permissions);
+    const token = prefundToken(args.chainId, args.permissions);
     if (!token || token.toLowerCase() !== prefund.token.toLowerCase()) {
-        throw new Error(`The spender prefund is in ${prefund.token}, which is not the token this permission spends.`);
+        throw new Error(
+            `The spender prefund is in ${prefund.token}, which is not the token this permission spends, nor the one its chain takes fees in.`
+        );
     }
-    const ceiling = ceilingFor(args.permissions, token);
-    const floor = prefundFloor(args.chainId, token);
-    if (prefund.amount <= 0n || ceiling === null || prefund.amount > larger(ceiling, floor)) {
+    const cap = capFor(args.chainId, args.permissions, token);
+    if (prefund.amount <= 0n || cap === null || prefund.amount > cap) {
         throw new Error('The spender prefund is larger than the permission allows.');
     }
 
@@ -411,8 +434,15 @@ function tokenOf(spend: NonNullable<PermissionsDetail['spends']>[number]): strin
 
 const isNative = (token: Address) => isSameToken(token, NATIVE_TOKEN);
 
-/** The first ERC-20 the permission authorises spending, else the native coin when it authorises that. */
-function prefundToken(permissions: PermissionsDetail): Address | null {
+/**
+ * The token a prefund goes out in. On Base it is USDC, which the paymaster takes,
+ * whatever the permission spends. Elsewhere it is the first ERC-20 the permission
+ * authorises spending, else the native coin when it authorises that.
+ */
+function prefundToken(chainId: number, permissions: PermissionsDetail): Address | null {
+    const usdc = USDC_BY_CHAIN[chainId];
+    if (usdc) return usdc;
+
     let native = false;
     for (const spend of permissions.spends ?? []) {
         const token = tokenOf(spend) as Address;

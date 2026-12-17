@@ -2833,8 +2833,8 @@ function PermissionDialogWrapper({
     if (!prefundQuote) return null;
     const token = prefundQuote.token.toLowerCase();
     const key = Object.keys(tokenInfoMap).find((address) => address.toLowerCase() === token);
-    return describeSpenderPrefund(prefundQuote, key ? tokenInfoMap[key] : undefined);
-  }, [prefundQuote, tokenInfoMap]);
+    return describeSpenderPrefund(prefundQuote, key ? tokenInfoMap[key] : undefined, chainId);
+  }, [prefundQuote, tokenInfoMap, chainId]);
 
   const handleConfirm = async () => {
     if (submittingRef.current) return;

@@ -2427,10 +2427,7 @@ describe('Account — prefunding the spender in the grant', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
-        expect(warn).toHaveBeenCalledWith(
-            'Could not price the spender prefund, granting without it:',
-            expect.anything()
-        );
+        expect(warn).toHaveBeenCalledWith('Could not price the spender prefund:', expect.anything());
         warn.mockRestore();
     });
 
@@ -2532,6 +2529,25 @@ describe('Account — prefunding the spender in the grant', () => {
                 /larger than the permission allows/
             );
             expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+        });
+
+        it('quotes and sends it in USDC for a grant that spends another token', async () => {
+            const { grantPermissions } = await import('../rpc/permissions.js');
+            const other = {
+                spends: [{ token: '0x9999999999999999999999999999999999999999', allowance: '10000000', unit: 'day' }],
+            };
+            const account = await makeAccount({ chainId: 84532 });
+
+            expect(await account.quoteSpenderPrefund(SPENDER, other as never)).toEqual({
+                kind: 'transfer',
+                ...prefundOf(81_250n),
+            });
+            await account.grantPermissions(9999999999, SPENDER, other as never, undefined, undefined, undefined, {
+                prefund: prefundOf(81_250n),
+            });
+            expect(vi.mocked(grantPermissions).mock.calls.at(-1)?.[8]).toEqual([
+                spenderPrefundCall(prefundOf(81_250n)),
+            ]);
         });
     });
 });

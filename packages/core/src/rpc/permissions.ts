@@ -192,10 +192,13 @@ export type RequestCapabilities = {
     /** Permissions capability for wallet_sendCalls */
     permissions?: PermissionsCapability;
     /**
-     * On `wallet_grantPermissions`, send a small amount of the permission's own
-     * spend token to the spender in the same transaction, so its first userOp
-     * can pay its own fee. The wallet decides the amount and shows it on the
-     * grant screen before the user confirms; the request only asks.
+     * On `wallet_grantPermissions`, send a small amount of a token to the
+     * spender in the same transaction, so its first userOp can pay its own fee.
+     * On Base and Base Sepolia that is at least 0.08125 USDC, whatever the
+     * permission spends; elsewhere it is in the permission's own spend token.
+     * An account that cannot cover it sends nothing. The wallet decides the
+     * amount and shows it on the grant screen before the user confirms; the
+     * request only asks.
      */
     prefundSpender?: boolean;
     /** Additional capabilities can be added here */

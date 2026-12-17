@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { decodeFunctionData, erc20Abi, type Address } from 'viem';
 import {
     checkSpenderPrefund,
@@ -718,9 +718,9 @@ describe('the USDC prefund on Base', () => {
         expect(await quote(allowing(22_000n, BASE_USDC), rich, BASE)).toEqual(transfer(81_250n, BASE_USDC));
     });
 
-    it('holds only Circle USDC on that chain to it', async () => {
-        expect(await quote(allowing(22_000n, BASE_USDC), rich, BASE_SEPOLIA)).toEqual(transfer(PREFUND, BASE_USDC));
-        expect(await quote(allowing(22_000n), rich, BASE)).toEqual(transfer(PREFUND));
+    it('sends it in Circle USDC of that chain, whatever USDC the permission names', async () => {
+        expect(await quote(allowing(22_000n, BASE_USDC), rich, BASE_SEPOLIA)).toEqual(transfer(81_250n));
+        expect(await quote(allowing(22_000n), rich, BASE)).toEqual(transfer(81_250n, BASE_USDC));
     });
 
     it.each([
@@ -771,12 +771,47 @@ describe('the USDC prefund on Base', () => {
         expect(result).toEqual(transfer(81_250n));
     });
 
+    it('skips the one-operation gate in a spike for an allowance above it too', async () => {
+        const result = await quote(allowing(100_000n), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(40_000_000n)));
+        expect(result).toEqual(transfer(100_000n));
+    });
+
     it('sends it when the paymaster will not quote the token', async () => {
         const result = await quote(
             allowing(22_000n),
             reader({ [ACCOUNT]: 10n ** 30n }, { paymasterQuote: async () => null })
         );
         expect(result).toEqual(transfer(81_250n));
+    });
+
+    it('sends it when the gas price cannot be read, and says so', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const down = { maxFeePerGas: async () => Promise.reject(new Error('down: https://rpc?api-key=sekret')) };
+
+        expect(await quote(allowing(1_000_000n), reader({ [ACCOUNT]: 10n ** 30n }, down))).toEqual(transfer(81_250n));
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gas price/), expect.stringMatching(/down/));
+        expect(String(warn.mock.calls[0])).not.toContain('sekret');
+        warn.mockRestore();
+    });
+
+    // Gas prices the transfer at 158,400 here. Short of that, the account still funds the reserve.
+    it.each([
+        [0n, null],
+        [1n, null],
+        [81_249n, null],
+        [81_250n, 81_250n],
+        [81_251n, 81_250n],
+        [158_399n, 81_250n],
+        [158_400n, 158_400n],
+        [MAX_UINT256, 158_400n],
+    ])('an account holding %s when gas prices the transfer at 158,400', async (held, sent) => {
+        const result = await quote(allowing(1_000_000n), reader({ [ACCOUNT]: held }, pricedAt(20_000_000n)));
+        expect(result).toEqual(sent === null ? null : transfer(sent));
+    });
+
+    it('sends nothing to a spender holding the reserve when the account is short of the priced amount', async () => {
+        const balances = { [ACCOUNT]: 100_000n, [SPENDER]: 81_250n };
+        expect(await quote(allowing(1_000_000n), reader(balances, pricedAt(20_000_000n)))).toBeNull();
     });
 
     it('holds it to the balances when the paymaster will not quote', async () => {
@@ -792,13 +827,121 @@ describe('the USDC prefund on Base', () => {
         expect(result).toMatchObject({ kind: 'transfer', amount: 81_250n });
     });
 
-    // Only USDC gets the fixed amount on Base: the native coin keeps the gate.
-    it('keeps the gate for the native coin on the same chain', async () => {
-        const result = await quote(
-            { spends: [{ token: NATIVE_TOKEN, allowance: '1', unit: 'day' as never }] },
-            reader({ [ACCOUNT]: 10n ** 30n })
-        );
-        expect(result).toMatchObject({ kind: 'below-one-operation', allowance: 1n });
+    // The paymaster charges the spender in USDC whatever the permission spends, so
+    // the reserve goes out in USDC too. It is read from the USDC balances alone.
+    describe('for a grant that spends something else', () => {
+        const OTHER_TOKEN = '0x9999999999999999999999999999999999999999' as Address;
+        /** Balances of USDC, next to plenty of every other token on the account and the spender. */
+        const holding = (usdc: Partial<Record<Address, bigint>>, overrides: Partial<PrefundReader> = {}) =>
+            reader(
+                {},
+                {
+                    balanceOf: async (token, owner) => (token === USDC ? (usdc[owner] ?? 0n) : 10n ** 30n),
+                    ...overrides,
+                }
+            );
+        const funded = holding({ [ACCOUNT]: 10n ** 30n });
+        const spends = (...tokens: Address[]): PermissionsDetail => ({
+            spends: tokens.map((token) => ({ token, allowance: '1000000', unit: 'day' as never })),
+        });
+
+        it.each([
+            ['another ERC-20', spends(OTHER_TOKEN)],
+            ['the native coin', spends(NATIVE_TOKEN)],
+            ['two other tokens', spends(OTHER_TOKEN, NATIVE_TOKEN)],
+            ['nothing, only calls', { calls: [{ target: OTHER_TOKEN, selector: '0xa9059cbb' }] }],
+        ] as [string, PermissionsDetail][])('sends the reserve in USDC when it spends %s', async (_, permissions) => {
+            expect(await quote(permissions, funded)).toEqual(transfer(81_250n));
+        });
+
+        it('sends it in Base USDC on mainnet', async () => {
+            const onBase = reader(
+                {},
+                { balanceOf: async (t, owner) => (t === BASE_USDC && owner === ACCOUNT ? 81_250n : 0n) }
+            );
+            expect(await quote(spends(OTHER_TOKEN), onBase, BASE)).toEqual(transfer(81_250n, BASE_USDC));
+        });
+
+        it.each([
+            ['0', 0n, false],
+            ['1', 1n, false],
+            ['one under the reserve', 81_249n, false],
+            ['the reserve exactly', 81_250n, true],
+            ['one over the reserve', 81_251n, true],
+            ['uint256 max', MAX_UINT256, true],
+        ] as const)('an account holding %s USDC', async (_, held, sends) => {
+            expect(await quote(spends(OTHER_TOKEN), holding({ [ACCOUNT]: held }))).toEqual(
+                sends ? transfer(81_250n) : null
+            );
+        });
+
+        it.each([
+            ['0', 0n, true],
+            ['1', 1n, true],
+            ['one under the reserve', 81_249n, true],
+            ['the reserve exactly', 81_250n, false],
+            ['one over the reserve', 81_251n, false],
+            ['uint256 max', MAX_UINT256, false],
+        ] as const)('a spender already holding %s USDC', async (_, held, sends) => {
+            const result = await quote(spends(OTHER_TOKEN), holding({ [ACCOUNT]: 10n ** 30n, [SPENDER]: held }));
+            expect(result).toEqual(sends ? transfer(81_250n) : null);
+        });
+
+        // No USDC allowance bounds a price here, so gas never moves the amount.
+        it('sends the same amount whatever gas costs, or when it cannot be priced', async () => {
+            const spike = holding({ [ACCOUNT]: 10n ** 30n }, pricedAt(10n ** 12n));
+            const down = holding(
+                { [ACCOUNT]: 10n ** 30n },
+                {
+                    maxFeePerGas: async () => Promise.reject(new Error('rpc down')),
+                    paymasterQuote: async () => null,
+                }
+            );
+            expect(await quote(spends(OTHER_TOKEN), spike)).toEqual(transfer(81_250n));
+            expect(await quote(spends(OTHER_TOKEN), down)).toEqual(transfer(81_250n));
+        });
+
+        it('bounds a priced amount by the USDC limit, not by the other token', async () => {
+            const permissions: PermissionsDetail = {
+                spends: [
+                    { token: OTHER_TOKEN, allowance: '10000000', unit: 'day' as never },
+                    { token: USDC, allowance: '100000', unit: 'day' as never },
+                ],
+            };
+            const dear = holding({ [ACCOUNT]: 10n ** 30n }, pricedAt(20_000_000n));
+            expect(await quote(permissions, dear)).toEqual(transfer(100_000n));
+        });
+
+        describe('at the grant', () => {
+            const check = (amount: bigint, token: Address = USDC, usdcHeld = 10n ** 30n) =>
+                checkSpenderPrefund({
+                    chainId: BASE_SEPOLIA,
+                    prefund: { token, spender: SPENDER, amount },
+                    account: ACCOUNT,
+                    spender: SPENDER,
+                    permissions: spends(OTHER_TOKEN),
+                    read: holding({ [ACCOUNT]: usdcHeld }),
+                });
+
+            it.each([1n, 81_249n, 81_250n])('sends %s in USDC', async (amount) => {
+                const call = await check(amount);
+                expect(call.to).toBe(USDC);
+                expect(decodeFunctionData({ abi: erc20Abi, data: call.data }).args).toEqual([SPENDER, amount]);
+            });
+
+            it.each([0n, 81_251n, 1_000_000n, MAX_UINT256])('refuses %s', async (amount) => {
+                await expect(check(amount, USDC, MAX_UINT256)).rejects.toThrow(/larger than the permission allows/);
+            });
+
+            it('refuses a transfer in the token the permission spends', async () => {
+                await expect(check(81_250n, OTHER_TOKEN)).rejects.toThrow(/not the token/);
+            });
+
+            it('checks it against the USDC the account holds', async () => {
+                await expect(check(81_250n, USDC, 81_249n)).rejects.toThrow(/Nothing was sent/);
+                await expect(check(81_250n, USDC, 81_250n)).resolves.toBeDefined();
+            });
+        });
     });
 
     it('sends at least the prefund and never past the larger of it and the allowance', async () => {

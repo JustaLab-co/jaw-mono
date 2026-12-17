@@ -93,6 +93,16 @@ describe('describeSpenderPrefund', () => {
     });
   });
 
+  it('names a token JAW knows on the chain without reading it', () => {
+    const quote = { kind: 'transfer', token: TOKEN, spender: SPENDER, amount: 81_250n } as const;
+    const usdc = { kind: 'transfer', amount: '0.08125', symbol: 'USDC' };
+
+    expect(describeSpenderPrefund(quote, undefined, 8453)).toEqual(usdc);
+    expect(describeSpenderPrefund(quote, { decimals: null, symbol: '' }, 8453)).toEqual(usdc);
+    // The same address on another chain is some other contract.
+    expect(describeSpenderPrefund(quote, undefined, 84532)).toMatchObject({ amount: '81250', symbol: 'base units' });
+  });
+
   it('carries the cost of one operation for the decline', () => {
     expect(
       describeSpenderPrefund(

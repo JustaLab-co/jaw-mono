@@ -25,6 +25,7 @@ type DialogProps = {
   feeTokens: FeeTokenOption[];
   onFeeTokenSelect: (token: FeeTokenOption) => void;
   onConfirm: () => Promise<void>;
+  prefund?: unknown;
 };
 let dialog: DialogProps;
 
@@ -262,6 +263,24 @@ describe('PermissionModal on a fee token the paymaster refuses at send time', ()
     expect(second[6]).toEqual({ prefund });
     expect(second[3]).toBeUndefined();
     expect(onSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  // The permission names DAI only, so the screen never reads USDC's decimals.
+  it('shows the fee reserve in USDC for a grant that spends another token, and sends it', async () => {
+    const prefund = { token: USDC, spender: SPENDER, amount: 81_250n };
+    account.quoteSpenderPrefund.mockResolvedValue({ kind: 'transfer', ...prefund });
+    const [, grant] = modes[0];
+    const permissions = { spends: [{ token: DAI, allowance: '1000000', unit: 'day' }] };
+    await open({ ...grant, params: [{ ...grant.params[0], permissions, capabilities: { prefundSpender: true } }] }, [
+      coin(10n ** 16n),
+      token({}),
+    ]);
+
+    expect(dialog.prefund).toEqual({ kind: 'transfer', amount: '0.08125', symbol: 'USDC' });
+
+    account.grantPermissions.mockResolvedValueOnce({ permissionsContext: '0x' });
+    await confirm();
+    expect(account.grantPermissions.mock.calls[0][6]).toEqual({ prefund });
   });
 
   it.each(modes)(
