@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+    Eip1559FeesNotSupportedError,
     InvalidParamsRpcError,
     RpcRequestError,
     createPublicClient,
@@ -2207,14 +2208,17 @@ describe('Account — prefunding the spender in the grant', () => {
     const TOKEN = '0x036CbD53842c5426634e7929541eC2318f3dCF7e' as `0x${string}`;
     const SPENDER = '0x2222222222222222222222222222222222222222' as `0x${string}`;
     const PERMISSIONS = { spends: [{ token: TOKEN, allowance: '10000000', unit: 'day' }] };
-    // PREFUND_GAS at 0.001 gwei and three thousand a coin, six decimals.
-    const PREFUND = { token: TOKEN, spender: SPENDER, amount: 6_000n };
+    // Three disconnect ops (860k gas plus 20k postOp) at the userOp's max fee of
+    // 0.002 gwei, twice the 0.001 gwei estimate, and three thousand a coin, six decimals.
+    const PREFUND = { token: TOKEN, spender: SPENDER, amount: 15_840n };
 
     async function makeAccount({
         balance = 5_000_000n,
         walletPaymasterUrl = PAYMASTER_URL,
+        chainId = 1,
     }: {
         balance?: bigint;
+        chainId?: number;
         /**
          * The chain's paymaster, which arrives on the request from the dapp's
          * own config. Null is the CLI bridge, which sends none.
@@ -2239,14 +2243,17 @@ describe('Account — prefunding the spender in the grant', () => {
             ),
             // 0.001 gwei, the order Base charges.
             getGasPrice: vi.fn().mockResolvedValue(1_000_000n),
+            estimateFeesPerGas: vi.fn().mockResolvedValue({ maxFeePerGas: 1_000_000n, maxPriorityFeePerGas: 100_000n }),
         } as never);
         // The paymaster's rate is what turns an amount of gas into an amount of
         // this token. Three thousand a coin, six decimals.
-        vi.mocked(fetchTokenQuotes).mockResolvedValue([{ tokenAddress: TOKEN, exchangeRate: 3_000_000_000n }] as never);
+        vi.mocked(fetchTokenQuotes).mockResolvedValue([
+            { tokenAddress: TOKEN, exchangeRate: 3_000_000_000n, postOpGas: 20_000n },
+        ] as never);
         vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
 
         return await Account.fromLocalAccount(
-            { chainId: 1, apiKey: 'test', paymasterUrl: walletPaymasterUrl ?? undefined } as never,
+            { chainId, apiKey: 'test', paymasterUrl: walletPaymasterUrl ?? undefined } as never,
             { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
         );
     }
@@ -2313,6 +2320,7 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(vi.mocked(fetchTokenQuotes)).toHaveBeenCalled();
         for (const call of vi.mocked(fetchTokenQuotes).mock.calls) {
             expect(call[0]).toBe(jawPaymasterUrl(1, 'test'));
+            expect(call[2]).toEqual([TOKEN]);
         }
     });
 
@@ -2323,7 +2331,23 @@ describe('Account — prefunding the spender in the grant', () => {
 
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({
             kind: 'transfer',
-            amount: 6_000n,
+            amount: 15_840n,
+        });
+    });
+
+    // viem leaves the fees to the paymaster's gas price read on a chain without
+    // EIP-1559, so the userOp carries the gas price as its max fee.
+    it('prices at the gas price on a chain without EIP-1559 fees', async () => {
+        const account = await makeAccount();
+        // The mocked client is one object, handed to every caller.
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+        client.estimateFeesPerGas.mockRejectedValue(new Eip1559FeesNotSupportedError());
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({
+            kind: 'transfer',
+            amount: 7_920n,
         });
     });
 
@@ -2334,7 +2358,97 @@ describe('Account — prefunding the spender in the grant', () => {
             { tokenAddress: '0x9999999999999999999999999999999999999999', exchangeRate: 1n },
         ] as never);
 
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
         expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/does not quote/));
+        warn.mockRestore();
+    });
+
+    // Celo and Linea carry their own fee rules in the viem chain, and a send
+    // estimates with them, so the quote has to as well.
+    it('estimates the max fee on the listed viem chain', async () => {
+        const account = await makeAccount({ chainId: 11155111 });
+        await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never);
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+
+        const listed = { id: 11155111, name: 'Sepolia' };
+        expect(vi.mocked(createPublicClient)).toHaveBeenCalledWith(expect.objectContaining({ chain: listed }));
+        expect(client.estimateFeesPerGas).toHaveBeenCalledWith(expect.objectContaining({ type: 'eip1559' }));
+    });
+
+    type MockClient = {
+        readContract: ReturnType<typeof vi.fn>;
+        getBalance?: ReturnType<typeof vi.fn>;
+    };
+    // The mocked client is one object, handed to every caller.
+    const mockClient = () => vi.mocked(createPublicClient)({} as never) as unknown as MockClient;
+
+    it('reads token balances with balanceOf on the token', async () => {
+        const account = await makeAccount();
+        await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never);
+
+        expect(mockClient().readContract).toHaveBeenCalledWith(
+            expect.objectContaining({ address: TOKEN, functionName: 'balanceOf', args: [SPENDER] })
+        );
+    });
+
+    // Native gas needs no paymaster, and native balances are the chain's own.
+    it('reads native balances from the chain for a native prefund', async () => {
+        const account = await makeAccount();
+        const client = mockClient();
+        client.getBalance = vi.fn(async ({ address }: { address: string }) =>
+            address.toLowerCase() === SPENDER.toLowerCase() ? 0n : 10n ** 18n
+        );
+        const { NATIVE_TOKEN } = await import('../rpc/permissions.js');
+        const native = { spends: [{ token: NATIVE_TOKEN, allowance: (10n ** 18n).toString(), unit: 'day' }] };
+
+        expect(await account.quoteSpenderPrefund(SPENDER, native as never)).toMatchObject({
+            kind: 'transfer',
+            token: NATIVE_TOKEN,
+        });
+        expect(client.getBalance).toHaveBeenCalledWith({ address: SPENDER });
+        expect(client.readContract).not.toHaveBeenCalled();
+    });
+
+    // A paymaster that will not quote is not a reason to fail the grant, and it is said.
+    it('grants without a prefund, and says so, when the paymaster cannot quote', async () => {
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+        const account = await makeAccount();
+        vi.mocked(fetchTokenQuotes).mockRejectedValue(new Error('paymaster down'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toBeNull();
+        expect(warn).toHaveBeenCalledWith(
+            'Could not price the spender prefund, granting without it:',
+            expect.anything()
+        );
+        warn.mockRestore();
+    });
+
+    // A quote without an address is one for some other token, not a failure.
+    it('skips a quote that names no token', async () => {
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+        const account = await makeAccount();
+        vi.mocked(fetchTokenQuotes).mockResolvedValue([
+            { exchangeRate: 1n, postOpGas: 0n },
+            { tokenAddress: TOKEN, exchangeRate: 3_000_000_000n, postOpGas: 20_000n },
+        ] as never);
+
+        expect(await account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).toMatchObject({ amount: 15_840n });
+    });
+
+    // Only a chain without EIP-1559 falls back; any other failure is not a price.
+    it('lets a failed fee estimate through rather than pricing at the gas price', async () => {
+        const account = await makeAccount();
+        const client = vi.mocked(createPublicClient)({} as never) as unknown as {
+            estimateFeesPerGas: ReturnType<typeof vi.fn>;
+        };
+        client.estimateFeesPerGas.mockRejectedValue(new Error('rpc down'));
+
+        await expect(account.quoteSpenderPrefund(SPENDER, PERMISSIONS as never)).rejects.toThrow('rpc down');
     });
 
     // A wallet does not move funds nobody asked it to move.
@@ -2348,7 +2462,7 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(prepended).toEqual([spenderPrefundCall(PREFUND)]);
         const decoded = decodeFunctionData({ abi: erc20Abi, data: prepended[0].data as `0x${string}` });
         expect(decoded.functionName).toBe('transfer');
-        expect(decoded.args).toEqual([SPENDER, 6_000n]);
+        expect(decoded.args).toEqual([SPENDER, 15_840n]);
     });
 
     // Priced again, the amount could differ from the one the user approved.

@@ -25,39 +25,45 @@ import { withApprovalMargin } from './erc20Paymaster.js';
  */
 
 /**
- * What a session's first operation takes, which is the most expensive one it
- * sends: it carries the EIP-7702 authorization and bootstraps the permission
- * manager as a co-owner. Under a million of gas in limits, and measured at
- * 0.0094 USDC on Base Sepolia, the figure `cli/x402/gas-reserve.ts` also holds.
+ * The gas limits of the most expensive operation the spender has to pay for
+ * itself: a disconnect that lands as its first op, carrying the EIP-7702
+ * authorization, the permission manager set up as a co-owner, one
+ * `revokeAsSpender` and the approve to the paymaster.
+ *
+ * Measured on Base Sepolia on 2026-12-16 with a fresh key, estimate only:
+ * verification 109,304, call 366,182, preVerification 256,101, paymaster
+ * verification 75,000 and postOp 51,675, 858,262 in all. PreVerification moves
+ * with the L1 data fee and came to 204k at a higher max fee, so this is the high
+ * side. Each further revoke in the batch adds about 63k.
  *
  * Gas rather than an amount of token, because a tenth of a token is $0.10 in
  * USDC and three hundred in WETH and the permission's spend token is whatever
  * the requester wrote. The paymaster's exchange rate turns this into that token.
  *
- * This is the bar the permission has to clear. Below it there is nothing a
- * transfer can do for the session.
+ * Priced with the approval margin it is also the gate: a permission whose
+ * allowance is under it is too tight to fund. In an ERC-20 the spender could not
+ * cover the approve the paymaster checks for this operation; a native permission
+ * is held to the same bar.
  */
-const FIRST_OP_GAS = 1_000_000n;
+const DISCONNECT_OP_GAS = 860_000n;
 
 /**
- * What the prefund sends when the permission leaves room for it: an operation
- * plus as much again. The buffer covers the market moving between this grant and
- * that op, and covers the paymaster charging at `maxFeePerGas` while this prices
- * at the current one.
- *
- * Kept apart from `FIRST_OP_GAS` because the two answer different questions, and
- * conflating them is how the buffer ended up deciding whether a session got
- * seeded at all. What this costs is what the transfer would like to be. What an
- * operation costs is what the permission has to cover.
+ * What the prefund sends over the paymaster's max for that operation at the
+ * grant's prices. The disconnect comes later, at whatever the max fee is then,
+ * and the paymaster refuses an op whose allowance is under the max it computes
+ * when it signs. On Base Sepolia the max fee was seen at 32e6 and at 14e6 on
+ * different days, 2.3 times apart, and a payer sized at the gas price was
+ * refused for 35,931 holding 19,247. Three times covers that spread. What the
+ * spender does not spend is returned at disconnect.
  */
-const PREFUND_GAS = 2n * FIRST_OP_GAS;
+const PREFUND_MARGIN = 3n;
 
 /**
  * The ceiling on what the prefund may move, and the reason it is the
  * permission's own allowance rather than a number.
  *
- * `PREFUND_GAS` prices in gas, which is what the fee is denominated in, and that
- * is right until gas is expensive. The same multiplier is a fraction of a cent
+ * The prefund prices in gas, which is what the fee is denominated in, and that
+ * is right until gas is expensive. The same margin is a fraction of a cent
  * on Base and tens of dollars on mainnet, and all of it lands on the session
  * address, outside the permission, where nothing meters it any more.
  *
@@ -128,8 +134,8 @@ export interface SpenderPrefund {
 /**
  * What `quoteSpenderPrefund` found. `transfer` is one to show and send.
  * `below-one-operation` is the decline a person can act on, by granting more:
- * the allowance is under what one operation costs, so no transfer the
- * permission allows could fund the session.
+ * the allowance is under what one operation costs with the approval margin, so
+ * no transfer the permission allows could fund the session.
  */
 export type SpenderPrefundQuote =
     | ({ kind: 'transfer' } & SpenderPrefund)
@@ -159,15 +165,16 @@ export interface GrantPermissionsOptions {
 export interface PrefundReader {
     /** The native balance when `token` is `NATIVE_TOKEN`. */
     balanceOf(token: Address, owner: Address): Promise<bigint>;
-    /** Price per gas on this chain right now, in wei. */
-    gasPrice(): Promise<bigint>;
+    /** The `maxFeePerGas` a userOp sent now would carry, which is what the paymaster charges at. */
+    maxFeePerGas(): Promise<bigint>;
     /**
-     * The paymaster's rate for this token, wei to its smallest unit, or null
-     * when the paymaster does not take it. Null is also an answer: a token the
-     * paymaster will not accept cannot pay the spender's fee, so sending it
-     * would not do what the prefund is for. Never asked for the native coin.
+     * The paymaster's rate for this token, wei to its smallest unit, and the
+     * postOp gas it adds on top of the limits, or null when the paymaster does
+     * not take it. Null is also an answer: a token the paymaster will not accept
+     * cannot pay the spender's fee, so sending it would not do what the prefund
+     * is for. Never asked for the native coin.
      */
-    exchangeRate(token: Address): Promise<bigint | null>;
+    paymasterQuote(token: Address): Promise<{ exchangeRate: bigint; postOpGas: bigint } | null>;
 }
 
 export interface PrefundQuoteArgs {
@@ -199,25 +206,28 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
 
     // `exchangeRate` is wei to the token's smallest unit, which is what turns
     // an amount of gas into an amount of this token on this chain right now.
-    const exchangeRate = isNative(token) ? 10n ** 18n : await args.read.exchangeRate(token);
-    if (exchangeRate === null) return null;
-    const gasPrice = await args.read.gasPrice();
+    // Native gas needs no paymaster, so there is no postOp on top.
+    const quote = isNative(token) ? { exchangeRate: 10n ** 18n, postOpGas: 0n } : await args.read.paymasterQuote(token);
+    if (quote === null) return null;
+    const maxFeePerGas = await args.read.maxFeePerGas();
     // Multiplied before dividing, every time: the rate is wei to the token's
     // smallest unit, so a per-gas price rounds to zero on a cheap chain.
-    const priceOf = (gas: bigint) => (gas * gasPrice * exchangeRate) / 10n ** 18n;
+    const priceOf = (gas: bigint) => (gas * maxFeePerGas * quote.exchangeRate) / 10n ** 18n;
+    const disconnectGas = DISCONNECT_OP_GAS + quote.postOpGas;
 
     // A permission that cannot cover one operation is one no transfer can fix:
     // the spender would hold the whole allowance, outside the permission where
     // nothing meters it, and still not land an op. Refused rather than trimmed
     // to the allowance, which is what sent all of it.
-    const operationCost = priceOf(FIRST_OP_GAS);
+    const operationCost = withApprovalMargin(priceOf(disconnectGas));
     if (operationCost > ceiling) {
         return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
     }
 
-    // It can cover an operation, so ask for the buffer and settle for the
-    // allowance. Trimming here funds a session that runs.
-    const priced = priceOf(PREFUND_GAS);
+    // It can cover an operation, so ask for the paymaster's max for a disconnect
+    // with its margin, and settle for the allowance. Trimming here funds a
+    // session that runs.
+    const priced = priceOf(disconnectGas * PREFUND_MARGIN);
     const amount = priced < ceiling ? priced : ceiling;
     if (amount === 0n) return null;
 
