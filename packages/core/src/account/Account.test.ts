@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
     Eip1559FeesNotSupportedError,
     InvalidParamsRpcError,
@@ -40,11 +40,12 @@ vi.mock('../passkey-manager/index.js', async (importOriginal) => {
 });
 
 vi.mock('./erc20Paymaster.js', async (importOriginal) => {
-    const { withApprovalMargin, isFeeRefusal, Erc20EstimationError } =
+    const { withApprovalMargin, isFeeRefusal, Erc20EstimationError, calculateTokenCostFromGas } =
         await importOriginal<typeof import('./erc20Paymaster.js')>();
     return {
         fetchTokenQuotes: vi.fn(),
-        calculateTokenCostFromGas: vi.fn(),
+        // Real unless a test fixes the ceiling: the prefund quote prices through it.
+        calculateTokenCostFromGas: vi.fn(calculateTokenCostFromGas),
         withApprovalMargin,
         isFeeRefusal,
         Erc20EstimationError,
@@ -1576,6 +1577,11 @@ describe('Account — ERC-20 paymaster approval', () => {
         vi.mocked(buildPermissionManagerCall).mockReturnValue(PERMISSION_CALL);
         vi.mocked(sendCalls).mockResolvedValue({ id: '0xdeadbeef', chainId: 1 });
         vi.mocked(sendCallsWithPermission).mockResolvedValue({ id: '0xdeadbeef', chainId: 1 });
+    });
+
+    afterEach(async () => {
+        const { calculateTokenCostFromGas } = await import('./erc20Paymaster.js');
+        vi.mocked(calculateTokenCostFromGas).mockReset();
     });
 
     it('prepends the approve to the calls a plain send puts on the wire', async () => {

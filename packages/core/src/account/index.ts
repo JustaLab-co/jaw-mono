@@ -28,6 +28,7 @@ export { isDelegatedToImplementation } from './delegation.js';
 
 // Options for the grant, and the spender prefund a grant screen shows before it
 export {
+    disconnectOpGas,
     spenderPrefundCall,
     type GrantPermissionsOptions,
     type SpenderPrefund,

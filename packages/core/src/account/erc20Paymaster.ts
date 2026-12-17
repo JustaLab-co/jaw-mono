@@ -636,7 +636,10 @@ export function getRequiredPrefund(gas: UserOpGasFields): bigint {
  * @param quote - Token quote from fetchTokenQuotes
  * @returns Worst-case token cost in the token's smallest unit
  */
-export function calculateTokenCostFromGas(gas: UserOpGasFields, quote: TokenQuote): bigint {
+export function calculateTokenCostFromGas(
+    gas: UserOpGasFields,
+    quote: Pick<TokenQuote, 'postOpGas' | 'exchangeRate'>
+): bigint {
     const totalGas = sumGasLimitsExceptPostOp(gas) + (gas.paymasterPostOpGasLimit || 0n) + quote.postOpGas;
 
     const maxCostWei = totalGas * gas.maxFeePerGas;

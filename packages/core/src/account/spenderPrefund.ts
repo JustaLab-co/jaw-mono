@@ -1,7 +1,7 @@
 import { encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
 import { NATIVE_TOKEN } from '../rpc/permissions.js';
 import type { PermissionsDetail } from '../rpc/permissions.js';
-import { withApprovalMargin } from './erc20Paymaster.js';
+import { calculateTokenCostFromGas, withApprovalMargin, type UserOpGasFields } from './erc20Paymaster.js';
 
 /**
  * The spender of a permission sends every userOp that permission authorises, and
@@ -44,8 +44,22 @@ import { withApprovalMargin } from './erc20Paymaster.js';
  * allowance is under it is too tight to fund. In an ERC-20 the spender could not
  * cover the approve the paymaster checks for this operation; a native permission
  * is held to the same bar.
+ *
+ * Returned as the gas fields `calculateTokenCostFromGas` reads, so the
+ * paymaster's max for this op is one call with the fee and the quote. The five
+ * limits add up to 860,000: the measured figures, with preVerification rounded
+ * up to the high side.
  */
-const DISCONNECT_OP_GAS = 860_000n;
+export function disconnectOpGas(maxFeePerGas: bigint): UserOpGasFields {
+    return {
+        verificationGasLimit: 109_304n,
+        callGasLimit: 366_182n,
+        preVerificationGas: 257_839n,
+        paymasterVerificationGasLimit: 75_000n,
+        paymasterPostOpGasLimit: 51_675n,
+        maxFeePerGas,
+    };
+}
 
 /**
  * What the prefund sends over the paymaster's max for that operation at the
@@ -256,10 +270,7 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // does not hold it back. Any other token has no floor, and sends nothing.
     if (quote === null) return await send(floor);
     const maxFeePerGas = await args.read.maxFeePerGas();
-    // Multiplied before dividing, every time: the rate is wei to the token's
-    // smallest unit, so a per-gas price rounds to zero on a cheap chain.
-    const priceOf = (gas: bigint) => (gas * maxFeePerGas * quote.exchangeRate) / 10n ** 18n;
-    const disconnectGas = DISCONNECT_OP_GAS + quote.postOpGas;
+    const disconnectMaxAt = (fee: bigint) => calculateTokenCostFromGas(disconnectOpGas(fee), quote);
 
     // A permission that cannot cover one operation is one no transfer can fix:
     // the spender would hold the whole allowance, outside the permission where
@@ -269,15 +280,15 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
     // Not for the fixed USDC prefund: it goes out whatever the fee is at the
     // grant, the session waits out a spike, and declining it would leave the
     // spender with nothing at all.
-    const operationCost = withApprovalMargin(priceOf(disconnectGas));
+    const operationCost = withApprovalMargin(disconnectMaxAt(maxFeePerGas));
     if (floor === 0n && operationCost > ceiling) {
         return { kind: 'below-one-operation', token, allowance: ceiling, operationCost };
     }
 
-    // Ask for the paymaster's max for a disconnect with its margin, and settle
-    // for the allowance. Trimming here funds a session that runs. Never under
-    // the fixed USDC prefund.
-    const priced = priceOf(disconnectGas * PREFUND_MARGIN);
+    // Ask for the paymaster's max for a disconnect with its margin on the max
+    // fee, and settle for the allowance. Trimming here funds a session that
+    // runs. Never under the fixed USDC prefund.
+    const priced = disconnectMaxAt(maxFeePerGas * PREFUND_MARGIN);
     return await send(larger(priced < ceiling ? priced : ceiling, floor));
 }
 

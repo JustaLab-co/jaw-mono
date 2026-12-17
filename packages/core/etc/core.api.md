@@ -203,7 +203,7 @@ export function calculateDisplayTokenCost(gas: UserOpGasFields, quote: TokenQuot
 }): bigint;
 
 // @public
-export function calculateTokenCostFromGas(gas: UserOpGasFields, quote: TokenQuote): bigint;
+export function calculateTokenCostFromGas(gas: UserOpGasFields, quote: Pick<TokenQuote, 'postOpGas' | 'exchangeRate'>): bigint;
 
 // @public
 export const CALL_RULES_ADDRESS = "0xc2aca3D292Ef9d322bf82DdC79db16399B6F1c7d";
@@ -420,6 +420,9 @@ export function decryptContent<R extends RPCRequest | RPCResponse>(encryptedData
 
 // @public
 export function deriveSharedSecret(ownPrivateKey: CryptoKey, peerPublicKey: CryptoKey): Promise<CryptoKey>;
+
+// @public
+export function disconnectOpGas(maxFeePerGas: bigint): UserOpGasFields;
 
 // @public (undocumented)
 export const EMPTY_CALLDATA_FN_SEL: Hex;
