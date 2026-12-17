@@ -41,7 +41,9 @@ describe('cli-bridge page when the init names the account', () => {
     await init(ws, { account: A });
 
     expect(localStorage.getItem(SIGNER_KEY)).toBe('appSpecific');
-    expect(created.handlerOptions).toEqual([{ originLabel: 'via JAW bridge', expectedAccount: A }]);
+    expect(created.handlerOptions).toEqual([
+      { originLabel: 'via JAW bridge', expectedAccount: A, onAccountCreated: expect.any(Function) },
+    ]);
     expect(await connectRequest(ws)).toMatchObject({ success: true, data: [A], address: A });
   });
 
@@ -61,7 +63,9 @@ describe('cli-bridge page when the init names the account', () => {
     await init(ws, { account: A });
 
     expect(localStorage.getItem(SIGNER_KEY)).toBeNull();
-    expect(created.handlerOptions).toEqual([{ originLabel: 'via JAW bridge', expectedAccount: A }]);
+    expect(created.handlerOptions).toEqual([
+      { originLabel: 'via JAW bridge', expectedAccount: A, onAccountCreated: expect.any(Function) },
+    ]);
   });
 
   it('given a session for another account, leaves the passkey login of the rest of keys.jaw.id alone', async () => {
@@ -113,8 +117,8 @@ describe('cli-bridge page when the init names the account', () => {
     await init(ws, { account: B });
 
     expect(created.handlerOptions).toEqual([
-      { originLabel: 'via JAW bridge', expectedAccount: A },
-      { originLabel: 'via JAW bridge', expectedAccount: B },
+      { originLabel: 'via JAW bridge', expectedAccount: A, onAccountCreated: expect.any(Function) },
+      { originLabel: 'via JAW bridge', expectedAccount: B, onAccountCreated: expect.any(Function) },
     ]);
   });
 });
@@ -128,7 +132,7 @@ describe('cli-bridge page when the init names no account', () => {
     await init(ws, {});
 
     expect(localStorage.getItem(SIGNER_KEY)).toBe('appSpecific');
-    expect(created.handlerOptions).toEqual([{ originLabel: 'via JAW bridge' }]);
+    expect(created.handlerOptions).toEqual([{ originLabel: 'via JAW bridge', onAccountCreated: expect.any(Function) }]);
     expect(await connectRequest(ws)).toMatchObject({ success: true, data: [B], address: B });
   });
 

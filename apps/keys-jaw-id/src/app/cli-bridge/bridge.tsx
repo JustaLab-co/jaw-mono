@@ -24,6 +24,7 @@ import {
   reportBridgeClient,
   type RpcResponse,
 } from '../../lib/bridge-channel';
+import { reportAccountCreated } from '../../lib/account-created';
 
 /**
  * CLI Bridge Page, relay mode
@@ -327,6 +328,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                     const dialogs = new ReactUIHandler({
                       originLabel: 'via JAW bridge',
                       ...(account ? { expectedAccount: account } : {}),
+                      onAccountCreated: () => reportAccountCreated({ via: 'bridge', client, appName: name }),
                     });
                     dialogsRef.current.add(dialogs);
                     sdkRef.current = JAW.create({
