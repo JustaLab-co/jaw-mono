@@ -236,7 +236,7 @@ export function isPermissionMismatch(error: unknown): boolean {
  * Why a relay permission lookup failed, in the terms the revoke screen distinguishes.
  *
  * Deliberately here and not in `@jaw.id/core` beside `getPermissionFromRelay`, even though the error
- * shapes below are core's: what this returns is UI vocabulary — `RevocationProblem` members —
+ * shapes below are core's: what this returns is UI vocabulary (`RevocationProblem` members)
  * and core has no notion of a revocation problem. A message regex choosing which sentence a dialog
  * shows also has no business in the package that owns signing. Its one caller is
  * `usePermissionRevocation`, in this package.
