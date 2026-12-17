@@ -156,7 +156,7 @@ function ceilingFor(permissions: PermissionsDetail, token: Address): bigint | nu
 function capFor(chainId: number, permissions: PermissionsDetail, token: Address): bigint | null {
     const floor = prefundFloor(chainId);
     const spendsIt = (permissions.spends ?? []).some((spend) => isSameToken(tokenOf(spend), token));
-    if (floor > 0n && !spendsIt) return floor;
+    if (!spendsIt) return floor;
 
     const ceiling = ceilingFor(permissions, token);
     return ceiling === null ? null : larger(ceiling, floor);
@@ -262,9 +262,6 @@ export async function quoteSpenderPrefund(args: PrefundQuoteArgs): Promise<Spend
         if ((await args.read.balanceOf(token, args.account)) < amount) return null;
         return { kind: 'transfer', token, spender: args.spender, amount };
     };
-
-    // Nothing above the fixed USDC prefund to price, so no price can hold it back.
-    if (cap === floor) return await send(floor);
 
     // `exchangeRate` is wei to the token's smallest unit, which is what turns
     // an amount of gas into an amount of this token on this chain right now.

@@ -770,6 +770,11 @@ describe('the USDC prefund on Base', () => {
         expect(result).toEqual(transfer(81_250n));
     });
 
+    it('skips the one-operation gate in a spike for an allowance above it too', async () => {
+        const result = await quote(allowing(100_000n), reader({ [ACCOUNT]: 10n ** 30n }, pricedAt(40_000_000n)));
+        expect(result).toEqual(transfer(100_000n));
+    });
+
     it('sends it when the paymaster will not quote the token', async () => {
         const result = await quote(
             allowing(22_000n),
