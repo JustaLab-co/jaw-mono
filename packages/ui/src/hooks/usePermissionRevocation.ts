@@ -58,7 +58,9 @@ export function usePermissionRevocation({
   enabled = true,
 }: UsePermissionRevocationOptions): UsePermissionRevocationResult {
   const [permission, setPermission] = useState<StorePermissionApiResponse | null>(null);
-  const [unresolved, setUnresolved] = useState<'missing-id' | 'not-found' | 'lookup-failed' | null>(null);
+  const [unresolved, setUnresolved] = useState<
+    'missing-id' | ReturnType<typeof classifyPermissionLookupFailure> | null
+  >(null);
 
   useEffect(() => {
     setPermission(null);
