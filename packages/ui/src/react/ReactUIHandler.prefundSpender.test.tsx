@@ -161,6 +161,7 @@ describe('ReactUIHandler shows the prefund it was asked for, then sends exactly 
     );
 
     expect(dialogProps.prefund).toEqual({ kind: 'transfer', amount: '0.08125', symbol: 'USDC' });
+    expect(estimatedCalls.map((call) => call.to)).toEqual([TOKEN, expect.any(String)]);
   });
 
   // The transfer is part of what the transaction costs, so an estimate without

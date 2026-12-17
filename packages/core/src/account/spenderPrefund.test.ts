@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { decodeFunctionData, erc20Abi, type Address } from 'viem';
 import {
     checkSpenderPrefund,
@@ -776,6 +776,35 @@ describe('the USDC prefund on Base', () => {
             reader({ [ACCOUNT]: 10n ** 30n }, { paymasterQuote: async () => null })
         );
         expect(result).toEqual(transfer(81_250n));
+    });
+
+    it('sends it when the gas price cannot be read, and says so', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const down = { maxFeePerGas: async () => Promise.reject(new Error('rpc down')) };
+
+        expect(await quote(allowing(1_000_000n), reader({ [ACCOUNT]: 10n ** 30n }, down))).toEqual(transfer(81_250n));
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/gas price/), expect.any(Error));
+        warn.mockRestore();
+    });
+
+    // Gas prices the transfer at 158,400 here. Short of that, the account still funds the reserve.
+    it.each([
+        [0n, null],
+        [1n, null],
+        [81_249n, null],
+        [81_250n, 81_250n],
+        [81_251n, 81_250n],
+        [158_399n, 81_250n],
+        [158_400n, 158_400n],
+        [MAX_UINT256, 158_400n],
+    ])('an account holding %s when gas prices the transfer at 158,400', async (held, sent) => {
+        const result = await quote(allowing(1_000_000n), reader({ [ACCOUNT]: held }, pricedAt(20_000_000n)));
+        expect(result).toEqual(sent === null ? null : transfer(sent));
+    });
+
+    it('sends nothing to a spender holding the reserve when the account is short of the priced amount', async () => {
+        const balances = { [ACCOUNT]: 100_000n, [SPENDER]: 81_250n };
+        expect(await quote(allowing(1_000_000n), reader(balances, pricedAt(20_000_000n)))).toBeNull();
     });
 
     it('holds it to the balances when the paymaster will not quote', async () => {
