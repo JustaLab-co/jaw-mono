@@ -1,3 +1,13 @@
+## 1.21.3 (2026-12-17)
+
+### 🩹 Fixes
+
+- **core:** size spender prefund to cover the disconnect fee ([#770](https://github.com/JustaLab-co/jaw-mono/pull/770))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.21.2 (2026-12-16)
 
 ### 🩹 Fixes
