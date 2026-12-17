@@ -56,13 +56,15 @@ interface SendCallsOptions {
 
 `nonceSequence` sends the userOp at that sequence (a `uint64`) of `nonceKey` instead of the next one. It needs a `nonceKey`.
 
-A retry is safe only with both. With `nonceKey` alone, a retry after the first op landed goes out at the next sequence and lands too, and reading the nonce before retrying does not prevent it, because the op can land between your read and the send. Read the sequence once, keep it with the intent, and pass the same pair on every attempt:
+A retry is safe only with both. With `nonceKey` alone, a retry after the first op landed goes out at the next sequence and lands too, and reading the nonce before retrying does not prevent it, because the op can land between your read and the send. Read the sequence once, keep it with the intent, and pass the same pair on every attempt. Give each intent its own key, or finish one before starting the next: two intents at the same sequence compete, and only one of them runs.
 
 ```typescript
 import { NonceSequenceUsedError } from '@jaw.id/core';
 
 // Once per intent, before the first attempt. The sequence is the low 64 bits of the nonce.
-const nonce = await account.getSmartAccount().getNonce({ key: nonceKey });
+// When you send with `from`, pass the same address here.
+const smartAccount = await account.getSmartAccountFor();
+const nonce = await smartAccount.getNonce({ key: nonceKey });
 const nonceSequence = nonce & ((1n << 64n) - 1n);
 
 try {
@@ -80,7 +82,7 @@ try {
 - While the bundler holds the first op, it refuses the second with `-32602` (`User op cannot be replaced: fee too low`). If the second pays enough more in fees it replaces the first, and still only one lands.
 - When the first op lands after that check, the second fails in the estimate or at the bundler with their own error. It cannot land.
 
-The error says that an op used the sequence, not which one or whether its calls succeeded. Look up the hash from `onSigned` for that.
+The error says that an op used the sequence, not which one or whether its calls succeeded. `onSigned` runs on every attempt, also on one the bundler then refuses, and each attempt can have a different hash. Keep them all and look up each one: the op that landed may not be the last you signed.
 
 ### paymasterUrlOverride (optional)
 
