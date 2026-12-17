@@ -1,10 +1,10 @@
 import { after } from 'next/server';
 import { BRIDGE_CLIENT_PATTERN } from '../../../lib/bridge-frames';
+import { openerCountry } from '../../../lib/opener-country';
 
 export const dynamic = 'force-dynamic';
 
 const MAX_BYTES = 256;
-const COUNTRY_PATTERN = /^[A-Z]{2}$/;
 const POSTHOG_TIMEOUT_MS = 2000;
 
 function parseJson(text: string) {
@@ -78,10 +78,7 @@ export async function POST(request: Request) {
   const client = body?.client;
   if (typeof client !== 'string' || !BRIDGE_CLIENT_PATTERN.test(client)) return new Response(null, { status: 400 });
 
-  // Vercel's two-letter country code for the opener's IP; nothing else of
-  // Vercel's geo headers is read.
-  const rawCountry = request.headers.get('x-vercel-ip-country') ?? '';
-  const country = COUNTRY_PATTERN.test(rawCountry) ? rawCountry : undefined;
+  const country = openerCountry(request.headers);
 
   console.warn(JSON.stringify({ msg: 'bridge client', client, country }));
   sendOpenedEvent(client, country);

@@ -11,6 +11,8 @@ export const created = {
   query: null as string | null,
   /** The route params, for the short link page. */
   params: {} as Record<string, string>,
+  /** The opener's country the server page hands the bridge. */
+  country: undefined as string | undefined,
   request: (async () => null) as (args: RpcArgs) => Promise<unknown>,
 };
 

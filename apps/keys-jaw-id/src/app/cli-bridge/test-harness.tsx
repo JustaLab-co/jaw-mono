@@ -9,7 +9,7 @@ import {
   importKeyFromHexString,
 } from '@jaw.id/core';
 import { expect, vi } from 'vitest';
-import CLIBridgePage from './page';
+import CLIBridge from './bridge';
 import { created } from './harness-state';
 
 export { created };
@@ -52,7 +52,7 @@ export async function connect(count: number, cli: CryptoKeyPair) {
 export async function start() {
   const cli = (cliKeys = await generateKeyPair());
   window.location.hash = `pk=${await exportKeyToHexString('public', cli.publicKey)}`;
-  await act(async () => root.render(<CLIBridgePage />));
+  await act(async () => root.render(<CLIBridge country={created.country} />));
   return connect(1, cli);
 }
 
@@ -115,6 +115,7 @@ export function setUp() {
   created.session = 's1';
   created.query = null;
   created.params = {};
+  created.country = undefined;
   created.request = async () => null;
   vi.stubGlobal('WebSocket', FakeSocket);
   host = document.createElement('div');

@@ -1,18 +1,34 @@
 // @vitest-environment jsdom
 import { act } from 'react';
-import { decrypt } from '@jaw.id/core';
+import { decrypt, exportKeyToHexString, generateKeyPair } from '@jaw.id/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('next/navigation', async () => (await import('./harness-state')).navigationMock);
 vi.mock('@jaw.id/ui', async () => (await import('./harness-state')).uiMock);
 vi.mock('@jaw.id/core', async (original) => (await import('./harness-state')).coreMock(await original<object>()));
+// The request headers the server pages read, set by the reply fixtures.
+const request = vi.hoisted(() => ({ headers: {} as Record<string, string> }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers(request.headers) }));
 
 import { createHmac } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import CLIBridgePage from './page';
-import ShortLinkPage from '../a/[id]/page';
-import { FakeSocket, answers, created, deliver, root, secret, setUp, start, tearDown, unb64 } from './test-harness';
+import CLIBridgePage from './bridge';
+import CLIBridgeServerPage from './page';
+import ShortLinkPage from '../a/[id]/short-link';
+import {
+  FakeSocket,
+  answers,
+  connect,
+  created,
+  deliver,
+  root,
+  secret,
+  setUp,
+  start,
+  tearDown,
+  unb64,
+} from './test-harness';
 
 type Client = { family: string; versions: string; current: boolean };
 type Fixture = {
@@ -23,6 +39,8 @@ type Fixture = {
   fragment?: string;
   query?: string;
   shortLink?: { id: string; key: string; blob: string };
+  reply?: Record<string, unknown>;
+  given?: { headers: Record<string, string>; frame: Record<string, unknown> };
   expect?: Record<string, unknown>;
 };
 
@@ -35,11 +53,15 @@ const fixtures: Fixture[] = fixtureFiles
 const framesOf = (type: string) => fixtures.filter((f) => f.frame?.type === type);
 const HANDLED_FRAME_TYPES = ['init', 'rpc_request', 'shutdown'];
 const FAMILIES = ['cli', 'mcp'];
-const kindOf = (f: Fixture) => (f.frame ? String(f.frame.type) : f.shortLink ? 'short-link' : 'link');
+// What the page sends back that clients read.
+const REPLY_TYPES = ['ready'];
+const kindOf = (f: Fixture) =>
+  f.frame ? String(f.frame.type) : f.reply ? `reply:${String(f.reply.type)}` : f.shortLink ? 'short-link' : 'link';
+const REPLY_KINDS = REPLY_TYPES.map((type) => `reply:${type}`);
 // Only the MCP server hands out short links; the CLI opens the long link itself.
 const KINDS: Record<string, string[]> = {
-  cli: [...HANDLED_FRAME_TYPES, 'link'],
-  mcp: [...HANDLED_FRAME_TYPES, 'link', 'short-link'],
+  cli: [...HANDLED_FRAME_TYPES, 'link', ...REPLY_KINDS],
+  mcp: [...HANDLED_FRAME_TYPES, 'link', 'short-link', ...REPLY_KINDS],
 };
 
 beforeEach(setUp);
@@ -60,8 +82,15 @@ describe('the fixture folder', () => {
     expect(fixtureFiles.filter((file) => !file.endsWith('.json'))).toEqual([]);
     for (const f of fixtures) {
       expect(f.sentBy.length, f.name).toBeGreaterThan(0);
-      expect(Number('frame' in f) + Number('fragment' in f) + Number('shortLink' in f), f.name).toBe(1);
+      expect(
+        Number('frame' in f) + Number('fragment' in f) + Number('shortLink' in f) + Number('reply' in f),
+        f.name
+      ).toBe(1);
       if (f.frame) expect(HANDLED_FRAME_TYPES, f.name).toContain(f.frame.type);
+      if (f.reply) {
+        expect(REPLY_TYPES, f.name).toContain(f.reply.type);
+        expect(f.given?.frame.type, f.name).toBe('init');
+      }
       expect(f.clients.length, f.name).toBeGreaterThan(0);
       for (const c of f.clients) {
         expect(FAMILIES, f.name).toContain(c.family);
@@ -200,6 +229,28 @@ describe('cli-bridge page handles what clients send', () => {
         .digest('hex');
       expect(e!.proof).toBe(true);
       expect(exchange.proof).toBe(proof);
+    }
+  );
+
+  it.each(fixtures.filter((f) => f.reply))(
+    'sends the reply in $name, rendered by the server page from the request headers',
+    async ({ reply, given }) => {
+      request.headers = given!.headers;
+      try {
+        const cli = await generateKeyPair();
+        window.location.hash = `pk=${await exportKeyToHexString('public', cli.publicKey)}`;
+        const page = await CLIBridgeServerPage();
+        await act(async () => root.render(page));
+        const ws = await connect(1, cli);
+        const before = ws.sent.length;
+
+        await deliver(ws, given!.frame);
+        await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(before));
+
+        expect(await lastReply(ws)).toEqual(reply);
+      } finally {
+        request.headers = {};
+      }
     }
   );
 });

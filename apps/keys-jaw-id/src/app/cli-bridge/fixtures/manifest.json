@@ -20,6 +20,8 @@
   "init-mcp.json",
   "link-current.json",
   "link-published.json",
+  "reply-ready-country.json",
+  "reply-ready.json",
   "rpc-request-array-params.json",
   "rpc-request-lone-object-params.json",
   "rpc-request-lone-string-params.json",
