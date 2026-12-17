@@ -1,0 +1,85 @@
+{
+  "sentBy": [
+    "@jaw.id/cli 0.15.0 built from jaw-agent main at 91cb6c78, with call rules on: a session grant whose calls carry a rule"
+  ],
+  "clients": [
+    {
+      "family": "cli",
+      "versions": "0.15.0 with call rules on",
+      "current": true
+    }
+  ],
+  "frame": {
+    "type": "rpc_request",
+    "id": "1012553c-7fe9-4f72-b55d-11f9620803b2",
+    "method": "wallet_grantPermissions",
+    "params": [
+      {
+        "spender": "0x2222222222222222222222222222222222222222",
+        "expiry": 1798129544,
+        "permissions": {
+          "calls": [
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "transfer(address,uint256)",
+              "rule": "0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090",
+              "checker": "0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe"
+            },
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "approve(address,uint256)",
+              "rule": "0x095ea7b302010100000000000000000000000000000000000000000000000000000000003d0900",
+              "checker": "0xaD56D68EDA57D1Ef9756C87C89c20a107c508BaB"
+            }
+          ],
+          "spends": [
+            {
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "allowance": "10000000",
+              "unit": "day"
+            }
+          ]
+        },
+        "chainId": 84532,
+        "capabilities": {
+          "prefundSpender": true
+        }
+      }
+    ]
+  },
+  "expect": {
+    "params": [
+      {
+        "spender": "0x2222222222222222222222222222222222222222",
+        "expiry": 1798129544,
+        "permissions": {
+          "calls": [
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "transfer(address,uint256)",
+              "rule": "0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090",
+              "checker": "0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe"
+            },
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "approve(address,uint256)",
+              "rule": "0x095ea7b302010100000000000000000000000000000000000000000000000000000000003d0900",
+              "checker": "0xaD56D68EDA57D1Ef9756C87C89c20a107c508BaB"
+            }
+          ],
+          "spends": [
+            {
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "allowance": "10000000",
+              "unit": "day"
+            }
+          ]
+        },
+        "chainId": 84532,
+        "capabilities": {
+          "prefundSpender": true
+        }
+      }
+    ]
+  }
+}

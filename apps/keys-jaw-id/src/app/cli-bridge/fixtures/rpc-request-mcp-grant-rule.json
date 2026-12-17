@@ -1,0 +1,87 @@
+{
+  "sentBy": [
+    "@jaw-mono/mcp built from jaw-agent main at 91cb6c78, with call rules on: a grant whose calls carry a rule"
+  ],
+  "clients": [
+    {
+      "family": "mcp",
+      "versions": "images built from 91cb6c78 with call rules on",
+      "current": true
+    }
+  ],
+  "frame": {
+    "type": "rpc_request",
+    "id": "660a5ea3-69ff-4b77-813f-88c63856c919:1",
+    "method": "wallet_grantPermissions",
+    "params": [
+      {
+        "spender": "0xA301E0d534728BAc9ff3cCF94e3abD8CD12eA50f",
+        "expiry": 1800116751,
+        "chainId": "0x14a34",
+        "permissions": {
+          "calls": [
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "transfer(address,uint256)",
+              "checker": "0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe",
+              "rule": "0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090"
+            },
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "approve(address,uint256)",
+              "checker": "0xaD56D68EDA57D1Ef9756C87C89c20a107c508BaB",
+              "rule": "0x095ea7b302010100000000000000000000000000000000000000000000000000000000003d0900"
+            }
+          ],
+          "spends": [
+            {
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "allowance": "10000000",
+              "unit": "day",
+              "multiplier": 1
+            }
+          ]
+        },
+        "capabilities": {
+          "prefundSpender": true
+        }
+      }
+    ]
+  },
+  "expect": {
+    "params": [
+      {
+        "spender": "0xA301E0d534728BAc9ff3cCF94e3abD8CD12eA50f",
+        "expiry": 1800116751,
+        "chainId": "0x14a34",
+        "permissions": {
+          "calls": [
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "transfer(address,uint256)",
+              "checker": "0xa3c43d39f1C251Bc5fDA9C7676c43404924C8Ebe",
+              "rule": "0xa9059cbb0000010000000000000000000000000000000000000000000000000000000000001a4d020101000000000000000000000000000000000000000000000000000000000003d090"
+            },
+            {
+              "target": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "functionSignature": "approve(address,uint256)",
+              "checker": "0xaD56D68EDA57D1Ef9756C87C89c20a107c508BaB",
+              "rule": "0x095ea7b302010100000000000000000000000000000000000000000000000000000000003d0900"
+            }
+          ],
+          "spends": [
+            {
+              "token": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "allowance": "10000000",
+              "unit": "day",
+              "multiplier": 1
+            }
+          ]
+        },
+        "capabilities": {
+          "prefundSpender": true
+        }
+      }
+    ]
+  }
+}
