@@ -4,6 +4,7 @@ import {
     type Hex,
     decodeEventLog,
     getAddress,
+    hashTypedData,
     parseAbiItem,
     toFunctionSelector,
     toFunctionSignature,
@@ -775,8 +776,24 @@ export async function revokePermission(
     return await deletePermissionFromRelay(permissionId, apiKey);
 }
 
+/** The details of a permission do not hash to its id, so nothing may be built from them. */
+export class PermissionMismatchError extends Error {
+    constructor(permissionId: Hex) {
+        super(
+            `The details of permission ${permissionId} do not match its id, ` +
+                'so it cannot be used or revoked. Nothing was sent.'
+        );
+        this.name = 'PermissionMismatchError';
+    }
+}
+
 /**
- * Get permission from the relay using typed REST API call with path params
+ * Get a permission from the relay by its id.
+ *
+ * The contract knows a permission only by the hash of its struct, so the details are checked
+ * against the id here, before anything is shown or built from them.
+ *
+ * @throws {PermissionMismatchError} When the details do not hash to the id.
  */
 export async function getPermissionFromRelay(
     permissionHash: Hex,
@@ -784,7 +801,7 @@ export async function getPermissionFromRelay(
 ): Promise<StorePermissionApiResponse> {
     const permissionsBaseUrl = JAW_PROXY_URL;
 
-    return await restCall(
+    const stored = await restCall(
         'GET_PERMISSION',
         'GET',
         {},
@@ -793,6 +810,9 @@ export async function getPermissionFromRelay(
         undefined,
         permissionsBaseUrl
     );
+
+    if (!matchesId(stored, permissionHash)) throw new PermissionMismatchError(permissionHash);
+    return stored;
 }
 
 /**
@@ -1055,6 +1075,53 @@ function permissionToContractFormat(permission: Permission) {
             };
         }),
     };
+}
+
+const PERMISSION_TYPES = {
+    CallPermission: [
+        { name: 'target', type: 'address' },
+        { name: 'selector', type: 'bytes4' },
+        { name: 'checker', type: 'address' },
+    ],
+    SpendLimit: [
+        { name: 'token', type: 'address' },
+        { name: 'allowance', type: 'uint160' },
+        { name: 'unit', type: 'uint8' },
+        { name: 'multiplier', type: 'uint16' },
+    ],
+    Permission: [
+        { name: 'account', type: 'address' },
+        { name: 'spender', type: 'address' },
+        { name: 'start', type: 'uint48' },
+        { name: 'end', type: 'uint48' },
+        { name: 'salt', type: 'uint256' },
+        { name: 'calls', type: 'CallPermission[]' },
+        { name: 'spends', type: 'SpendLimit[]' },
+    ],
+} as const;
+
+/** The id the contract gives a permission on a chain: its `getHash`. */
+function hashPermission(permission: Permission, chainId: number): Hex {
+    return hashTypedData({
+        domain: {
+            name: 'JustaPermissionManager',
+            version: '1',
+            chainId,
+            verifyingContract: PERMISSIONS_MANAGER_ADDRESS as Address,
+        },
+        types: PERMISSION_TYPES,
+        primaryType: 'Permission',
+        message: permissionToContractFormat(permission),
+    });
+}
+
+/** Details the contract's types cannot hold have no hash, so they match no id. */
+function matchesId(details: StorePermissionApiResponse, id: Hex): boolean {
+    try {
+        return hashPermission(relayPermissionToPermission(details), Number(details.chainId)) === id.toLowerCase();
+    } catch {
+        return false;
+    }
 }
 
 /**

@@ -27,6 +27,7 @@ import {
     normalizeSendCallsParams,
     normalizeSendTransactionParams,
 } from '../../rpc/index.js';
+import { PermissionMismatchError } from '../../rpc/permissions.js';
 import { store, SDKChain } from '../../store/index.js';
 import { ensureIntNumber } from '../../utils/index.js';
 import { resolveDestination } from '../../addFunds/destination.js';
@@ -407,9 +408,11 @@ export class AppSpecificSigner extends JAWSigner {
                 let relayPermission;
                 try {
                     relayPermission = await getPermissionFromRelay(revokeData.id, apiKey);
-                } catch {
+                } catch (error) {
                     throw standardErrors.rpc.invalidParams(
-                        `Permission not found: ${revokeData.id}. It may have already been revoked.`
+                        error instanceof PermissionMismatchError
+                            ? error.message
+                            : `Permission not found: ${revokeData.id}. It may have already been revoked.`
                     );
                 }
                 const permissionChainId = parseInt(relayPermission.chainId, 16);
