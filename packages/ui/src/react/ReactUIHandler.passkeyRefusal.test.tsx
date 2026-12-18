@@ -109,6 +109,8 @@ async function refusingAccount() {
 }
 
 const TO = '0x2222222222222222222222222222222222222222';
+// What getHash of the deployed JustaPermissionManager on Base gives the permission stored below.
+const GRANTED_ID = '0x479430c8a897b8612950e0188209a54276140679a47564b818b27ff468835de5';
 
 const requests = (address: string) => ({
   wallet_sendCalls: { chainId: 8453, from: address, calls: [{ to: TO, value: '0x0' }] },
@@ -120,7 +122,7 @@ const requests = (address: string) => ({
     spender: TO,
     permissions: { calls: [{ target: '0x3333333333333333333333333333333333333333', selector: '0xa9059cbb' }] },
   },
-  wallet_revokePermissions: { address, chainId: 8453, permissionId: `0x${'ab'.repeat(32)}` },
+  wallet_revokePermissions: { address, chainId: 8453, permissionId: GRANTED_ID },
 });
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];

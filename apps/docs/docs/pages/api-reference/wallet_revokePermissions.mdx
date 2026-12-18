@@ -62,15 +62,16 @@ Returns revocation result.
 ## Behavior
 
 - Opens popup for user approval
+- Checks that the permission's details match its ID, and sends nothing when they do not
 - Revokes permission
 
 ## Errors
 
-| Code   | Description                              |
-| ------ | ---------------------------------------- |
-| 4001   | User rejected the request                |
-| 4100   | Unauthorized (not authenticated)         |
-| -32602 | Invalid params (permission ID not found) |
+| Code   | Description                                                                  |
+| ------ | ---------------------------------------------------------------------------- |
+| 4001   | User rejected the request                                                    |
+| 4100   | Unauthorized (not authenticated)                                             |
+| -32602 | Invalid params (permission ID not found, or its details do not match the ID) |
 
 ## Example
 

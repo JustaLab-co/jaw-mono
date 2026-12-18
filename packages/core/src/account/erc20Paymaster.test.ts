@@ -38,6 +38,9 @@ vi.mock('../api/axiosController.js', async () => {
 });
 
 const TOKEN = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' as const;
+// What getHash of the deployed JustaPermissionManager on Base Sepolia gives the permission in
+// the tests below.
+const GRANTED_ID = '0x8ac0ffdc3f5c6c26f2d678b34e001a1a6c79d8ed7fb90d9a25e417654ae33406' as const;
 const PAYMASTER = '0x888888888888Ec68A58AB8094Cc1AD20Ba3D2402' as const;
 
 // Round numbers so expected costs are exact
@@ -745,6 +748,31 @@ describe('estimateErc20PaymasterCosts failures', () => {
         expect(results[0].tokenCostMax).toBeGreaterThan(0n);
     });
 
+    it('Given details that do not match the permission id, When estimated, Then it fails in the permission phase', async () => {
+        stubNetwork({ code: -32521, message: 'execution reverted: 0x' });
+        relayRequest.mockResolvedValue({
+            data: {
+                result: {
+                    data: {
+                        account: account.address,
+                        spender: '0x2222222222222222222222222222222222222222',
+                        start: 0,
+                        end: 1,
+                        salt: '0x1',
+                        calls: [],
+                        spends: [],
+                        chainId: '0x14a34',
+                    },
+                },
+            },
+        });
+
+        const error = await failure(estimate({ permissionId: GRANTED_ID }));
+
+        expect(error.phase).toBe('permission');
+        expect(error.message).toMatch(/do not match its id/);
+    });
+
     it('marks a bundler failure after a permission lookup as the userOp phase', async () => {
         stubNetwork({ code: -32521, message: 'execution reverted: 0x' });
         relayRequest.mockResolvedValue({
@@ -758,12 +786,13 @@ describe('estimateErc20PaymasterCosts failures', () => {
                         salt: '0x1',
                         calls: [{ target: TOKEN, selector: '0xa9059cbb' }],
                         spends: [],
+                        chainId: '0x14a34',
                     },
                 },
             },
         });
 
-        const error = await failure(estimate({ permissionId: `0x${'ab'.repeat(32)}` }));
+        const error = await failure(estimate({ permissionId: GRANTED_ID }));
 
         expect(error.phase).toBe('userOp');
         expect(error.reason).toBe('call-reverted');
@@ -1125,13 +1154,14 @@ describe('the fee balance after the calls', () => {
                         salt: '0x1',
                         calls: [{ target: USDC, selector: '0xa9059cbb' }],
                         spends: [],
+                        chainId: '0x14a34',
                     },
                 },
             },
         });
 
         await estimateErc20PaymasterCosts(account(), [{ to: USDC }], chain, PAYMASTER_URL, tokens, {
-            permissionId: `0x${'ab'.repeat(32)}`,
+            permissionId: GRANTED_ID,
         });
         relayRequest.mockReset();
 

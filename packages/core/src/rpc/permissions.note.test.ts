@@ -8,32 +8,18 @@
  * and the event decode are real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-    decodeFunctionData,
-    encodeAbiParameters,
-    encodeEventTopics,
-    type AbiParameter,
-    type Address,
-    type Hex,
-} from 'viem';
+import { decodeFunctionData, toHex, type Address } from 'viem';
 import type { SmartAccount } from 'viem/account-abstraction';
 
 vi.mock('../account/smartAccount.js', () => ({
-    sendTransaction: vi.fn(),
-    getBundlerClient: vi.fn(() => ({})),
-}));
-
-vi.mock('viem/actions', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('viem/actions')>()),
-    getTransactionReceipt: vi.fn(),
+    sendForReceipt: vi.fn(),
 }));
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 
-import { sendTransaction } from '../account/smartAccount.js';
-import { getTransactionReceipt } from 'viem/actions';
+import { sendForReceipt } from '../account/smartAccount.js';
 import { restCall } from '../api/index.js';
-import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
+import { approvalLog } from '../../testing/permissionId.js';
 import type { Chain } from '../store/index.js';
 import {
     checkGrantPermissionsParams,
@@ -45,18 +31,13 @@ import {
 const ACCOUNT: Address = '0x1111111111111111111111111111111111111111';
 const SPENDER: Address = '0x2222222222222222222222222222222222222222';
 const TARGET: Address = '0x3333333333333333333333333333333333333333';
-const PERMISSION_HASH: Hex = '0xabababababababababababababababababababababababababababababababab';
 
 const smartAccount = { address: ACCOUNT } as SmartAccount;
 const chain = { id: 84532 } as Chain;
 const calls = [{ target: TARGET, functionSignature: 'transfer(address,uint256)' }];
 
-const [approvedEvent] = SPEND_PERMISSIONS_MANAGER_ABI.filter(
-    (item) => item.type === 'event' && item.name === 'PermissionApproved'
-);
-
 function approvedPermission() {
-    const approve = vi.mocked(sendTransaction).mock.calls.at(-1)?.[1].at(-1);
+    const approve = vi.mocked(sendForReceipt).mock.calls.at(-1)?.[1].at(-1);
     if (!approve?.data) throw new Error('no approve call was sent');
     const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: approve.data });
     if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
@@ -64,27 +45,17 @@ function approvedPermission() {
 }
 
 beforeEach(() => {
-    vi.mocked(sendTransaction).mockReset().mockResolvedValue('0xfeed');
     // The relay answers a store with the record it stored, as the proxy does.
     vi.mocked(restCall)
         .mockReset()
         .mockImplementation(async (_route, _method, body) => body as never);
-    vi.mocked(getTransactionReceipt)
+    vi.mocked(sendForReceipt)
         .mockReset()
         .mockImplementation(async () => {
-            const nonIndexed = approvedEvent.inputs.filter((input) => !('indexed' in input && input.indexed));
+            const { salt, ...permission } = approvedPermission();
             return {
-                logs: [
-                    {
-                        address: PERMISSIONS_MANAGER_ADDRESS,
-                        topics: encodeEventTopics({
-                            abi: [approvedEvent],
-                            eventName: 'PermissionApproved',
-                            args: { permissionHash: PERMISSION_HASH },
-                        }),
-                        data: encodeAbiParameters(nonIndexed as readonly AbiParameter[], [approvedPermission()]),
-                    },
-                ],
+                transactionHash: '0xfeed',
+                logs: [approvalLog({ ...permission, salt: toHex(salt), spends: [], chainId: '0x14a34' })],
             } as never;
         });
 });
@@ -217,7 +188,7 @@ describe('a note on Grant', () => {
         // The salt is random and the start is now; pinned, the same grant sends the same bytes.
         vi.spyOn(Math, 'random').mockReturnValue(0.5);
         vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
-        const approveCalldata = () => vi.mocked(sendTransaction).mock.calls.at(-1)?.[1].at(-1)?.data;
+        const approveCalldata = () => vi.mocked(sendForReceipt).mock.calls.at(-1)?.[1].at(-1)?.data;
         try {
             await grant('Daily DCA into ETH');
             const withNote = approveCalldata();
@@ -264,7 +235,7 @@ describe('a note on Grant', () => {
         'refuses a note with %s with nothing sent to the bundler, for an SDK that skipped the first check',
         async (_, note) => {
             await expect(grant(note)).rejects.toMatchObject({ code: -32602 });
-            expect(sendTransaction).not.toHaveBeenCalled();
+            expect(sendForReceipt).not.toHaveBeenCalled();
             expect(restCall).not.toHaveBeenCalled();
         }
     );

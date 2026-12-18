@@ -524,7 +524,7 @@ export const PermissionModal = ({
       return permissionDetails.spender;
     }
 
-    return '0x43e...ead3';
+    return '';
   }, [mode, fetchedPermissionData, permissionDetails]);
 
   // Generate warning message based on actual permissions

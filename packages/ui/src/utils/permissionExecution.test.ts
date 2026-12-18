@@ -332,6 +332,7 @@ describe('isBlockingRevocationProblem', () => {
     'chain-mismatch',
     'not-granter',
     'unknown-chain',
+    'details-mismatch',
   ])('%s blocks the revocation', (problem) => {
     expect(isBlockingRevocationProblem(problem)).toBe(true);
   });
@@ -342,7 +343,7 @@ describe('isBlockingRevocationProblem', () => {
 
   it('has copy for every problem, and every problem is covered here', () => {
     const all = Object.keys(REVOCATION_PROBLEM_TEXT) as RevocationProblem[];
-    expect(all).toHaveLength(8);
+    expect(all).toHaveLength(9);
     for (const problem of all) {
       expect(REVOCATION_PROBLEM_TEXT[problem].text.length).toBeGreaterThan(0);
       expect(REVOCATION_PROBLEM_TEXT[problem].detail.length).toBeGreaterThan(0);
