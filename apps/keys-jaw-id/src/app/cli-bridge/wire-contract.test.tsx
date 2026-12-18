@@ -147,6 +147,7 @@ describe('cli-bridge page handles what clients send', () => {
     expect(created.handlerOptions[0]).toEqual({
       originLabel: 'via JAW bridge',
       ...(e!.account ? { expectedAccount: e!.account } : {}),
+      onAccountCreated: expect.any(Function),
     });
     const posted = fetchMock.mock.calls.filter(([url]) => url === '/api/bridge-client');
     expect(posted.map(([, options]) => options.body)).toEqual(e!.client ? [JSON.stringify({ client: e!.client })] : []);

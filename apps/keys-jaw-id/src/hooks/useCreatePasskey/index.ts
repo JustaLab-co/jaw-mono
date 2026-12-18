@@ -1,5 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
 import { PasskeyService } from '../../lib/passkey-service';
+import { reportAccountCreated } from '../../lib/account-created';
 import { WEBAUTHN_IFRAME_UNSUPPORTED_EVENT, isWebAuthnIframeUnsupportedError } from '../../lib/embedded-ui';
 
 export interface UseCreatePasskeyResult {
@@ -20,6 +21,8 @@ export function useCreatePasskey() {
       const service = new PasskeyService({ apiKey, defaultChainId });
       try {
         const result = await service.createPasskey(username);
+        // Counted without waiting: the count never delays or fails creation.
+        reportAccountCreated({ via: 'page' });
 
         return {
           address: result.address,

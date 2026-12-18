@@ -189,6 +189,12 @@ export interface ReactUIHandlerOptions {
    * and an answer with another account shows a screen naming both instead of approving.
    */
   readonly expectedAccount?: string;
+  /**
+   * Called once each time the onboarding dialog creates a new account, after the passkey and account exist.
+   * Not called for a sign-in or an import. It gets no arguments, so no account data leaves the handler, and
+   * anything it throws is ignored: it can never stop the account from connecting.
+   */
+  readonly onAccountCreated?: () => void;
 }
 
 /**
@@ -229,6 +235,7 @@ export class ReactUIHandler implements UIHandler {
   private localTheme?: JawTheme;
   private originLabel?: string;
   private expectedAccount?: string;
+  private onAccountCreated?: () => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
   private dismissers = new Set<() => void>();
@@ -237,6 +244,7 @@ export class ReactUIHandler implements UIHandler {
     this.localTheme = options?.theme;
     this.originLabel = options?.originLabel;
     this.expectedAccount = options?.expectedAccount;
+    this.onAccountCreated = options?.onAccountCreated;
   }
 
   /**
@@ -513,6 +521,7 @@ export class ReactUIHandler implements UIHandler {
             ens={this.config.ens}
             serverUrl={this.config.serverUrl}
             expectedAccount={this.expectedAccount}
+            onAccountCreated={this.onAccountCreated}
           />
         );
 
@@ -1001,6 +1010,7 @@ function OnboardingDialogWrapper({
   ens,
   serverUrl,
   expectedAccount,
+  onAccountCreated,
 }: {
   request: ConnectUIRequest;
   onApprove: (data: any) => void;
@@ -1011,6 +1021,7 @@ function OnboardingDialogWrapper({
   ens?: string;
   serverUrl?: string;
   expectedAccount?: string;
+  onAccountCreated?: () => void;
 }) {
   const [open, setOpen] = useState(true);
   const [accounts, setAccounts] = useState<LocalStorageAccount[]>(() => getStoredLocalAccounts(apiKey));
@@ -1242,6 +1253,12 @@ function OnboardingDialogWrapper({
           username: fullUsername,
         }
       );
+
+      try {
+        onAccountCreated?.();
+      } catch {
+        // The host's callback never changes the outcome of creating the account.
+      }
 
       // Get full account data including credentialId and publicKey from stored accounts
       const storedAccounts = Account.getStoredAccounts(apiKey);
