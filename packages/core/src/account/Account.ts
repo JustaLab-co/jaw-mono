@@ -57,6 +57,7 @@ import {
     getPermissionFromRelay,
     relayPermissionToPermission,
     relayCallToCallPermission,
+    PermissionMismatchError,
     buildGrantPermissionCall,
     buildRevokePermissionCall,
     NATIVE_TOKEN,
@@ -1416,6 +1417,7 @@ export class Account {
             const revokeCall = buildRevokePermissionCall(relayPermission);
             revokeCalls = [revokeCall];
         } catch (error) {
+            if (error instanceof PermissionMismatchError) throw error;
             // With no call there is nothing to size the approval over, and an
             // empty list walks past the estimation instead of failing it. Under
             // the ERC-20 paymaster that means the revoke reaches it with no
@@ -1492,7 +1494,7 @@ export class Account {
             salt: relayResponse.salt as Hex,
             calls,
             spends,
-            permissionId: relayResponse.permissionId as Hex,
+            permissionId,
             chainId: relayResponse.chainId as Hex,
         };
     }

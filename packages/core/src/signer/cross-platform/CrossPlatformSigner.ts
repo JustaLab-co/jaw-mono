@@ -5,6 +5,7 @@ import { decodePersonalSignRequest } from '../SignerUtils.js';
 
 import { Communicator } from '../../communicator/index.js';
 import { getPermissionFromRelay } from '../../rpc/index.js';
+import { PermissionMismatchError } from '../../rpc/permissions.js';
 import { standardErrors } from '../../errors/index.js';
 import {
     RPCRequestMessage,
@@ -125,9 +126,11 @@ export class CrossPlatformSigner extends JAWSigner {
             try {
                 const relayPermission = await getPermissionFromRelay(permissionId, store.config.get().apiKey);
                 resolvedChain = this.resolveChain(relayPermission.chainId);
-            } catch {
+            } catch (error) {
                 throw standardErrors.rpc.invalidParams(
-                    `Permission not found: ${permissionId}. It may have already been revoked.`
+                    error instanceof PermissionMismatchError
+                        ? error.message
+                        : `Permission not found: ${permissionId}. It may have already been revoked.`
                 );
             }
         } else {

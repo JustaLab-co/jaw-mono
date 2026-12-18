@@ -69,6 +69,7 @@ describe('TransactionDialog on a permissioned execution', () => {
 
   it.each([
     ['revoked', 'Permission unavailable'],
+    ['details-mismatch', 'Permission details don’t match'],
     ['expired', 'Permission expired'],
     ['chain-mismatch', 'Wrong network'],
     ['wrong-spender', 'Not the spender'],

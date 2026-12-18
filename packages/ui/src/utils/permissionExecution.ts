@@ -47,6 +47,8 @@ export type PermissionProblem =
   | 'revoked'
   /** The lookup itself failed (network, server error, missing key) — the permission may be fine. */
   | 'lookup-failed'
+  /** The permission's details don't hash to its id, so nothing may be sent from them. */
+  | 'details-mismatch'
   /** Past its `end` timestamp. */
   | 'expired'
   /** Its `start` timestamp is still in the future. */
@@ -96,6 +98,11 @@ export const PERMISSION_PROBLEM_TEXT: Record<BlockingPermissionProblem, { text: 
     text: 'Permission unavailable',
     detail:
       'The relay has no record of this permission — it was revoked or never granted. Executing it would be rejected on-chain.',
+  },
+  'details-mismatch': {
+    text: 'Permission details don’t match',
+    detail:
+      'The details of this permission don’t match its ID, so this transaction can’t be sent. Ask the app to request a new permission.',
   },
   'not-yet-valid': {
     text: 'Permission not active yet',
@@ -220,11 +227,16 @@ export function validatePermissionExecution({
 // there is nothing to submit — where an execution's calls come from the request and can proceed.
 // ============================================================================
 
+/** Core refused the permission: its details don't hash to its id. */
+export function isPermissionMismatch(error: unknown): boolean {
+  return error instanceof Error && error.name === 'PermissionMismatchError';
+}
+
 /**
- * Why a relay permission lookup failed, in the two terms the revoke screen distinguishes.
+ * Why a relay permission lookup failed, in the terms the revoke screen distinguishes.
  *
  * Deliberately here and not in `@jaw.id/core` beside `getPermissionFromRelay`, even though the error
- * shapes below are core's: what this returns is UI vocabulary — two `RevocationProblem` members —
+ * shapes below are core's: what this returns is UI vocabulary (`RevocationProblem` members)
  * and core has no notion of a revocation problem. A message regex choosing which sentence a dialog
  * shows also has no business in the package that owns signing. Its one caller is
  * `usePermissionRevocation`, in this package.
@@ -236,7 +248,8 @@ export function validatePermissionExecution({
  * loaded" instead of "nothing to revoke". Both outcomes block, so a misread costs accuracy of
  * explanation, not safety.
  */
-export function classifyPermissionLookupFailure(error: unknown): 'not-found' | 'lookup-failed' {
+export function classifyPermissionLookupFailure(error: unknown): 'not-found' | 'lookup-failed' | 'details-mismatch' {
+  if (isPermissionMismatch(error)) return 'details-mismatch';
   const status =
     (error as { status?: number })?.status ?? (error as { response?: { status?: number } })?.response?.status;
   if (status === 404) return 'not-found';
@@ -262,6 +275,8 @@ export type RevocationProblem =
   | 'not-found'
   /** The lookup itself failed (network, server error, missing key) — the permission may be fine. */
   | 'lookup-failed'
+  /** The permission's details don't hash to its id, so nothing may be sent from them. */
+  | 'details-mismatch'
   /** Stored against a different chain than the one this request targets. */
   | 'chain-mismatch'
   /** The stored chain id can't be read, so the revocation can't be built against a known network. */
@@ -298,6 +313,11 @@ export const REVOCATION_PROBLEM_TEXT: Record<RevocationProblem, { text: string; 
     text: 'Permission couldn’t be loaded',
     detail:
       'The permission lookup failed, so its details couldn’t be read. The revocation is built from those details, so it can’t be submitted until the lookup succeeds — close this and try again.',
+  },
+  'details-mismatch': {
+    text: 'Permission details don’t match',
+    detail:
+      'The details of this permission don’t match its ID, so the revocation can’t be sent and the permission has not been revoked. Close this and try again, and tell the app if it keeps happening.',
   },
   'chain-mismatch': {
     text: 'Wrong network',

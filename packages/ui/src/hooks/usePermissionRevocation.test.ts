@@ -103,6 +103,13 @@ describe('usePermissionRevocation', () => {
     expect(relayMock).toHaveBeenCalledWith(expect.any(String), undefined);
   });
 
+  it('reports details-mismatch when the details do not match the id', async () => {
+    relayMock.mockRejectedValue(Object.assign(new Error('do not match'), { name: 'PermissionMismatchError' }));
+    await mount();
+    expect(hook.problem).toBe('details-mismatch');
+    expect(hook.permission).toBeNull();
+  });
+
   it('reports not-found on a relay 404 — the permission is gone', async () => {
     relayMock.mockRejectedValue(Object.assign(new Error('nope'), { status: 404 }));
     await mount();

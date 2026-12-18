@@ -79,6 +79,14 @@ describe('usePermissionExecution lookup outcomes', () => {
     expect(hook.problem).toBeNull();
   });
 
+  it('details that do not match the id are details-mismatch', async () => {
+    relayMock.mockRejectedValue(Object.assign(new Error('do not match'), { name: 'PermissionMismatchError' }));
+    await mount('test-key');
+
+    expect(hook.problem).toBe('details-mismatch');
+    expect(hook.onBehalfOf).toBeUndefined();
+  });
+
   it('a relay 404 means the permission is gone: revoked', async () => {
     // The shape core's controlledAxiosPromise rethrows for a structured error body.
     relayMock.mockRejectedValue(Object.assign(new Error('Permission not found'), { status: 404 }));

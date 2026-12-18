@@ -8,7 +8,7 @@ import { UIError } from '../../ui/interface.js';
 import { correlationIds } from '../../store/correlation-ids/store.js';
 import { getCallStatus, getCallStatusEIP5792 } from '../../rpc/wallet_sendCalls.js';
 import { fetchRPCRequest } from '../../utils/index.js';
-import { getPermissionFromRelay } from '../../rpc/permissions.js';
+import { getPermissionFromRelay, PermissionMismatchError } from '../../rpc/permissions.js';
 
 // Mock dependencies
 vi.mock('../signerStorage.js', () => ({
@@ -829,6 +829,20 @@ describe('AppSpecificSigner', () => {
                 '0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd',
                 'test-api-key'
             );
+            expect(mockUIHandler.request).not.toHaveBeenCalled();
+        });
+
+        it('Given details that do not match the id, When revoked, Then the dapp is told and no screen opens', async () => {
+            const id = `0x${'cd'.repeat(32)}` as `0x${string}`;
+            (getPermissionFromRelay as Mock).mockRejectedValue(new PermissionMismatchError(id));
+
+            await expect(
+                signer.request({ method: 'wallet_revokePermissions', params: [{ id }] })
+            ).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringMatching(/do not match its id/),
+            });
+
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 

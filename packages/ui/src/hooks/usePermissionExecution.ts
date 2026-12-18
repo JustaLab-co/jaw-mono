@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import { getPermissionFromRelay } from '@jaw.id/core';
 import {
+  isPermissionMismatch,
   validatePermissionExecution,
   type ExecutionPermission,
   type PermissionProblem,
@@ -43,7 +44,7 @@ export function usePermissionExecution({
   calls,
 }: UsePermissionExecutionOptions): UsePermissionExecutionResult {
   const [permission, setPermission] = useState<ExecutionPermission | null>(null);
-  const [unresolved, setUnresolved] = useState<'revoked' | 'lookup-failed' | null>(null);
+  const [unresolved, setUnresolved] = useState<'revoked' | 'lookup-failed' | 'details-mismatch' | null>(null);
 
   useEffect(() => {
     setPermission(null);
@@ -65,6 +66,10 @@ export function usePermissionExecution({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        if (isPermissionMismatch(err)) {
+          setUnresolved('details-mismatch');
+          return;
+        }
         // Only a relay 404 proves the permission is gone; anything else (5xx, network, CORS)
         // is our lookup failing, which must warn rather than dead-end the dialog. The status
         // lives directly on errors the core rethrows from structured bodies, and on

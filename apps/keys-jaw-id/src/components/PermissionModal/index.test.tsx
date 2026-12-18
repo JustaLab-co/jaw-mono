@@ -17,6 +17,7 @@ type DialogProps = {
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
+  spenderAddress?: string;
 };
 let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
@@ -191,7 +192,9 @@ describe('PermissionModal revoke', () => {
       spends: [],
       chainId: '0x2105',
     };
-    const request = { ...REQUEST, params: [{ ...REQUEST.params[0], address: refusing.account.address }] };
+    // What getHash of the deployed JustaPermissionManager on Base gives the permission above.
+    const id = '0x479430c8a897b8612950e0188209a54276140679a47564b818b27ff468835de5';
+    const request = { ...REQUEST, params: [{ id, address: refusing.account.address }] };
     await act(async () => {
       root.render(
         <PermissionModal permissionRequest={request as never} chain={CHAIN} apiKey="test-key" onError={onError} />
@@ -201,6 +204,14 @@ describe('PermissionModal revoke', () => {
 
     expect(refusing.prompt).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledWith(expect.any(Error), 4001);
+  });
+
+  it('names no spender when there is no permission to show', async () => {
+    await act(async () => {
+      root.render(<PermissionModal permissionRequest={REQUEST as never} chain={CHAIN} apiKey="test-key" />);
+    });
+
+    expect(dialogProps.spenderAddress).toBe('');
   });
 
   it('tells the dapp the revoke succeeded when the relay had no row left to remove', async () => {
