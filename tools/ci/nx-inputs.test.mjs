@@ -21,14 +21,15 @@ test('every typecheck target hashes all of its external dependencies', () => {
   assert.deepEqual(narrowed, []);
 });
 
-// The relative specifiers a module imports: import x from, import() and a bare
-// import.
-const IMPORT = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+)['"]/g;
+// The relative specifiers a module imports: import x from, import() with any
+// quote and a bare import.
+const IMPORT = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"`](\.{1,2}\/[^'"`]+)['"`]/g;
 const localImports = (source) => [...source.matchAll(IMPORT)].map(([, spec]) => spec);
 
 test('a relative import is read in each of its forms', () => {
-  const source = "import a from './a.mjs';\nconst b = await import('../b.mjs');\nimport '../../c.mjs';";
-  assert.deepEqual(localImports(source), ['./a.mjs', '../b.mjs', '../../c.mjs']);
+  const source =
+    "import a from './a.mjs';\nconst b = await import('../b.mjs');\nimport '../../c.mjs';\nawait import(`./d.mjs`);";
+  assert.deepEqual(localImports(source), ['./a.mjs', '../b.mjs', '../../c.mjs', './d.mjs']);
 });
 
 // A lint target hashes the eslint configs but not what they import, so a rule
