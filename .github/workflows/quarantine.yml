@@ -1,4 +1,4 @@
-# from ci-checks@cca68ba workflows/quarantine.yml
+# from ci-checks@568210c workflows/quarantine.yml
 # Keeps skipped tests visible. Every test skipped outright needs an entry in
 # quarantine.json with an issue, an owner and a deadline; an expired entry,
 # more than 3 entries, or a test retry setting above 0 is flagged. Skips
@@ -45,9 +45,19 @@ jobs:
         with:
           node-version: 22
 
+      - name: Test the checker
+        run: |
+          npm ci --prefix tools/quarantine --ignore-scripts --no-audit --no-fund
+          node --test tools/quarantine/quarantine-check.test.mjs
+
+      # The script reads sources with the TypeScript parser, installed next to it
+      # from its own lockfile, so nothing from the PR's root package.json or
+      # .npmrc is used. Until the base has that lockfile, the PR's copy runs.
       - name: Check quarantine
         run: |
-          script=.quarantine-base/tools/quarantine/quarantine-check.mjs
-          [ -f "$script" ] || script=tools/quarantine/quarantine-check.mjs
-          [ -f "$script" ] || { echo "::error::tools/quarantine/quarantine-check.mjs is missing"; exit 2; }
-          node "$script"
+          dir=.quarantine-base/tools/quarantine
+          [ -f "$dir/package-lock.json" ] || dir=tools/quarantine
+          [ -f "$dir/quarantine-check.mjs" ] || { echo "::error::tools/quarantine/quarantine-check.mjs is missing"; exit 2; }
+          npm ci --prefix "$dir" --ignore-scripts --no-audit --no-fund ||
+            { echo "::error title=Quarantine::typescript could not be installed, so the quarantine check did not run"; exit 2; }
+          node "$dir/quarantine-check.mjs"
