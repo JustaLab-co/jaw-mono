@@ -1,3 +1,22 @@
+## 1.27.0 (2026-12-18)
+
+### 🚀 Features
+
+- **keys:** record new accounts as an anonymous keys_account_created event ([#776](https://github.com/JustaLab-co/jaw-mono/pull/776))
+
+### 🩹 Fixes
+
+- **core:** match the approval of a grant by its hash ([#777](https://github.com/JustaLab-co/jaw-mono/pull/777))
+
+### 🧱 Updated Dependencies
+
+- Updated @jaw.id/core to 1.21.4
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+- Mariano Aguero @mariano-aguero
+
 ## 1.26.3 (2026-12-17)
 
 ### 🧱 Updated Dependencies

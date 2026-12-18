@@ -1,3 +1,13 @@
+## 1.21.4 (2026-12-18)
+
+### 🩹 Fixes
+
+- **core:** match the approval of a grant by its hash ([#777](https://github.com/JustaLab-co/jaw-mono/pull/777))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.21.3 (2026-12-17)
 
 ### 🩹 Fixes
