@@ -1,6 +1,6 @@
 /**
- * A grant answers with the id of its own approval. Only the network is mocked: the bundler send,
- * the receipt read and the relay call. The hash, the encoder and the event decode are real.
+ * A grant answers with the id of its own approval. Only the network is mocked: the bundler send
+ * with its receipt, the receipt read and the relay call. The hash, the encoder and the event decode are real.
  */
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -8,13 +8,13 @@ import { keccak256, toHex, type Address, type Hex } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
 import type { SmartAccount } from 'viem/account-abstraction';
 import { restCall } from '../api/index.js';
-import { sendTransaction } from '../account/smartAccount.js';
+import { sendForReceipt } from '../account/smartAccount.js';
 import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import { A, approvalLog, B, C, contractId, details, FULL, GOLDEN } from '../../testing/permissionId.js';
 import { grantPermissions, type StorePermissionApiResponse as Details } from './permissions.js';
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
-vi.mock('../account/smartAccount.js', () => ({ sendTransaction: vi.fn(), getBundlerClient: vi.fn() }));
+vi.mock('../account/smartAccount.js', () => ({ sendForReceipt: vi.fn(), getBundlerClient: vi.fn() }));
 vi.mock('viem/actions', async (original) => ({
     ...(await original<typeof import('viem/actions')>()),
     getTransactionReceipt: vi.fn(),
@@ -26,7 +26,12 @@ const TX: Hex = `0x${'fe'.repeat(32)}`;
 const PROPERTY = { seed: 0x1a7, numRuns: 300 };
 
 const idOf = (granted: Granted) => contractId(granted as Details);
-const receiptHolds = (logs: unknown[]) => vi.mocked(getTransactionReceipt).mockResolvedValue({ logs } as never);
+/** The bundler and the node answer with the same receipt. */
+const receiptHolds = (logs: unknown[]) => {
+    const receipt = { transactionHash: TX, logs } as never;
+    vi.mocked(sendForReceipt).mockResolvedValue(receipt);
+    vi.mocked(getTransactionReceipt).mockResolvedValue(receipt);
+};
 
 /** Grants exactly these details: the salt and the start, which the SDK picks, are fed through their sources. */
 function grant(granted: Granted) {
@@ -49,7 +54,8 @@ const storedId = () => (vi.mocked(restCall).mock.calls[0]?.[2] as { permissionId
 
 beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(sendTransaction).mockResolvedValue(TX);
+    // The relay answers a store with the record it stored.
+    vi.mocked(restCall).mockImplementation(async (_route, _method, body) => body as never);
 });
 afterEach(() => vi.restoreAllMocks());
 

@@ -13,19 +13,12 @@ import { decodeFunctionData, zeroAddress, toHex, type Address, type Hex } from '
 import type { SmartAccount } from 'viem/account-abstraction';
 
 vi.mock('../account/smartAccount.js', () => ({
-    sendTransaction: vi.fn(),
-    getBundlerClient: vi.fn(() => ({})),
-}));
-
-vi.mock('viem/actions', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('viem/actions')>()),
-    getTransactionReceipt: vi.fn(),
+    sendForReceipt: vi.fn(),
 }));
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 
-import { sendTransaction } from '../account/smartAccount.js';
-import { getTransactionReceipt } from 'viem/actions';
+import { sendForReceipt } from '../account/smartAccount.js';
 import { restCall } from '../api/index.js';
 import { approvalLog } from '../../testing/permissionId.js';
 import type { Chain } from '../store/index.js';
@@ -52,7 +45,7 @@ const chain = { id: 84532 } as Chain;
 /** The permission struct the approve call carries, as the contract will read it. */
 function approvedPermission() {
     // The approval is the last call handed to the bundler.
-    const approve = vi.mocked(sendTransaction).mock.calls.at(-1)?.[1].at(-1);
+    const approve = vi.mocked(sendForReceipt).mock.calls.at(-1)?.[1].at(-1);
     if (!approve?.data) throw new Error('no approve call was sent');
     const decoded = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: approve.data });
     if (decoded.functionName !== 'approve') throw new Error(`expected approve, got ${decoded.functionName}`);
@@ -60,14 +53,17 @@ function approvedPermission() {
 }
 
 beforeEach(() => {
-    vi.mocked(sendTransaction).mockReset().mockResolvedValue('0xfeed');
-    vi.mocked(restCall).mockReset().mockResolvedValue(undefined);
+    // The relay answers a store with the record it stored.
+    vi.mocked(restCall)
+        .mockReset()
+        .mockImplementation(async (_route, _method, body) => body as never);
     // The receipt echoes back the permission that was approved, the way the manager emits it.
-    vi.mocked(getTransactionReceipt)
+    vi.mocked(sendForReceipt)
         .mockReset()
         .mockImplementation(async () => {
             const { salt, ...permission } = approvedPermission();
             return {
+                transactionHash: '0xfeed',
                 logs: [approvalLog({ ...permission, salt: toHex(salt), spends: [], chainId: '0x14a34' })],
             } as never;
         });
@@ -153,7 +149,7 @@ describe('a call whose selector and functionSignature disagree', () => {
             code: -32602,
             message: expect.stringContaining('permissions.calls[0]'),
         });
-        expect(sendTransaction).not.toHaveBeenCalled();
+        expect(sendForReceipt).not.toHaveBeenCalled();
     });
 
     it('is refused when its functionSignature does not parse', () => {
@@ -438,7 +434,7 @@ describe('a call rule on wallet_grantPermissions', () => {
 
     it("is refused on Grant with nothing sent, from a host that skipped the signer's check", async () => {
         await expect(grant([ruled({ checker: ONE_LINE.checker })])).rejects.toMatchObject({ code: -32602 });
-        expect(sendTransaction).not.toHaveBeenCalled();
+        expect(sendForReceipt).not.toHaveBeenCalled();
     });
 
     it('leaves a checker with no rule exactly as it was', () => {
@@ -475,7 +471,7 @@ describe('a call rule on wallet_grantPermissions', () => {
                 expect.objectContaining({ code: -32602 })
             );
             await expect(grant([onApprove])).rejects.toMatchObject({ code: -32602 });
-            expect(sendTransaction).not.toHaveBeenCalled();
+            expect(sendForReceipt).not.toHaveBeenCalled();
         });
 
         // There the rule is what narrows the entry to one function.
