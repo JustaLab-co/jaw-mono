@@ -44,7 +44,13 @@ import {
 
 type BridgeState = 'connecting' | 'connected' | 'ended' | 'lost' | 'error';
 
-function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
+type BridgeProps = {
+  opened?: OpenedLink;
+  /** The opener's country, read by the server page. It only rides in the ready frame, for the client's analytics. */
+  country?: string;
+};
+
+function CLIBridgeContent({ opened, country }: BridgeProps) {
   const searchParams = useSearchParams();
   const [state, setState] = useState<BridgeState>('connecting');
   const [error, setError] = useState('');
@@ -347,6 +353,7 @@ function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
                     chainId,
                     replays: true,
                     ...(sentApiKey ? {} : { apiKey }),
+                    ...(country ? { country } : {}),
                   });
                   ws!.send(JSON.stringify(readyEnvelope));
                   if (client && !clientPosted) {
@@ -470,7 +477,7 @@ function CLIBridgeContent({ opened }: { opened?: OpenedLink }) {
         ws.close();
       }
     };
-  }, [sessionId, relayUrl, cliPublicKeyHex, handleRpcRequest, trackSend]);
+  }, [sessionId, relayUrl, cliPublicKeyHex, handleRpcRequest, trackSend, country]);
 
   if (replaced) {
     return (
@@ -633,7 +640,7 @@ function wasEnded(sessionId: string) {
 }
 
 /** The bridge for a long link, read from the address, or for a short link `/a/[id]` already opened. */
-export default function CLIBridge({ opened }: { opened?: OpenedLink }) {
+export default function CLIBridge({ opened, country }: BridgeProps) {
   return (
     <Suspense
       fallback={
@@ -644,7 +651,7 @@ export default function CLIBridge({ opened }: { opened?: OpenedLink }) {
         </div>
       }
     >
-      <CLIBridgeContent opened={opened} />
+      <CLIBridgeContent opened={opened} country={country} />
     </Suspense>
   );
 }

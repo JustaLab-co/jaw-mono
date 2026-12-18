@@ -1,0 +1,33 @@
+{
+  "sentBy": ["keys.jaw.id /cli-bridge and /a/[id] when Vercel gives a two-letter x-vercel-ip-country, after ENGR-1771"],
+  "clients": [
+    {
+      "family": "cli",
+      "versions": "@jaw.id/cli 0.4.0 and later read it, and ignore country until they read it",
+      "current": true
+    },
+    {
+      "family": "mcp",
+      "versions": "every deployable @jaw-mono/mcp image reads it, and ignores country until it reads it",
+      "current": true
+    }
+  ],
+  "reply": {
+    "type": "ready",
+    "chainId": 84532,
+    "replays": true,
+    "apiKey": "workspace-key",
+    "country": "AR"
+  },
+  "given": {
+    "headers": {
+      "x-vercel-ip-country": "AR"
+    },
+    "frame": {
+      "type": "init",
+      "chainId": 84532,
+      "appName": "Claude (via JAW MCP)",
+      "client": "jaw-mcp/a1b2c3d"
+    }
+  }
+}

@@ -10,7 +10,7 @@ vi.mock('@jaw.id/core', async (original) =>
   (await import('../../cli-bridge/harness-state')).coreMock(await original<object>())
 );
 
-import ShortLinkPage from './page';
+import ShortLinkPage from './short-link';
 import { FakeSocket, created, host, root, setUp, tearDown } from '../../cli-bridge/test-harness';
 import { sealForTest } from '../../../lib/short-link.testkit';
 

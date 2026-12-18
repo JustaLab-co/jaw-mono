@@ -14,7 +14,7 @@ vi.mock('../../lib/bridge-frames', async (original) => ({
 
 import { createHmac } from 'node:crypto';
 import { ANSWERS_KEPT } from '../../lib/bridge-frames';
-import CLIBridgePage from './page';
+import CLIBridgePage from './bridge';
 import {
   FakeSocket,
   answers,
