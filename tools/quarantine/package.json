@@ -1,0 +1,8 @@
+{
+  "name": "quarantine-check",
+  "private": true,
+  "description": "The parser quarantine-check.mjs reads sources with. Version 7 does not export it.",
+  "dependencies": {
+    "typescript": "5.9.3"
+  }
+}

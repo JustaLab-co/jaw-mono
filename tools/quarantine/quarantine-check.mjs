@@ -1,16 +1,22 @@
 #!/usr/bin/env node
-// from ci-checks@cca68ba quarantine/quarantine-check.mjs
+// from ci-checks@568210c quarantine/quarantine-check.mjs
 // Keeps skipped tests visible. Every test skipped outright must have an entry
 // in quarantine.json with an issue, an owner and a deadline, and the list has
 // a cap. Test retries must stay off, so a flaky test fails instead of passing
 // on its second try. Findings warn, or fail the job with --mode block.
 //
 // Only unconditional skips count: it.skip('name'), test.fixme('name'),
-// xit('name'), and node:test's { skip: true } or { skip: 'reason' }. A skip
-// behind a condition (skipIf, test.skip(cond, reason), cond ? describe :
-// describe.skip) is how a suite opts out of an environment, not a quarantine.
+// xit('name'), node:test's { skip: true } or { skip: 'reason' }, and
+// Playwright's test.skip() or test.skip(true, reason) in a body, keyed by the
+// title of the test or describe around it. A skip with no title to read, such
+// as it.skip(name, fn) or a bare test.skip() at the top, is keyed as "*" for
+// its file. A skip behind a condition (skipIf, test.skip(cond, reason), cond ?
+// describe : describe.skip, if (cond) test.skip()), in a catch or another
+// callback, or after an early return is how a suite opts out of an
+// environment, not a quarantine.
 //
-// Run from the repo root.
+// Run from the repo root. Needs the typescript package next to this file or in
+// a folder above it; workflows/quarantine.yml installs it.
 // Usage: node quarantine-check.mjs [--file quarantine.json] [--max 3] [--mode warn|block] [--today YYYY-MM-DD]
 // Exit: 0 no blocking finding, 1 a finding with --mode block, 2 the script broke.
 
@@ -18,6 +24,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import ts from 'typescript';
 
 // a.test.ts, a.spec.ts, Nest's a.e2e-spec.ts, anything under __tests__, and
 // node:test's defaults: a_test.js, test-a.js, test.js and anything under test/.
@@ -26,238 +33,260 @@ const TEST_FILE =
 // vitest.config.ts, vitest.e2e.config.mts, vitest.workspace.ts, vite.config.js.
 const VITEST_CONFIG = /(^|\/)vite(st)?\.[\w.-]+\.[cm]?[jt]s$/;
 const SOURCE = /\.[cm]?[jt]sx?$/;
+// playwright.config.ts, playwright.e2e.config.ts, playwright-ct.config.ts.
+const PLAYWRIGHT_CONFIG = /(^|\/)playwright[.-][\w.-]*config\.[cm]?[jt]s$/;
+const NX_CONFIG = /(^|\/)(project|nx)\.json$/;
 const hasJsx = (path) => !/\.[cm]?ts$/.test(path);
-const TITLE = String.raw`(['"\x60])((?:\\.|(?!\1)[^\\])*)\1`;
-const SKIPS = [
-  new RegExp(String.raw`\b(?:it|test|describe|suite)(?:\.\w+)*?\.(?:skip|fixme)\(\s*${TITLE}`, 'g'),
-  new RegExp(String.raw`\bx(?:it|describe|test)\(\s*${TITLE}`, 'g'),
-  new RegExp(
-    String.raw`\b(?:it|test|describe|suite)\(\s*${TITLE}\s*,\s*\{(?:[^{}]|\{[^{}]*\})*?\bskip\s*:\s*(?:true\b|['"\x60])`,
-    'g'
-  ),
-];
-// A slash after one of these opens a regex literal, not a division. A brace
-// is left out, since in TSX it more often closes an attribute (<A b={x} />).
-// After >, as in an arrow or a closing tag, a slash is never a division.
-const REGEX_BEFORE = /[(,=:[&|?{;>]/;
-// In a .tsx file, <T,> and <T extends U> open the type parameters of a
-// generic arrow, never a tag. A prop named extends is followed by =, > or />,
-// with maybe a comment before it. Each comment ends at its first */ or at
-// the end of its line, so a run of slashes reads only one way.
-const TYPE_PARAMS = /<\s*[\w$]+\s*(,|extends\b(?!(?:\s|\/\*(?:(?!\*\/)[\s\S])*\*\/|\/\/[^\n]*(?=\n|$))*(?:[=>]|\/>)))/y;
-// Type arguments of a tag come right after its name (<Select<Opt> />).
-const TAG_TYPES = /(?<=<[\w$.]+)</y;
-// An element given as a prop value (icon=<B />) is a tag of its own.
-const PROP_ELEMENT = /(?<==\s*)</y;
-const KEYWORDS_BEFORE_REGEX = new Set([
-  'return',
-  'typeof',
-  'case',
-  'void',
-  'await',
-  'in',
-  'of',
-  'throw',
-  'delete',
-  'yield',
-  'else',
-  'do',
-  'default',
-  'instanceof',
-]);
+const isTs = (path) => /\.[cm]?tsx?$/.test(path);
+const BLOCKS = new Set(['it', 'test', 'describe', 'suite']);
+const X_BLOCKS = new Set(['xit', 'xdescribe', 'xtest']);
+// A skip in one of these runs with the body around it. Neither is a test, so
+// its title never keys a skip.
+const HOOK = /^(?:before|after)(?:Each|All)$/;
+const isStepOrHook = (name) => name === 'step' || HOOK.test(name);
+// Errors the parser reads on past: a > or a } in JSX text, which Babel
+// accepts, and the octal numbers and escapes and leading zeros that scripts
+// allow, as in chmod(p, 0755).
+const JSX_TEXT = new Set([1381, 1382]);
+const READ_PAST = new Set([...JSX_TEXT, 1121, 1487, 1488, 1489]);
 const ISSUE =
   /^https:\/\/(github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+|linear\.app\/[\w-]+\/issue\/[A-Z]+-\d+)([/#]\S*)?$/;
 
-// Whether a slash after this code opens a regex literal. A ! opens one
-// as a unary not (!/a/.test(s)), but not as a TypeScript non-null assertion
-// right after a name or a bracket (total! / count).
-function regexStarts(code) {
-  let i = code.length - 1;
-  while (i >= 0 && /\s/.test(code[i])) i--;
-  const last = code[i] ?? '(';
-  if (last === '!') return !/[\w$)\]]/.test(code[i - 1] ?? '');
-  // The longest keyword has 10 letters, so 11 characters tell a keyword from
-  // the end of a longer name. After a dot it is a property (units.in / 2).
-  const word = code.slice(Math.max(0, i - 10), i + 1).match(/[\w$]*$/)[0];
-  const isKeyword = KEYWORDS_BEFORE_REGEX.has(word) && code[i - word.length] !== '.';
-  return isKeyword || REGEX_BEFORE.test(last);
-}
-
-// The source with comments removed and strings and regex literals kept, so a
-// test that was commented out is not read as skipped. A quote with no match
-// opens a string only to the end of its line. With blank, what is inside each
-// literal becomes spaces, so braces and keys in it are not read as code.
-//
-// With jsx, a < where an expression starts opens a JSX element, as it does for
-// Babel and TypeScript in a .tsx file, and the text between its tags is read
-// as text: <p>src/*.ts</p> holds no comment and <p>Don't</p> no string. A .ts
-// file has no JSX, so <T>(x: T) => x there is a generic.
-export function withoutComments(source, { blank = false, jsx = true } = {}) {
-  let out = '';
-  // The output with literals kept, so both modes read slashes the same way
-  // and their offsets stay aligned.
-  let kept = '';
-  const emit = (text) => {
-    out += text;
-    kept += text;
-  };
-  const literal = (text) => {
-    kept += text;
-    if (!blank) return text;
-    const closed = text.length > 1 && text.at(-1) === text[0];
-    return text[0] + text.slice(1, closed ? -1 : undefined).replace(/[^\n]/g, ' ') + (closed ? text[0] : '');
-  };
-  // Open JSX around the scan, innermost last: 'tag' inside <a ...>, 'text'
-  // between tags, 'close' inside </a>, 'types' inside the type arguments of a
-  // tag (<Select<Opt> />), and a number for the open braces of a
-  // {expression}, which is code.
-  const jsxStack = [];
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i];
-    const inJsx = jsxStack.at(-1);
-    if (inJsx === 'text') {
-      if (c === '{') jsxStack.push(0);
-      else if (source.startsWith('</', i)) jsxStack.splice(-1, 1, 'close');
-      else if (c === '<') jsxStack.push('tag');
-      emit(c);
-    } else if (inJsx === 'tag' || inJsx === 'close' || inJsx === 'types') {
-      if (c === '"' || c === "'") {
-        const end = source.indexOf(c, i + 1);
-        const stop = end === -1 ? source.length : end;
-        out += literal(source.slice(i, stop + 1));
-        i = stop;
-        continue;
-      }
-      // A comment between props, as in code.
-      if (source.startsWith('//', i)) {
-        const newline = source.indexOf('\n', i);
-        if (newline === -1) break;
-        i = newline - 1;
-        continue;
-      }
-      if (source.startsWith('/*', i)) {
-        const end = source.indexOf('*/', i + 2);
-        if (end === -1) break;
-        i = end + 1;
-        continue;
-      }
-      TAG_TYPES.lastIndex = i;
-      PROP_ELEMENT.lastIndex = i;
-      if (inJsx === 'types') {
-        if (c === '<') jsxStack.push('types');
-        else if (c === '>' && source[i - 1] !== '=') jsxStack.pop();
-      } else if (c === '<' && TAG_TYPES.test(source)) jsxStack.push('types');
-      else if (PROP_ELEMENT.test(source)) jsxStack.push('tag');
-      else if (c === '{') jsxStack.push(0);
-      else if (source.startsWith('/>', i)) {
-        jsxStack.pop();
-        emit('/>');
-        i++;
-        continue;
-      } else if (c === '>') {
-        jsxStack.pop();
-        if (inJsx === 'tag') jsxStack.push('text');
-      }
-      emit(c);
-    } else if (c === '"' || c === "'" || c === '`') {
-      let end = i + 1;
-      while (end < source.length && source[end] !== c && (c === '`' || source[end] !== '\n')) {
-        end += source[end] === '\\' ? 2 : 1;
-      }
-      out += literal(source.slice(i, end + 1));
-      i = end;
-    } else if (c === '/' && regexStarts(kept) && !/[/*]/.test(source[i + 1])) {
-      let end = i + 1;
-      for (
-        let inClass = false;
-        end < source.length && source[end] !== '\n' && (inClass || source[end] !== '/');
-        end++
-      ) {
-        if (source[end] === '\\') end++;
-        else if (source[end] === '[') inClass = true;
-        else if (source[end] === ']') inClass = false;
-      }
-      out += literal(source.slice(i, end + 1));
-      i = end;
-    } else if (source.startsWith('//', i)) {
-      const newline = source.indexOf('\n', i);
-      if (newline === -1) break;
-      i = newline - 1;
-    } else if (source.startsWith('/*', i)) {
-      // Glued to an escape, as in a regex read as a division (/^\/*/), or to a
-      // word with no */ after it, it is likely not a comment, so unless it
-      // closes on its line it ends there.
-      const end = source.indexOf('*/', i + 2);
-      const newline = source.indexOf('\n', i);
-      const glued = source[i - 1] === '\\' || (/\w/.test(source[i - 1] ?? '') && end === -1);
-      if (glued && newline !== -1 && (end === -1 || end > newline)) {
-        i = newline - 1;
-        continue;
-      }
-      if (end === -1) break;
-      i = end + 1;
-    } else {
-      TYPE_PARAMS.lastIndex = i;
-      if (jsx && c === '<' && regexStarts(kept) && !TYPE_PARAMS.test(source)) jsxStack.push('tag');
-      else if (typeof inJsx === 'number' && c === '{') jsxStack[jsxStack.length - 1]++;
-      else if (typeof inJsx === 'number' && c === '}') {
-        if (inJsx === 0) jsxStack.pop();
-        else jsxStack[jsxStack.length - 1]--;
-      }
-      emit(c);
+// The syntax tree of a source, read as its extension says. The parser recovers
+// from broken code, so a half-written file still gives a tree.
+function parse(source, { jsx = true, ts: typed = true } = {}) {
+  const jsxKind = typed ? ts.ScriptKind.TSX : ts.ScriptKind.JSX;
+  const kind = jsx ? jsxKind : ts.ScriptKind.TS;
+  const read = (text) => ts.createSourceFile('source', text, ts.ScriptTarget.Latest, true, kind);
+  let root = read(source);
+  if (typed) return root;
+  // The parser has no HTML comments, which scripts allow: <!-- anywhere and
+  // --> at the start of a line run to its end. Blank each one it stops at and
+  // read the source again.
+  for (let text = source; ; ) {
+    const starts = root.parseDiagnostics
+      .filter(({ code }) => !JSX_TEXT.has(code))
+      .map(({ start }) => htmlCommentAt(text, start))
+      .filter((at) => at !== -1);
+    if (starts.length === 0) return root;
+    for (const start of starts) {
+      const end = lineEnd(text, start);
+      text = text.slice(0, start) + ' '.repeat(end - start) + text.slice(end);
     }
+    root = read(text);
   }
-  return out;
 }
 
-// The title of every unconditional skip in one test file, as it reads at
-// run time: it.skip('don\\'t') gives don't.
-export function skipsIn(source, { jsx = true } = {}) {
-  const code = withoutComments(source, { jsx });
-  return SKIPS.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[2].replace(/\\(.)/g, '$1')));
+// Where an HTML comment starts, if the parser stopped at one: at the <!--, or
+// at the > of a --> that only spaces come before on its line. Else -1.
+function htmlCommentAt(text, at) {
+  if (text.startsWith('<!--', at)) return at;
+  const start = Math.max(...LINE_ENDS.map((end) => text.lastIndexOf(end, at))) + 1;
+  return /^[ \t]*-->$/.test(text.slice(start, at + 1)) ? at - 2 : -1;
 }
 
-// The start and end of each outermost test: { ... } object of a Vite or
-// Vitest config, braces balanced. A block inside one already found, as in an
-// inline project, is part of it and not returned again.
-function testBlocks(code) {
-  const blocks = [];
-  let end = 0;
-  for (const match of code.matchAll(/\btest\s*:\s*\{/g)) {
-    if (match.index < end) continue;
-    end = match.index + match[0].length;
-    for (let depth = 1; depth > 0 && end < code.length; end++) depth += { '{': 1, '}': -1 }[code[end]] ?? 0;
-    blocks.push([match.index, end]);
+const LINE_ENDS = ['\n', '\r', '\u2028', '\u2029'];
+
+// Where the line that holds a position ends.
+const lineEnd = (text, at) =>
+  Math.min(...LINE_ENDS.map((end) => text.indexOf(end, at)).filter((i) => i !== -1), text.length);
+
+const optionsOf = (path) => ({ jsx: hasJsx(path), ts: isTs(path) });
+
+// Whether a file can hold a skip or a retry, so most sources are not parsed.
+const isRead = (path, source) =>
+  [TEST_FILE, VITEST_CONFIG, PLAYWRIGHT_CONFIG].some((name) => name.test(path)) ||
+  (SOURCE.test(path) && source.includes('retryTimes'));
+
+// The first syntax error of a source as "line 3: '}' expected", or null. What
+// follows one may be read wrong, so a skip there can be missed. A file marked
+// @flow gives none, since the parser rejects types that only Flow has.
+// parseDiagnostics is not in the public types, but it is the only list without
+// the errors for TypeScript syntax in a .js file.
+function syntaxError(path, source) {
+  const header = ts.getLeadingCommentRanges(source, 0) ?? [];
+  if (!isTs(path) && header.some(({ pos, end }) => source.slice(pos, end).includes('@flow'))) return null;
+  const root = parse(source, optionsOf(path));
+  const error = root.parseDiagnostics.find(({ code }) => !READ_PAST.has(code));
+  if (!error) return null;
+  const { line } = root.getLineAndCharacterOfPosition(error.start);
+  return `line ${line + 1}: ${ts.flattenDiagnosticMessageText(error.messageText, ' ').replace(/\.$/, '')}`;
+}
+
+// A node and every node under it, in source order. A stack and not a call
+// per level, since a long chain like a.then().then() nests one level a link.
+function nodesIn(node) {
+  const found = [];
+  for (const stack = [node]; stack.length > 0; ) {
+    const next = stack.pop();
+    found.push(next);
+    const children = [];
+    ts.forEachChild(next, (child) => void children.push(child));
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
-  return blocks;
+  return found;
+}
+
+// The names of a callee: ['test', 'describe', 'skip'] for test.describe.skip.
+function namesOf(node) {
+  if (ts.isIdentifier(node)) return [node.text];
+  return ts.isPropertyAccessExpression(node) ? [...namesOf(node.expression), node.name.text] : [];
+}
+
+// The names a call runs, from the test function or hook on and without its .each or
+// .for table: t.test('title') gives ['test'], it.skip.each([1])('title') gives
+// ['it', 'skip']. Empty when it calls neither.
+function calleeOf(call) {
+  const table = ts.isCallExpression(call.expression) ? call.expression.expression : call.expression.tag;
+  const names = namesOf(table ?? call.expression);
+  if (table && !/^(?:each|for)$/.test(names.pop())) return [];
+  const start = names.findIndex((name) => BLOCKS.has(name) || X_BLOCKS.has(name) || HOOK.test(name));
+  return start === -1 ? [] : names.slice(start);
+}
+
+// A string title as it reads at run time, or null when it is an expression.
+function titleOf(node) {
+  if (!node) return null;
+  if (ts.isStringLiteralLike(node)) return node.text;
+  return ts.isTemplateExpression(node) ? node.getText().slice(1, -1) : null;
+}
+
+const isProperty = (node, name) => ts.isPropertyAssignment(node) && node.name.text === name;
+
+// The title of every unconditional skip in one test file, or * for one with no
+// title to read.
+export function skipsIn(source, options) {
+  return nodesIn(parse(source, options))
+    .filter(ts.isCallExpression)
+    .flatMap((call) => skipOf(call) ?? []);
+}
+
+function skipOf(call) {
+  const names = calleeOf(call);
+  const [first, second] = call.arguments;
+  const title = titleOf(first);
+  if (!X_BLOCKS.has(names[0]) && !/^(?:skip|fixme)$/.test(names.at(-1)))
+    return BLOCKS.has(names[0]) && skipOption(second) ? (title ?? '*') : null;
+  if (title !== null) return title;
+  if (!first || first.kind === ts.SyntaxKind.TrueKeyword) return bareSkip(call);
+  // No runner takes a string as a body, so a string second argument is the
+  // reason of Playwright's test.skip(cond, reason), on any name it is imported as.
+  if (!second || titleOf(second) !== null) return null;
+  // test.skip(cond, reason) reads like test.skip(name, fn), so there the second
+  // argument must be a body or options, or a third must follow.
+  const maybeCondition = /^test\.(?:skip|fixme)$/.test(names.join('.')) && call.arguments.length === 2;
+  return maybeCondition && !isBody(second) && !ts.isObjectLiteralExpression(second) ? null : '*';
+}
+
+const isBody = (node) => ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+
+// What a bare skip always skips: the title of the test or describe around it,
+// or * with none to read. Null when the skip may not run: after an earlier
+// return, or in anything but the statements of a body, a try or finally block,
+// a step or a hook.
+function bareSkip(call) {
+  for (let node = call, up = call.parent; ; node = up, up = up.parent) {
+    if (ts.isSourceFile(up)) return '*';
+    if (ts.isBlock(up)) {
+      if (up.statements.slice(0, up.statements.indexOf(node)).some(returns)) return null;
+    } else if (ts.isCallExpression(up)) {
+      const names = calleeOf(up);
+      if (names.length === 0 || !isBody(node)) return null;
+      if (!isStepOrHook(names.at(-1))) return titleOf(up.arguments[0]) ?? '*';
+    } else if (!runsWith(up, node)) return null;
+  }
+}
+
+// Whether node runs each time the node up around it does.
+function runsWith(up, node) {
+  if (ts.isTryStatement(up)) return node !== up.catchClause;
+  // A function runs only as the body of a call; one that is only created or
+  // returned never does.
+  if (isBody(up)) return ts.isCallExpression(up.parent) && up.parent.arguments.includes(up);
+  return (
+    ts.isExpressionStatement(up) ||
+    ts.isReturnStatement(up) ||
+    ts.isAwaitExpression(up) ||
+    ts.isVoidExpression(up) ||
+    ts.isParenthesizedExpression(up)
+  );
+}
+
+// Whether a statement can return from the function around it. A stack, as in
+// nodesIn, and functions inside it are not entered.
+function returns(node) {
+  for (const stack = [node]; stack.length > 0; ) {
+    const next = stack.pop();
+    if (ts.isReturnStatement(next)) return true;
+    if (!ts.isFunctionLike(next)) ts.forEachChild(next, (child) => void stack.push(child));
+  }
+  return false;
+}
+
+// Whether a test's options hold { skip: true } or { skip: 'reason' }.
+function skipOption(options) {
+  if (!options || !ts.isObjectLiteralExpression(options)) return false;
+  const value = options.properties.find((property) => isProperty(property, 'skip'))?.initializer;
+  return value !== undefined && (value.kind === ts.SyntaxKind.TrueKeyword || titleOf(value) !== null);
+}
+
+// Every value set for key at or under node, other than 0. A shorthand { retry }
+// holds a variable, so it counts as set.
+function valuesOf(key, node) {
+  const shorthand = (child) => ts.isShorthandPropertyAssignment(child) && child.name.text === key;
+  return nodesIn(node)
+    .filter((child) => isProperty(child, key) || shorthand(child))
+    .map((child) => (shorthand(child) ? child.name : child.initializer).getText())
+    .filter((value) => Number(value) !== 0);
 }
 
 // A retry count set to anything but 0, in Vitest config, a jest.retryTimes
-// call or a --retry flag in package.json scripts.
+// call, a test's own options, a --retry or --retries flag in package.json scripts or project.json
+// commands, retries in a Playwright config or a describe.configure call, or a
+// retry or retries option in project.json or nx.json.
 export function retriesIn(path, source) {
   const found = [];
-  const add = (pattern, label) => {
-    for (const [, value] of code.matchAll(pattern)) if (Number(value) !== 0) found.push(label(value));
-  };
-  const code = SOURCE.test(path) ? withoutComments(source, { jsx: hasJsx(path) }) : source;
-  // The blanked text finds the blocks and the value's bounds, a literal taken
-  // whole; the value itself is read at the same offsets in the code.
+  const nodes = isRead(path, source) ? nodesIn(parse(source, optionsOf(path))) : [];
   if (VITEST_CONFIG.test(path)) {
-    const blanked = withoutComments(source, { blank: true, jsx: hasJsx(path) });
-    for (const [start, end] of testBlocks(blanked)) {
-      for (const match of blanked
-        .slice(start, end)
-        .matchAll(/\bretry\s*:\s*((?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|[^,}\s])+)/dg)) {
-        const [from, to] = match.indices[1];
-        const value = code.slice(start + from, start + to);
-        if (Number(value) !== 0) found.push(`retry: ${value}`);
-      }
+    for (const block of nodes.filter((node) => isProperty(node, 'test') && !inTestBlock(node)))
+      found.push(...valuesOf('retry', block).map((value) => `retry: ${value}`));
+  }
+  if (PLAYWRIGHT_CONFIG.test(path)) found.push(...valuesOf('retries', nodes[0]).map((value) => `retries: ${value}`));
+  for (const call of nodes.filter(ts.isCallExpression)) {
+    const names = namesOf(call.expression).join('.');
+    const [first] = call.arguments;
+    if (!first) continue;
+    if (names === 'jest.retryTimes' && Number(first.getText()) !== 0) found.push(`jest.retryTimes(${first.getText()})`);
+    const callee = calleeOf(call);
+    if (TEST_FILE.test(path) && BLOCKS.has(callee[0]) && !/^(?:configure|use|step)$/.test(callee.at(-1))) {
+      for (const options of call.arguments.slice(1).filter(ts.isObjectLiteralExpression))
+        found.push(...valuesOf('retry', options).map((value) => `retry: ${value}`));
+    }
+    if (TEST_FILE.test(path) && /\bdescribe\b.*\.configure$/.test(names))
+      found.push(...valuesOf('retries', first).map((value) => `configure({ retries: ${value} })`));
+  }
+  if (path.endsWith('package.json') || NX_CONFIG.test(path)) {
+    // The count may follow the flag in a string or as the next item of an args array.
+    for (const [, flag, value] of source.matchAll(/(--retry|--retries)(?:[= ]+|"\s*,\s*")(\d+)/g))
+      if (Number(value) !== 0) found.push(`${flag} ${value}`);
+  }
+  // True, a count above 0 or a string that may forward one ("{args.retries}")
+  // retries; false, 0 or an object of options does not.
+  if (NX_CONFIG.test(path)) {
+    for (const [, key, raw] of source.matchAll(/"(retry|retries)"\s*:\s*(true\b|\d+|"[^"]*")/g)) {
+      const value = raw.replace(/^"|"$/g, '');
+      const forwarded = raw.startsWith('"') && !/^(?:\d+|false|)$/.test(value);
+      if (value === 'true' || Number(value) > 0 || forwarded) found.push(`${key}: ${value}`);
     }
   }
-  // The label is built in pieces so this file does not match its own pattern.
-  if (SOURCE.test(path)) add(/\bjest\.retryTimes\(\s*([^,)\s]+)/g, (v) => 'jest.retryTimes' + `(${v})`);
-  if (path.endsWith('package.json')) add(/--retry[= ]+(\d+)/g, (v) => `--retry ${v}`);
   return found;
+}
+
+// Whether a test: { ... } is inside another one, as in an inline project. The
+// outer one is read whole, so this one is not read again.
+function inTestBlock(node) {
+  for (let up = node.parent; up; up = up.parent) if (isProperty(up, 'test')) return true;
+  return false;
 }
 
 // Five business days after today, Saturday and Sunday skipped.
@@ -298,9 +327,16 @@ export function check(files, entries, { max, today }) {
   const objects = entries.filter(isObject);
   const listed = new Set(objects.map((e) => `${e.file}\0${e.test}`));
   const skipped = new Set();
-  for (const [path, source] of Object.entries(files)) {
+  const readFile = (path, source) => {
+    const error = isRead(path, source) ? syntaxError(path, source) : null;
+    if (error)
+      findings.push({
+        file: path,
+        message: `The file could not be read past ${error}. Fix it, or a skip after it can be missed.`,
+      });
     if (TEST_FILE.test(path)) {
-      for (const test of skipsIn(source, { jsx: hasJsx(path) })) {
+      for (const test of skipsIn(source, optionsOf(path))) {
+        if (skipped.has(`${path}\0${test}`)) continue;
         skipped.add(`${path}\0${test}`);
         if (listed.has(`${path}\0${test}`)) continue;
         const entry = { file: path, test, issue: '<issue url>', owner: '<login>', deadline: defaultDeadline(today) };
@@ -312,6 +348,15 @@ export function check(files, entries, { max, today }) {
     }
     for (const retry of retriesIn(path, source)) {
       findings.push({ file: path, message: `${retry} retries failing tests, which hides flakes. Set it to 0.` });
+    }
+  };
+  for (const [path, source] of Object.entries(files)) {
+    try {
+      readFile(path, source);
+    } catch (error) {
+      // The parser calls itself for each level of nesting.
+      if (!(error instanceof RangeError)) throw error;
+      findings.push({ file: path, message: 'The file could not be read: its code is nested too deep.' });
     }
   }
   for (const entry of objects) {
@@ -348,7 +393,7 @@ function main() {
   const paths = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256 << 20 }).split('\0');
   const files = Object.fromEntries(
     paths
-      .filter((p) => (SOURCE.test(p) || p.endsWith('package.json')) && fs.existsSync(p))
+      .filter((p) => (SOURCE.test(p) || p.endsWith('package.json') || NX_CONFIG.test(p)) && fs.existsSync(p))
       .map((p) => [p, fs.readFileSync(p, 'utf8')])
   );
 
