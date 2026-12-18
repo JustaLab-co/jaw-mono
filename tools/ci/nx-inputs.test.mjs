@@ -21,6 +21,16 @@ test('every typecheck target hashes all of its external dependencies', () => {
   assert.deepEqual(narrowed, []);
 });
 
+// The relative specifiers a module imports: import x from, import() and a bare
+// import.
+const IMPORT = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"](\.{1,2}\/[^'"]+)['"]/g;
+const localImports = (source) => [...source.matchAll(IMPORT)].map(([, spec]) => spec);
+
+test('a relative import is read in each of its forms', () => {
+  const source = "import a from './a.mjs';\nconst b = await import('../b.mjs');\nimport '../../c.mjs';";
+  assert.deepEqual(localImports(source), ['./a.mjs', '../b.mjs', '../../c.mjs']);
+});
+
 // A lint target hashes the eslint configs but not what they import, so a rule
 // file under tools/ must be listed in its inputs, or a change to it alone (say
 // warn to error) replays the cached lint.
@@ -30,7 +40,7 @@ test('every lint target hashes each module under tools/ that an eslint config im
     .filter(Boolean);
   const imported = new Set();
   for (const config of configs) {
-    for (const [, spec] of readFileSync(config, 'utf8').matchAll(/from\s+['"](\.{1,2}\/[^'"]+)['"]/g)) {
+    for (const spec of localImports(readFileSync(config, 'utf8'))) {
       const file = relative('.', resolve(dirname(config), spec));
       if (file.startsWith('tools/')) imported.add(`{workspaceRoot}/${file}`);
     }
