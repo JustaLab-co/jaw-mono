@@ -20,6 +20,9 @@ on:
       - 'packages/wagmi/**'
       - 'e2e/**'
       - 'bun.lock'
+      - '.nxignore'
+      - 'nx.json'
+      - 'tools/**'
       - '.github/workflows/e2e.yml'
   workflow_dispatch:
 
