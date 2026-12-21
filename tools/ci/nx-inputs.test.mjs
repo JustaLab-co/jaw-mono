@@ -24,12 +24,24 @@ test('every typecheck target hashes all of its external dependencies', () => {
 // The relative specifiers a module imports: import x from, import() with any
 // quote and a bare import.
 const IMPORT = /(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)['"`](\.{1,2}\/[^'"`]+)['"`]/g;
-const localImports = (source) => [...source.matchAll(IMPORT)].map(([, spec]) => spec);
+const localImports = (source) =>
+  [...source.matchAll(IMPORT)].map(([, spec]) => {
+    // The file an interpolated path loads is only known at runtime.
+    if (spec.includes('${')) {
+      throw new Error(`${spec} is interpolated: list the files it can load in the lint inputs by hand`);
+    }
+    return spec;
+  });
 
 test('a relative import is read in each of its forms', () => {
   const source =
     "import a from './a.mjs';\nconst b = await import('../b.mjs');\nimport '../../c.mjs';\nawait import(`./d.mjs`);";
   assert.deepEqual(localImports(source), ['./a.mjs', '../b.mjs', '../../c.mjs', './d.mjs']);
+});
+
+test('an interpolated specifier fails and asks for its files by hand', () => {
+  const source = 'const rule = await import(`../../tools/rules/${name}.mjs`);';
+  assert.throws(() => localImports(source), /list the files it can load in the lint inputs by hand/);
 });
 
 // A lint target hashes the eslint configs but not what they import, so a rule
