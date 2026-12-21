@@ -27,7 +27,8 @@ export default defineConfig({
   outputDir: 'test-results',
   fullyParallel: false,
   workers: 1,
-  retries: CI ? 1 : 0,
+  // A flaky test fails and goes in quarantine.json instead of passing on a retry.
+  retries: 0,
   timeout: 90_000,
   reporter: CI ? [['github'], ['html', { open: 'never', outputFolder: 'playwright-report' }]] : 'list',
   use: {
