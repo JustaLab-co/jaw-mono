@@ -1,2 +1,3 @@
 # Ignore Foundry git submodule dependencies
 contracts/**/lib/**
+tools/quarantine
