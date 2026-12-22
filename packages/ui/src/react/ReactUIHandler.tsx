@@ -198,6 +198,12 @@ export interface ReactUIHandlerOptions {
   readonly onAccountCreated?: () => void;
   /** Sells crypto on the add funds screen. Absent, that screen only takes deposits. */
   readonly onramp?: OnrampClient;
+  /**
+   * Told when a purchase starts, and when it is over or the user closed its screen. A phone can
+   * discard the page while the user pays, with no event at all, so a host that needs to know
+   * afterwards has to note it here.
+   */
+  readonly onPurchaseChange?: (running: boolean) => void;
 }
 
 /**
@@ -240,6 +246,7 @@ export class ReactUIHandler implements UIHandler {
   private expectedAccount?: string;
   private onAccountCreated?: () => void;
   private onramp?: OnrampClient;
+  private onPurchaseChange?: (running: boolean) => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
@@ -251,6 +258,7 @@ export class ReactUIHandler implements UIHandler {
     this.expectedAccount = options?.expectedAccount;
     this.onAccountCreated = options?.onAccountCreated;
     this.onramp = options?.onramp;
+    this.onPurchaseChange = options?.onPurchaseChange;
   }
 
   /**
@@ -360,6 +368,11 @@ export class ReactUIHandler implements UIHandler {
         let submissionInFlight = false;
         // Not `submissionInFlight`: a crash of that screen must still answer the request.
         let purchaseRunning = false;
+        const setPurchaseRunning = (running: boolean) => {
+          if (running === purchaseRunning) return;
+          purchaseRunning = running;
+          this.onPurchaseChange?.(running);
+        };
 
         const settle = (response: UIResponse<T>) => {
           if (settled) return;
@@ -378,6 +391,7 @@ export class ReactUIHandler implements UIHandler {
           }
           if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
           this.dismissers.delete(dismiss);
+          setPurchaseRunning(false);
 
           try {
             document.body.style.removeProperty('pointer-events');
@@ -433,9 +447,7 @@ export class ReactUIHandler implements UIHandler {
           (inFlight: boolean) => {
             submissionInFlight = inFlight;
           },
-          (running: boolean) => {
-            purchaseRunning = running;
-          }
+          setPurchaseRunning
         );
         const effectiveTheme = this.effectiveTheme;
         root.render(

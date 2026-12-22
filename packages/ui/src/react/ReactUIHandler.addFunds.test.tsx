@@ -25,7 +25,14 @@ const open = async (options?: ReactUIHandlerOptions) => {
   return handler;
 };
 
-const ONRAMP = { isAvailable: vi.fn(), createOrder: vi.fn(), orderStatus: vi.fn() };
+const ONRAMP = {
+  isAvailable: vi.fn(),
+  createOrder: vi.fn(),
+  orderStatus: vi.fn(),
+  savedOrder: vi.fn(),
+  saveOrder: vi.fn(),
+  forgetOrder: vi.fn(),
+};
 
 describe('ReactUIHandler add funds', () => {
   beforeEach(() => {
@@ -80,6 +87,20 @@ describe('ReactUIHandler add funds', () => {
 
     await act(async () => shown?.onDone?.());
     expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  // A phone can discard the page mid-purchase without any event, so the host is told at the start.
+  it('tells the host when a purchase starts, and when the owner closes its screen', async () => {
+    const onPurchaseChange = vi.fn();
+    await open({ onramp: ONRAMP, onPurchaseChange });
+    act(() => shown?.onPurchaseChange?.(false));
+    expect(onPurchaseChange).not.toHaveBeenCalled();
+
+    act(() => shown?.onPurchaseChange?.(true));
+    expect(onPurchaseChange.mock.calls).toEqual([[true]]);
+
+    await act(async () => shown?.onDone?.());
+    expect(onPurchaseChange.mock.calls).toEqual([[true], [false]]);
   });
 
   it('closes again once the purchase is no longer running', async () => {

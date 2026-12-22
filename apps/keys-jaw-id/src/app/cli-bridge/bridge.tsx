@@ -92,6 +92,8 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
   const [refused, setRefused] = useState(false);
   /** The session ended while the owner was buying, so this tab closes only when they close it. */
   const [keptForPurchase, setKeptForPurchase] = useState(false);
+  /** The same, read by a dialog that outlives the render it was made in. */
+  const keptForPurchaseRef = useRef(false);
   const trackSend = useCallback((next: Send | null) => {
     sendRef.current = next;
     setSend(next);
@@ -156,7 +158,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
   const done = state === 'ended' && !keptForPurchase && !refused && (!send || send.phase === 'confirmed');
 
   // Only a request that ended well survives a reload as done. One that ended during a
-  // purchase survives as ended, because opening the link again would offer it twice.
+  // purchase survives as ended, and the owner is told about the payment.
   // Anything else comes back as a lost link, since the outcome is not kept.
   useEffect(() => {
     if (sessionId && (done || keptForPurchase)) markEnded(sessionId, done ? 'done' : 'buying');
@@ -204,6 +206,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
     trackSend(null);
     setRefused(false);
     setKeptForPurchase(false);
+    keptForPurchaseRef.current = false;
     let clientPosted = false;
     let initArrived = false;
     let serverEnded = false;
@@ -212,6 +215,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
     const endRequest = (next: 'ended' | 'lost' | 'replaced') => {
       const buying = [...dialogsRef.current].map((dialogs) => dialogs.dismiss()).some(Boolean);
       setKeptForPurchase(buying);
+      keptForPurchaseRef.current = buying;
       // Whatever ended it, the link has nothing more to offer: opening it again would sell the same thing twice.
       setState((s) => (buying ? 'ended' : s === 'error' || next === 'replaced' ? s : next));
       return buying;
@@ -341,7 +345,17 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                       onAccountCreated: () => reportAccountCreated({ via: 'bridge', client, appName: name }),
                       // The client names itself, so this decides only whether a button shows. What an
                       // order may do is limited where it is made.
-                      ...(client?.startsWith('jaw-mcp/') ? { onramp: keysOnramp({ apiKey }) } : {}),
+                      ...(client?.startsWith('jaw-mcp/')
+                        ? {
+                            onramp: keysOnramp({ apiKey }),
+                            // Noted at the start: a phone that discards this tab while the owner pays
+                            // runs no handler here. Once the session ended, the note stays.
+                            onPurchaseChange: (running: boolean) => {
+                              if (running) markEnded(sessionId, 'buying');
+                              else if (!keptForPurchaseRef.current) forgetEnded(sessionId);
+                            },
+                          }
+                        : {}),
                     });
                     dialogsRef.current.add(dialogs);
                     sdkRef.current = JAW.create({
@@ -563,6 +577,11 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
             <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
               This request has ended. You can close this tab.
             </p>
+            {keptForPurchase && (
+              <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
+                If you paid for crypto, it is sent to your wallet once the payment goes through.
+              </p>
+            )}
             {onIOS && (
               <p className="text-muted-foreground mt-2 text-sm leading-relaxed">
                 Tap ◀ at the top left to go back to the app you came from.
@@ -639,7 +658,7 @@ const LINK_LOST =
   'This tab lost its link. Open the link from the chat again. If it no longer opens, ask the agent for a new one.';
 const LINK_DAMAGED = 'This link is damaged. Ask the agent for a new one.';
 
-// Holds only the session id and how it ended, never the key or the link secret.
+// Holds only the session id and how it ended, or that a purchase is running, never the key or the link secret.
 const ENDED_KEY = 'cli-bridge-ended:';
 
 function markEnded(sessionId: string, how: 'done' | 'buying') {
@@ -647,6 +666,14 @@ function markEnded(sessionId: string, how: 'done' | 'buying') {
     sessionStorage.setItem(ENDED_KEY + sessionId, how);
   } catch {
     // Storage can be blocked; a reload then says the link was lost.
+  }
+}
+
+function forgetEnded(sessionId: string) {
+  try {
+    sessionStorage.removeItem(ENDED_KEY + sessionId);
+  } catch {
+    // Nothing was stored either.
   }
 }
 

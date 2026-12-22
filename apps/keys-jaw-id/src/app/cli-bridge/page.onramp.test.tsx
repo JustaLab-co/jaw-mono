@@ -103,6 +103,46 @@ describe('buying on a bridge link', () => {
     expect(host.textContent).not.toContain('Done');
   });
 
+  const purchase = (running: boolean) =>
+    (created.handlerOptions.at(-1) as { onPurchaseChange: (running: boolean) => void }).onPurchaseChange(running);
+  const reload = async () => {
+    await act(async () => root.render(<div />));
+    window.location.hash = '';
+    await act(async () => root.render(<CLIBridgePage />));
+  };
+
+  // A phone can freeze the tab while the owner pays and then discard it: no shutdown, no close.
+  it('tells the owner about the payment when the tab is reloaded with no event before it', async () => {
+    await init(await start(), { client: 'jaw-mcp/1.4.0' });
+    purchase(true);
+    await reload();
+    expect(host.textContent).toContain('This request has ended');
+    expect(host.textContent).toContain('If you paid for crypto');
+    expect(host.textContent).not.toContain('lost its link');
+    expect(host.textContent).not.toContain('Done');
+  });
+
+  it('reads as a lost link again once the purchase is over or its screen was closed', async () => {
+    await init(await start(), { client: 'jaw-mcp/1.4.0' });
+    purchase(true);
+    purchase(false);
+    await reload();
+    expect(host.textContent).toContain('lost its link');
+    expect(host.textContent).not.toContain('If you paid for crypto');
+  });
+
+  it('still says the request ended when the owner closes the kept screen and the tab is reloaded', async () => {
+    const ws = await start();
+    await init(ws, { client: 'jaw-mcp/1.4.0' });
+    purchase(true);
+    created.buying = true;
+    await deliver(ws, { type: 'shutdown' });
+    purchase(false);
+    await reload();
+    expect(host.textContent).toContain('This request has ended');
+    expect(host.textContent).not.toContain('lost its link');
+  });
+
   it('keeps the tab during a purchase even when an earlier send has landed', async () => {
     const ws = await start();
     await init(ws, { client: 'jaw-mcp/1.4.0' });
