@@ -113,6 +113,12 @@ height is capped and only a real browser lays it out. It opens the screen
 through `/cli-bridge` with the same stand-in relay as `cli-bridge` (`bridge.ts`),
 so it skips over https too. Chromium, so `e2e.yml` runs it.
 
+### add-funds-purchase
+
+Opens an MCP link in a second tab while a purchase runs in the first. The second
+tab has to show that purchase and make no order of its own: the browser's storage
+is all that tells it. Set up like `add-funds-layout`, and Chromium for the same reason.
+
 ### http and https
 
 The SDK only uses the iframe on an https origin; plain http routes every dialog

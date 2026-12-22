@@ -62,7 +62,7 @@ for (const [named, params] of Object.entries(REQUESTS)) {
     await context.route('**/api/onramp/orders', (route) =>
       route.fulfill({ json: { orderId: 'o1', openUrl: 'https://pay.test/', expiresAt: '2100-01-01T00:00:00Z' } })
     );
-    await context.route('**/api/onramp/orders/*', (route) => route.fulfill({ json: { status } }));
+    await context.route('**/api/onramp/orders/*', (route) => route.fulfill({ json: { status, attempts: 1 } }));
     // The payment tab would cover the page and pause it, so it is a stand-in here.
     await page.addInitScript(() => {
       const w = window as unknown as { blockTab: boolean };
@@ -86,6 +86,12 @@ for (const [named, params] of Object.entries(REQUESTS)) {
 
     for (const outcome of OUTCOMES) {
       ({ status } = outcome);
+      // Each outcome is a purchase of its own, and the last one is remembered.
+      await page.evaluate(() =>
+        Object.keys(localStorage)
+          .filter((key) => key.startsWith('jaw-onramp-order:'))
+          .forEach((key) => localStorage.removeItem(key))
+      );
       const blocked = !!outcome.blocked;
       await page.evaluate((b) => Object.assign(window, { blockTab: b }), blocked);
       await bridge.request('wallet_addFunds', params);
