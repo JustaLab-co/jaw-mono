@@ -88,6 +88,17 @@ describe('AddFundsDialog', () => {
     expect(qr.value).toBe(`ethereum:${ADDRESS}`);
   });
 
+  it('names no chain when a list starts with a testnet but takes a mainnet too', async () => {
+    await show({ anyChain: true, chainId: 84532, chains: [84532, BASE] });
+    expect(qr.value).toBe(`ethereum:${ADDRESS}`);
+    expect(badge()).toBeNull();
+  });
+
+  it('names the first chain when every one in the list is a testnet', async () => {
+    await show({ anyChain: true, chainId: 84532, chains: [84532, 11155111] });
+    expect(qr.value).toBe(`ethereum:${ADDRESS}@84532`);
+  });
+
   // Without it a testnet app would show mainnets alone, and invite real funds.
   it('keeps naming a testnet the wallet is on, even when none was named', async () => {
     await show({ anyChain: true, chainId: 84532 });

@@ -131,7 +131,7 @@ function FundOnBaseOnly() {
 function FundOnEither() {
   const { mutate: addFunds } = useAddFunds();
 
-  // Several: the row shows exactly these two, Base first and pinned.
+  // Several: the row shows exactly these two, Base first, and the QR code names no chain.
   return <button onClick={() => addFunds({ chains: [base.id, optimism.id] })}>Add funds</button>;
 }
 ```

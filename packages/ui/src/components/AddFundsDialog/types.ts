@@ -11,9 +11,9 @@ export interface AddFundsDialogProps {
   /** The chain the QR pins via EIP-681, unless `anyChain` is set. */
   chainId: number;
   /**
-   * No chain or token was chosen, so `chainId` is only the wallet's default. The
-   * screen then pins and names no chain, unless that default is a testnet, and
-   * only a purchase starts from it.
+   * No chain or token was chosen, so `chainId` is only the first of `chains`, or
+   * the wallet's default without them. The screen then pins and names no chain,
+   * unless it takes deposits on testnets only.
    */
   anyChain?: boolean;
   /**

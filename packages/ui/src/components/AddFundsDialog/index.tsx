@@ -60,9 +60,10 @@ export const AddFundsDialog = ({
 }: AddFundsDialogProps) => {
   // The chain this screen may show as chosen. `chainId` itself is always set, so
   // using it directly would present the wallet's default as the user's choice.
-  // A testnet stays named: the stack lists mainnets, so without it the screen
-  // would invite real funds for an app that runs on a testnet.
-  const pinnedChainId = anyChain && MAINNET_CHAINS.some((c) => c.id === chainId) ? undefined : chainId;
+  // A testnet stays named when no mainnet is accepted: with no list the stack shows
+  // mainnets, so the screen would invite real funds for an app that runs on a testnet.
+  const takesMainnet = (chains ?? [chainId]).some((id) => MAINNET_CHAINS.some((c) => c.id === id));
+  const pinnedChainId = anyChain && takesMainnet ? undefined : chainId;
   const chainName =
     pinnedChainId !== undefined
       ? (SUPPORTED_CHAINS.find((c) => c.id === pinnedChainId)?.name ?? `Chain ${pinnedChainId}`)

@@ -73,8 +73,9 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
 
   // A list the host rebuilds on every render must not ask again.
   const chainKey = (chains ?? MAINNET_IDS).filter((id) => MAINNET_IDS.includes(id)).join(',');
-  // Real money on a testnet screen would land where the app is not looking.
-  const offered = !!client && chainKey !== '' && MAINNET_IDS.includes(chainId);
+  // Real money on a testnet screen would land where the app is not looking. With several chains named
+  // and none chosen, `chainId` is only the first of them, so the list decides.
+  const offered = !!client && chainKey !== '' && ((!!anyChain && !!chains) || MAINNET_IDS.includes(chainId));
 
   const offer = useCallback(
     (): OnrampOffer => ({

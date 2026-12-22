@@ -133,6 +133,24 @@ describe('Buy crypto on the add funds screen', () => {
     expect(onramp.createOrder.mock.calls).toEqual([[offer]]);
   });
 
+  it.each([[[BASE_SEPOLIA, BASE]], [[BASE, BASE_SEPOLIA]]])(
+    'offers the mainnets of several chains whichever comes first: %j',
+    async (chains) => {
+      const onramp = client();
+      await show({ onramp, anyChain: true, chainId: chains[0], chains });
+      expect(button('Buy crypto')).toBeDefined();
+      expect(onramp.isAvailable).toHaveBeenCalledWith({ address: ADDRESS, chainIds: [BASE] });
+    }
+  );
+
+  it.each([undefined, [BASE_SEPOLIA, 11155111]])(
+    'offers nothing on a testnet wallet with chains %j',
+    async (chains) => {
+      await show({ onramp: client(), anyChain: true, chainId: BASE_SEPOLIA, chains });
+      expect(button('Buy crypto')).toBeUndefined();
+    }
+  );
+
   it('offers every mainnet when the app names no chains', async () => {
     const onramp = client();
     await show({ onramp });
