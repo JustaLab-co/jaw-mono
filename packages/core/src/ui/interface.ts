@@ -231,8 +231,9 @@ export interface AddFundsUIRequest extends BaseUIRequest {
         /** Chain the QR pins via EIP-681, unless `anyChain` is set. */
         chainId: number;
         /**
-         * Set when the dapp named no single chain and no token. `chainId` is then
-         * the wallet's own default, and the screen shows no chain as chosen.
+         * Set when the dapp named no single chain and no token, so the screen shows
+         * no chain as chosen. `chainId` is then only a fallback: the first entry of
+         * `chains`, or the wallet's own default when `chains` is absent.
          */
         anyChain?: true;
         /**
