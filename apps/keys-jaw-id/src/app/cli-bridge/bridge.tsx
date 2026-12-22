@@ -10,6 +10,7 @@ import { keyProof, readLink, type BridgeLink } from '../../lib/bridge-proof';
 import type { OpenedLink } from '../../lib/short-link';
 import { resolveBridgeApiKey } from '../../lib/cli-api-key';
 import { txUrl } from '../../lib/explorer';
+import { keysOnramp } from '../../lib/onramp';
 import { sendFromAnswer, sendFromStatus, type Send } from '../../lib/send-status';
 import { DEFAULT_BRIDGE_APP_NAME, resolveBridgeAppName } from '../../lib/bridge-app-name';
 import { generateKeyPair, deriveSharedSecret, exportKeyToHexString, importKeyFromHexString } from '@jaw.id/core';
@@ -89,6 +90,8 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
   const [send, setSend] = useState<Send | null>(null);
   /** Whether the last answer was a refusal or an error, so the end screen does not read as approved. */
   const [refused, setRefused] = useState(false);
+  /** The session ended while the owner was buying, so this tab closes only when they close it. */
+  const [keptForPurchase, setKeptForPurchase] = useState(false);
   const trackSend = useCallback((next: Send | null) => {
     sendRef.current = next;
     setSend(next);
@@ -149,7 +152,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
 
   // The wallet keeps the receipt waiter alive only while it is asked, so the page asks until the send ends.
   const pendingSendId = send?.phase === 'submitted' ? send.id : null;
-  const done = state === 'ended' && !refused && (!send || send.phase === 'confirmed');
+  const done = state === 'ended' && !keptForPurchase && !refused && (!send || send.phase === 'confirmed');
 
   // Only a request that ended well survives a reload as done. Anything else comes
   // back as a lost link, since the outcome is not kept.
@@ -159,7 +162,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
 
   // A send that landed closes the tab once the client is done, after the owner has seen it confirm.
   // A failed or still pending send stays on screen.
-  const landed = state === 'ended' && send?.phase === 'confirmed';
+  const landed = state === 'ended' && !keptForPurchase && send?.phase === 'confirmed';
   useEffect(() => {
     if (!landed) return;
     // Direct close is intentional: /cli-bridge is never embedded
@@ -198,13 +201,18 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
     answersRef.current = new Map();
     trackSend(null);
     setRefused(false);
+    setKeptForPurchase(false);
     let clientPosted = false;
     let initArrived = false;
     let serverEnded = false;
 
-    const endRequest = (next: 'ended' | 'lost') => {
-      dialogsRef.current.forEach((dialogs) => dialogs.dismiss());
-      setState((s) => (s === 'error' ? s : next));
+    /** Closes the dialogs. True when one stays: the owner is buying, and only that screen says how it went. */
+    const endRequest = (next: 'ended' | 'lost' | 'replaced') => {
+      const buying = [...dialogsRef.current].map((dialogs) => dialogs.dismiss()).some(Boolean);
+      setKeptForPurchase(buying);
+      // Whatever ended it, the link has nothing more to offer: opening it again would sell the same thing twice.
+      setState((s) => (buying ? 'ended' : s === 'error' || next === 'replaced' ? s : next));
+      return buying;
     };
 
     (async () => {
@@ -329,6 +337,9 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                       originLabel: 'via JAW bridge',
                       ...(account ? { expectedAccount: account } : {}),
                       onAccountCreated: () => reportAccountCreated({ via: 'bridge', client, appName: name }),
+                      // The client names itself, so this decides only whether a button shows. What an
+                      // order may do is limited where it is made.
+                      ...(client?.startsWith('jaw-mcp/') ? { onramp: keysOnramp({ apiKey }) } : {}),
                     });
                     dialogsRef.current.add(dialogs);
                     sdkRef.current = JAW.create({
@@ -386,13 +397,14 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                   break;
                 }
 
-                case 'shutdown':
+                case 'shutdown': {
                   serverEnded = true;
-                  endRequest('ended');
+                  const buying = endRequest('ended');
                   // A send keeps the tab open so the owner can watch it land, and
-                  // closes it once it confirms. The socket still closes, so the
+                  // closes it once it confirms. A purchase keeps it until the owner
+                  // closes it. The socket still closes, so the
                   // relay does not keep the idle session around until it expires.
-                  if (sendRef.current) {
+                  if (sendRef.current || buying) {
                     cancelled = true;
                     ws?.close(1000, 'Request ended');
                     break;
@@ -402,6 +414,7 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                   // eslint-disable-next-line no-restricted-properties
                   window.close();
                   break;
+                }
 
                 default:
                   await reply({ type: 'error', reason: `Unsupported message: ${String(inner.type)}` });
@@ -427,6 +440,8 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
           clearTimeout(unanswered);
           if (cancelled) return;
           if (event.code === REPLACED_BY_ANOTHER_TAB) {
+            // The order is known only here, so a tab with a purchase running stays. Its other dialogs close.
+            if (endRequest('replaced')) return;
             // The other tab is asked the same requests, so a dialog left open
             // here could approve one twice. Direct close is intentional:
             // /cli-bridge is never embedded (its route keeps

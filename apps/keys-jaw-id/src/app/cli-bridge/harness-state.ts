@@ -6,6 +6,8 @@ export const created = {
   configs: [] as Record<string, unknown>[],
   handlerOptions: [] as unknown[],
   dismissed: 0,
+  /** Whether a dismissed dialog stays open because the owner is buying. */
+  buying: false,
   session: 's1',
   /** The whole query when a test opens the page at another URL than a session link. */
   query: null as string | null,
@@ -28,6 +30,7 @@ export const uiMock = {
     }
     dismiss() {
       created.dismissed += 1;
+      return created.buying;
     }
   },
 };

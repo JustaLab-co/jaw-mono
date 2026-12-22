@@ -731,4 +731,26 @@ describe('Buy crypto on the add funds screen', () => {
     expect(names()).toEqual(['Done']);
     expect(solid(button('Done'))).toBe(true);
   });
+
+  it('tells the host while a purchase is running, from the tap to its result', async () => {
+    const onPurchaseChange = vi.fn();
+    await show({ onramp: client(), onPurchaseChange });
+    expect(onPurchaseChange).not.toHaveBeenCalledWith(true);
+
+    await tap('Buy crypto');
+    expect(onPurchaseChange).toHaveBeenLastCalledWith(true);
+
+    // The result is what the owner came back to read, so it counts too.
+    status = 'COMPLETED';
+    await later(5_000);
+    expect(onPurchaseChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('tells the host no purchase is running when none could be opened', async () => {
+    const onPurchaseChange = vi.fn();
+    const createOrder = vi.fn(async () => Promise.reject(new Error('paused')));
+    await show({ onramp: client({ createOrder }), onPurchaseChange });
+    await tap('Buy crypto');
+    expect(onPurchaseChange).toHaveBeenLastCalledWith(false);
+  });
 });

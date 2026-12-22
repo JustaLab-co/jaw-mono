@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { MAINNET_CHAINS, SUPPORTED_CHAINS } from '@jaw.id/core';
 import { ShellDialog } from '../ShellDialog';
 import { DialogAppHeader } from '../DialogAppHeader';
@@ -64,6 +65,7 @@ export const AddFundsDialog = ({
   appLogoUrl,
   origin,
   onramp,
+  onPurchaseChange,
   token,
   onDone,
 }: AddFundsDialogProps) => {
@@ -117,6 +119,11 @@ export const AddFundsDialog = ({
   const compact = canBuy || buyLine !== '';
   // A second purchase is not what most people waiting for a payment want.
   const buyLeads = canBuy && phase !== 'checking';
+
+  const purchaseRunning = phase !== 'hidden' && phase !== 'idle' && phase !== 'failed';
+  const onPurchaseChangeRef = useRef(onPurchaseChange);
+  onPurchaseChangeRef.current = onPurchaseChange;
+  useEffect(() => onPurchaseChangeRef.current?.(purchaseRunning), [purchaseRunning]);
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
