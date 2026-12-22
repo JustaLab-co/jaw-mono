@@ -104,6 +104,15 @@ The stand-in relay serves plain `ws://` only, so the suite skips over https.
 bunx playwright test --config playwright.config.ts --project webkit-iphone
 ```
 
+### add-funds-layout
+
+Holds the add funds card to showing the whole wallet address without a scroll,
+with the buy button on screen: before buying, and with every status line, for a
+request that names nothing and one that names a token and network. The card's
+height is capped and only a real browser lays it out. It opens the screen
+through `/cli-bridge` with the same stand-in relay as `cli-bridge` (`bridge.ts`),
+so it skips over https too. Chromium, so `e2e.yml` runs it.
+
 ### http and https
 
 The SDK only uses the iframe on an https origin; plain http routes every dialog
