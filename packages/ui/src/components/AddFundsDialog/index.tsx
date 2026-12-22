@@ -24,6 +24,11 @@ const BUY_LINE: Partial<Record<BuyPhase, string>> = {
   failed: 'Buying is not available right now. Try again in a minute.',
 };
 
+const BUY_LABEL: Partial<Record<BuyPhase, string>> = {
+  completed: 'Buy again',
+  declined: 'Try again',
+};
+
 /**
  * The Add Funds screen: where to send funds, and on which chains.
  *
@@ -222,16 +227,19 @@ export const AddFundsDialog = ({
                 </a>
               )}
               <Button
-                variant="outline"
                 onClick={buy}
                 disabled={phase === 'opening' || phase === 'processing'}
                 className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
               >
-                Buy crypto
+                {BUY_LABEL[phase] ?? 'Buy crypto'}
               </Button>
             </>
           )}
-          <Button onClick={onDone} className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1">
+          <Button
+            variant={phase === 'hidden' ? 'default' : 'outline'}
+            onClick={onDone}
+            className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+          >
             Done
           </Button>
         </div>

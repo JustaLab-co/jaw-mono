@@ -52,6 +52,11 @@ const show = (props: Partial<Parameters<typeof AddFundsDialog>[0]> = {}) =>
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name) as HTMLButtonElement | undefined;
 const tap = (name: string) => act(async () => button(name)!.click());
+const buyUntil = async (next: OnrampOrderStatus) => {
+  await tap('Buy crypto');
+  status = next;
+  await later(5_000);
+};
 const line = () => document.querySelector('[role="status"]')?.textContent ?? '';
 const later = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 
@@ -204,7 +209,7 @@ describe('Buy crypto on the add funds screen', () => {
     await later(5_000);
     expect(line()).toMatch(/declined/i);
 
-    await tap('Buy crypto');
+    await tap('Try again');
     expect(onramp.createOrder).toHaveBeenCalledTimes(1);
     expect(tab.location.replace).toHaveBeenCalledTimes(2);
 
@@ -219,7 +224,7 @@ describe('Buy crypto on the add funds screen', () => {
     await tap('Buy crypto');
     status = 'COMPLETED';
     await later(5_000);
-    await tap('Buy crypto');
+    await tap('Buy again');
     expect(onramp.createOrder).toHaveBeenCalledTimes(2);
   });
 
@@ -271,7 +276,7 @@ describe('Buy crypto on the add funds screen', () => {
     await later(5_000);
 
     onramp.createOrder.mockRejectedValueOnce(new Error('paused'));
-    await tap('Buy crypto');
+    await tap('Buy again');
     await later(10_000);
     expect(line()).toMatch(/not available right now/i);
 
@@ -298,5 +303,55 @@ describe('Buy crypto on the add funds screen', () => {
     visibility.mockReturnValue('visible');
     await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
     expect(line()).toMatch(/purchase complete/i);
+  });
+
+  const solid = (b?: HTMLButtonElement) => !!b?.className.split(' ').includes('bg-primary');
+  const names = () => [...document.querySelectorAll('[data-slot="button"]')].map((b) => b.textContent?.trim());
+
+  describe.each<[string, string, () => Promise<void>]>([
+    ['before a purchase', 'Buy crypto', async () => undefined],
+    ['while waiting for the payment', 'Buy crypto', () => tap('Buy crypto')],
+    ['while the payment is processing', 'Buy crypto', () => buyUntil('PROCESSING')],
+    ['once a purchase is complete', 'Buy again', () => buyUntil('COMPLETED')],
+    ['after a declined payment', 'Try again', () => buyUntil('FAILED')],
+    ['after the order expired', 'Buy crypto', () => buyUntil('EXPIRED')],
+  ])('%s', (_when, label, reach) => {
+    it(`leads with a solid "${label}" and keeps Done secondary`, async () => {
+      await show({ onramp: client() });
+      await reach();
+      expect(names()).toEqual([label, 'Done']);
+      expect(solid(button(label))).toBe(true);
+      expect(solid(button('Done'))).toBe(false);
+    });
+  });
+
+  it('leads with a solid "Buy crypto" while the order is being made and when it cannot be', async () => {
+    let refuse!: (err: Error) => void;
+    const createOrder = vi.fn(() => new Promise<never>((_, reject) => (refuse = reject)));
+    await show({ onramp: client({ createOrder }) });
+    await tap('Buy crypto');
+    const check = () => {
+      expect(names()).toEqual(['Buy crypto', 'Done']);
+      expect(solid(button('Buy crypto'))).toBe(true);
+      expect(solid(button('Done'))).toBe(false);
+    };
+    check();
+    await act(async () => refuse(new Error('paused')));
+    expect(line()).toMatch(/not available right now/i);
+    check();
+  });
+
+  it.each<[string, () => Partial<Parameters<typeof AddFundsDialog>[0]>]>([
+    ['the host sells nothing', () => ({})],
+    ['nothing can be bought in the region', () => ({ onramp: client({ isAvailable: vi.fn(async () => false) }) })],
+    [
+      'the check fails',
+      () => ({ onramp: client({ isAvailable: vi.fn(async () => Promise.reject(new Error('down'))) }) }),
+    ],
+    ['the screen is on a testnet', () => ({ onramp: client(), chainId: BASE_SEPOLIA })],
+  ])('keeps Done solid as the only button when %s', async (_why, props) => {
+    await show(props());
+    expect(names()).toEqual(['Done']);
+    expect(solid(button('Done'))).toBe(true);
   });
 });
