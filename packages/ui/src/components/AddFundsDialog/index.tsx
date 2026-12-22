@@ -1,6 +1,6 @@
 'use client';
 
-import { SUPPORTED_CHAINS } from '@jaw.id/core';
+import { MAINNET_CHAINS, SUPPORTED_CHAINS } from '@jaw.id/core';
 import { ShellDialog } from '../ShellDialog';
 import { DialogAppHeader } from '../DialogAppHeader';
 import { Button } from '../ui/button';
@@ -9,41 +9,73 @@ import { IdentityAvatar } from '../IdentityAvatar';
 import { QrCode } from './QrCode';
 import { ChainStack } from './ChainStack';
 import { ChainIcon } from './ChainIcon';
+import { useBuyCrypto, type BuyPhase } from '../../hooks/useBuyCrypto';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import { eip681Uri } from '../../utils/eip681';
 import { isSafeImageUrl } from '../../utils/safeUrl';
 import type { AddFundsDialogProps } from './types';
 
+const ETHEREUM = 1;
+
+const BUY_LINE: Partial<Record<BuyPhase, string>> = {
+  waiting: 'Finish paying in the other tab. This screen shows how it went.',
+  checking: 'Your payment is being checked. This can take a while.',
+  processing: 'Payment received. Your crypto is on its way.',
+  completed: 'Purchase complete. The crypto was sent to this wallet.',
+  declined: 'Payment declined. You can try again.',
+  failed: 'Buying is not available right now. Try again in a minute.',
+};
+
+const BUY_LABEL: Partial<Record<BuyPhase, string>> = {
+  completed: 'Buy again',
+  declined: 'Try again',
+};
+
 /**
  * The Add Funds screen: where to send funds, and on which chains.
  *
- * Receive-only by design. There is no fiat rail, no third-party frame, and
- * nothing here reads a balance — the money usually arrives after the user has
- * closed this and gone to an exchange, so a "waiting" state would mostly be
- * wrong. Closing is the normal finish, which is why the only action is Done.
+ * For a deposit there is no "waiting" state, because the money usually arrives
+ * after the user has closed this and gone to an exchange. Closing is the normal
+ * finish, which is why Done is always there.
+ *
+ * A host that hands in `onramp` also gets a "Buy crypto" button. The payment
+ * runs in another tab, never in a frame here, and only that purchase is
+ * followed on this screen.
  */
 export const AddFundsDialog = ({
   open,
   onOpenChange,
   address,
   chainId,
+  anyChain,
   chains,
   mainnetRpcUrl,
   apiKey,
   appName,
   appLogoUrl,
   origin,
+  onramp,
+  token,
   onDone,
 }: AddFundsDialogProps) => {
-  const chainName = SUPPORTED_CHAINS.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+  // The chain this screen may show as chosen. `chainId` itself is always set, so
+  // using it directly would present the wallet's default as the user's choice.
+  // A testnet stays named when no mainnet is accepted: with no list the stack shows
+  // mainnets, so the screen would invite real funds for an app that runs on a testnet.
+  const takesMainnet = (chains ?? [chainId]).some((id) => MAINNET_CHAINS.some((c) => c.id === id));
+  const pinnedChainId = anyChain && takesMainnet ? undefined : chainId;
+  const chainName =
+    pinnedChainId !== undefined
+      ? (SUPPORTED_CHAINS.find((c) => c.id === pinnedChainId)?.name ?? `Chain ${pinnedChainId}`)
+      : undefined;
 
   // The same all-chain fetch the stack uses, so the header badge costs nothing.
   // `useChainIconURI` asks for one chain, and the capabilities cache keys on the
   // params, so it never shared the stack's entry: opening the screen cost two
   // round trips where one carries every icon.
   const icons = useChainIcons(apiKey);
-  const chainIcon = <ChainIcon icon={icons[chainId]} size={24} />;
+  const chainIcon = pinnedChainId !== undefined ? <ChainIcon icon={icons[pinnedChainId]} size={24} /> : undefined;
 
   // The address renders immediately and the name replaces it if it resolves.
   // Never gated on resolution: a slow or failing lookup must not hold up the
@@ -52,7 +84,22 @@ export const AddFundsDialog = ({
   // `plainName` for the clipboard, `name` for the screen: off mainnet the hook
   // suffixes the display name with `@<chainlabel>`, and `alice.eth@base`
   // resolves nowhere for a sender pasting it into a send field.
-  const { name, plainName, avatar } = useReverseIdentity(address, chainId, mainnetRpcUrl);
+  // With no chain chosen the name is read on Ethereum and shown plain. One read on
+  // the default chain may point elsewhere, or nowhere, on the others.
+  const {
+    name: chainScopedName,
+    plainName,
+    avatar,
+  } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
+  const name = pinnedChainId === undefined ? plainName : chainScopedName;
+
+  const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, anyChain, chains, token });
+  const buyLine = BUY_LINE[phase];
+  // The buy button and its status line take room the card's height cap does not
+  // give back, so the rest tightens to keep the address in view without a
+  // scroll. The size is the same in every phase, or the code would jump under a
+  // camera when the status line appears. e2e/add-funds-layout.spec.ts holds it.
+  const compact = phase !== 'hidden';
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
@@ -75,12 +122,17 @@ export const AddFundsDialog = ({
               sentence rather than a control the user should operate. */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <h2 className="text-foreground text-title">Receive on</h2>
-            <ChainStack activeChainId={chainId} chains={chains} apiKey={apiKey} />
+            <ChainStack
+              activeChainId={pinnedChainId}
+              chains={chains}
+              apiKey={apiKey}
+              maxShown={compact ? 14 : undefined}
+            />
           </div>
         </div>
 
-        <div className="jaw-scroll min-h-0 flex-1 overflow-y-auto px-6 py-4">
-          <div className="flex flex-col items-center gap-4">
+        <div className={`jaw-scroll min-h-0 flex-1 overflow-y-auto px-6 ${compact ? 'py-3' : 'py-4'}`}>
+          <div className={`flex flex-col items-center ${compact ? 'gap-3' : 'gap-4'}`}>
             {/* Actually white, with actually dark modules, in both themes.
                 `bg-background` + `text-foreground` inverted the code in dark
                 mode (light modules on a dark plate), which is out of spec: the
@@ -92,12 +144,13 @@ export const AddFundsDialog = ({
                 the viewBox is the module matrix exactly, so nothing else
                 supplies one. ISO/IEC 18004 wants 4 modules, and at 196px over
                 41 modules (4.78px each) p-4 gave only 3.35 — p-5 gives 4.18.
+                At 164px the modules are 4px, so there p-4 gives exactly 4.
 
-                The border stays. It sits outside those 4.18 modules of white,
+                The border stays. It sits outside those modules of white,
                 so it takes nothing from the quiet zone, and light mode needs it:
                 `--jaw-color-popover` is pure white there, so an unbordered white
                 plate has no edge at all. */}
-            <div className="rounded-card border-border border bg-white p-5 text-black">
+            <div className={`rounded-card border-border border bg-white text-black ${compact ? 'p-4' : 'p-5'}`}>
               {/* The account's ENS avatar in the middle when it has one, and a
                   solid code when it does not. Modules are only cleared when
                   something is there to fill them — an empty hole reads as a
@@ -105,9 +158,9 @@ export const AddFundsDialog = ({
                   The avatar earns the space because it identifies whose account
                   this is at the moment someone is about to send to it. */}
               <QrCode
-                value={eip681Uri(address, chainId)}
-                size={196}
-                label={`QR code to receive on ${chainName}`}
+                value={eip681Uri(address, pinnedChainId)}
+                size={compact ? 164 : 196}
+                label={chainName ? `QR code to receive on ${chainName}` : 'QR code to receive on any of these networks'}
                 renderCenter={
                   safeAvatar
                     ? (px) => (
@@ -183,8 +236,41 @@ export const AddFundsDialog = ({
           </div>
         </div>
 
-        <div className="border-border/40 flex-none border-t px-6 pb-5 pt-3">
-          <Button onClick={onDone} className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1">
+        <div className="border-border/40 flex flex-none flex-col gap-2 border-t px-6 pb-5 pt-3">
+          {phase !== 'hidden' && (
+            <>
+              {buyLine && (
+                <p
+                  role="status"
+                  className={`${phase === 'declined' || phase === 'failed' ? 'text-destructive' : phase === 'completed' ? 'text-success' : 'text-muted-foreground'} text-body-xs text-center`}
+                >
+                  {buyLine}
+                </p>
+              )}
+              {blockedUrl && (
+                <a
+                  href={blockedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-foreground text-body-xs text-center underline"
+                >
+                  Open the payment page
+                </a>
+              )}
+              <Button
+                onClick={buy}
+                disabled={phase === 'opening' || phase === 'checking' || phase === 'processing'}
+                className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+              >
+                {BUY_LABEL[phase] ?? 'Buy crypto'}
+              </Button>
+            </>
+          )}
+          <Button
+            variant={phase === 'hidden' ? 'default' : 'outline'}
+            onClick={onDone}
+            className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+          >
             Done
           </Button>
         </div>

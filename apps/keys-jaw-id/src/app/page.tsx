@@ -959,6 +959,7 @@ function KeysJawIdAppContent({
           communicator={communicator}
           apiKey={apiKey}
           currentOrigin={currentOrigin}
+          onrampPreference={config?.preference?.onramp}
           txData={txData}
           setPhase={setPhase}
           setError={setError}

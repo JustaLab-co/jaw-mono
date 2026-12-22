@@ -20,14 +20,14 @@ await jaw.provider.request({
 
 ### Parameters
 
-| Name      | Type       | Required | Description                                                                                                                                     |
-| --------- | ---------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chainId` | `number`   | No       | Chain the QR code pins via EIP-681, and on its own the only chain offered. Defaults to the first entry of `chains`, then the connected chain.   |
-| `chains`  | `number[]` | No       | Chains your app accepts deposits on, when there is more than one. Narrows the chain row to these. Defaults to every chain the address works on. |
+| Name      | Type       | Required | Description                                                                                                                                             |
+| --------- | ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chainId` | `number`   | No       | Chain the QR code pins via EIP-681, and on its own the only chain offered. Without it, the QR code names a chain only when `chains` has a single entry. |
+| `chains`  | `number[]` | No       | Chains your app accepts deposits on, when there is more than one. Narrows the chain row to these. Defaults to every chain the address works on.         |
 
 Both are decimal (`8453`), matching the chain IDs in your SDK config. Hex quantities (`'0x2105'`) are also accepted.
 
-The two answer different questions and can be sent together: `chainId` is where the QR code points, which [EIP-681](https://eips.ethereum.org/EIPS/eip-681) allows only one of, while `chains` is the set the screen presents. Send `chains` alone and the QR code pins its first entry, so order it with your primary chain first.
+The two answer different questions and can be sent together: `chainId` is where the QR code points, which [EIP-681](https://eips.ethereum.org/EIPS/eip-681) allows only one of, while `chains` is the set the screen presents. Send several `chains` alone and the QR code names no chain, only the address, so send `chainId` too if deposits must go to one.
 
 If you send both, `chainId` must be one of `chains`. A `chainId` outside your own list is rejected with `-32602` rather than resolved silently: the QR code would pin a chain the same request says you do not accept, so the code and the row beneath it would contradict each other.
 
@@ -54,7 +54,7 @@ There is no `address` parameter, and an `address` key in the params object is ig
 ]
 ```
 
-Calling with no parameters is the common case, and means "show the connected account on the connected chain".
+Calling with no parameters is the common case, and means "show the connected account, on any chain it works on".
 
 ## Response
 
@@ -91,7 +91,7 @@ A resolved call means the screen was shown and closed, **not** that funds arrive
 ## Example
 
 ```typescript
-// The connected account on the connected chain.
+// The connected account, on every chain it works on.
 await jaw.provider.request({
   method: 'wallet_addFunds',
 });
@@ -116,7 +116,7 @@ await jaw.provider.request({
   ],
 });
 
-// A multichain app: the row shows exactly these, with Base led and pinned.
+// A multichain app: the row shows exactly these, Base first, and the QR code names no chain.
 await jaw.provider.request({
   method: 'wallet_addFunds',
   params: [

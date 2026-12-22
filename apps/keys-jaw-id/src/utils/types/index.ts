@@ -13,6 +13,8 @@ export interface PopupConfig {
     mode?: ModeType;
     serverUrl?: string;
     ens?: string;
+    /** Sent by the app and not checked: read it through `popupOnramp`. */
+    onramp?: unknown;
   };
   /** dApp theme tokens forwarded by the SDK so the embedded dialog matches its look & feel. */
   theme?: JawTheme;

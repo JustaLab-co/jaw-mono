@@ -17,6 +17,7 @@ import {
 } from '@jaw.id/core';
 import { useAuth } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { popupOnramp } from '../../lib/onramp';
 
 export interface AddFundsModalProps {
   /** The dapp's raw params, validated here before anything renders. */
@@ -24,6 +25,8 @@ export interface AddFundsModalProps {
   chain?: Chain;
   apiKey?: string;
   origin?: string;
+  /** The app's onramp preference, unchecked. */
+  onrampPreference?: unknown;
   appName?: string;
   appLogoUrl?: string;
   /** The user is done. Deposits land off-app, so this resolves the request with null. */
@@ -45,6 +48,7 @@ export const AddFundsModal = ({
   chain,
   apiKey,
   origin,
+  onrampPreference,
   appName,
   appLogoUrl,
   onDone,
@@ -69,6 +73,11 @@ export const AddFundsModal = ({
   }, [params]);
 
   const prodApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
+
+  const onramp = useMemo(
+    () => popupOnramp({ origin, preference: onrampPreference, apiKey: prodApiKey }),
+    [origin, onrampPreference, prodApiKey]
+  );
 
   const mainnetRpcUrl = prodApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${prodApiKey}` : `${JAW_RPC_URL}?chainId=1`;
 
@@ -129,6 +138,12 @@ export const AddFundsModal = ({
       ? candidate
       : (chains?.[0] ?? MAINNET_CHAINS[0]!.id);
 
+  // Whether `chainId` is only a default, which the screen must not show as a
+  // choice. The same rule as AppSpecificSigner, so both hosts show the same
+  // screen: a chain, a list of one, or a token (which a purchase is locked to on
+  // this chain) is a choice.
+  const anyChain = chainId !== requestedChainId && addFunds.token === undefined && chains?.length !== 1;
+
   // The session hands back a plain string, so the shape is checked before it
   // becomes a destination: an unchecked cast would let a truncated or malformed
   // value through and render a QR code pointing at nothing. `strict: false`
@@ -170,7 +185,10 @@ export const AddFundsModal = ({
       // address is swapped in there rather than in each host.
       address={resolveDestination([sessionAccount as Address])}
       chainId={chainId}
+      anyChain={anyChain}
       chains={chains}
+      token={addFunds.token}
+      onramp={onramp}
       mainnetRpcUrl={mainnetRpcUrl}
       apiKey={prodApiKey}
       origin={origin}
