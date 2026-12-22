@@ -138,6 +138,12 @@ export const AddFundsModal = ({
       ? candidate
       : (chains?.[0] ?? MAINNET_CHAINS[0]!.id);
 
+  // Whether `chainId` is only a default, which the screen must not show as a
+  // choice. The same rule as AppSpecificSigner, so both hosts show the same
+  // screen: a chain, a list of one, or a token (which a purchase is locked to on
+  // this chain) is a choice.
+  const anyChain = chainId !== requestedChainId && addFunds.token === undefined && chains?.length !== 1;
+
   // The session hands back a plain string, so the shape is checked before it
   // becomes a destination: an unchecked cast would let a truncated or malformed
   // value through and render a QR code pointing at nothing. `strict: false`
@@ -179,6 +185,7 @@ export const AddFundsModal = ({
       // address is swapped in there rather than in each host.
       address={resolveDestination([sessionAccount as Address])}
       chainId={chainId}
+      anyChain={anyChain}
       chains={chains}
       token={addFunds.token}
       onramp={onramp}

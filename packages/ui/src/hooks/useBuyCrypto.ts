@@ -3,12 +3,14 @@ import { MAINNET_CHAINS } from '@jaw.id/core';
 
 export type OnrampOrderStatus = 'LINK_ISSUED' | 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'EXPIRED';
 
-/** What the screen offers to buy: into which account, on which chains, and what to start on. */
+/** What the screen offers to buy, and into which account. */
 export interface OnrampOffer {
   address: string;
-  /** The chain the QR pins. With `token`, it only picks the coin the purchase starts on. */
+  /** With `token`, the chain that coin is bought on. Without one, only where the purchase starts. */
   chainId: number;
+  /** The chains the user may buy on. A `token` narrows them to `chainId`. */
   chainIds: number[];
+  /** Locks the purchase to this coin on `chainId`, so it is sent only when the user chose one. */
   token?: string;
 }
 

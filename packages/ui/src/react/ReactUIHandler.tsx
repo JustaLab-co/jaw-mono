@@ -3169,6 +3169,7 @@ function AddFundsDialogWrapper({
       }}
       address={request.data.address}
       chainId={request.data.chainId}
+      anyChain={request.data.anyChain}
       chains={request.data.chains}
       token={request.data.token}
       onramp={onramp}

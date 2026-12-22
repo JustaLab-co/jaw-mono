@@ -13,6 +13,7 @@ function modules(path: string): Set<string> {
 describe('eip681Uri', () => {
   it('puts the chain in the payload, not just in the label', () => {
     expect(eip681Uri(ADDRESS, 8453)).toBe(`ethereum:${ADDRESS}@8453`);
+    expect(eip681Uri(ADDRESS)).toBe(`ethereum:${ADDRESS}`);
   });
 });
 

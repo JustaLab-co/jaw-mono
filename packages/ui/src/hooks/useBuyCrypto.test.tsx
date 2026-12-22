@@ -123,6 +123,16 @@ describe('Buy crypto on the add funds screen', () => {
     });
   });
 
+  // A token locks the purchase to it, so a default must never be sent as one.
+  it('sends the starting chain but no token when none was named', async () => {
+    const onramp = client();
+    await show({ onramp, anyChain: true, chains: [BASE, 10] });
+    await tap('Buy crypto');
+    const offer = { address: ADDRESS, chainId: BASE, chainIds: [BASE, 10] };
+    expect(onramp.isAvailable.mock.calls).toEqual([[offer]]);
+    expect(onramp.createOrder.mock.calls).toEqual([[offer]]);
+  });
+
   it('offers every mainnet when the app names no chains', async () => {
     const onramp = client();
     await show({ onramp });

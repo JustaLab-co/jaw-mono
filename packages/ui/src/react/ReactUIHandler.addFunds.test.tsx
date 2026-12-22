@@ -43,6 +43,14 @@ describe('ReactUIHandler add funds', () => {
     await act(async () => handler.dismiss());
   });
 
+  it.each([true, undefined])('tells the screen whether a chain was chosen: anyChain %s', async (anyChain) => {
+    const handler = new ReactUIHandler();
+    const request = { ...REQUEST, data: { ...(REQUEST as { data: object }).data, anyChain } };
+    await act(async () => void handler.request(request as typeof REQUEST));
+    expect(shown?.anyChain).toBe(anyChain);
+    await act(async () => handler.dismiss());
+  });
+
   it('hands the screen the seller and the token to start on', async () => {
     const onramp = { isAvailable: vi.fn(), createOrder: vi.fn(), orderStatus: vi.fn() };
     const handler = await open({ onramp });

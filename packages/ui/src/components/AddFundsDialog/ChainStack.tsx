@@ -26,8 +26,11 @@ const ICON = 20;
 const STEP = 14;
 
 export interface ChainStackProps {
-  /** The chain the QR pins. Leads the stack when it is a mainnet; a testnet is left out (see below). */
-  activeChainId: number;
+  /**
+   * The chain the QR pins, or undefined when it pins none. Leads the stack when it is a mainnet; a
+   * testnet is left out (see below).
+   */
+  activeChainId?: number;
   /**
    * The chains the dapp accepts deposits on, or undefined when it named none.
    *
@@ -147,9 +150,11 @@ export function ChainStack({ activeChainId, chains, apiKey }: ChainStackProps) {
  * Module-private: the behaviour is asserted by rendering `ChainStack`, which is
  * the seam a caller actually has, so this needs no export of its own.
  */
-function orderChains(activeChainId: number, chains?: number[]): number[] {
+function orderChains(activeChainId?: number, chains?: number[]): number[] {
   if (chains && chains.length > 0) {
-    return chains.includes(activeChainId) ? [activeChainId, ...chains.filter((id) => id !== activeChainId)] : chains;
+    return activeChainId !== undefined && chains.includes(activeChainId)
+      ? [activeChainId, ...chains.filter((id) => id !== activeChainId)]
+      : chains;
   }
 
   const mainnets = MAINNET_CHAINS.map((c) => c.id);
@@ -158,7 +163,7 @@ function orderChains(activeChainId: number, chains?: number[]): number[] {
   // and adding the active one when it is a testnet drew the same logo twice: a
   // testnet shares its mainnet's icon, so Base Sepolia beside Base read as a
   // duplicate rather than as two networks.
-  if (mainnets.includes(activeChainId)) {
+  if (activeChainId !== undefined && mainnets.includes(activeChainId)) {
     return [activeChainId, ...mainnets.filter((id) => id !== activeChainId)];
   }
   return mainnets;

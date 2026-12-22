@@ -8,8 +8,14 @@ export interface AddFundsDialogProps {
    * dapp supplied — see `resolveDestination` in core.
    */
   address: string;
-  /** The chain the QR pins via EIP-681. */
+  /** The chain the QR pins via EIP-681, unless `anyChain` is set. */
   chainId: number;
+  /**
+   * No chain or token was chosen, so `chainId` is only the wallet's default. The
+   * screen then pins and names no chain, unless that default is a testnet, and
+   * only a purchase starts from it.
+   */
+  anyChain?: boolean;
   /**
    * The chains the dapp accepts deposits on, narrowing the icon stack.
    *
@@ -27,7 +33,7 @@ export interface AddFundsDialogProps {
   origin?: string;
   /** Offers buying crypto. Absent, the screen only takes deposits. */
   onramp?: OnrampClient;
-  /** The coin a purchase starts on. */
+  /** The only coin a purchase may be for. Never a default: absent unless the user chose one. */
   token?: string;
   /**
    * The user is done. Deposits land off-app, so this is a normal finish rather

@@ -1,6 +1,6 @@
 'use client';
 
-import { SUPPORTED_CHAINS } from '@jaw.id/core';
+import { MAINNET_CHAINS, SUPPORTED_CHAINS } from '@jaw.id/core';
 import { ShellDialog } from '../ShellDialog';
 import { DialogAppHeader } from '../DialogAppHeader';
 import { Button } from '../ui/button';
@@ -15,6 +15,8 @@ import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import { eip681Uri } from '../../utils/eip681';
 import { isSafeImageUrl } from '../../utils/safeUrl';
 import type { AddFundsDialogProps } from './types';
+
+const ETHEREUM = 1;
 
 const BUY_LINE: Partial<Record<BuyPhase, string>> = {
   waiting: 'Finish paying in the other tab. This screen shows how it went.',
@@ -45,6 +47,7 @@ export const AddFundsDialog = ({
   onOpenChange,
   address,
   chainId,
+  anyChain,
   chains,
   mainnetRpcUrl,
   apiKey,
@@ -55,14 +58,22 @@ export const AddFundsDialog = ({
   token,
   onDone,
 }: AddFundsDialogProps) => {
-  const chainName = SUPPORTED_CHAINS.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
+  // The chain this screen may show as chosen. `chainId` itself is always set, so
+  // using it directly would present the wallet's default as the user's choice.
+  // A testnet stays named: the stack lists mainnets, so without it the screen
+  // would invite real funds for an app that runs on a testnet.
+  const pinnedChainId = anyChain && MAINNET_CHAINS.some((c) => c.id === chainId) ? undefined : chainId;
+  const chainName =
+    pinnedChainId !== undefined
+      ? (SUPPORTED_CHAINS.find((c) => c.id === pinnedChainId)?.name ?? `Chain ${pinnedChainId}`)
+      : undefined;
 
   // The same all-chain fetch the stack uses, so the header badge costs nothing.
   // `useChainIconURI` asks for one chain, and the capabilities cache keys on the
   // params, so it never shared the stack's entry: opening the screen cost two
   // round trips where one carries every icon.
   const icons = useChainIcons(apiKey);
-  const chainIcon = <ChainIcon icon={icons[chainId]} size={24} />;
+  const chainIcon = pinnedChainId !== undefined ? <ChainIcon icon={icons[pinnedChainId]} size={24} /> : undefined;
 
   // The address renders immediately and the name replaces it if it resolves.
   // Never gated on resolution: a slow or failing lookup must not hold up the
@@ -71,7 +82,9 @@ export const AddFundsDialog = ({
   // `plainName` for the clipboard, `name` for the screen: off mainnet the hook
   // suffixes the display name with `@<chainlabel>`, and `alice.eth@base`
   // resolves nowhere for a sender pasting it into a send field.
-  const { name, plainName, avatar } = useReverseIdentity(address, chainId, mainnetRpcUrl);
+  // With no chain chosen the name is read on Ethereum, where it carries no suffix.
+  // One read on the default chain may point elsewhere, or nowhere, on the others.
+  const { name, plainName, avatar } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
 
   const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, chains, token });
   const buyLine = BUY_LINE[phase];
@@ -97,7 +110,7 @@ export const AddFundsDialog = ({
               sentence rather than a control the user should operate. */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <h2 className="text-foreground text-title">Receive on</h2>
-            <ChainStack activeChainId={chainId} chains={chains} apiKey={apiKey} />
+            <ChainStack activeChainId={pinnedChainId} chains={chains} apiKey={apiKey} />
           </div>
         </div>
 
@@ -127,9 +140,9 @@ export const AddFundsDialog = ({
                   The avatar earns the space because it identifies whose account
                   this is at the moment someone is about to send to it. */}
               <QrCode
-                value={eip681Uri(address, chainId)}
+                value={eip681Uri(address, pinnedChainId)}
                 size={196}
-                label={`QR code to receive on ${chainName}`}
+                label={chainName ? `QR code to receive on ${chainName}` : 'QR code to receive on any of these networks'}
                 renderCenter={
                   safeAvatar
                     ? (px) => (
