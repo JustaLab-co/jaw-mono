@@ -93,6 +93,11 @@ export const AddFundsDialog = ({
 
   const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, chains, token });
   const buyLine = BUY_LINE[phase];
+  // The buy button and its status line take room the card's height cap does not
+  // give back, so the rest tightens to keep the address in view without a
+  // scroll. The size is the same in every phase, or the code would jump under a
+  // camera when the status line appears. e2e/add-funds-layout.spec.ts holds it.
+  const compact = phase !== 'hidden';
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
@@ -115,12 +120,17 @@ export const AddFundsDialog = ({
               sentence rather than a control the user should operate. */}
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <h2 className="text-foreground text-title">Receive on</h2>
-            <ChainStack activeChainId={pinnedChainId} chains={chains} apiKey={apiKey} />
+            <ChainStack
+              activeChainId={pinnedChainId}
+              chains={chains}
+              apiKey={apiKey}
+              maxShown={compact ? 14 : undefined}
+            />
           </div>
         </div>
 
-        <div className="jaw-scroll min-h-0 flex-1 overflow-y-auto px-6 py-4">
-          <div className="flex flex-col items-center gap-4">
+        <div className={`jaw-scroll min-h-0 flex-1 overflow-y-auto px-6 ${compact ? 'py-3' : 'py-4'}`}>
+          <div className={`flex flex-col items-center ${compact ? 'gap-3' : 'gap-4'}`}>
             {/* Actually white, with actually dark modules, in both themes.
                 `bg-background` + `text-foreground` inverted the code in dark
                 mode (light modules on a dark plate), which is out of spec: the
@@ -132,12 +142,13 @@ export const AddFundsDialog = ({
                 the viewBox is the module matrix exactly, so nothing else
                 supplies one. ISO/IEC 18004 wants 4 modules, and at 196px over
                 41 modules (4.78px each) p-4 gave only 3.35 — p-5 gives 4.18.
+                At 164px the modules are 4px, so there p-4 gives exactly 4.
 
-                The border stays. It sits outside those 4.18 modules of white,
+                The border stays. It sits outside those modules of white,
                 so it takes nothing from the quiet zone, and light mode needs it:
                 `--jaw-color-popover` is pure white there, so an unbordered white
                 plate has no edge at all. */}
-            <div className="rounded-card border-border border bg-white p-5 text-black">
+            <div className={`rounded-card border-border border bg-white text-black ${compact ? 'p-4' : 'p-5'}`}>
               {/* The account's ENS avatar in the middle when it has one, and a
                   solid code when it does not. Modules are only cleared when
                   something is there to fill them — an empty hole reads as a
@@ -146,7 +157,7 @@ export const AddFundsDialog = ({
                   this is at the moment someone is about to send to it. */}
               <QrCode
                 value={eip681Uri(address, pinnedChainId)}
-                size={196}
+                size={compact ? 164 : 196}
                 label={chainName ? `QR code to receive on ${chainName}` : 'QR code to receive on any of these networks'}
                 renderCenter={
                   safeAvatar

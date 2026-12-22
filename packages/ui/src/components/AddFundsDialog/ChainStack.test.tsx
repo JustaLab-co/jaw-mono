@@ -93,6 +93,15 @@ describe('ChainStack', () => {
       expect(iconCount(markup)).toBeLessThan(chainsShown(markup).length);
       expect(markup).toContain('+');
     });
+
+    it('draws fewer when the screen has less room, and still names every chain', () => {
+      const markup = renderToStaticMarkup(<ChainStack maxShown={3} />);
+      const names = chainsShown(markup);
+
+      expect(iconCount(markup)).toBe(3);
+      expect(markup).toContain(`+${names.length - 3}<`);
+      expect(names).toContain(BASE);
+    });
   });
 
   describe('when the dapp names its chains', () => {

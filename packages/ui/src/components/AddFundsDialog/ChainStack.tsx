@@ -39,6 +39,8 @@ export interface ChainStackProps {
    */
   chains?: number[];
   apiKey?: string;
+  /** Icons shown before the rest collapse into a "+N". */
+  maxShown?: number;
 }
 
 /**
@@ -57,7 +59,7 @@ export interface ChainStackProps {
  * Arbitrum — and it does not reintroduce host drift, because the list rides in
  * the dapp's own params and both hosts read it from there.
  */
-export function ChainStack({ activeChainId, chains, apiKey }: ChainStackProps) {
+export function ChainStack({ activeChainId, chains, apiKey, maxShown = MAX_SHOWN }: ChainStackProps) {
   // One request for every icon. Per-chain fetching here meant 14 round trips on
   // open, one per mainnet, because the capabilities cache keys on the params.
   const icons = useChainIcons(apiKey);
@@ -67,7 +69,7 @@ export function ChainStack({ activeChainId, chains, apiKey }: ChainStackProps) {
   // identity would memoize nothing anyway.
   const ordered = orderChains(activeChainId, chains);
 
-  const shown = ordered.slice(0, MAX_SHOWN);
+  const shown = ordered.slice(0, maxShown);
   const overflow = ordered.length - shown.length;
 
   return (
