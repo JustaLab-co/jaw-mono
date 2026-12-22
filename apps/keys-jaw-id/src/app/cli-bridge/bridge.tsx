@@ -111,9 +111,10 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     if (link.kind === 'ok') {
       setCliPublicKeyHex(link.pk);
-    } else if (link.kind === 'gone' && sessionId && wasEnded(sessionId)) {
+    } else if (link.kind === 'gone' && sessionId && howEnded(sessionId)) {
       // Mobile Safari reloads a tab it put to sleep, after the key was stripped.
       setState('ended');
+      setKeptForPurchase(howEnded(sessionId) === 'buying');
     } else {
       setState('error');
       setError(link.kind === 'damaged' ? LINK_DAMAGED : LINK_LOST);
@@ -154,11 +155,12 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
   const pendingSendId = send?.phase === 'submitted' ? send.id : null;
   const done = state === 'ended' && !keptForPurchase && !refused && (!send || send.phase === 'confirmed');
 
-  // Only a request that ended well survives a reload as done. Anything else comes
-  // back as a lost link, since the outcome is not kept.
+  // Only a request that ended well survives a reload as done. One that ended during a
+  // purchase survives as ended, because opening the link again would offer it twice.
+  // Anything else comes back as a lost link, since the outcome is not kept.
   useEffect(() => {
-    if (done && sessionId) markEnded(sessionId);
-  }, [done, sessionId]);
+    if (sessionId && (done || keptForPurchase)) markEnded(sessionId, done ? 'done' : 'buying');
+  }, [done, keptForPurchase, sessionId]);
 
   // A send that landed closes the tab once the client is done, after the owner has seen it confirm.
   // A failed or still pending send stays on screen.
@@ -637,22 +639,22 @@ const LINK_LOST =
   'This tab lost its link. Open the link from the chat again. If it no longer opens, ask the agent for a new one.';
 const LINK_DAMAGED = 'This link is damaged. Ask the agent for a new one.';
 
-// Holds only the session id, never the key or the link secret.
+// Holds only the session id and how it ended, never the key or the link secret.
 const ENDED_KEY = 'cli-bridge-ended:';
 
-function markEnded(sessionId: string) {
+function markEnded(sessionId: string, how: 'done' | 'buying') {
   try {
-    sessionStorage.setItem(ENDED_KEY + sessionId, '1');
+    sessionStorage.setItem(ENDED_KEY + sessionId, how);
   } catch {
     // Storage can be blocked; a reload then says the link was lost.
   }
 }
 
-function wasEnded(sessionId: string) {
+function howEnded(sessionId: string) {
   try {
-    return sessionStorage.getItem(ENDED_KEY + sessionId) === '1';
+    return sessionStorage.getItem(ENDED_KEY + sessionId);
   } catch {
-    return false;
+    return null;
   }
 }
 

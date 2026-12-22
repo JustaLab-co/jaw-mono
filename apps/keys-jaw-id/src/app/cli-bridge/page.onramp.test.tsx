@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { created, deliver, host, init, setUp, start, tearDown } from './test-harness';
+import CLIBridgePage from './bridge';
+import { created, deliver, host, init, root, setUp, start, tearDown } from './test-harness';
 
 vi.mock('next/navigation', async () => (await import('./harness-state')).navigationMock);
 vi.mock('@jaw.id/ui', async () => (await import('./harness-state')).uiMock);
 vi.mock('@jaw.id/core', async (original) => (await import('./harness-state')).coreMock(await original<object>()));
+
+type Socket = Awaited<ReturnType<typeof start>>;
 
 let close: ReturnType<typeof vi.fn>;
 beforeEach(() => {
@@ -78,6 +81,26 @@ describe('buying on a bridge link', () => {
     expect(close).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
     expect(host.textContent).toContain('This request has ended');
+  });
+
+  // A phone reloads a tab that slept while the owner paid in the other one.
+  it.each([
+    ['shutdown', (ws: Socket) => deliver(ws, { type: 'shutdown' })],
+    ['lost connection', (ws: Socket) => act(async () => ws.onclose!({ code: 1006 }))],
+  ])('does not send the owner back to the link when the kept tab is reloaded after a %s', async (_, end) => {
+    const ws = await start();
+    await init(ws, { client: 'jaw-mcp/1.4.0' });
+    created.buying = true;
+    await end(ws);
+    await act(async () => root.render(<div />));
+
+    window.location.hash = '';
+    await act(async () => root.render(<CLIBridgePage />));
+
+    expect(host.textContent).toContain('This request has ended');
+    expect(host.textContent).not.toContain('Open the link');
+    // Nobody knows here whether the payment went through.
+    expect(host.textContent).not.toContain('Done');
   });
 
   it('keeps the tab during a purchase even when an earlier send has landed', async () => {
