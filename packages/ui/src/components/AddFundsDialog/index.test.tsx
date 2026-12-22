@@ -19,7 +19,7 @@ vi.mock('../../hooks/useChainIcons', () => ({ useChainIcons: () => ({}) }));
 vi.mock('../../hooks/useReverseIdentity', () => ({
   useReverseIdentity: (_address: string, chainId: number) =>
     chainId === 1
-      ? { name: 'leo.eth', plainName: 'leo.eth', avatar: null }
+      ? { name: 'leo.eth@ethereum', plainName: 'leo.eth', avatar: null }
       : { name: 'base-only.eth@base', plainName: 'base-only.eth', avatar: null },
 }));
 
@@ -76,6 +76,7 @@ describe('AddFundsDialog', () => {
     expect(qr.label).not.toContain('Base');
     expect(badge()).toBeNull();
     expect(document.body.textContent).toContain('leo.eth');
+    expect(document.body.textContent).not.toContain('leo.eth@');
     // A name read on one network may belong to someone else, or nobody, on the others.
     expect(document.body.textContent).not.toContain('base-only.eth');
     expect(networks()).toMatch(/^Works on Ethereum, .*Base/);

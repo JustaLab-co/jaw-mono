@@ -82,9 +82,14 @@ export const AddFundsDialog = ({
   // `plainName` for the clipboard, `name` for the screen: off mainnet the hook
   // suffixes the display name with `@<chainlabel>`, and `alice.eth@base`
   // resolves nowhere for a sender pasting it into a send field.
-  // With no chain chosen the name is read on Ethereum, where it carries no suffix.
-  // One read on the default chain may point elsewhere, or nowhere, on the others.
-  const { name, plainName, avatar } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
+  // With no chain chosen the name is read on Ethereum and shown plain. One read on
+  // the default chain may point elsewhere, or nowhere, on the others.
+  const {
+    name: chainScopedName,
+    plainName,
+    avatar,
+  } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
+  const name = pinnedChainId === undefined ? plainName : chainScopedName;
 
   const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, chains, token });
   const buyLine = BUY_LINE[phase];
