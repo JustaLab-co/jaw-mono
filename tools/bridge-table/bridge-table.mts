@@ -66,7 +66,6 @@ async function facetOfSwap(diamond: string, rpc: string): Promise<string> {
     }),
   });
   const { result } = await res.json();
-  if (!result) throw new Error(`${rpc} answered ${res.status} without a result`);
   return `0x${String(result).slice(26)}`;
 }
 

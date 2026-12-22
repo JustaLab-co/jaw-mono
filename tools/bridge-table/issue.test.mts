@@ -162,10 +162,10 @@ describe('a run on an open issue', () => {
     expect(edit.body).toContain('answered 503');
   });
 
-  test('keeps the ticks when the list is too long to fit in the issue', () => {
+  test('keeps no tick while a difference does not fit in the issue', () => {
     const many = Array.from({ length: 900 }, (_, i) => PERIPHERY.replace('DIFF 1 ', `DIFF ${i} `));
     const body = tick(opened({ table: many }), 'jaw-agent');
-    expect(boxes(runDay([issue(body)], { table: many })[0].body)?.[0]).toBe('- [x] jaw-agent');
+    expect(boxes(runDay([issue(body)], { table: many })[0].body)).toEqual(EMPTY);
   });
 
   test('adds the boxes to an old issue without them', () => {

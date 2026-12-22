@@ -50,9 +50,6 @@ const missing = (ticked: Repo[]) => NAMES.filter((repo) => !ticked.includes(repo
 // Drops the line the limit cuts through.
 const cut = (text: string, max: number) => (text.length > max ? text.slice(0, max).replace(/\n[^\n]*$/, '') : text);
 
-// Cut before it is compared: entries that did not fit would look new on every run.
-const fit = (entries: string[]) => cut(entries.join('\n'), MAX_LIST).split('\n').filter(Boolean);
-
 const block = (text: string) => ['```', text, '```'];
 
 const withoutMatches = (log: string) =>
@@ -72,7 +69,7 @@ function render(run: Run, ticked: Repo[], listed: string[]): string {
     '',
     'Tick a box once that repo is reviewed. This issue is done when every box is ticked: closed before that, the next daily run opens it again. A new difference empties the boxes. If a source failed to load, check the source.',
     '',
-    ...(listed.length ? [LIST_HEADING, ...block(listed.join('\n')), ''] : []),
+    ...(listed.length ? [LIST_HEADING, ...block(cut(listed.join('\n'), MAX_LIST)), ''] : []),
     'Table differences in the last failing run (lines that matched are left out):',
     ...block(cut(withoutMatches(run.tableLog), MAX_LOG)),
     '',
@@ -90,10 +87,11 @@ function plan(issues: Issue[], run: Run): Plan | undefined {
   const closedEarly = closed && review.hasBoxes && missing(review.ticked).length > 0;
 
   if (!run.failed) return closedEarly ? { number: last.number, reopen: reopenComment(review.ticked) } : undefined;
-  if (!last || (closed && !closedEarly)) return { body: render(run, [], fit(run.differences)) };
+  if (!last || (closed && !closedEarly)) return { body: render(run, [], run.differences) };
 
   // Earlier differences stay on the list: a repo that never looked at them still has to.
-  const listed = fit([...new Set([...review.listed, ...run.differences])]);
+  const listed = [...new Set([...review.listed, ...run.differences])];
+  // A difference cut from a full list counts as new every day: nobody could have reviewed it here.
   const ticked = listed.length > review.listed.length ? [] : review.ticked;
   const body = render(run, ticked, listed);
   return { number: last.number, body, ...(closedEarly && { reopen: reopenComment(ticked) }) };
