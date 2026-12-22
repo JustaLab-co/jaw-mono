@@ -157,4 +157,23 @@ describe('normalizeAddFundsParams', () => {
         expect(() => normalizeAddFundsParams([{ chainId: '0x00' }])).toThrowError(invalidParams);
         expect(() => normalizeAddFundsParams([{ chains: ['0x0'] }])).toThrowError(invalidParams);
     });
+
+    // A default for the buy screen, never a filter on deposits: the QR has no
+    // coin, so nothing else on this screen reads it.
+    it('keeps the token the dapp names', () => {
+        expect(normalizeAddFundsParams([{ chainId: 8453, token: 'USDC' }])).toEqual({
+            chainId: '0x2105',
+            token: 'USDC',
+        });
+    });
+
+    it('treats a null token as omitted', () => {
+        expect(normalizeAddFundsParams([{ token: null }])).toEqual({});
+    });
+
+    it('refuses a token that is not a coin symbol', () => {
+        for (const token of ['', 42, 'US DC', 'A'.repeat(13), '<b>', ['USDC']]) {
+            expect(() => normalizeAddFundsParams([{ token }])).toThrowError(invalidParams);
+        }
+    });
 });

@@ -141,6 +141,14 @@ test('addFunds takes no arguments at all', async () => {
   expect((requests[0].params as [Record<string, unknown>])[0]).toEqual({ chainId: undefined });
 });
 
+test('addFunds forwards the token to buy by default', async () => {
+  const { connector, requests } = fakeConnection();
+
+  await addFunds(config, { connector: connector as never, chainId: mainnet.id, token: 'USDC' });
+
+  expect((requests[0].params as [Record<string, unknown>])[0]).toEqual({ chainId: mainnet.id, token: 'USDC' });
+});
+
 const GRANT = {
   expiry: 2_000_000_000,
   spender: '0x2222222222222222222222222222222222222222' as const,

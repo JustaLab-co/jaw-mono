@@ -684,6 +684,14 @@ describe('AppSpecificSigner', () => {
                 );
             });
 
+            it('hands the screen the token the dapp names', async () => {
+                await signer.request({ method: 'wallet_addFunds', params: [{ token: 'USDC' }] });
+
+                expect(mockUIHandler.request).toHaveBeenCalledWith(
+                    expect.objectContaining({ data: expect.objectContaining({ token: 'USDC' }) })
+                );
+            });
+
             it('falls back to the connected chain when the dapp names none', async () => {
                 await signer.request({ method: 'wallet_addFunds' });
 

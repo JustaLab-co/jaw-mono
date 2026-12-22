@@ -478,6 +478,7 @@ export class AppSpecificSigner extends JAWSigner {
                         address: resolveDestination(this.accounts),
                         chainId,
                         chains,
+                        ...(addFunds?.token !== undefined && { token: addFunds.token }),
                     },
                 };
 

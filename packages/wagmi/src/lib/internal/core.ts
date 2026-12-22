@@ -612,6 +612,8 @@ export namespace addFunds {
      * that is the one the QR pins when no `chainId` comes with it.
      */
     chains?: number[];
+    /** Symbol of the coin a purchase starts on, where the wallet offers buying. */
+    token?: string;
   };
 
   /**
@@ -639,7 +641,7 @@ export async function addFunds<config extends Config>(
   config: config,
   parameters: addFunds.Parameters<config> = {}
 ): Promise<addFunds.ReturnType> {
-  const { address, chainId, chains, connector } = parameters;
+  const { address, chainId, chains, token, connector } = parameters;
 
   // chainId picks which chain the QR names, so the connector does not need to
   // be on it — the address is the same on every chain either way.
@@ -655,7 +657,7 @@ export async function addFunds<config extends Config>(
 
   await client.request({
     method: 'wallet_addFunds' as never,
-    params: [{ chainId, chains }] as never,
+    params: [{ chainId, chains, ...(token !== undefined && { token }) }] as never,
   });
 
   return null;

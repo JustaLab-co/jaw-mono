@@ -235,6 +235,8 @@ export interface AddFundsUIRequest extends BaseUIRequest {
          * and the wallet shows every chain the account works on.
          */
         chains?: number[];
+        /** The coin a purchase starts on, when the dapp named one. */
+        token?: string;
     };
 }
 
