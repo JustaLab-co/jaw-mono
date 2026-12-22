@@ -764,6 +764,40 @@ describe('AppSpecificSigner', () => {
                 );
             });
 
+            // `data.chainId` is always filled in, so the screen cannot tell a chain the
+            // dapp named from the session's own without being told.
+            it.each([
+                ['nothing', undefined],
+                ['an empty request', [{}]],
+                ['several chains and none of them first', [{ chains: [1, 11155111] }]],
+            ])('says the screen is for any chain when the dapp names %s', async (_what, params) => {
+                await signer.request({ method: 'wallet_addFunds', params });
+
+                expect(mockUIHandler.request).toHaveBeenCalledWith(
+                    expect.objectContaining({ data: expect.objectContaining({ anyChain: true }) })
+                );
+            });
+
+            it.each([
+                ['a chain', [{ chainId: 1 }]],
+                ['a chain among several', [{ chainId: 1, chains: [1, 11155111] }]],
+                ['a list of one', [{ chains: [1] }]],
+                ['a token', [{ token: 'USDC' }]],
+            ])('does not say so when the dapp names %s', async (_what, params) => {
+                await signer.request({ method: 'wallet_addFunds', params });
+
+                const [{ data }] = (mockUIHandler.request as Mock).mock.calls[0];
+                expect(data).not.toHaveProperty('anyChain');
+            });
+
+            // The wallet locks a purchase to the token it is given.
+            it('never fills in a token the dapp did not name', async () => {
+                await signer.request({ method: 'wallet_addFunds', params: [{ chainId: 1 }] });
+
+                const [{ data }] = (mockUIHandler.request as Mock).mock.calls[0];
+                expect(data).not.toHaveProperty('token');
+            });
+
             // Both keys together: chainId says where the QR points, chains says
             // what the stack offers, so an explicit chainId is not overridden.
             it('keeps an explicit chainId alongside chains', async () => {

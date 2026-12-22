@@ -612,7 +612,10 @@ export namespace addFunds {
      * that is the one the QR pins when no `chainId` comes with it.
      */
     chains?: number[];
-    /** Symbol of the coin a purchase starts on, where the wallet offers buying. */
+    /**
+     * Symbol of the only coin the user can buy, where the wallet offers buying.
+     * Leave it out unless the user chose one.
+     */
     token?: string;
   };
 

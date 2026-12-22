@@ -34,8 +34,9 @@ export interface NormalizedAddFundsParams {
      */
     chains?: `0x${string}`[];
     /**
-     * The coin a purchase starts on, as a symbol. Only a default: it filters
-     * neither deposits nor what can be bought. Absent when the dapp named none.
+     * The coin the user chose to buy, as a symbol. A purchase is locked to it on
+     * the request's chain; deposits are not filtered. Absent when the dapp named
+     * none, and never filled in with a default.
      */
     token?: string;
 }

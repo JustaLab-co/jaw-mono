@@ -466,6 +466,12 @@ export class AppSpecificSigner extends JAWSigner {
                 // meant to keep showing every chain the address works on.
                 const chains = addFunds?.chains?.map(ensureIntNumber) ?? (addFunds?.chainId ? [chainId] : undefined);
 
+                // Told to the screen for the same reason: the filled-in chain
+                // must not be shown as one the dapp chose. A token counts as a
+                // choice, because a purchase is locked to it on this chain.
+                const anyChain =
+                    addFunds?.chainId === undefined && addFunds?.token === undefined && chains?.length !== 1;
+
                 const uiRequest: AddFundsUIRequest = {
                     id: crypto.randomUUID(),
                     type: 'wallet_addFunds',
@@ -478,6 +484,7 @@ export class AppSpecificSigner extends JAWSigner {
                         address: resolveDestination(this.accounts),
                         chainId,
                         chains,
+                        ...(anyChain && { anyChain }),
                         ...(addFunds?.token !== undefined && { token: addFunds.token }),
                     },
                 };

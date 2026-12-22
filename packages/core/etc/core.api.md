@@ -111,6 +111,7 @@ export interface AddFundsUIRequest extends BaseUIRequest {
     data: {
         address: Address;
         chainId: number;
+        anyChain?: true;
         chains?: number[];
         token?: string;
     };
