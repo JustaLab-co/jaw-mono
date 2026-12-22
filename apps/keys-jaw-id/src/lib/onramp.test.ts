@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keysOnramp, popupOnramp } from './onramp';
 
+// Read once on import. A developer's .env.local may point it at another backend.
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_ONRAMP_API_URL', ''));
+
 const ACCOUNT_PAGE = 'https://my.jaw.id';
 const PREFERENCE = { provider: 'moonpay' };
 const OFFER = {

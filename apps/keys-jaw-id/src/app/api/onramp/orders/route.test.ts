@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// Read once on import. A developer's .env.local may point it at another backend.
+vi.hoisted(() => vi.stubEnv('NEXT_PUBLIC_ONRAMP_API_URL', ''));
 const kv = vi.hoisted(() => ({ count: vi.fn() }));
 vi.mock('../../../../lib/link-kv', () => ({ linkKv: () => kv }));
 
