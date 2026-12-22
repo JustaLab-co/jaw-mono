@@ -82,6 +82,12 @@ describe('the keys onramp client', () => {
     expect(init.headers).toEqual({ 'x-api-key': 'app-key', 'x-dapp-origin': ACCOUNT_PAGE });
   });
 
+  it('asks about no chain in particular when none was named', async () => {
+    reply({ result: { data: { available: true } } });
+    await keysOnramp({ apiKey: 'k' }).isAvailable({ address: OFFER.address, chainIds: [8453, 1] });
+    expect(Object.fromEntries(new URL(fetched.mock.calls[0][0]).searchParams)).toEqual({ chainIds: '8453,1' });
+  });
+
   it('is not available without a clear yes', async () => {
     const client = keysOnramp({ apiKey: 'k' });
     reply({ result: { data: { available: 'yes' } } });

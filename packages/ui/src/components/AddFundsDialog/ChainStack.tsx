@@ -125,7 +125,7 @@ export function ChainStack({ activeChainId, chains, apiKey, maxShown = MAX_SHOWN
           </TooltipTrigger>
           {/* Names what the count hides, so the collapsed chains are still
               discoverable rather than being an unexplained number. */}
-          <TooltipContent>{ordered.slice(MAX_SHOWN).map(chainName).join(', ')}</TooltipContent>
+          <TooltipContent>{ordered.slice(maxShown).map(chainName).join(', ')}</TooltipContent>
         </Tooltip>
       )}
     </span>

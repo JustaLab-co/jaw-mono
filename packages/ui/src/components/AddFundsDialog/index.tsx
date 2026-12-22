@@ -91,7 +91,7 @@ export const AddFundsDialog = ({
   } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
   const name = pinnedChainId === undefined ? plainName : chainScopedName;
 
-  const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, chains, token });
+  const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, anyChain, chains, token });
   const buyLine = BUY_LINE[phase];
   // The buy button and its status line take room the card's height cap does not
   // give back, so the rest tightens to keep the address in view without a

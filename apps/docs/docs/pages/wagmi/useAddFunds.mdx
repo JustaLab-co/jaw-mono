@@ -56,7 +56,7 @@ When calling `mutate()`, you can optionally pass an object with the following pr
 
 Type: `number`
 
-Chain the QR code pins via EIP-681, and on its own the only chain offered — `chainId: base.id` shows Base and nothing else. Defaults to the first entry of `chains`, then the connected chain. Nothing is sent, so the connector does not need to be on this chain.
+Chain the QR code pins via EIP-681, and on its own the only chain offered — `chainId: base.id` shows Base and nothing else. Without it, the QR code names a chain only when `chains` has a single entry; otherwise it holds just the address. Nothing is sent, so the connector does not need to be on this chain.
 
 ### chains (optional)
 
@@ -64,7 +64,7 @@ Type: `number[]`
 
 Chains your app accepts deposits on. The chain row on the screen shows exactly these instead of every chain the address works on.
 
-Worth sending whenever your app only credits deposits on certain networks: the default is true of a smart account, but it invites a deposit your app will not see. Order it with your primary chain first — that is the one the QR code pins when no `chainId` comes with it. An empty array is rejected rather than read as "no preference".
+Worth sending whenever your app only credits deposits on certain networks: the default is true of a smart account, but it invites a deposit your app will not see. With several entries the QR code names no chain, so send `chainId` too if deposits must go to one. An empty array is rejected rather than read as "no preference".
 
 If you pass `chainId` as well, it must be one of `chains` — a QR code pinned to a chain your own list excludes is rejected rather than resolved silently.
 

@@ -80,14 +80,26 @@ describe('POST /api/onramp/orders', () => {
     { ...BODY, address: '0x123' },
     { ...BODY, chainIds: [] },
     { ...BODY, chainIds: ['8453'] },
-    { ...BODY, chainIds: Array.from({ length: 65 }, (_, i) => i + 1) },
+    { ...BODY, chainIds: Array.from({ length: 51 }, (_, i) => i + 1) },
     { ...BODY, chainId: -1 },
     { ...BODY, token: '<b>' },
+    // A locked coin with no network could be bought on another one than the user meant.
+    { ...BODY, chainId: undefined, token: 'USDC' },
     { ...BODY, tokens: [] },
     { ...BODY, tokens: ['USDC', 5] },
   ])('refuses a malformed order: %j', async (body) => {
     expect((await post(body)).status).toBe(400);
     expect(backend).not.toHaveBeenCalled();
+  });
+
+  it('makes an order that names no chain', async () => {
+    answers(ORDER);
+    expect((await post({ ...BODY, chainId: undefined })).status).toBe(201);
+    expect(JSON.parse(backend.mock.calls[0][1].body)).toEqual({
+      address: ADDRESS,
+      chainIds: BODY.chainIds,
+      source: 'keys',
+    });
   });
 
   it('refuses a body that is too large', async () => {

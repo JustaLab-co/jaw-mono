@@ -52,8 +52,10 @@ function orderOf(text: string) {
   }
   const { address, chainId, chainIds, token, tokens } = body ?? {};
   if (typeof address !== 'string' || !isAddress(address, { strict: false })) return null;
-  if (!isChainId(chainId) || !isListOf(chainIds, isChainId)) return null;
-  if (token !== undefined && !isSymbol(token)) return null;
+  if (chainId !== undefined && !isChainId(chainId)) return null;
+  if (!isListOf(chainIds, isChainId)) return null;
+  // A coin the user is locked to is locked on its network, so one without the other is refused.
+  if (token !== undefined && (!isSymbol(token) || chainId === undefined)) return null;
   if (tokens !== undefined && !isListOf(tokens, isSymbol)) return null;
   return { address, chainId, chainIds, token, tokens };
 }

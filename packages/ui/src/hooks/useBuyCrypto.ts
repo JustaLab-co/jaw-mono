@@ -6,8 +6,8 @@ export type OnrampOrderStatus = 'LINK_ISSUED' | 'PENDING' | 'PROCESSING' | 'COMP
 /** What the screen offers to buy, and into which account. */
 export interface OnrampOffer {
   address: string;
-  /** With `token`, the chain that coin is bought on. Without one, only where the purchase starts. */
-  chainId: number;
+  /** The chain that was named, or absent. With `token`, the only chain that coin is bought on. */
+  chainId?: number;
   /** The chains the user may buy on. A `token` narrows them to `chainId`. */
   chainIds: number[];
   /** Locks the purchase to this coin on `chainId`, so it is sent only when the user chose one. */
@@ -48,7 +48,10 @@ const MAINNET_IDS = MAINNET_CHAINS.map((c) => c.id);
 export interface UseBuyCryptoOptions {
   client?: OnrampClient;
   address: string;
+  /** The chain the wallet is on, which may be only a default. */
   chainId: number;
+  /** Set when nobody named a chain or a token, so `chainId` is not sent as if somebody had. */
+  anyChain?: boolean;
   /** The chains the screen takes deposits on; every mainnet when absent. */
   chains?: number[];
   token?: string;
@@ -58,12 +61,14 @@ export interface UseBuyCryptoOptions {
  * The purchase behind the add funds screen's "Buy crypto" button. The payment happens in another
  * tab while this screen stays open and reads how it went.
  */
-export function useBuyCrypto({ client, address, chainId, chains, token }: UseBuyCryptoOptions) {
+export function useBuyCrypto({ client, address, chainId, anyChain, chains, token }: UseBuyCryptoOptions) {
   const [phase, setPhase] = useState<BuyPhase>('hidden');
   const [order, setOrder] = useState<OnrampOrder | null>(null);
   /** Set when the browser refused the tab, so the user can open it with a tap of their own. */
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const openingRef = useRef(false);
+  /** A payment was started on the order and is not settled. An identity check can hold it past the link's life. */
+  const unsettledRef = useRef(false);
   const mountedRef = useRef(true);
 
   // A list the host rebuilds on every render must not ask again.
@@ -74,11 +79,11 @@ export function useBuyCrypto({ client, address, chainId, chains, token }: UseBuy
   const offer = useCallback(
     (): OnrampOffer => ({
       address,
-      chainId,
+      ...(!anyChain && { chainId }),
       chainIds: chainKey.split(',').map(Number),
       ...(token !== undefined && { token }),
     }),
-    [address, chainId, chainKey, token]
+    [address, chainId, anyChain, chainKey, token]
   );
 
   useEffect(() => {
@@ -91,6 +96,7 @@ export function useBuyCrypto({ client, address, chainId, chains, token }: UseBuy
   useEffect(() => {
     setPhase('hidden');
     setOrder(null);
+    unsettledRef.current = false;
     setBlockedUrl(null);
     if (!offered || !client) return;
     let active = true;
@@ -113,10 +119,13 @@ export function useBuyCrypto({ client, address, chainId, chains, token }: UseBuy
     if (tab) tab.opener = null;
     try {
       // An order that was not paid stays open, so a second try does not use up another one.
-      const reusable = order && phase !== 'completed' && Date.parse(order.expiresAt) > Date.now() ? order : null;
+      // One with a payment still to settle is kept past its link's life, or the user could pay twice.
+      const live = !!order && (unsettledRef.current || Date.parse(order.expiresAt) > Date.now());
+      const reusable = live && phase !== 'completed' ? order : null;
       if (!reusable) {
         // Dropped before the next one exists, so nothing can read or open the old one again.
         setOrder(null);
+        unsettledRef.current = false;
         setPhase('opening');
       }
       const next = reusable ?? (await client.createOrder(offer()));
@@ -150,6 +159,7 @@ export function useBuyCrypto({ client, address, chainId, chains, token }: UseBuy
       try {
         const status = await client.orderStatus(order.orderId, address);
         if (!active || openingRef.current) return;
+        unsettledRef.current = status === 'PENDING' || status === 'PROCESSING';
         setPhase(PHASE_OF[status]);
         if (status === 'EXPIRED') setOrder(null);
       } catch (err) {

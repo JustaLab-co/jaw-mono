@@ -123,12 +123,12 @@ describe('Buy crypto on the add funds screen', () => {
     });
   });
 
-  // A token locks the purchase to it, so a default must never be sent as one.
-  it('sends the starting chain but no token when none was named', async () => {
+  // The wallet's default is not a choice, so it must never be sent as one.
+  it('sends neither a chain nor a token when none was named', async () => {
     const onramp = client();
     await show({ onramp, anyChain: true, chains: [BASE, 10] });
     await tap('Buy crypto');
-    const offer = { address: ADDRESS, chainId: BASE, chainIds: [BASE, 10] };
+    const offer = { address: ADDRESS, chainIds: [BASE, 10] };
     expect(onramp.isAvailable.mock.calls).toEqual([[offer]]);
     expect(onramp.createOrder.mock.calls).toEqual([[offer]]);
   });
@@ -245,6 +245,30 @@ describe('Buy crypto on the add funds screen', () => {
     status = 'EXPIRED';
     await later(5_000);
     expect(line()).toBe('');
+    await tap('Buy crypto');
+    expect(onramp.createOrder).toHaveBeenCalledTimes(2);
+  });
+
+  // An identity check can hold a payment past the hour its link lives.
+  it('never sells a second order while a payment is pending, even once its link expired', async () => {
+    const onramp = client();
+    await show({ onramp });
+    await buyUntil('PENDING');
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
+
+    await tap('Buy crypto');
+    expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+
+    status = 'COMPLETED';
+    await later(5_000);
+    expect(line()).toMatch(/purchase complete/i);
+  });
+
+  it('makes a new order when the link expired unpaid', async () => {
+    const onramp = client();
+    await show({ onramp });
+    await buyUntil('LINK_ISSUED');
+    vi.setSystemTime(Date.now() + 2 * 3_600_000);
     await tap('Buy crypto');
     expect(onramp.createOrder).toHaveBeenCalledTimes(2);
   });

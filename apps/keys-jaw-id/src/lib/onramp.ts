@@ -7,7 +7,8 @@ export const ONRAMP_API_URL = process.env.NEXT_PUBLIC_ONRAMP_API_URL || 'https:/
 const ONRAMP_ORIGINS: readonly string[] = ['https://my.jaw.id'];
 
 const SYMBOL = /^[A-Za-z0-9.]{1,12}$/;
-const MAX_ITEMS = 64;
+/** The most the backend takes in one list. */
+const MAX_ITEMS = 50;
 
 export const isSymbol = (value: unknown): value is string => typeof value === 'string' && SYMBOL.test(value);
 export const isListOf = <T>(value: unknown, is: (item: unknown) => item is T): value is T[] =>
@@ -48,7 +49,8 @@ export function keysOnramp({
     // which the backend reads from the IP that calls it.
     async isAvailable({ chainIds, chainId, token }) {
       if (!apiKey) return false;
-      const query = new URLSearchParams({ chainIds: chainIds.join(','), chainId: String(chainId) });
+      const query = new URLSearchParams({ chainIds: chainIds.join(',') });
+      if (chainId !== undefined) query.set('chainId', String(chainId));
       if (token) query.set('token', token);
       if (tokens) query.set('tokens', tokens.join(','));
       const res = await fetch(`${ONRAMP_API_URL}/availability?${query}`, {
