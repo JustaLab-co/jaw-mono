@@ -9,7 +9,8 @@ import { callOnramp, overIpLimit, readCapped, refuse, reply } from '../../../../
 export const dynamic = 'force-dynamic';
 
 const MAX_BYTES = 4096;
-const PER_HOUR = { name: 'create', max: 20, windowSeconds: 3600 };
+// A day, like the backend's own cap: an hourly limit would let one visitor use that cap up over a day.
+const PER_DAY = { name: 'create', max: 20, windowSeconds: 24 * 3600 };
 
 const isChainId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
@@ -21,7 +22,7 @@ export async function POST(request: Request) {
   const order = orderOf(text);
   if (!order) return refuse(400);
 
-  const limited = await overIpLimit(request, PER_HOUR);
+  const limited = await overIpLimit(request, PER_DAY);
   if (limited) return logged(limited);
 
   const { status, data } = await callOnramp('/link', {

@@ -128,6 +128,29 @@ describe('POST /api/onramp/orders', () => {
     expect(backend).not.toHaveBeenCalled();
   });
 
+  it('lets one IP make no more than 20 orders in a day, however it spreads them', async () => {
+    const counts = new Map<string, number>();
+    kv.count.mockImplementation(async (key: string) => {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return counts.get(key);
+    });
+    backend.mockImplementation(async () => Response.json({ result: { data: ORDER } }, { status: 201 }));
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T00:00:00Z') });
+    try {
+      let made = 0;
+      for (let hour = 0; hour < 24; hour++) {
+        vi.setSystemTime(new Date('2026-12-22T00:00:00Z').getTime() + hour * 3_600_000);
+        for (let i = 0; i < 20; i++) if ((await post(BODY)).status === 201) made++;
+      }
+      expect(made).toBe(20);
+
+      vi.setSystemTime(new Date('2026-12-23T00:00:00Z'));
+      expect((await post(BODY)).status).toBe(201);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('makes no order when the limit cannot be checked', async () => {
     kv.count.mockRejectedValue(new Error('kv down'));
     expect((await post(BODY)).status).toBe(503);
