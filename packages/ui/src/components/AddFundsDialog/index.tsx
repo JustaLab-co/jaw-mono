@@ -9,19 +9,31 @@ import { IdentityAvatar } from '../IdentityAvatar';
 import { QrCode } from './QrCode';
 import { ChainStack } from './ChainStack';
 import { ChainIcon } from './ChainIcon';
+import { useBuyCrypto, type BuyPhase } from '../../hooks/useBuyCrypto';
 import { useChainIcons } from '../../hooks/useChainIcons';
 import { useReverseIdentity } from '../../hooks/useReverseIdentity';
 import { eip681Uri } from '../../utils/eip681';
 import { isSafeImageUrl } from '../../utils/safeUrl';
 import type { AddFundsDialogProps } from './types';
 
+const BUY_LINE: Partial<Record<BuyPhase, string>> = {
+  waiting: 'Finish paying in the other tab. This screen shows how it went.',
+  processing: 'Payment received. Your crypto is on its way.',
+  completed: 'Purchase complete. The crypto was sent to this wallet.',
+  declined: 'Payment declined. You can try again.',
+  failed: 'Buying is not available right now. Try again in a minute.',
+};
+
 /**
  * The Add Funds screen: where to send funds, and on which chains.
  *
- * Receive-only by design. There is no fiat rail, no third-party frame, and
- * nothing here reads a balance — the money usually arrives after the user has
- * closed this and gone to an exchange, so a "waiting" state would mostly be
- * wrong. Closing is the normal finish, which is why the only action is Done.
+ * For a deposit there is no "waiting" state, because the money usually arrives
+ * after the user has closed this and gone to an exchange. Closing is the normal
+ * finish, which is why Done is always there.
+ *
+ * A host that hands in `onramp` also gets a "Buy crypto" button. The payment
+ * runs in another tab, never in a frame here, and only that purchase is
+ * followed on this screen.
  */
 export const AddFundsDialog = ({
   open,
@@ -34,6 +46,8 @@ export const AddFundsDialog = ({
   appName,
   appLogoUrl,
   origin,
+  onramp,
+  token,
   onDone,
 }: AddFundsDialogProps) => {
   const chainName = SUPPORTED_CHAINS.find((c) => c.id === chainId)?.name ?? `Chain ${chainId}`;
@@ -53,6 +67,9 @@ export const AddFundsDialog = ({
   // suffixes the display name with `@<chainlabel>`, and `alice.eth@base`
   // resolves nowhere for a sender pasting it into a send field.
   const { name, plainName, avatar } = useReverseIdentity(address, chainId, mainnetRpcUrl);
+
+  const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, chains, token });
+  const buyLine = BUY_LINE[phase];
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
@@ -183,7 +200,37 @@ export const AddFundsDialog = ({
           </div>
         </div>
 
-        <div className="border-border/40 flex-none border-t px-6 pb-5 pt-3">
+        <div className="border-border/40 flex flex-none flex-col gap-2 border-t px-6 pb-5 pt-3">
+          {phase !== 'hidden' && (
+            <>
+              {buyLine && (
+                <p
+                  role="status"
+                  className={`${phase === 'declined' || phase === 'failed' ? 'text-destructive' : phase === 'completed' ? 'text-success' : 'text-muted-foreground'} text-body-xs text-center`}
+                >
+                  {buyLine}
+                </p>
+              )}
+              {blockedUrl && (
+                <a
+                  href={blockedUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-foreground text-body-xs text-center underline"
+                >
+                  Open the payment page
+                </a>
+              )}
+              <Button
+                variant="outline"
+                onClick={buy}
+                disabled={phase === 'opening' || phase === 'processing'}
+                className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+              >
+                Buy crypto
+              </Button>
+            </>
+          )}
           <Button onClick={onDone} className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1">
             Done
           </Button>

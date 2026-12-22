@@ -4,6 +4,7 @@ export * from './useChainIconURI';
 // Named, not `export *`: the cache clear beside it is for this package's own
 // tests, and a consumer that called it would empty the icons of the whole app.
 export { useChainIcons, type ChainIconMap } from './useChainIcons';
+export type { OnrampClient, OnrampOffer, OnrampOrder, OnrampOrderStatus } from './useBuyCrypto';
 export * from './useReverseIdentity';
 export * from './useAddressIdentities';
 export * from './useFeeTokenPrice';

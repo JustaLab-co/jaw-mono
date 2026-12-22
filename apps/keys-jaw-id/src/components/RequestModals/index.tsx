@@ -33,6 +33,8 @@ export interface RequestModalsProps {
   communicator: PopupCommunicator;
   apiKey: string | undefined;
   currentOrigin: string | null;
+  /** What the app asked for on the add funds screen, unchecked. */
+  onrampPreference?: unknown;
   /**
    * The parsed transaction, or null when the pending request is not one. Parsed
    * by the parent when the request arrives — doing it here would mean reporting
@@ -82,6 +84,7 @@ function RequestModal({
   communicator,
   apiKey,
   currentOrigin,
+  onrampPreference,
   txData,
   setPhase,
   setError,
@@ -424,6 +427,7 @@ function RequestModal({
         // per-request origin meant a cold cache and a null address on the first
         // render of every request.
         origin={currentOrigin || undefined}
+        onrampPreference={onrampPreference}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
         // The only failure this screen has: it cannot show an address at all.

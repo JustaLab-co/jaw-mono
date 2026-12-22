@@ -1,3 +1,5 @@
+import type { OnrampClient } from '../../hooks/useBuyCrypto';
+
 export interface AddFundsDialogProps {
   open: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -23,6 +25,10 @@ export interface AddFundsDialogProps {
   /** Nullable because the handler config carries an explicit "no logo" as null. */
   appLogoUrl?: string | null;
   origin?: string;
+  /** Offers buying crypto. Absent, the screen only takes deposits. */
+  onramp?: OnrampClient;
+  /** The coin a purchase starts on. */
+  token?: string;
   /**
    * The user is done. Deposits land off-app, so this is a normal finish rather
    * than a rejection, and the request resolves null.

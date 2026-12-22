@@ -17,6 +17,7 @@ import {
 } from '@jaw.id/core';
 import { useAuth } from '../../hooks';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { popupOnramp } from '../../lib/onramp';
 
 export interface AddFundsModalProps {
   /** The dapp's raw params, validated here before anything renders. */
@@ -24,6 +25,8 @@ export interface AddFundsModalProps {
   chain?: Chain;
   apiKey?: string;
   origin?: string;
+  /** The app's onramp preference, unchecked. */
+  onrampPreference?: unknown;
   appName?: string;
   appLogoUrl?: string;
   /** The user is done. Deposits land off-app, so this resolves the request with null. */
@@ -45,6 +48,7 @@ export const AddFundsModal = ({
   chain,
   apiKey,
   origin,
+  onrampPreference,
   appName,
   appLogoUrl,
   onDone,
@@ -69,6 +73,11 @@ export const AddFundsModal = ({
   }, [params]);
 
   const prodApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
+
+  const onramp = useMemo(
+    () => popupOnramp({ origin, preference: onrampPreference, apiKey: prodApiKey }),
+    [origin, onrampPreference, prodApiKey]
+  );
 
   const mainnetRpcUrl = prodApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${prodApiKey}` : `${JAW_RPC_URL}?chainId=1`;
 
@@ -171,6 +180,8 @@ export const AddFundsModal = ({
       address={resolveDestination([sessionAccount as Address])}
       chainId={chainId}
       chains={chains}
+      token={addFunds.token}
+      onramp={onramp}
       mainnetRpcUrl={mainnetRpcUrl}
       apiKey={prodApiKey}
       origin={origin}

@@ -56,6 +56,7 @@ import { useRefuseOnce } from '../hooks/useRefuseOnce';
 import { swapDestinationOf } from '../utils/swapDestination';
 import { ConnectDialog } from '../components/ConnectDialog';
 import { AddFundsDialog } from '../components/AddFundsDialog';
+import type { OnrampClient } from '../hooks/useBuyCrypto';
 import { ResponsiveDialogAnchor } from '../components/DialogPresentation';
 import { type FeeTokenOption } from '../components/FeeTokenSelector';
 import { type LocalStorageAccount, type CreatedAccountData } from '../components/OnboardingDialog/types';
@@ -195,6 +196,8 @@ export interface ReactUIHandlerOptions {
    * anything it throws is ignored: it can never stop the account from connecting.
    */
   readonly onAccountCreated?: () => void;
+  /** Sells crypto on the add funds screen. Absent, that screen only takes deposits. */
+  readonly onramp?: OnrampClient;
 }
 
 /**
@@ -236,6 +239,7 @@ export class ReactUIHandler implements UIHandler {
   private originLabel?: string;
   private expectedAccount?: string;
   private onAccountCreated?: () => void;
+  private onramp?: OnrampClient;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
   private dismissers = new Set<() => void>();
@@ -245,6 +249,7 @@ export class ReactUIHandler implements UIHandler {
     this.originLabel = options?.originLabel;
     this.expectedAccount = options?.expectedAccount;
     this.onAccountCreated = options?.onAccountCreated;
+    this.onramp = options?.onramp;
   }
 
   /**
@@ -747,6 +752,7 @@ export class ReactUIHandler implements UIHandler {
             key={request.id}
             request={request as AddFundsUIRequest}
             onApprove={onApprove}
+            onramp={this.onramp}
             apiKey={this.config.apiKey}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
@@ -3136,12 +3142,14 @@ function SiweDialogWrapper({
 function AddFundsDialogWrapper({
   request,
   onApprove,
+  onramp,
   apiKey,
   appName,
   appLogoUrl,
 }: {
   request: AddFundsUIRequest;
   onApprove: (data: unknown) => void;
+  onramp?: OnrampClient;
   apiKey?: string;
   appName?: string;
   appLogoUrl?: string | null;
@@ -3162,6 +3170,8 @@ function AddFundsDialogWrapper({
       address={request.data.address}
       chainId={request.data.chainId}
       chains={request.data.chains}
+      token={request.data.token}
+      onramp={onramp}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
       appName={appName}
