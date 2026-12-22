@@ -20,6 +20,7 @@ const ETHEREUM = 1;
 
 const BUY_LINE: Partial<Record<BuyPhase, string>> = {
   waiting: 'Finish paying in the other tab. This screen shows how it went.',
+  checking: 'Your payment is being checked. This can take a while.',
   processing: 'Payment received. Your crypto is on its way.',
   completed: 'Purchase complete. The crypto was sent to this wallet.',
   declined: 'Payment declined. You can try again.',
@@ -258,7 +259,7 @@ export const AddFundsDialog = ({
               )}
               <Button
                 onClick={buy}
-                disabled={phase === 'opening' || phase === 'processing'}
+                disabled={phase === 'opening' || phase === 'checking' || phase === 'processing'}
                 className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
               >
                 {BUY_LABEL[phase] ?? 'Buy crypto'}

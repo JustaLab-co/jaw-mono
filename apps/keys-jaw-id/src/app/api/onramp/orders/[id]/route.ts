@@ -31,5 +31,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const { status, data } = await callOnramp(`/orders/${id}`, { headers: { 'x-onramp-account': address } });
   if (!data) return refuse(status);
   if (typeof data.status !== 'string' || !Object.hasOwn(STATUSES, data.status)) return refuse(502);
-  return reply({ status: data.status }, 200);
+  // The count alone, so the screen can tell a new failed payment from the last one.
+  return reply({ status: data.status, attempts: Array.isArray(data.attempts) ? data.attempts.length : 0 }, 200);
 }

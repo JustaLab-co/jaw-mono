@@ -116,13 +116,85 @@ describe('the keys onramp client', () => {
   });
 
   it('reads the status of an order for its account', async () => {
-    reply({ status: 'PROCESSING' });
-    await expect(keysOnramp({ apiKey: 'k' }).orderStatus(ORDER.orderId, OFFER.address)).resolves.toBe('PROCESSING');
+    const state = { status: 'PROCESSING', attempts: 1 };
+    reply(state);
+    await expect(keysOnramp({ apiKey: 'k' }).orderStatus(ORDER.orderId, OFFER.address)).resolves.toEqual(state);
     expect(fetched.mock.calls[0][0]).toBe(`/api/onramp/orders/${ORDER.orderId}?address=${OFFER.address}`);
+  });
+
+  // Otherwise one kept order the backend lost would stop this account from ever buying again.
+  it('reads an order the backend does not hold as expired', async () => {
+    reply({}, 404);
+    await expect(keysOnramp({ apiKey: 'k' }).orderStatus(ORDER.orderId, OFFER.address)).resolves.toMatchObject({
+      status: 'EXPIRED',
+    });
   });
 
   it('fails when the status cannot be read', async () => {
     reply({}, 502);
     await expect(keysOnramp({ apiKey: 'k' }).orderStatus(ORDER.orderId, OFFER.address)).rejects.toThrow('502');
+  });
+});
+
+describe('the order kept in the browser', () => {
+  const order = {
+    orderId: ORDER.orderId,
+    openUrl: 'https://api.justaname.id/proxy/v2/onramp/open/abc_-123',
+    expiresAt: '2026-12-22T15:00:00.000Z',
+  };
+  let store: Map<string, string>;
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    });
+  });
+
+  it('is there for every tab, however the account is spelled, and for no other account', () => {
+    keysOnramp({ apiKey: 'k' }).saveOrder(OFFER, order);
+    const otherTab = keysOnramp({ apiKey: 'k' });
+    expect(otherTab.savedOrder({ ...OFFER, address: OFFER.address.toLowerCase() })).toEqual({ ...order, fits: true });
+    expect(otherTab.savedOrder({ ...OFFER, address: `0x${'1'.repeat(40)}` })).toBeNull();
+  });
+
+  it.each([
+    ['another coin', undefined, { ...OFFER, token: 'USDC' }],
+    ['another network', undefined, { ...OFFER, chainId: 1 }],
+    ['fewer networks', undefined, { ...OFFER, chainIds: [8453] }],
+    ['an app that allows fewer coins', ['ETH'], OFFER],
+  ])('does not fit %s', (_what, tokens, offer) => {
+    keysOnramp({ apiKey: 'k' }).saveOrder(OFFER, order);
+    expect(keysOnramp({ apiKey: 'k', tokens }).savedOrder(offer)).toEqual({ ...order, fits: false });
+  });
+
+  it('is forgotten only while it is still the last one', () => {
+    const client = keysOnramp({ apiKey: 'k' });
+    client.saveOrder(OFFER, order);
+    client.forgetOrder(OFFER.address, 'an-older-order');
+    expect(client.savedOrder(OFFER)).not.toBeNull();
+    client.forgetOrder(OFFER.address, order.orderId);
+    expect(client.savedOrder(OFFER)).toBeNull();
+  });
+
+  it.each(['not json', '5', JSON.stringify({ ...order, openUrl: 'https://evil.example/open/abc' })])(
+    'is ignored when it cannot be trusted: %s',
+    (value) => {
+      const client = keysOnramp({ apiKey: 'k' });
+      client.saveOrder(OFFER, order);
+      store.set([...store.keys()][0], value);
+      expect(client.savedOrder(OFFER)).toBeNull();
+    }
+  );
+
+  it('is none when storage is blocked', () => {
+    const blocked = () => {
+      throw new Error('blocked');
+    };
+    vi.stubGlobal('localStorage', { getItem: blocked, setItem: blocked, removeItem: blocked });
+    const client = keysOnramp({ apiKey: 'k' });
+    client.saveOrder(OFFER, order);
+    expect(client.savedOrder(OFFER)).toBeNull();
   });
 });

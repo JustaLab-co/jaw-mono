@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AddFundsDialog } from '../components/AddFundsDialog';
-import type { OnrampClient, OnrampOrderStatus } from './useBuyCrypto';
+import type { OnrampClient, OnrampOffer, OnrampOrder, OnrampOrderStatus, SavedOrder } from './useBuyCrypto';
 
 vi.mock('./useChainIcons', () => ({ useChainIcons: () => ({}) }));
 vi.mock('./useReverseIdentity', () => ({ useReverseIdentity: () => ({ name: null, plainName: null, avatar: null }) }));
@@ -17,6 +17,10 @@ const BASE_SEPOLIA = 84532;
 let host: HTMLDivElement;
 let root: Root;
 let status: OnrampOrderStatus;
+/** The payments tried on the order, which a new try adds to. */
+let attempts: number;
+/** What the browser keeps, which every screen and tab shares. */
+let saved: SavedOrder | null;
 let tab: {
   opener: unknown;
   closed: boolean;
@@ -31,7 +35,12 @@ const client = (over: Partial<OnrampClient> = {}) => ({
     openUrl: OPEN_URL,
     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   })),
-  orderStatus: vi.fn(async () => status),
+  orderStatus: vi.fn(async () => ({ status, attempts })),
+  savedOrder: vi.fn((_offer: OnrampOffer) => saved),
+  saveOrder: vi.fn((_offer: OnrampOffer, order: OnrampOrder) => void (saved = { ...order, fits: true })),
+  forgetOrder: vi.fn((_address: string, orderId: string) => {
+    if (saved?.orderId === orderId) saved = null;
+  }),
   ...over,
 });
 
@@ -73,6 +82,8 @@ beforeEach(() => {
     }
   );
   status = 'LINK_ISSUED';
+  attempts = 1;
+  saved = null;
   tab = { opener: window, closed: false, location: { replace: vi.fn() }, close: vi.fn() };
   vi.spyOn(window, 'open').mockImplementation(() => tab as unknown as Window);
   host = document.createElement('div');
@@ -241,6 +252,10 @@ describe('Buy crypto on the add funds screen', () => {
     expect(onramp.createOrder).toHaveBeenCalledTimes(1);
     expect(tab.location.replace).toHaveBeenCalledTimes(2);
 
+    // The backend still answers with the first failure while the new payment is entered.
+    await later(9_000);
+    expect(line()).toMatch(/finish paying/i);
+
     status = 'COMPLETED';
     await later(5_000);
     expect(line()).toMatch(/purchase complete/i);
@@ -289,6 +304,171 @@ describe('Buy crypto on the add funds screen', () => {
     vi.setSystemTime(Date.now() + 2 * 3_600_000);
     await tap('Buy crypto');
     expect(onramp.createOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it('says declined again when the new try fails too, even if nothing was read in between', async () => {
+    await show({ onramp: client() });
+    await buyUntil('FAILED');
+    await tap('Try again');
+    attempts = 2;
+    await later(5_000);
+    expect(line()).toMatch(/declined/i);
+  });
+
+  const HOUR = 3_600_000;
+  const hide = () => vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+
+  // Nothing is read while hidden, so the screen does not know yet that a payment is held.
+  it.each<[OnrampOrderStatus, RegExp]>([
+    ['PENDING', /being checked/i],
+    ['PROCESSING', /on its way/i],
+    ['COMPLETED', /purchase complete/i],
+  ])('reads an expired order before replacing it, and keeps it when it is %s', async (next, says) => {
+    const onramp = client();
+    await show({ onramp });
+    await tap('Buy crypto');
+    hide();
+    await later(2 * HOUR);
+    status = next;
+
+    await tap('Buy crypto');
+    expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(line()).toMatch(says);
+  });
+
+  it('makes no new order when the expired one cannot be read', async () => {
+    const onramp = client();
+    await show({ onramp });
+    await tap('Buy crypto');
+    hide();
+    await later(2 * HOUR);
+
+    onramp.orderStatus.mockRejectedValueOnce(new Error('offline'));
+    await tap('Buy crypto');
+    expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+    expect(tab.close).toHaveBeenCalledTimes(1);
+    expect(line()).toMatch(/not available right now/i);
+
+    status = 'EXPIRED';
+    await tap('Buy crypto');
+    expect(onramp.createOrder).toHaveBeenCalledTimes(2);
+  });
+
+  // The link's expiry is checked when the page is opened, so one opened in time can still be paid.
+  it('keeps following an order that expired and was paid after all', async () => {
+    const onramp = client();
+    await show({ onramp });
+    await buyUntil('EXPIRED');
+    expect(line()).toBe('');
+
+    status = 'COMPLETED';
+    await later(35_000);
+    expect(line()).toMatch(/purchase complete/i);
+    expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads an expired order less often', async () => {
+    const onramp = client();
+    await show({ onramp });
+    await buyUntil('EXPIRED');
+    const reads = onramp.orderStatus.mock.calls.length;
+    await later(60_000);
+    expect(onramp.orderStatus.mock.calls.length - reads).toBeLessThanOrEqual(2);
+  });
+
+  // Done, a reload and the same link in a second tab all come down to a new screen.
+  describe('on a new screen, after a purchase was started on an earlier one', () => {
+    const reopen = async (props: Partial<Parameters<typeof AddFundsDialog>[0]> = {}) => {
+      const onramp = client();
+      await show({ onramp });
+      await tap('Buy crypto');
+      await act(async () => root.render(null));
+      return async (next: OnrampOrderStatus) => {
+        status = next;
+        await show({ onramp, ...props });
+        return onramp;
+      };
+    };
+
+    it.each<[OnrampOrderStatus, RegExp]>([
+      ['LINK_ISSUED', /finish paying/i],
+      ['PENDING', /finish paying/i],
+      ['PROCESSING', /on its way/i],
+      ['COMPLETED', /purchase complete/i],
+      ['FAILED', /declined/i],
+    ])('shows how it goes at once when it is %s', async (next, says) => {
+      const onramp = await (await reopen())(next);
+      expect(line()).toMatch(says);
+      expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens the unpaid order again and makes no second one', async () => {
+      const onramp = await (await reopen())('LINK_ISSUED');
+      await tap('Buy crypto');
+      expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+      expect(tab.location.replace).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows a payment in flight where nothing can be bought any more', async () => {
+      const reopened = await reopen({ onramp: client({ isAvailable: vi.fn(async () => false) }) });
+      await reopened('PROCESSING');
+      expect(line()).toMatch(/on its way/i);
+    });
+
+    it('sells another coin when the unpaid order was for a different one', async () => {
+      const reopened = await reopen({ token: 'ETH' });
+      saved!.fits = false;
+      const onramp = await reopened('LINK_ISSUED');
+      expect(line()).toBe('');
+      await tap('Buy crypto');
+      expect(onramp.createOrder).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not sell another coin while the payment is held', async () => {
+      const reopened = await reopen({ token: 'ETH' });
+      saved!.fits = false;
+      const onramp = await reopened('PENDING');
+      await tap('Buy crypto');
+      expect(onramp.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells a result once', async () => {
+      const reopened = await reopen();
+      await reopened('COMPLETED');
+      await act(async () => root.render(null));
+      await reopened('COMPLETED');
+      expect(line()).toBe('');
+      expect(button('Buy crypto')).toBeDefined();
+    });
+
+    it('stops reading an order nobody paid within a day', async () => {
+      const reopened = await reopen();
+      vi.setSystemTime(Date.now() + 26 * HOUR);
+      const onramp = await reopened('EXPIRED');
+      expect(saved).toBeNull();
+      const reads = onramp.orderStatus.mock.calls.length;
+      await later(120_000);
+      expect(onramp.orderStatus).toHaveBeenCalledTimes(reads);
+      expect(button('Buy crypto')).toBeDefined();
+    });
+  });
+
+  // Both screens were open before either tap, so only the tap can find the other's order.
+  it('makes no second order when another tab started a purchase after this screen opened', async () => {
+    const onramp = client();
+    await show({ onramp });
+    saved = {
+      orderId: 'order-0',
+      openUrl: OPEN_URL,
+      expiresAt: new Date(Date.now() + HOUR).toISOString(),
+      fits: true,
+    };
+    status = 'PENDING';
+    await tap('Buy crypto');
+    expect(onramp.createOrder).not.toHaveBeenCalled();
+    expect(onramp.orderStatus).toHaveBeenCalledWith('order-0', ADDRESS);
+    expect(line()).toMatch(/finish paying/i);
   });
 
   it('keeps the last known state when a status read fails', async () => {

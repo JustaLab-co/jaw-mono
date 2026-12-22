@@ -178,7 +178,7 @@ describe('GET /api/onramp/orders/[id]', () => {
     answers({ orderId: ID, status: 'PROCESSING', attempts: [{ txHash: '0x1' }] }, 200);
     const res = await read(ID);
     expect(res.status).toBe(200);
-    await expect(res.json()).resolves.toEqual({ status: 'PROCESSING' });
+    await expect(res.json()).resolves.toEqual({ status: 'PROCESSING', attempts: 1 });
     const [url, init] = backend.mock.calls[0];
     expect(url).toBe(`${API}/orders/${ID}`);
     expect(init.headers).toMatchObject({ 'x-api-key': SECRET, 'x-onramp-account': ADDRESS });

@@ -1,5 +1,5 @@
 import { isAddress } from 'viem';
-import { ONRAMP_API_URL, isListOf, isSymbol } from '../../../../lib/onramp';
+import { isListOf, isOpenUrl, isSymbol } from '../../../../lib/onramp';
 import { callOnramp, overIpLimit, readCapped, refuse, reply } from '../../../../lib/onramp-server';
 
 /**
@@ -9,8 +9,6 @@ import { callOnramp, overIpLimit, readCapped, refuse, reply } from '../../../../
 export const dynamic = 'force-dynamic';
 
 const MAX_BYTES = 4096;
-/** One path segment under the backend's open route: nothing else may be opened in the user's tab. */
-const OPEN_TOKEN = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/;
 const PER_HOUR = { name: 'create', max: 20, windowSeconds: 3600 };
 
 const isChainId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
@@ -34,10 +32,7 @@ export async function POST(request: Request) {
   if (!data) return logged(status);
 
   const { orderId, openUrl, expiresAt } = data;
-  const prefix = `${ONRAMP_API_URL}/open/`;
-  if (typeof openUrl !== 'string' || !openUrl.startsWith(prefix) || !OPEN_TOKEN.test(openUrl.slice(prefix.length))) {
-    return logged(502);
-  }
+  if (!isOpenUrl(openUrl)) return logged(502);
   logged(201);
   return reply({ orderId, openUrl, expiresAt }, 201);
 }
