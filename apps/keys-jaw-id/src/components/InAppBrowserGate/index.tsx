@@ -5,13 +5,11 @@ import {
   browserLink,
   forgetCutOff,
   isInAppBrowser,
-  openAgain,
   phoneOf,
   watchPasskeyPrompts,
   wasCutOff,
   type Phone,
 } from '../../lib/in-app-browser';
-import { startPasskeyTrace } from '../../lib/passkey-trace';
 
 type Offer = { link: string; phone: Phone | undefined; cutOff: boolean };
 
@@ -25,7 +23,6 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
   const [offer, setOffer] = useState<Offer | null>();
 
   useEffect(() => {
-    startPasskeyTrace();
     const { userAgent, maxTouchPoints, credentials } = navigator;
     const { pathname, search, hash, href } = window.location;
     const phone = phoneOf(userAgent, maxTouchPoints);
@@ -37,7 +34,7 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
     // Safari and Chrome on a phone always have this, so without it the sign in screen could only fail.
     const noPasskeys = phone !== undefined && !window.PublicKeyCredential;
     setOffer(cutOff || (whole && (noPasskeys || isInAppBrowser(userAgent))) ? { link: href, phone, cutOff } : null);
-    return phone && credentials ? watchPasskeyPrompts(credentials, link, () => whole && openAgain(href)) : undefined;
+    return phone && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
   }, []);
 
   if (offer === undefined) return <Screen>Loading...</Screen>;

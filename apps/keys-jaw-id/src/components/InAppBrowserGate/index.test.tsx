@@ -8,9 +8,6 @@ vi.mock('@jaw.id/ui', async () => (await import('../../app/cli-bridge/harness-st
 vi.mock('@jaw.id/core', async (original) =>
   (await import('../../app/cli-bridge/harness-state')).coreMock(await original<object>())
 );
-const openAgain = vi.hoisted(() => vi.fn());
-// jsdom cannot reload, so a test opens the address it was given itself.
-vi.mock('../../lib/in-app-browser', async (original) => ({ ...(await original<object>()), openAgain }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers() }));
 
 import CLIBridgePage from '../../app/cli-bridge/page';
@@ -30,7 +27,7 @@ const LONG = '/cli-bridge?session=s1&relay=ws://relay.test';
 let keys: CryptoKeyPair;
 let fragment: string;
 let mounts = 0;
-const nativeGet = vi.fn((): Promise<unknown> => new Promise(() => undefined));
+const nativeGet = vi.fn(() => new Promise(() => undefined));
 
 function browser(userAgent: string) {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
@@ -58,7 +55,6 @@ beforeEach(async () => {
   keys = await generateKeyPair();
   fragment = `pk=${await exportKeyToHexString('public', keys.publicKey)}`;
   created.params = { id: 'abc' };
-  openAgain.mockClear();
   vi.stubGlobal('PublicKeyCredential', class {});
   Object.defineProperty(navigator, 'credentials', {
     configurable: true,
@@ -170,11 +166,11 @@ describe('when the app closes the page under a passkey prompt, as ChatGPT on iPh
   });
 });
 
-describe('when the browser cannot make a passkey', () => {
+describe('when the browser has no passkey support', () => {
   it.each([
     ['iPhone', SAFARI],
     ['Android', CHROME],
-  ])('%s without passkey support never shows the sign in screen', async (_, ua) => {
+  ])('%s never shows the sign in screen', async (_, ua) => {
     browser(ua);
     vi.stubGlobal('PublicKeyCredential', undefined);
     await open(LONG);
@@ -183,40 +179,15 @@ describe('when the browser cannot make a passkey', () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
-  it('a computer without passkey support is left as it was', async () => {
+  it('a computer is left as it was', async () => {
     browser(DESKTOP);
     vi.stubGlobal('PublicKeyCredential', undefined);
     await open(LONG);
     expect(shown()).toBe(false);
   });
-
-  it('an empty answer, as in the Claude app, opens the whole link again on the offer', async () => {
-    browser(SAFARI);
-    await open(LONG);
-    await connect(1, keys);
-    expect(window.location.hash).toBe('');
-    nativeGet.mockResolvedValueOnce(null);
-    await act(async () => void (await navigator.credentials.create({})));
-    expect(openAgain).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}${LONG}#${fragment}`);
-
-    await open(LONG);
-    expect(button('Open in Safari')).toBeDefined();
-  });
 });
 
 describe('in normal Safari and Chrome nothing changes', () => {
-  it.each([
-    ['Safari', SAFARI],
-    ['Chrome on Android', CHROME],
-  ])('%s stays on the page when the owner cancels a prompt', async (_, ua) => {
-    browser(ua);
-    await open(LONG);
-    nativeGet.mockRejectedValueOnce(new DOMException('cancelled', 'NotAllowedError'));
-    await expect(navigator.credentials.create({})).rejects.toThrow('cancelled');
-    expect(openAgain).not.toHaveBeenCalled();
-    expect(shown()).toBe(false);
-  });
-
   it.each([
     ['Safari', SAFARI],
     ['Chrome on Android', CHROME],
