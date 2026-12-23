@@ -34,8 +34,8 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  tearDown();
+afterEach(async () => {
+  await tearDown();
   vi.restoreAllMocks();
 });
 
