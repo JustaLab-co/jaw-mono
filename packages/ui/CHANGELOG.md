@@ -1,3 +1,13 @@
+## 1.28.2 (2026-12-23)
+
+### 🩹 Fixes
+
+- **ui:** add the relay solvers live on ink ([#797](https://github.com/JustaLab-co/jaw-mono/pull/797))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.28.1 (2026-12-23)
 
 ### 🧱 Updated Dependencies
