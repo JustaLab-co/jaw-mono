@@ -11,7 +11,7 @@ import {
   type Phone,
 } from '../../lib/in-app-browser';
 
-type Offer = { link: string; phone: Phone | undefined };
+type Offer = { link: string; phone: Phone | undefined; cutOff: boolean };
 
 /**
  * Stands before an owner link's page. In an in-app browser where passkeys do not work it offers the same link in
@@ -27,19 +27,12 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
     const { pathname, search, hash, href } = window.location;
     const phone = phoneOf(userAgent, maxTouchPoints);
     const link = pathname + search;
-    let live = true;
-    const decide = async () => {
-      // A reload has no key in its address, only a link that was opened does. So a reload is never taken for an app
-      // opening the link again, and there is always a whole link to offer.
-      const blocked = hash.length > 1 && (isInAppBrowser(userAgent) || (!!phone && (await wasCutOff(link))));
-      if (live) setOffer(blocked ? { link: href, phone } : null);
-    };
-    void decide();
-    const stop = phone && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
-    return () => {
-      live = false;
-      stop?.();
-    };
+    // A reload has no key in its address, only a link that was opened does. So a reload is never taken for an app
+    // opening the link again, and there is always a whole link to offer.
+    const whole = hash.length > 1;
+    const cutOff = whole && phone !== undefined && wasCutOff(link);
+    setOffer(cutOff || (whole && isInAppBrowser(userAgent)) ? { link: href, phone, cutOff } : null);
+    return phone && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
   }, []);
 
   if (offer === undefined) return <Screen>Loading...</Screen>;
@@ -55,7 +48,7 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
   );
 }
 
-function OpenInBrowser({ link, phone, onContinue }: Offer & { onContinue: () => void }) {
+function OpenInBrowser({ link, phone, cutOff, onContinue }: Offer & { onContinue: () => void }) {
   const [copy, setCopy] = useState<'copied' | 'blocked'>();
   const href = browserLink(link, phone);
   const name = phone === 'android' ? 'Chrome' : 'Safari';
@@ -80,6 +73,10 @@ function OpenInBrowser({ link, phone, onContinue }: Offer & { onContinue: () => 
         >
           Open in {name}
         </a>
+      )}
+      {cutOff && phone === 'ios' && (
+        // This view is Apple's own, whose toolbar opens the address in Safari, key included.
+        <span className="mt-2 block">If nothing happens, tap the compass button in the toolbar.</span>
       )}
       <button
         type="button"

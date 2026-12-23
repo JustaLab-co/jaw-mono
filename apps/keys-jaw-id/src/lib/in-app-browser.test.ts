@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CUT_OFF_WITHIN_MS,
   REMEMBERED_MS,
+  REOPENED_WITHIN_MS,
   browserLink,
   forgetCutOff,
   isInAppBrowser,
@@ -74,6 +74,7 @@ describe('browserLink', () => {
 
 describe('a passkey prompt cut off by the app closing the page', () => {
   const LINK = '/a/abc';
+  const ASKED = 1_000;
   let settle: { resolve: (v: Credential | null) => void; reject: (e: Error) => void };
   let credentials: CredentialsContainer;
   let native: ReturnType<typeof vi.fn>;
@@ -85,106 +86,67 @@ describe('a passkey prompt cut off by the app closing the page', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  /** Web Locks of one browser, which drops a page's locks when it closes. jsdom has none. */
-  function fakeLocks() {
-    let names: string[] = [];
-    const drop = (name: string) => (names = names.filter((n) => n !== name));
-    const request = async (name: string, work: () => Promise<void>) => {
-      names.push(name);
-      await work();
-      drop(name);
-    };
-    const query = async () => ({ held: names.map((name) => ({ name })) });
-    vi.stubGlobal('navigator', { locks: { request, query } });
-    return { held: () => names, closePage: () => void (names = []) };
-  }
-
-  /** Starts a prompt at 1 000 ms on LINK. */
   const prompt = () => {
-    watchPasskeyPrompts(credentials, LINK, () => 1_000);
+    watchPasskeyPrompts(credentials, LINK, () => ASKED);
     return credentials.get({});
   };
 
-  it.each(['get', 'create'] as const)('is seen when %s never settled', async (ceremony) => {
-    watchPasskeyPrompts(credentials, LINK, () => 1_000);
+  it.each(['get', 'create'] as const)('is seen when the link opens again under %s', (ceremony) => {
+    watchPasskeyPrompts(credentials, LINK, () => ASKED);
     void credentials[ceremony]({});
-    expect(await wasCutOff(LINK, 1_500)).toBe(true);
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
   });
 
-  it('is still seen by the page after the next one, however long the sheet stayed up', async () => {
+  it('is still seen by the page after the next one, however long the sheet stayed up', () => {
     void prompt();
-    expect(await wasCutOff(LINK, 1_500)).toBe(true);
-    expect(await wasCutOff(LINK, 60_000)).toBe(true);
-    expect(await wasCutOff(LINK, 1_000 + REMEMBERED_MS + 1)).toBe(false);
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
+    expect(wasCutOff(LINK, ASKED + 60_000)).toBe(true);
+    expect(wasCutOff(LINK, ASKED + REMEMBERED_MS + 1)).toBe(false);
   });
 
-  it('is not seen once the prompt was answered', async () => {
+  it.each([
+    ['before', false],
+    ['after', true],
+  ])('is seen when the closed page lives on and hears its prompt fail %s the next page loads', async (_, seenFirst) => {
     const asked = prompt();
-    settle.resolve(null);
-    await asked;
-    expect(await wasCutOff(LINK, 1_500)).toBe(false);
+    if (seenFirst) expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
+    settle.reject(new Error('aborted'));
+    await expect(asked).rejects.toThrow('aborted');
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
   });
 
-  it('is not seen once the prompt was dismissed, and the caller gets the same error', async () => {
-    const asked = prompt();
-    const dismissed = new Error('dismissed');
-    settle.reject(dismissed);
-    await expect(asked).rejects.toBe(dismissed);
-    expect(await wasCutOff(LINK, 1_500)).toBe(false);
-  });
-
-  it('is not seen when the link comes back much later', async () => {
+  it.each([
+    ['later than an app would open it', REOPENED_WITHIN_MS + 1],
+    ['before the prompt, in another tab', -1],
+  ])('is not seen by a page opened %s', (_, since) => {
     void prompt();
-    expect(await wasCutOff(LINK, 1_000 + CUT_OFF_WITHIN_MS + 1)).toBe(false);
+    expect(wasCutOff(LINK, ASKED + since)).toBe(false);
   });
 
-  it('is not seen on another link', async () => {
+  it('is not seen on another link', () => {
     void prompt();
-    expect(await wasCutOff('/a/other', 1_500)).toBe(false);
+    expect(wasCutOff('/a/other', ASKED + 500)).toBe(false);
   });
 
-  it('is not seen after it is forgotten', async () => {
+  it('is not seen after it is forgotten', () => {
     void prompt();
     forgetCutOff();
-    expect(await wasCutOff(LINK, 1_500)).toBe(false);
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(false);
   });
 
-  it('is not seen while the prompt is still up in another tab, which holds its lock', async () => {
-    const locks = fakeLocks();
+  it('counts from when the page began to load, not from when its code ran', () => {
+    vi.stubGlobal('performance', { timeOrigin: ASKED + 500 });
     void prompt();
-    expect(locks.held()).toHaveLength(1);
-    expect(await wasCutOff(LINK, 1_500)).toBe(false);
-    settle.resolve(null);
-    await vi.waitFor(() => expect(locks.held()).toHaveLength(0));
+    expect(wasCutOff(LINK)).toBe(true);
   });
 
-  it('is seen once the closing page lets go of the lock', async () => {
-    const locks = fakeLocks();
-    void prompt();
-    setTimeout(locks.closePage, 150);
-    expect(await wasCutOff(LINK, 1_500)).toBe(true);
-  });
-
-  it('is still seen when an older prompt settles after it', async () => {
-    const older = prompt();
-    const { reject } = settle;
-    void credentials.get({});
-    reject(new Error('replaced'));
-    await expect(older).rejects.toThrow('replaced');
-    expect(await wasCutOff(LINK, 1_500)).toBe(true);
-  });
-
-  it('leaves the page working when the browser functions are locked', () => {
-    const locked = Object.freeze({ get: native, create: native }) as unknown as CredentialsContainer;
-    expect(() => watchPasskeyPrompts(locked, LINK)()).not.toThrow();
-  });
-
-  it('hands the browser the same options, in the same tick as the tap', () => {
+  it('hands the browser the same options and its own answer, in the same tick as the tap', () => {
     watchPasskeyPrompts(credentials, LINK);
     const options = { publicKey: {} as PublicKeyCredentialRequestOptions };
-    void credentials.get(options);
+    const answer = credentials.get(options);
     expect(native).toHaveBeenCalledWith(options);
     expect(native.mock.contexts[0]).toBe(credentials);
+    expect(answer).toBe(native.mock.results[0].value);
   });
 
   it('puts the browser functions back', () => {
@@ -192,6 +154,11 @@ describe('a passkey prompt cut off by the app closing the page', () => {
     watchPasskeyPrompts(credentials, LINK)();
     expect(credentials.get).toBe(get);
     expect(credentials.create).toBe(create);
+  });
+
+  it('leaves the page working when the browser functions are locked', () => {
+    const locked = Object.freeze({ get: native, create: native }) as unknown as CredentialsContainer;
+    expect(() => watchPasskeyPrompts(locked, LINK)()).not.toThrow();
   });
 
   it('never breaks a prompt when storage is blocked', async () => {
@@ -202,6 +169,6 @@ describe('a passkey prompt cut off by the app closing the page', () => {
     const asked = prompt();
     settle.resolve(null);
     await expect(asked).resolves.toBeNull();
-    expect(await wasCutOff(LINK, 1_500)).toBe(false);
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(false);
   });
 });

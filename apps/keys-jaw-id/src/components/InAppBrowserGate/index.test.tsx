@@ -34,7 +34,8 @@ function browser(userAgent: string) {
 }
 
 /** Opens a link in a new page: whatever the last page had in memory is gone. */
-async function open(path: string, hash = fragment, strict = false) {
+async function open(path: string, hash = fragment, strict = false, openedAt = Date.now()) {
+  vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(openedAt);
   window.history.replaceState(null, '', path + (hash && `#${hash}`));
   const page = path.startsWith('/a/') ? await ShortLinkPage() : await CLIBridgePage();
   const Wrap = strict ? StrictMode : 'div';
@@ -145,6 +146,14 @@ describe('when the app closes the page under a passkey prompt, as ChatGPT on iPh
     expect(FakeSocket.all).toHaveLength(1);
   });
 
+  it('points at the toolbar button too, in case the link does nothing', async () => {
+    browser(SAFARI);
+    await open(LONG);
+    void navigator.credentials.get({});
+    await open(LONG);
+    expect(host.textContent).toContain('tap the compass button');
+  });
+
   it('"Continue here anyway" is not asked again until another prompt is cut off', async () => {
     browser(SAFARI);
     await open(LONG);
@@ -181,6 +190,17 @@ describe('in normal Safari and Chrome nothing changes', () => {
     await open(LONG, '');
     expect(shown()).toBe(false);
     expect(host.textContent).toContain('This tab lost its link.');
+  });
+
+  it.each([
+    ['Safari', SAFARI],
+    ['Chrome on Android', CHROME],
+  ])('%s never shows it when the owner opens the link again during a prompt', async (_, ua) => {
+    browser(ua);
+    await open(LONG);
+    void navigator.credentials.get({});
+    await open(LONG, fragment, false, Date.now() + 4_000);
+    expect(shown()).toBe(false);
   });
 
   it('desktop leaves the browser passkey functions alone', async () => {
