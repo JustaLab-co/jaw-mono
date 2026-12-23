@@ -4,6 +4,7 @@
 // confirmed through its props, as in the fee refusal test.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
+import { JAW, Mode, type UIRequest } from '@jaw.id/core';
 
 const send = vi.hoisted(() => ({ sendCalls: vi.fn(), sendTransaction: vi.fn() }));
 const markFeeRefused = vi.hoisted(() => vi.fn(() => false));
@@ -11,7 +12,12 @@ vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
   return {
     ...actual,
-    Account: { get: async () => send, getAuthenticatedAddress: () => null },
+    Account: {
+      get: async () => send,
+      getAuthenticatedAddress: () => null,
+      getStoredAccounts: () => [],
+      getCurrentAccount: () => null,
+    },
     handleGetCapabilitiesRequest: async () => ({}),
   };
 });
@@ -89,7 +95,9 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => {
-    for (const handler of handlers.splice(0)) await handler.cleanup();
+    // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
+    for (const handler of handlers.splice(0))
+      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
   });
   await act(async () => undefined);
   vi.useRealTimers();
@@ -174,5 +182,75 @@ describe('ReactUIHandler transaction success', () => {
     expect(answer).toBeUndefined();
     expect(dialog?.isSuccess).toBeFalsy();
     expect(container()).not.toBeNull();
+  });
+
+  // The dialog's modal layer sets pointer-events: none on the body. A host that opens its own Radix
+  // modal the moment the dApp hears would save that as the body's own value and put it back when
+  // its modal closes, leaving the page unclickable. The held dialog takes no clicks, so it hands
+  // them back before it answers.
+  it.each(cases)('for %s, gives the page its clicks back before the dApp hears', async (_name, request) => {
+    const handler = new ReactUIHandler();
+    handlers.push(handler);
+    (handler as unknown as { config: Record<string, unknown> }).config = {
+      apiKey: 'test-key',
+      defaultChainId: 84532,
+      paymasters: {},
+    };
+    let bodyWhenAnswered: string | undefined;
+    await act(async () => {
+      void handler
+        .request(request as Parameters<ReactUIHandler['request']>[0])
+        .then(() => (bodyWhenAnswered = document.body.style.pointerEvents));
+    });
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined());
+    document.body.style.pointerEvents = 'none';
+
+    await act(() => dialog!.onConfirm());
+
+    expect(bodyWhenAnswered).toBe('');
+    expect(dialog?.isSuccess).toBe(true);
+  });
+
+  // With no session the provider sends through a temporary signer and cleans it up as soon as the
+  // request resolves. That cleanup must not cut the tick short.
+  it('holds the tick for a wallet_sendCalls sent without connecting first', async () => {
+    const handler = new ReactUIHandler();
+    handlers.push(handler);
+    const { provider } = JAW.create({
+      apiKey: 'test-key',
+      defaultChainId: 84532,
+      preference: {
+        mode: Mode.AppSpecific,
+        showTestnets: true,
+        // The temporary signer signs in first; that screen is not what this test is about. Its
+        // cleanup goes through to the real handler, as it does in an app.
+        uiHandler: {
+          init: (config) => handler.init(config),
+          request: async <T,>(request: UIRequest) =>
+            request.type === 'wallet_connect'
+              ? { id: request.id, approved: true, data: { accounts: [{ address: FROM }] } as T }
+              : handler.request<T>(request),
+          cleanup: () => handler.cleanup(),
+        },
+      },
+    });
+    let answer: unknown;
+    await act(async () => {
+      void provider
+        .request({
+          method: 'wallet_sendCalls',
+          params: [{ version: '2.0.0', chainId: '0x14a34', from: FROM, calls: [{ to: TO, value: '0x0' }] }],
+        })
+        .then((r) => (answer = r));
+    });
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
+
+    await act(() => dialog!.onConfirm());
+    await vi.waitFor(() => expect(answer).toBeDefined());
+
+    expect(answer).toMatchObject({ id: BATCH });
+    expect(dialog?.isSuccess).toBe(true);
+    expect(container()).not.toBeNull();
+    await vi.waitFor(() => expect(container()).toBeNull(), { timeout: 2000 });
   });
 });

@@ -120,7 +120,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(async () => {
-  await act(async () => handler?.cleanup());
+  await act(async () => (handler as unknown as { pendingTeardown?: () => void } | undefined)?.pendingTeardown?.());
   handler = undefined;
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -161,9 +161,9 @@ describe('ReactUIHandler permission success', () => {
     expect(dialog?.isSuccess).toBe(true);
   });
 
-  // A disconnect cleans the handler up while a dialog may still hold its tick. Its React root
-  // must go with it, not on a timer that outlives the page it rendered into.
-  it('tears a dialog holding its tick down at once when the handler is cleaned up', async () => {
+  // The provider cleans the handler up as soon as a request made through a temporary signer
+  // resolves, and on a disconnect. A dialog holding its tick finishes it, then goes with its root.
+  it('lets a dialog holding its tick finish when the handler is cleaned up, then unmounts it', async () => {
     account.grantPermissions.mockResolvedValue({ permissionsContext: '0x' });
     await open(cases[0][1]);
     vi.useFakeTimers();
@@ -172,6 +172,9 @@ describe('ReactUIHandler permission success', () => {
 
     await act(async () => handler!.cleanup());
 
+    expect(container()).toBe(held);
+    expect(dialog?.isSuccess).toBe(true);
+    await act(async () => vi.advanceTimersByTime(850));
     expect(container()).toBeNull();
     expect(held.childElementCount).toBe(0);
     expect(vi.getTimerCount()).toBe(0);

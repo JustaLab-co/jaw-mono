@@ -250,6 +250,8 @@ export class ReactUIHandler implements UIHandler {
   private onPurchaseChange?: (running: boolean) => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
+  /** The container of the dialog whose teardown is held, so cleanup() leaves it to finish. */
+  private heldContainer: HTMLElement | null = null;
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
 
@@ -390,7 +392,10 @@ export class ReactUIHandler implements UIHandler {
             clearTimeout(holdTimer);
             holdTimer = null;
           }
-          if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
+          if (this.pendingTeardown === cleanup) {
+            this.pendingTeardown = null;
+            this.heldContainer = null;
+          }
           this.dismissers.delete(dismiss);
           setPurchaseRunning(false);
 
@@ -415,8 +420,13 @@ export class ReactUIHandler implements UIHandler {
             // Dialogs with a success tick: resolve the dApp first, then defer teardown so the tick
             // shows. Registered on the handler so the next request can flush it instead
             // of letting it fire underneath a newer dialog.
+            // The held dialog takes no clicks, so give the page its pointer back before the dApp
+            // hears: a host that opens its own Radix modal on the answer would otherwise save
+            // `none` as the body's value and restore it when that modal closes.
+            document.body.style.removeProperty('pointer-events');
             settle({ id: request.id, approved: true, data });
             this.pendingTeardown = cleanup;
+            this.heldContainer = container;
             holdTimer = setTimeout(cleanup, holdMs);
           } else {
             cleanup();
@@ -515,12 +525,13 @@ export class ReactUIHandler implements UIHandler {
   }
 
   async cleanup(): Promise<void> {
-    // A dialog that answered may still be holding its success tick: unmount it now, rather
-    // than on a timer that outlives this handler.
-    this.pendingTeardown?.();
-    // Cleanup any remaining modals
+    // Cleanup any remaining modals. A dialog that has answered and is holding its success tick
+    // is left to finish: a temporary signer cleans up as soon as its request resolves, and
+    // cutting the tick there would hide it for every request made before connecting. Its own
+    // timer unmounts it.
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {
+      if (container === this.heldContainer) return;
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }

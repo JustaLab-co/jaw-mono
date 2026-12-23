@@ -91,7 +91,9 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => {
-    for (const handler of handlers.splice(0)) await handler.cleanup();
+    // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
+    for (const handler of handlers.splice(0))
+      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
   });
   vi.unstubAllGlobals();
   document.body.innerHTML = '';
