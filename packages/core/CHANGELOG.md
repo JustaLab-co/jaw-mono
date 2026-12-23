@@ -1,3 +1,13 @@
+## 1.22.1 (2026-12-23)
+
+### 🩹 Fixes
+
+- **core:** create a passkey when the browser returns no public key (ENGR-1538) ([#794](https://github.com/JustaLab-co/jaw-mono/pull/794))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
 ## 1.22.0 (2026-12-23)
 
 ### 🚀 Features
