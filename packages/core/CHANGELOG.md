@@ -1,3 +1,13 @@
+## 1.22.0 (2026-12-23)
+
+### 🚀 Features
+
+- **core,wagmi:** add an onramp preference and a token to wallet_addFunds (ENGR-1769) ([#788](https://github.com/JustaLab-co/jaw-mono/pull/788))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
 ## 1.21.4 (2026-12-18)
 
 ### 🩹 Fixes
