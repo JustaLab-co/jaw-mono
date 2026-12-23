@@ -7,13 +7,12 @@ const text = (value: string) => Array.from(value, (letter) => letter.charCodeAt(
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 /** A new P-256 passkey as a browser returns it: its SPKI key, and an attestation laid out by WebAuthn §6.1 and §6.5. */
-async function newPasskey() {
+async function newPasskey(id = new Array(20).fill(0x07)) {
     const { publicKey } = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
         'verify',
         'sign',
     ]);
     const point = new Uint8Array(await crypto.subtle.exportKey('raw', publicKey)).slice(1);
-    const id = new Array(20).fill(0x07);
     const authData = [
         ...new Array(32).fill(0x11),
         0x5d,
@@ -89,6 +88,20 @@ describe('creating a passkey', () => {
         const passkey = await createPasskeyUtils('alice', 'example.com', 'JAW');
         expect(passkey).toMatchObject({ credentialId: 'new-passkey', publicKey: key });
         expect(credentials.create.mock.contexts[0]).toBe(credentials);
+    });
+
+    // A wrong key would make an account its passkey cannot control.
+    it.each([
+        ['x', [0x21, 0x58, 0x20]],
+        ['y', [0x22, 0x58, 0x20]],
+    ])('is not misled by a credential id that holds the bytes before %s', async (_, marker) => {
+        const { attestationObject, key } = await newPasskey([...marker, ...new Array(17).fill(0x07)]);
+        const passkey = await create({
+            getPublicKey: () => null,
+            attestationObject,
+            clientDataJSON: new ArrayBuffer(0),
+        });
+        expect(passkey.publicKey).toBe(key);
     });
 
     it('fails when neither holds a P-256 key', async () => {

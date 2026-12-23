@@ -226,29 +226,25 @@ function toBytes(base64url: string): Uint8Array {
 /**
  * Extract the P-256 public key from a CBOR-encoded attestationObject.
  *
- * Uses the same byte-level COSE key extraction pattern as ox's internal fallback
- * (ox/core/internal/webauthn.ts). Searches for COSE key markers 0x21 (x) and
- * 0x22 (y) with CBOR byte-string prefix [key, 0x58, 0x20] and extracts the
- * 32-byte coordinates to construct the uncompressed P-256 point (0x04 + x + y).
+ * In a COSE key, x is 0x21 and y is 0x22, each a CBOR byte string [key, 0x58, 0x20] of 32 bytes, and WebAuthn's
+ * canonical order puts y right after x. Both have to be in place: a credential id is random and can hold one of these
+ * three-byte runs, and a key read from there would make an account its passkey cannot control.
  */
 function extractPublicKeyFromAttestation(data: Uint8Array): `0x${string}` {
     const coordinateLength = 0x20; // 32 bytes per coordinate
-    const cborPrefix = 0x58; // CBOR byte string prefix
+    const markerLength = 3;
+    const isMarker = (key: number, at: number) =>
+        data[at] === key && data[at + 1] === 0x58 && data[at + 2] === coordinateLength;
 
-    const findStart = (key: number): number => {
-        const marker = new Uint8Array([key, cborPrefix, coordinateLength]);
-        for (let i = 0; i < data.length - marker.length; i++) {
-            if (marker.every((byte, j) => data[i + j] === byte)) {
-                return i + marker.length;
-            }
-        }
+    const yOffset = markerLength + coordinateLength;
+    const xMarker = data.findIndex((_, at) => isMarker(0x21, at) && isMarker(0x22, at + yOffset));
+    const xStart = xMarker + markerLength;
+    const yStart = xStart + yOffset;
+    if (xMarker < 0 || yStart + coordinateLength > data.length) {
         throw new PasskeyRegistrationError(
-            `Failed to extract public key from attestationObject: COSE key marker 0x${key.toString(16)} not found`
+            'Failed to extract public key from attestationObject: no COSE key markers 0x21 and 0x22 found'
         );
-    };
-
-    const xStart = findStart(0x21);
-    const yStart = findStart(0x22);
+    }
 
     const publicKey = PublicKey.from(
         new Uint8Array([
