@@ -129,7 +129,7 @@ afterEach(async () => {
 });
 
 describe('ReactUIHandler permission success', () => {
-  it.each(cases)(
+  it.each([cases[0]])(
     'for a %s, answers the dApp first, then holds the success tick',
     async (_mode, request, method, sent) => {
       account[method].mockResolvedValue(sent);
@@ -151,14 +151,21 @@ describe('ReactUIHandler permission success', () => {
     }
   );
 
-  it('shows the tick for a revoke the relay has not indexed yet, which has mined', async () => {
-    account.revokePermission.mockResolvedValue({ success: true, pending: true });
+  // Core's revokePermission returns once the operation is mined without reading whether it
+  // succeeded, so a revoke that reverted would end on a green tick while the spender can still use
+  // the permission. Until core reports that, a revoke answers and closes as before.
+  it.each([
+    ['the relay removed', { success: true }],
+    ['the relay has not indexed yet', { success: true, pending: true }],
+  ] as const)('answers a revoke %s and closes without a tick', async (_n, sent) => {
+    account.revokePermission.mockResolvedValue(sent);
     const answer = await open(cases[1][1]);
 
     await act(() => dialog!.onConfirm());
 
-    expect(answer.value).toMatchObject({ approved: true, data: { success: true, pending: true } });
-    expect(dialog?.isSuccess).toBe(true);
+    expect(answer.value).toMatchObject({ approved: true, data: sent });
+    expect(dialog?.isSuccess).toBeFalsy();
+    expect(container()).toBeNull();
   });
 
   // The provider cleans the handler up as soon as a request made through a temporary signer

@@ -47,7 +47,6 @@ import { SignatureDialog } from '../components/SignatureDialog';
 import { SiweDialog } from '../components/SiweDialog';
 import { Eip712Dialog } from '../components/Eip712Dialog';
 import { TransactionDialog } from '../components/TransactionDialog';
-import { transactionSuccessLabel } from '../components/TransactionDialog/successLabel';
 import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
@@ -2167,7 +2166,6 @@ function TransactionDialogWrapper({
       onCancel={handleCancel}
       isProcessing={isProcessing}
       isSuccess={isSuccess}
-      successLabel={transactionSuccessLabel('wallet_sendCalls')}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -2502,7 +2500,6 @@ function SendTransactionDialogWrapper({
       onCancel={handleCancel}
       isProcessing={isProcessing}
       isSuccess={isSuccess}
-      successLabel={transactionSuccessLabel('eth_sendTransaction')}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -3259,7 +3256,7 @@ function RevokePermissionDialogWrapper({
   serverUrl,
 }: {
   request: RevokePermissionUIRequest;
-  onApprove: (data: any, holdMs?: number) => void;
+  onApprove: (data: any) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
   apiKey?: string;
@@ -3271,7 +3268,6 @@ function RevokePermissionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
   const [status, setStatus] = useState<string>('');
   // Covers ONLY the token metadata; whether the permission itself is in flight comes from the hook.
   // Kept apart deliberately: one flag covering both is never re-armed when the request changes, so a
@@ -3628,8 +3624,9 @@ function RevokePermissionDialogWrapper({
 
       // The revoke has mined, so it succeeded even if the relay had no row left to remove.
       setStatus('Permission revoked successfully!');
-      onApprove(result.pending ? { success: true, pending: true } : { success: true }, SUCCESS_TICK_MS);
-      setIsSuccess(true);
+      // No success tick: core does not report whether the revoke reverted, and a green tick on one
+      // that did would tell the user the spender is cut off when it is not.
+      onApprove(result.pending ? { success: true, pending: true } : { success: true });
     } catch (error) {
       console.error('Permission revoke failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -3702,7 +3699,6 @@ function RevokePermissionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
-      isSuccess={isSuccess}
       status={status}
       // Either half closes the gate: no Confirm until the permission AND its metadata land.
       isLoadingTokenInfo={isLoadingPermission || isLoadingTokenMetadata}

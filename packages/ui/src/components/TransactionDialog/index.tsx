@@ -48,8 +48,6 @@ import { SAFE_LOGO_URL, safeFactoryAvatar } from '../../utils/safeLogo';
 import { InlineWarning, PartyRow, Row, ValueAmount } from '../primitives';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 
-export { transactionSuccessLabel } from './successLabel';
-
 export const TransactionDialog = ({
   open,
   onOpenChange,
@@ -72,7 +70,6 @@ export const TransactionDialog = ({
   onCancel,
   isProcessing,
   isSuccess = false,
-  successLabel = 'Transaction submitted',
   networkName,
   apiKey,
   appName,
@@ -230,7 +227,7 @@ export const TransactionDialog = ({
     >
       {isSuccess ? (
         // Brief success beat before the host closes the dialog.
-        <SuccessScreen seedAddress={walletAddress} avatarUrl={wallet.avatar} label={successLabel} />
+        <SuccessScreen seedAddress={walletAddress} avatarUrl={wallet.avatar} label="Transaction submitted" />
       ) : isProcessing ? (
         <ProcessingScreen
           seedAddress={walletAddress}

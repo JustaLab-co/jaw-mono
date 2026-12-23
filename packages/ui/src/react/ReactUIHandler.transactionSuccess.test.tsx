@@ -42,7 +42,7 @@ vi.mock('../hooks/usePermissionExecution', () => ({
   usePermissionExecution: () => ({ onBehalfOf: undefined, loading: false, problem: undefined }),
 }));
 
-type DialogProps = { onConfirm: () => Promise<void>; isSuccess?: boolean; successLabel?: string };
+type DialogProps = { onConfirm: () => Promise<void>; isSuccess?: boolean };
 let dialog: DialogProps | undefined;
 vi.mock('../components/TransactionDialog', async (importActual) => ({
   ...(await importActual<typeof import('../components/TransactionDialog')>()),
@@ -66,14 +66,8 @@ const cases = [
     'wallet_sendCalls',
     { id: 'c', type: 'wallet_sendCalls', data: { from: FROM, chainId: 84532, calls: [{ to: TO }] } },
     { id: BATCH, chainId: 84532 },
-    'Transaction submitted',
   ],
-  [
-    'eth_sendTransaction',
-    { id: 't', type: 'eth_sendTransaction', data: { from: FROM, chainId: 84532, to: TO } },
-    HASH,
-    'Transaction confirmed',
-  ],
+  ['eth_sendTransaction', { id: 't', type: 'eth_sendTransaction', data: { from: FROM, chainId: 84532, to: TO } }, HASH],
 ] as const;
 
 const container = () => document.querySelector('[data-jaw-modal-container]');
@@ -107,7 +101,7 @@ afterEach(async () => {
 });
 
 describe('ReactUIHandler transaction success', () => {
-  it.each(cases)('for %s, answers the dApp first, then holds the success tick', async (_name, request, data, label) => {
+  it.each(cases)('for %s, answers the dApp first, then holds the success tick', async (_name, request, data) => {
     const handler = new ReactUIHandler();
     handlers.push(handler);
     (handler as unknown as { config: Record<string, unknown> }).config = {
@@ -127,7 +121,6 @@ describe('ReactUIHandler transaction success', () => {
 
     expect(answer).toMatchObject({ approved: true, data });
     expect(dialog?.isSuccess).toBe(true);
-    expect(dialog?.successLabel).toBe(label);
     expect(container()).not.toBeNull();
 
     await act(async () => vi.advanceTimersByTime(849));

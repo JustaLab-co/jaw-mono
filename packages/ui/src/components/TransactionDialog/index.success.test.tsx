@@ -26,9 +26,9 @@ vi.mock('../ShellDialog', () => ({
   ),
 }));
 
-import { TransactionDialog, transactionSuccessLabel } from './index';
+import { TransactionDialog } from './index';
 
-const render = (extra: { isSuccess?: boolean; successLabel?: string; isProcessing?: boolean }) =>
+const render = (extra: { isSuccess?: boolean; isProcessing?: boolean }) =>
   renderToStaticMarkup(
     <TransactionDialog
       open
@@ -49,19 +49,19 @@ const render = (extra: { isSuccess?: boolean; successLabel?: string; isProcessin
 
 describe('TransactionDialog success', () => {
   it('shows the success tick and its label once the transaction is delivered', () => {
-    const html = render({ isSuccess: true, successLabel: 'Transaction submitted' });
+    const html = render({ isSuccess: true });
     expect(html).toContain('Transaction submitted');
     expect(html).toContain('jaw-check-pop');
   });
 
   it('replaces the review screen, so nothing is left to confirm', () => {
-    const html = render({ isSuccess: true, successLabel: 'Transaction submitted' });
+    const html = render({ isSuccess: true });
     expect(html).not.toContain('>Confirm<');
     expect(html).not.toContain('Network fee');
   });
 
   it('has no close X and cannot be dismissed while the tick shows', () => {
-    const html = render({ isSuccess: true, successLabel: 'Transaction submitted' });
+    const html = render({ isSuccess: true });
     expect(html).toContain('data-close="no"');
     expect(html).toContain('data-dismissable="false"');
   });
@@ -73,18 +73,18 @@ describe('TransactionDialog success', () => {
   });
 
   it('shows success over processing when both are set', () => {
-    const html = render({ isSuccess: true, isProcessing: true, successLabel: 'Transaction submitted' });
+    const html = render({ isSuccess: true, isProcessing: true });
     expect(html).toContain('jaw-check-pop');
     expect(html).not.toContain('Submitting transaction');
   });
 });
 
-describe('transactionSuccessLabel', () => {
-  it('says confirmed for eth_sendTransaction, which waits for the receipt', () => {
-    expect(transactionSuccessLabel('eth_sendTransaction')).toBe('Transaction confirmed');
-  });
-
-  it('says submitted for wallet_sendCalls, which returns before the batch is mined', () => {
-    expect(transactionSuccessLabel('wallet_sendCalls')).toBe('Transaction submitted');
+// Core returns once a user operation is mined, or for wallet_sendCalls once the bundler takes it,
+// without reading whether it succeeded. So the dialog never claims more than that it was sent.
+describe('TransactionDialog success label', () => {
+  it('says submitted, never confirmed, since a mined operation may still have reverted', () => {
+    const html = render({ isSuccess: true });
+    expect(html).toContain('Transaction submitted');
+    expect(html).not.toContain('confirmed');
   });
 });
