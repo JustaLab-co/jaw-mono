@@ -127,6 +127,9 @@ export function setUp() {
 export function tearDown() {
   act(() => root.unmount());
   host.remove();
+  // The SDK mounts its dialogs on the body, outside the host, and one that answered holds its
+  // success tick for a moment before it goes, so it can outlive the test that opened it.
+  document.querySelectorAll('[data-jaw-modal-container]').forEach((dialog) => dialog.remove());
   vi.unstubAllGlobals();
 }
 
