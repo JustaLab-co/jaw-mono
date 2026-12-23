@@ -10,8 +10,14 @@ import { Dapp, expect, HTTPS, KEYS_URL, keys, test, type Dialog } from './fixtur
 
 const SETTLES = 15_000;
 
-/** Records, in every keys document, whether the account screen was ever on it. */
-async function watchForAccountScreen(context: BrowserContext) {
+/**
+ * Records, in every keys document loaded from now on, whether the account screen
+ * was ever on it. An init script reaches only documents loaded after it, and the
+ * embedded keys iframe stays mounted across requests, so the dApp is reloaded:
+ * its iframe loads again with the watcher in it, and the connection survives.
+ * Each popup is a new document anyway.
+ */
+async function watchForAccountScreen(context: BrowserContext, dapp: Dapp) {
   await context.addInitScript((keysOrigin) => {
     if (location.origin !== keysOrigin) return;
     const seen = window as { jawSawAccountScreen?: boolean };
@@ -20,14 +26,22 @@ async function watchForAccountScreen(context: BrowserContext) {
       if (document.body?.textContent?.includes('Welcome back.')) seen.jawSawAccountScreen = true;
     }).observe(document, { childList: true, subtree: true, characterData: true });
   }, new URL(KEYS_URL).origin);
+  await dapp.open();
 }
 
+/** Whether the watched keys document showed the account screen. Throws if nothing was watched. */
 async function sawAccountScreen(dapp: Dapp, dialog: Dialog): Promise<boolean> {
-  const read = () => (window as { jawSawAccountScreen?: boolean }).jawSawAccountScreen ?? false;
-  if (!HTTPS) return (dialog as Page).evaluate(read);
-  const frame = dapp.page.frames().find((f) => f.url().startsWith(KEYS_URL));
-  if (!frame) throw new Error('the keys iframe is gone');
-  return frame.evaluate(read);
+  const read = () => (window as { jawSawAccountScreen?: boolean }).jawSawAccountScreen;
+  let seen: boolean | undefined;
+  if (!HTTPS) seen = await (dialog as Page).evaluate(read);
+  else {
+    const frame = dapp.page.frames().find((f) => f.url().startsWith(KEYS_URL));
+    if (!frame) throw new Error('the keys iframe is gone');
+    seen = await frame.evaluate(read);
+  }
+  // A document loaded before the watcher went in has no flag: that run proved nothing.
+  if (seen === undefined) throw new Error('the keys document was not watched');
+  return seen;
 }
 
 async function connect(dapp: Dapp) {
@@ -44,7 +58,11 @@ test.describe('opening the dialog', () => {
   // with the account on it before its own screen replaced it.
   test('a sign request opens on its own screen, never on the account screen', async ({ dapp, context }) => {
     await connect(dapp);
-    await watchForAccountScreen(context);
+    await watchForAccountScreen(context, dapp);
+    // The reload leaves the playground showing no account until it asks again; the cached
+    // connection answers that without a dialog.
+    await dapp.executeWithoutDialog();
+    await expect(dapp.result()).toHaveText(/^OK/, { timeout: SETTLES });
 
     await dapp.select('Signing', 'personal_sign');
     const dialog = await dapp.execute();
@@ -56,7 +74,7 @@ test.describe('opening the dialog', () => {
   });
 
   test('a connect still opens on the account screen', async ({ dapp, context }) => {
-    await watchForAccountScreen(context);
+    await watchForAccountScreen(context, dapp);
 
     const dialog = await dapp.execute();
 
