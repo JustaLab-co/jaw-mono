@@ -38,14 +38,23 @@ export const REMEMBERED_MS = 10 * 60_000;
 /** `link` is the path and query, never the key in the fragment. */
 type Note = { link: string; at: number; cut?: true };
 
-/** Notes each passkey prompt this page starts on `link`. Returns a function that stops it. */
+/**
+ * Notes each passkey prompt this page starts on `link`. Returns a function that stops it.
+ *
+ * A prompt that fails after the link opened again never settles. The page that opened offers the browser and does not
+ * connect, so this one still has the session, and its failure would be sent as the owner refusing the request.
+ */
 export function watchPasskeyPrompts(credentials: CredentialsContainer, link: string, now = Date.now): () => void {
   const { get, create } = credentials;
   const noted =
     <A extends unknown[], R>(prompt: (...args: A) => Promise<R>) =>
     (...args: A): Promise<R> => {
       write({ link, at: now() });
-      return prompt.apply(credentials, args);
+      return prompt.apply(credentials, args).catch((error) => {
+        const note = read();
+        if (note?.link === link && note.cut) return new Promise<never>(() => undefined);
+        throw error;
+      });
     };
   try {
     credentials.get = noted(get);

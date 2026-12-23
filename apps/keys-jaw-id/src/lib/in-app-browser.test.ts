@@ -111,7 +111,7 @@ describe('a passkey prompt cut off by the app closing the page', () => {
     const asked = prompt();
     if (seenFirst) expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
     settle.reject(new Error('aborted'));
-    await expect(asked).rejects.toThrow('aborted');
+    if (!seenFirst) await expect(asked).rejects.toThrow('aborted');
     expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
   });
 
@@ -121,6 +121,33 @@ describe('a passkey prompt cut off by the app closing the page', () => {
   ])('is not seen by a page opened %s', (_, since) => {
     void prompt();
     expect(wasCutOff(LINK, ASKED + since)).toBe(false);
+  });
+
+  // The closed page keeps the session while the next one offers the browser, so its refusal would end the request.
+  it('the closed page never hears its prompt fail once the next page has loaded', async () => {
+    const heard = vi.fn();
+    prompt().then(heard, heard);
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
+    settle.reject(new DOMException('aborted', 'NotAllowedError'));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('the closed page still hands over a passkey that came through', async () => {
+    const asked = prompt();
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
+    const passkey = { id: 'passkey' } as Credential;
+    settle.resolve(passkey);
+    await expect(asked).resolves.toBe(passkey);
+  });
+
+  it('a prompt started after "Continue here anyway" is heard as usual', async () => {
+    void prompt();
+    expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
+    forgetCutOff();
+    const again = credentials.get({});
+    settle.reject(new DOMException('cancelled', 'NotAllowedError'));
+    await expect(again).rejects.toThrow('cancelled');
   });
 
   it('is not seen on another link', () => {
@@ -140,13 +167,15 @@ describe('a passkey prompt cut off by the app closing the page', () => {
     expect(wasCutOff(LINK)).toBe(true);
   });
 
-  it('hands the browser the same options and its own answer, in the same tick as the tap', () => {
+  it('hands the browser the same options in the same tick as the tap, and gives back its answer', async () => {
     watchPasskeyPrompts(credentials, LINK);
     const options = { publicKey: {} as PublicKeyCredentialRequestOptions };
     const answer = credentials.get(options);
     expect(native).toHaveBeenCalledWith(options);
     expect(native.mock.contexts[0]).toBe(credentials);
-    expect(answer).toBe(native.mock.results[0].value);
+    const passkey = { id: 'passkey' } as Credential;
+    settle.resolve(passkey);
+    await expect(answer).resolves.toBe(passkey);
   });
 
   it('puts the browser functions back', () => {

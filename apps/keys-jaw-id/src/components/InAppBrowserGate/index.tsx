@@ -30,11 +30,12 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
     // A reload has no key in its address, only a link that was opened does. So a reload is never taken for an app
     // opening the link again, and there is always a whole link to offer.
     const whole = hash.length > 1;
-    const cutOff = whole && phone !== undefined && wasCutOff(link);
+    // Only seen on iPhone. On Android a Custom Tab shares Chrome's storage, so the note would follow the link there.
+    const cutOff = whole && phone === 'ios' && wasCutOff(link);
     // Safari and Chrome on a phone always have this, so without it the sign in screen could only fail.
     const noPasskeys = phone !== undefined && !window.PublicKeyCredential;
     setOffer(cutOff || (whole && (noPasskeys || isInAppBrowser(userAgent))) ? { link: href, phone, cutOff } : null);
-    return phone && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
+    return phone === 'ios' && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
   }, []);
 
   if (offer === undefined) return <Screen>Loading...</Screen>;
@@ -76,7 +77,7 @@ function OpenInBrowser({ link, phone, cutOff, onContinue }: Offer & { onContinue
           Open in {name}
         </a>
       )}
-      {cutOff && phone === 'ios' && (
+      {cutOff && (
         // This view is Apple's own, whose toolbar opens the address in Safari, key included.
         <span className="mt-2 block">If nothing happens, tap the compass button in the toolbar.</span>
       )}

@@ -166,6 +166,15 @@ describe('when the app closes the page under a passkey prompt, as ChatGPT on iPh
   });
 });
 
+// A Custom Tab shares Chrome's storage, so the note would follow the link into Chrome and offer Chrome again.
+it('on Android a link opened again right after a prompt runs as usual', async () => {
+  browser(CHROME);
+  await open(LONG);
+  void navigator.credentials.get({});
+  await open(LONG);
+  expect(shown()).toBe(false);
+});
+
 describe('when the browser has no passkey support', () => {
   it.each([
     ['iPhone', SAFARI],
