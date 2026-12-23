@@ -47,6 +47,7 @@ import { SignatureDialog } from '../components/SignatureDialog';
 import { SiweDialog } from '../components/SiweDialog';
 import { Eip712Dialog } from '../components/Eip712Dialog';
 import { TransactionDialog } from '../components/TransactionDialog';
+import { transactionSuccessLabel } from '../components/TransactionDialog/successLabel';
 import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
@@ -84,8 +85,8 @@ import { resolveTheme } from '../theme/resolve-theme.js';
 import { applyThemeToContainer } from '../theme/apply-theme.js';
 import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.js';
 
-// How long signing dialogs hold the "Signed ✓" tick after delivery (dApp promise is
-// already resolved by then — see handleApprove — so it never delays the dApp).
+// How long signing, transaction and permission dialogs hold the success tick after delivery
+// (dApp promise is already resolved by then — see handleApprove — so it never delays the dApp).
 const SIGNED_TICK_MS = 850;
 
 // ============================================================================
@@ -411,7 +412,7 @@ export class ReactUIHandler implements UIHandler {
 
         const handleApprove = (data: T, holdMs = 0) => {
           if (holdMs > 0) {
-            // Signing dialogs: resolve the dApp first, then defer teardown so the tick
+            // Dialogs with a success tick: resolve the dApp first, then defer teardown so the tick
             // shows. Registered on the handler so the next request can flush it instead
             // of letting it fire underneath a newer dialog.
             settle({ id: request.id, approved: true, data });
@@ -1824,7 +1825,7 @@ function TransactionDialogWrapper({
   serverUrl,
 }: {
   request: TransactionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   /** Marks the window where a signed submission is racing the UI (see request()). */
   onSubmissionInFlight?: (inFlight: boolean) => void;
@@ -1838,6 +1839,7 @@ function TransactionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
@@ -2061,10 +2063,14 @@ function TransactionDialogWrapper({
         computedPaymasterContext
       );
 
-      onApprove({
-        id: result.id,
-        chainId: result.chainId,
-      });
+      onApprove(
+        {
+          id: result.id,
+          chainId: result.chainId,
+        },
+        SIGNED_TICK_MS
+      );
+      setIsSuccess(true);
     } catch (error) {
       console.error('Transaction failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2146,6 +2152,8 @@ function TransactionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
+      successLabel={transactionSuccessLabel('wallet_sendCalls')}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -2180,7 +2188,7 @@ function SendTransactionDialogWrapper({
   serverUrl,
 }: {
   request: SendTransactionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   /** Marks the window where a signed submission is racing the UI (see request()). */
   onSubmissionInFlight?: (inFlight: boolean) => void;
@@ -2194,6 +2202,7 @@ function SendTransactionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
@@ -2399,7 +2408,8 @@ function SendTransactionDialogWrapper({
         request.data.from
       );
 
-      onApprove(txHash);
+      onApprove(txHash, SIGNED_TICK_MS);
+      setIsSuccess(true);
     } catch (error) {
       console.error('Transaction failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2477,6 +2487,8 @@ function SendTransactionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
+      successLabel={transactionSuccessLabel('eth_sendTransaction')}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -2510,7 +2522,7 @@ function PermissionDialogWrapper({
   serverUrl,
 }: {
   request: PermissionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
   apiKey?: string;
@@ -2522,6 +2534,7 @@ function PermissionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   const [status, setStatus] = useState<string>('');
   const [tokenInfoMap, setTokenInfoMap] = useState<TokenInfoMap>({});
   const [isLoadingTokenInfo, setIsLoadingTokenInfo] = useState(true);
@@ -2920,7 +2933,8 @@ function PermissionDialogWrapper({
       );
 
       setStatus('Permissions granted successfully!');
-      onApprove(result);
+      onApprove(result, SIGNED_TICK_MS);
+      setIsSuccess(true);
     } catch (error) {
       console.error('Permission grant failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2997,6 +3011,7 @@ function PermissionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       status={status}
       isLoadingTokenInfo={isLoadingTokenInfo}
       gasFee={gasFee}
@@ -3230,7 +3245,7 @@ function RevokePermissionDialogWrapper({
   serverUrl,
 }: {
   request: RevokePermissionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
   apiKey?: string;
@@ -3242,6 +3257,7 @@ function RevokePermissionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   const [status, setStatus] = useState<string>('');
   // Covers ONLY the token metadata; whether the permission itself is in flight comes from the hook.
   // Kept apart deliberately: one flag covering both is never re-armed when the request changes, so a
@@ -3598,7 +3614,8 @@ function RevokePermissionDialogWrapper({
 
       // The revoke has mined, so it succeeded even if the relay had no row left to remove.
       setStatus('Permission revoked successfully!');
-      onApprove(result.pending ? { success: true, pending: true } : { success: true });
+      onApprove(result.pending ? { success: true, pending: true } : { success: true }, SIGNED_TICK_MS);
+      setIsSuccess(true);
     } catch (error) {
       console.error('Permission revoke failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -3671,6 +3688,7 @@ function RevokePermissionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       status={status}
       // Either half closes the gate: no Confirm until the permission AND its metadata land.
       isLoadingTokenInfo={isLoadingPermission || isLoadingTokenMetadata}

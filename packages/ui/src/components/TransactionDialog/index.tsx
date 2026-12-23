@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { Accordion } from '../ui/accordion';
 import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
+import { SuccessScreen } from '../SuccessScreen';
 import { useEffect, useRef } from 'react';
 import { ethAddress, type Hex } from 'viem';
 import { decodeExecTransaction } from '@jaw.id/core/internal';
@@ -47,6 +48,8 @@ import { SAFE_LOGO_URL, safeFactoryAvatar } from '../../utils/safeLogo';
 import { InlineWarning, PartyRow, Row, ValueAmount } from '../primitives';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 
+export { transactionSuccessLabel } from './successLabel';
+
 export const TransactionDialog = ({
   open,
   onOpenChange,
@@ -68,6 +71,8 @@ export const TransactionDialog = ({
   onConfirm,
   onCancel,
   isProcessing,
+  isSuccess = false,
+  successLabel = 'Transaction submitted',
   networkName,
   apiKey,
   appName,
@@ -218,11 +223,15 @@ export const TransactionDialog = ({
     <ShellDialog
       open={open}
       onOpenChange={onOpenChange}
-      dismissable={!isProcessing}
-      onClose={onCancel}
+      dismissable={!isProcessing && !isSuccess}
+      // No X once the result is delivered: there is nothing left to cancel.
+      onClose={isSuccess ? undefined : onCancel}
       contentClassName="min-h-[510px]"
     >
-      {isProcessing ? (
+      {isSuccess ? (
+        // Brief success beat before the host closes the dialog.
+        <SuccessScreen seedAddress={walletAddress} avatarUrl={wallet.avatar} label={successLabel} />
+      ) : isProcessing ? (
         <ProcessingScreen
           seedAddress={walletAddress}
           avatarUrl={wallet.avatar ?? undefined}
