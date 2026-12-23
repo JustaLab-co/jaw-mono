@@ -135,7 +135,8 @@ describe('RequestModals success tick', () => {
       await act(() => screen!.onSuccess(result));
 
       expect(pending.onApprove).toHaveBeenCalledTimes(1);
-      expect(page.finishDeliveredFlow).toHaveBeenCalledTimes(1);
+      // The page shows the tick only while this request is still the one on screen.
+      expect(page.finishDeliveredFlow).toHaveBeenCalledExactlyOnceWith(pending.requestId);
       expect(page.scheduleClose).not.toHaveBeenCalled();
       // 'done' renders no screen, which is what blanked the dialog before it closed.
       expect(page.setPhase).not.toHaveBeenCalledWith('done');

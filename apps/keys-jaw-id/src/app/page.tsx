@@ -8,7 +8,7 @@ import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-scre
 import { RequestModals } from '../components/RequestModals';
 import { extractTransactionData } from '../lib/tx-handler';
 import type { TransactionRequestData } from '../components/TransactionModal';
-import { useAuth, usePasskeys } from '../hooks';
+import { useAuth, useDeliveredFlow, usePasskeys } from '../hooks';
 import { SignInScreen, type AuthenticatedAccount } from '../components/OnboardingSection';
 import { PasskeyManager, type PasskeyAccount } from '@jaw.id/core';
 import { setDappOrigin } from '@jaw.id/core/internal';
@@ -191,12 +191,17 @@ function KeysJawIdAppContent({
    * this runs — so only the tick and the (cancelable) close timer are left. Nothing
    * is awaited, so there is no continuation that could outlive the flow and write
    * over a newer request's screen; and if a new request does arrive during the hold,
-   * the listener cancels this timer and resets, which is exactly right.
+   * the listener cancels this timer and resets, which is exactly right. A request that
+   * took the screen while this one was still being sent keeps it: the tick and the
+   * close run only while the delivered request is the pending one (useDeliveredFlow).
    */
-  const finishDeliveredFlow = useCallback(() => {
-    setSignDelivered(true);
-    scheduleClose(SUCCESS_TICK_MS + CLOSE_DELAY_MS);
-  }, [scheduleClose]);
+  const finishDeliveredFlow = useDeliveredFlow({
+    pendingRequestId: pendingRequest?.requestId ?? null,
+    onDelivered: () => {
+      setSignDelivered(true);
+      scheduleClose(SUCCESS_TICK_MS + CLOSE_DELAY_MS);
+    },
+  });
 
   // The user walked away (dialog X, or a tap outside an inline screen — modals
   // capture their own outside clicks). The shell already closed the dialog, so
@@ -1359,7 +1364,7 @@ function KeysJawIdAppContent({
                 // next embedded action skips the second passkey ceremony.
                 await handOffSessionToEmbedded(pendingRequest.origin);
                 // Response already delivered — hold the "Signed in" tick, then close.
-                finishDeliveredFlow();
+                finishDeliveredFlow(pendingRequest.requestId);
               } catch (err) {
                 console.error('❌ Failed to approve connection with SIWE:', err);
                 setError(err instanceof Error ? err.message : 'Failed to approve connection');

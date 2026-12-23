@@ -44,7 +44,8 @@ export interface RequestModalsProps {
   setPhase: (phase: Phase) => void;
   setError: (error: string | null) => void;
   scheduleClose: (delayMs: number) => void;
-  finishDeliveredFlow: () => void;
+  /** Shows the tick, then closes, for the request that was delivered; a no-op once another request has the screen. */
+  finishDeliveredFlow: (requestId: string) => void;
   /** Delay before the dialog closes once a flow completes (page-owned). */
   closeDelayMs: number;
   /** True once a signature, transaction or permission grant has been delivered — drives the modals' tick. */
@@ -134,7 +135,7 @@ function RequestModal({
             debugLog('✅ Transaction response:', response);
             await pendingRequest.onApprove(response);
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send transaction:', err);
             setError(err instanceof Error ? err.message : 'Failed to send transaction');
@@ -200,7 +201,7 @@ function RequestModal({
               await pendingRequest.onApprove(signature);
               debugLog('✅ SIWE signature sent successfully');
               // Delivery confirmed — show the tick, then close.
-              finishDeliveredFlow();
+              finishDeliveredFlow(pendingRequest.requestId);
             } catch (err) {
               console.error('❌ Failed to send SIWE signature:', err);
               setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -244,7 +245,7 @@ function RequestModal({
             await pendingRequest.onApprove(signature);
             debugLog('✅ Signature sent successfully');
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send signature:', err);
             setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -308,7 +309,7 @@ function RequestModal({
             await pendingRequest.onApprove(signature);
             debugLog('✅ Typed data signature sent successfully');
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send signature:', err);
             setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -352,7 +353,7 @@ function RequestModal({
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission granted successfully');
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to grant permission:', err);
             setError(err instanceof Error ? err.message : 'Failed to grant permission');
@@ -485,7 +486,7 @@ function RequestModal({
           setPhase('working');
           try {
             await pendingRequest.onApprove({ key });
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send app key:', err);
             setError(err instanceof Error ? err.message : 'Failed to send the key');
