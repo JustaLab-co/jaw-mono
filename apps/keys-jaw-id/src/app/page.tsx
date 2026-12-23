@@ -92,7 +92,11 @@ function KeysJawIdAppContent({
   const [cryptoHandler] = useState(() => new CryptoHandler());
 
   // Simple state
-  const [isSDKMode, setIsSDKMode] = useState(false);
+  // null until the first effect knows whether an SDK opened this page. The
+  // server renders that state too, so the skeleton is in the HTML and paints
+  // with it, instead of after the scripts load and run (over half a second in a
+  // fresh popup).
+  const [isSDKMode, setIsSDKMode] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>('starting');
   const [config, setConfig] = useState<PopupConfig | null>(null);
   const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
@@ -342,9 +346,9 @@ function KeysJawIdAppContent({
         // default. The hint is only a credentialId pointer — the public key
         // and display name are resolved from the backend registry, never
         // trusted from the dApp. The apply is async (backend roundtrip,
-        // bounded by a timeout), so only checkForPasskeys waits on it; the
-        // handshake ack below must not. Popup/standalone contexts have real
-        // first-party storage and take no hint.
+        // bounded by a timeout), so only checkForPasskeys waits on it (through
+        // driveAccountScreen); the handshake ack below must not. Popup/standalone
+        // contexts have real first-party storage and take no hint.
         if (communicator.isEmbedded()) {
           hintApplyRef.current = applyAccountHint(message.data.lastAccount, {
             apiKey: message.data.apiKey,
@@ -353,13 +357,14 @@ function KeysJawIdAppContent({
               setHintedCredentialId(hinted);
               debugLog('🌱 Applied backend-resolved lastAccount hint as the Continue-as default');
             }
-            // Always show account selection UI - never auto-authenticate
-            return checkForPasskeys();
           });
-        } else {
-          // Always show account selection UI - never auto-authenticate
-          checkForPasskeys();
         }
+        // No account screen here: the config arrives before the request, and
+        // putting "Welcome back" up now flashed it in front of a signature or a
+        // transaction. The skeleton stays until the request says which screen it
+        // needs; every flow that needs the account screen drives it itself (a
+        // connect or cold-start handshake, or a request with no signed-in
+        // account — see needsAccountScreen).
 
         communicator.sendPopupReady(message.requestId);
       }
@@ -937,6 +942,8 @@ function KeysJawIdAppContent({
     }
   };
 
+  if (isSDKMode === null) return <LoadingScreen />;
+
   // ==========================================
   // SDK MODE
   // ==========================================
@@ -1004,15 +1011,7 @@ function KeysJawIdAppContent({
     // a captioned spinner: a distinct "Connecting to dApp… / SDK v1.1"
     // interstitial used to flash here whenever a request beat the SDK's
     // prewarm, and it both read as a separate screen and leaked the version.
-    if (screen.kind === 'loading') {
-      return (
-        <div className="flex min-h-screen items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <OnboardingSkeleton />
-          </div>
-        </div>
-      );
-    }
+    if (screen.kind === 'loading') return <LoadingScreen />;
 
     // Show processing spinner
     if (screen.kind === 'progress') {
@@ -1457,4 +1456,15 @@ function KeysJawIdAppContent({
   }
 
   return null;
+}
+
+/** The shape of the card that follows, while the dialog does not know its screen yet. */
+function LoadingScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        <OnboardingSkeleton />
+      </div>
+    </div>
+  );
 }
