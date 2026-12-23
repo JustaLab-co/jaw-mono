@@ -87,8 +87,10 @@ async function flush() {
   for (let i = 0; i < 10; i++) await act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
+let handler: ReactUIHandler | undefined;
+
 async function open(request: unknown) {
-  const handler = new ReactUIHandler();
+  handler = new ReactUIHandler();
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 84532,
@@ -96,7 +98,7 @@ async function open(request: unknown) {
   };
   const answer: { value?: unknown } = {};
   await act(async () => {
-    void handler.request(request as Parameters<ReactUIHandler['request']>[0]).then((r) => (answer.value = r));
+    void handler!.request(request as Parameters<ReactUIHandler['request']>[0]).then((r) => (answer.value = r));
   });
   await flush();
   return answer;
@@ -118,7 +120,8 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(async () => {
-  await act(async () => undefined);
+  await act(async () => handler?.cleanup());
+  handler = undefined;
   vi.useRealTimers();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
@@ -156,6 +159,22 @@ describe('ReactUIHandler permission success', () => {
 
     expect(answer.value).toMatchObject({ approved: true, data: { success: true, pending: true } });
     expect(dialog?.isSuccess).toBe(true);
+  });
+
+  // A disconnect cleans the handler up while a dialog may still hold its tick. Its React root
+  // must go with it, not on a timer that outlives the page it rendered into.
+  it('tears a dialog holding its tick down at once when the handler is cleaned up', async () => {
+    account.grantPermissions.mockResolvedValue({ permissionsContext: '0x' });
+    await open(cases[0][1]);
+    vi.useFakeTimers();
+    await act(() => dialog!.onConfirm());
+    const held = container()!;
+
+    await act(async () => handler!.cleanup());
+
+    expect(container()).toBeNull();
+    expect(held.childElementCount).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it.each(cases)('for a %s, shows no success tick when it fails', async (_mode, request, method) => {

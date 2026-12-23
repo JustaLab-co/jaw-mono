@@ -515,6 +515,9 @@ export class ReactUIHandler implements UIHandler {
   }
 
   async cleanup(): Promise<void> {
+    // A dialog that answered may still be holding its success tick: unmount it now, rather
+    // than on a timer that outlives this handler.
+    this.pendingTeardown?.();
     // Cleanup any remaining modals
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {

@@ -45,6 +45,8 @@ vi.mock('../components/PermissionDialog', () => ({
 }));
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
+/** Every handler a test opens, so afterEach can unmount a dialog still holding its success tick. */
+const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
 const REQUEST = {
   id: 'req-revoke',
@@ -60,6 +62,7 @@ const REQUEST = {
 /** Opens the revoke dialog, confirms it, and returns what the handler resolved with. */
 async function confirmRevoke() {
   const handler = new ReactUIHandler();
+  handlers.push(handler);
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 8453,
@@ -86,7 +89,10 @@ beforeEach(() => {
   revokePermission.mockReset();
   dialogProps = {};
 });
-afterEach(() => {
+afterEach(async () => {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) await handler.cleanup();
+  });
   vi.unstubAllGlobals();
   document.body.innerHTML = '';
 });

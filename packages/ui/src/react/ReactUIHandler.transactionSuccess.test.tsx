@@ -47,6 +47,8 @@ vi.mock('../components/TransactionDialog', async (importActual) => ({
 }));
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
+/** Every handler a test opens, so afterEach can unmount a dialog still holding its success tick. */
+const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
 const FROM = '0x1111111111111111111111111111111111111111';
 const TO = '0x2222222222222222222222222222222222222222';
@@ -86,6 +88,9 @@ beforeEach(() => {
   dialog = undefined;
 });
 afterEach(async () => {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) await handler.cleanup();
+  });
   await act(async () => undefined);
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -96,6 +101,7 @@ afterEach(async () => {
 describe('ReactUIHandler transaction success', () => {
   it.each(cases)('for %s, answers the dApp first, then holds the success tick', async (_name, request, data, label) => {
     const handler = new ReactUIHandler();
+    handlers.push(handler);
     (handler as unknown as { config: Record<string, unknown> }).config = {
       apiKey: 'test-key',
       defaultChainId: 84532,
@@ -127,6 +133,7 @@ describe('ReactUIHandler transaction success', () => {
     send.sendTransaction.mockRejectedValue(new Error('execution reverted'));
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const handler = new ReactUIHandler();
+    handlers.push(handler);
     (handler as unknown as { config: Record<string, unknown> }).config = {
       apiKey: 'test-key',
       defaultChainId: 84532,
@@ -150,6 +157,7 @@ describe('ReactUIHandler transaction success', () => {
     markFeeRefused.mockReturnValue(true);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const handler = new ReactUIHandler();
+    handlers.push(handler);
     (handler as unknown as { config: Record<string, unknown> }).config = {
       apiKey: 'test-key',
       defaultChainId: 84532,
