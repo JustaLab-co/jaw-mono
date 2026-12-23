@@ -75,7 +75,7 @@ describe('TransactionDialog success', () => {
   it('shows success over processing when both are set', () => {
     const html = render({ isSuccess: true, isProcessing: true, successLabel: 'Transaction submitted' });
     expect(html).toContain('jaw-check-pop');
-    expect(html).not.toContain('jaw-flow-dot');
+    expect(html).not.toContain('Submitting transaction');
   });
 });
 

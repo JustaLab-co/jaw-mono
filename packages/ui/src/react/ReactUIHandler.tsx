@@ -87,7 +87,7 @@ import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.
 
 // How long signing, transaction and permission dialogs hold the success tick after delivery
 // (dApp promise is already resolved by then — see handleApprove — so it never delays the dApp).
-const SIGNED_TICK_MS = 850;
+const SUCCESS_TICK_MS = 850;
 
 // ============================================================================
 // Chain Utilities
@@ -1624,7 +1624,7 @@ function SignatureDialogWrapper({
 
       setSignatureStatus('Signature successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('Signature failed:', error);
@@ -1749,7 +1749,7 @@ function Eip712DialogWrapper({
 
       setSignatureStatus('Signature successful!');
       // Deliver to the dApp, then hold the tick (no delay — see handleApprove).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('EIP-712 signature failed:', error);
@@ -2068,7 +2068,7 @@ function TransactionDialogWrapper({
           id: result.id,
           chainId: result.chainId,
         },
-        SIGNED_TICK_MS
+        SUCCESS_TICK_MS
       );
       setIsSuccess(true);
     } catch (error) {
@@ -2408,7 +2408,7 @@ function SendTransactionDialogWrapper({
         request.data.from
       );
 
-      onApprove(txHash, SIGNED_TICK_MS);
+      onApprove(txHash, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('Transaction failed:', error);
@@ -2933,7 +2933,7 @@ function PermissionDialogWrapper({
       );
 
       setStatus('Permissions granted successfully!');
-      onApprove(result, SIGNED_TICK_MS);
+      onApprove(result, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('Permission grant failed:', error);
@@ -3116,7 +3116,7 @@ function SiweDialogWrapper({
 
       setSiweStatus('Sign-in successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('SIWE signature failed:', error);
@@ -3614,7 +3614,7 @@ function RevokePermissionDialogWrapper({
 
       // The revoke has mined, so it succeeded even if the relay had no row left to remove.
       setStatus('Permission revoked successfully!');
-      onApprove(result.pending ? { success: true, pending: true } : { success: true }, SIGNED_TICK_MS);
+      onApprove(result.pending ? { success: true, pending: true } : { success: true }, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('Permission revoke failed:', error);
