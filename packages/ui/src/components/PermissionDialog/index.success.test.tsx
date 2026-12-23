@@ -77,7 +77,7 @@ describe('PermissionDialog success', () => {
   it('shows success over processing when both are set', () => {
     const html = render('grant', { isSuccess: true, isProcessing: true });
     expect(html).toContain('Permission granted');
-    expect(html).not.toContain('jaw-flow-dot');
+    expect(html).not.toContain('Granting permission');
   });
 
   it('shows the review with its close X before success', () => {

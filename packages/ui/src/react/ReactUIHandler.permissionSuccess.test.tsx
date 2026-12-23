@@ -148,6 +148,16 @@ describe('ReactUIHandler permission success', () => {
     }
   );
 
+  it('shows the tick for a revoke the relay has not indexed yet, which has mined', async () => {
+    account.revokePermission.mockResolvedValue({ success: true, pending: true });
+    const answer = await open(cases[1][1]);
+
+    await act(() => dialog!.onConfirm());
+
+    expect(answer.value).toMatchObject({ approved: true, data: { success: true, pending: true } });
+    expect(dialog?.isSuccess).toBe(true);
+  });
+
   it.each(cases)('for a %s, shows no success tick when it fails', async (_mode, request, method) => {
     account[method].mockRejectedValue(new Error('relay unreachable'));
     const answer = await open(request);

@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 
 const send = vi.hoisted(() => ({ sendCalls: vi.fn(), sendTransaction: vi.fn() }));
+const markFeeRefused = vi.hoisted(() => vi.fn(() => false));
 vi.mock('@jaw.id/core', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/core')>();
   return {
@@ -25,7 +26,7 @@ vi.mock('../hooks/useGasEstimation', () => ({
     setSelectedFeeToken: () => undefined,
     isPayingWithErc20: false,
     refetch: () => undefined,
-    markFeeRefused: () => false,
+    markFeeRefused,
   }),
 }));
 vi.mock('../hooks/useAssetPreview', () => ({
@@ -80,6 +81,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   send.sendCalls.mockResolvedValue({ id: BATCH, chainId: 84532 });
   send.sendTransaction.mockResolvedValue(HASH);
+  markFeeRefused.mockReset();
+  markFeeRefused.mockReturnValue(false);
   dialog = undefined;
 });
 afterEach(async () => {
@@ -139,5 +142,29 @@ describe('ReactUIHandler transaction success', () => {
     expect(answer).toMatchObject({ approved: false });
     expect(dialog?.isSuccess).toBeFalsy();
     expect(container()).toBeNull();
+  });
+
+  it.each(cases)('for %s, shows no success tick when the paymaster refuses the fee token', async (_name, request) => {
+    send.sendCalls.mockRejectedValue(new Error('insufficient fee balance'));
+    send.sendTransaction.mockRejectedValue(new Error('insufficient fee balance'));
+    markFeeRefused.mockReturnValue(true);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const handler = new ReactUIHandler();
+    (handler as unknown as { config: Record<string, unknown> }).config = {
+      apiKey: 'test-key',
+      defaultChainId: 84532,
+      paymasters: {},
+    };
+    let answer: unknown;
+    await act(async () => {
+      void handler.request(request as Parameters<ReactUIHandler['request']>[0]).then((r) => (answer = r));
+    });
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined());
+    await act(() => dialog!.onConfirm());
+
+    // The request stays open on another token to pay with, so nothing is answered and nothing ticks.
+    expect(answer).toBeUndefined();
+    expect(dialog?.isSuccess).toBeFalsy();
+    expect(container()).not.toBeNull();
   });
 });
