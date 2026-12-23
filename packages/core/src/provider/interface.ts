@@ -50,6 +50,14 @@ export const Mode = {
 
 export type ModeType = (typeof Mode)[keyof typeof Mode];
 
+/** Asks the wallet to offer buying crypto on the add funds screen. */
+export interface OnrampPreference {
+    /** Who sells the crypto. */
+    provider: 'moonpay';
+    /** Symbols the user may buy, such as ['USDC', 'ETH']. Default: every one sold on the screen's chains. */
+    tokens?: readonly string[];
+}
+
 export interface JawProviderPreference {
     /**
      * Authentication mode (default: Mode.CrossPlatform)
@@ -81,6 +89,11 @@ export interface JawProviderPreference {
      * Ignored when mode is Mode.AppSpecific.
      */
     transportMode?: 'popup' | 'iframe' | 'auto';
+    /**
+     * Offers buying crypto on the add funds screen. Off when unset. The wallet
+     * decides which apps may use it, so setting this alone shows nothing.
+     */
+    onramp?: OnrampPreference;
 }
 
 export type ProviderEventCallback = ProviderInterface['emit'];

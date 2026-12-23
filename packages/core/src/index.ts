@@ -101,6 +101,7 @@ export {
     type ProviderInterface,
     type AppMetadata,
     type JawProviderPreference,
+    type OnrampPreference,
     type ModeType,
     type ProviderEventCallback,
     Mode,

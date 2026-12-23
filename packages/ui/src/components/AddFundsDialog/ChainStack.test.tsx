@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { ChainStack } from './ChainStack';
+
+// The real one renders its text only while open, so what "+N" names could not be read.
+vi.mock('../ui/tooltip', () => ({
+  Tooltip: ({ children }: { children: ReactNode }) => children,
+  TooltipTrigger: ({ children }: { children: ReactNode }) => children,
+  TooltipContent: ({ children }: { children: ReactNode }) => <i>{children}</i>,
+}));
 
 /**
  * Rendered rather than unit-tested through a helper: the feature IS "fewer
@@ -92,6 +100,17 @@ describe('ChainStack', () => {
 
       expect(iconCount(markup)).toBeLessThan(chainsShown(markup).length);
       expect(markup).toContain('+');
+    });
+
+    it('draws fewer when the screen has less room, and still names every chain', () => {
+      const markup = renderToStaticMarkup(<ChainStack maxShown={3} />);
+      const names = chainsShown(markup);
+
+      expect(iconCount(markup)).toBe(3);
+      expect(markup).toContain(`+${names.length - 3}<`);
+      expect(names).toContain(BASE);
+      // Every chain without an icon is named by the count, or it is nowhere on the screen.
+      expect(markup).toContain(`<i>${names.slice(3).join(', ')}</i>`);
     });
   });
 

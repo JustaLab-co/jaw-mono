@@ -597,9 +597,9 @@ export namespace addFunds {
     address?: Address;
     connector?: Connector;
     /**
-     * Chain the receive QR pins via EIP-681. Defaults to the first entry of
-     * `chains`, then the connected chain. Not a routing target: nothing is
-     * sent, so the connector does not have to be on it.
+     * Chain the receive QR pins via EIP-681. Without it the QR pins a chain only
+     * when `chains` has one entry or `token` is set. Not a routing target:
+     * nothing is sent, so the connector does not have to be on it.
      */
     chainId?: number;
     /**
@@ -608,10 +608,15 @@ export namespace addFunds {
      *
      * Worth sending whenever your app only credits deposits on certain
      * networks: the default is true of a smart account, but it invites a
-     * deposit your app will not see. Order it with your primary chain first —
-     * that is the one the QR pins when no `chainId` comes with it.
+     * deposit your app will not see. With several entries the QR names no
+     * chain, so send `chainId` too if deposits must go to one.
      */
     chains?: number[];
+    /**
+     * Symbol of the only coin the user can buy, where the wallet offers buying.
+     * Leave it out unless the user chose one.
+     */
+    token?: string;
   };
 
   /**
@@ -639,7 +644,7 @@ export async function addFunds<config extends Config>(
   config: config,
   parameters: addFunds.Parameters<config> = {}
 ): Promise<addFunds.ReturnType> {
-  const { address, chainId, chains, connector } = parameters;
+  const { address, chainId, chains, token, connector } = parameters;
 
   // chainId picks which chain the QR names, so the connector does not need to
   // be on it — the address is the same on every chain either way.
@@ -655,7 +660,7 @@ export async function addFunds<config extends Config>(
 
   await client.request({
     method: 'wallet_addFunds' as never,
-    params: [{ chainId, chains }] as never,
+    params: [{ chainId, chains, ...(token !== undefined && { token }) }] as never,
   });
 
   return null;

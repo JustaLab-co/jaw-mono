@@ -1,5 +1,5 @@
 import { standardErrors } from '../errors/index.js';
-import { isRecord, optionalChainId, optionalChainIdList } from './paramUtils.js';
+import { describeValue, isRecord, optionalChainId, optionalChainIdList } from './paramUtils.js';
 
 const METHOD = 'wallet_addFunds';
 
@@ -33,6 +33,24 @@ export interface NormalizedAddFundsParams {
      * means the dapp is narrowing that, even to one.
      */
     chains?: `0x${string}`[];
+    /**
+     * The coin the user chose to buy, as a symbol. A purchase is locked to it on
+     * the request's chain; deposits are not filtered. Absent when the dapp named
+     * none, and never filled in with a default.
+     */
+    token?: string;
+}
+
+const TOKEN_SYMBOL = /^[A-Za-z0-9.]{1,12}$/;
+
+function optionalTokenSymbol(value: unknown): string | undefined {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string' || !TOKEN_SYMBOL.test(value)) {
+        throw standardErrors.rpc.invalidParams(
+            `${METHOD}: token must be a coin symbol such as 'USDC', got ${describeValue(value)}`
+        );
+    }
+    return value;
 }
 
 /**
@@ -56,6 +74,7 @@ export function normalizeAddFundsParams(params: unknown): NormalizedAddFundsPara
 
     const chainId = optionalChainId(params[0].chainId, METHOD);
     const chains = optionalChainIdList(params[0].chains, METHOD, 'chains');
+    const token = optionalTokenSymbol(params[0].token);
 
     // A `chainId` outside the dapp's own `chains` is incoherent: the QR would
     // pin a chain the same request says it does not accept, so the code and the
@@ -72,5 +91,5 @@ export function normalizeAddFundsParams(params: unknown): NormalizedAddFundsPara
         throw standardErrors.rpc.invalidParams(`${METHOD}: chainId ${chainId} is not in chains [${chains.join(', ')}]`);
     }
 
-    return { chainId, chains };
+    return { chainId, chains, ...(token !== undefined && { token }) };
 }

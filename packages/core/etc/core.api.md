@@ -111,7 +111,9 @@ export interface AddFundsUIRequest extends BaseUIRequest {
     data: {
         address: Address;
         chainId: number;
+        anyChain?: true;
         chains?: number[];
+        token?: string;
     };
     // (undocumented)
     type: 'wallet_addFunds';
@@ -809,6 +811,7 @@ export interface JawProviderPreference {
     ens?: string;
     keysUrl?: string;
     mode?: ModeType;
+    onramp?: OnrampPreference;
     serverUrl?: string;
     showTestnets?: boolean;
     transportMode?: 'popup' | 'iframe' | 'auto';
@@ -982,10 +985,17 @@ export function normalizeAddFundsParams(params: unknown): NormalizedAddFundsPara
 export interface NormalizedAddFundsParams {
     chainId?: `0x${string}`;
     chains?: `0x${string}`[];
+    token?: string;
 }
 
 // @public
 export function normalizePermissionNote(note: unknown): string | undefined;
+
+// @public
+export interface OnrampPreference {
+    provider: 'moonpay';
+    tokens?: readonly string[];
+}
 
 // @public
 export interface PasskeyAccount extends PasskeyAuthenticatorInfo {
