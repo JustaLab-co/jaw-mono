@@ -59,7 +59,7 @@ export function watchPasskeyPrompts(
       const answer = prompt.apply(credentials, args);
       answer.then(
         (passkey) => {
-          if (passkey === null && write({ link, at: now(), cut: true })) onEmpty();
+          if (!passkey && write({ link, at: now(), cut: true })) onEmpty();
         },
         () => undefined
       );

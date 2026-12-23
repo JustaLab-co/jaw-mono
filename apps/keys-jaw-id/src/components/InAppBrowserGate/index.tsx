@@ -11,6 +11,7 @@ import {
   wasCutOff,
   type Phone,
 } from '../../lib/in-app-browser';
+import { startPasskeyTrace } from '../../lib/passkey-trace';
 
 type Offer = { link: string; phone: Phone | undefined; cutOff: boolean };
 
@@ -24,6 +25,7 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
   const [offer, setOffer] = useState<Offer | null>();
 
   useEffect(() => {
+    startPasskeyTrace();
     const { userAgent, maxTouchPoints, credentials } = navigator;
     const { pathname, search, hash, href } = window.location;
     const phone = phoneOf(userAgent, maxTouchPoints);
