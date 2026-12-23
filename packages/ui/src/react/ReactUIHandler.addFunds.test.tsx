@@ -25,6 +25,15 @@ const open = async (options?: ReactUIHandlerOptions) => {
   return handler;
 };
 
+const ONRAMP = {
+  isAvailable: vi.fn(),
+  createOrder: vi.fn(),
+  orderStatus: vi.fn(),
+  savedOrder: vi.fn(),
+  saveOrder: vi.fn(),
+  forgetOrder: vi.fn(),
+};
+
 describe('ReactUIHandler add funds', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,10 +61,53 @@ describe('ReactUIHandler add funds', () => {
   });
 
   it('hands the screen the seller and the token to start on', async () => {
-    const onramp = { isAvailable: vi.fn(), createOrder: vi.fn(), orderStatus: vi.fn() };
-    const handler = await open({ onramp });
-    expect(shown?.onramp).toBe(onramp);
+    const handler = await open({ onramp: ONRAMP });
+    expect(shown?.onramp).toBe(ONRAMP);
     expect(shown?.token).toBe('ETH');
     await act(async () => handler.dismiss());
+  });
+
+  it('closes the screen when dismissed with no purchase running', async () => {
+    const handler = await open({ onramp: ONRAMP });
+    let kept: boolean | undefined;
+    await act(async () => void (kept = handler.dismiss()));
+    expect(kept).toBe(false);
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  // The owner is paying in another tab, and this screen is the only place that says how it went.
+  it('keeps the screen when dismissed during a purchase, until the owner closes it', async () => {
+    const handler = await open({ onramp: ONRAMP });
+    act(() => shown?.onPurchaseChange?.(true));
+
+    let kept: boolean | undefined;
+    await act(async () => void (kept = handler.dismiss()));
+    expect(kept).toBe(true);
+    expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
+
+    await act(async () => shown?.onDone?.());
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+  });
+
+  // A phone can discard the page mid-purchase without any event, so the host is told at the start.
+  it('tells the host when a purchase starts, and when the owner closes its screen', async () => {
+    const onPurchaseChange = vi.fn();
+    await open({ onramp: ONRAMP, onPurchaseChange });
+    act(() => shown?.onPurchaseChange?.(false));
+    expect(onPurchaseChange).not.toHaveBeenCalled();
+
+    act(() => shown?.onPurchaseChange?.(true));
+    expect(onPurchaseChange.mock.calls).toEqual([[true]]);
+
+    await act(async () => shown?.onDone?.());
+    expect(onPurchaseChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('closes again once the purchase is no longer running', async () => {
+    const handler = await open({ onramp: ONRAMP });
+    act(() => shown?.onPurchaseChange?.(true));
+    act(() => shown?.onPurchaseChange?.(false));
+    await act(async () => void handler.dismiss());
+    expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
   });
 });

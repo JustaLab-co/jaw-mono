@@ -112,6 +112,7 @@ export function setUp() {
   created.configs = [];
   created.handlerOptions = [];
   created.dismissed = 0;
+  created.buying = false;
   created.session = 's1';
   created.query = null;
   created.params = {};

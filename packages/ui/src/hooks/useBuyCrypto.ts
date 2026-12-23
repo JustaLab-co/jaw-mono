@@ -127,6 +127,11 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
   /** Apart from the phase: a saved order is told about even where nothing more can be bought. */
   const [canBuy, setCanBuy] = useState(false);
   const [order, setOrder] = useState<SavedOrder | null>(null);
+  /**
+   * The order this screen answers for: opened from here, holding a payment, or not readable when it
+   * was tapped. An unpaid one left from an earlier screen is only offered again.
+   */
+  const [ownId, setOwnId] = useState<string | null>(null);
   /** Set when the browser refused the tab, so the user can open it with a tap of their own. */
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const openingRef = useRef(false);
@@ -167,6 +172,7 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
       const status = statusOf(held, state);
       knownRef.current = status === 'EXPIRED' ? null : held.orderId;
       failuresRef.current = state.status === 'FAILED' ? state.attempts : 0;
+      if (inFlight(status) || status === 'COMPLETED') setOwnId(held.orderId);
       const next = phaseOf(status, held);
       // An order with nothing to say does not take away why the last tap opened nothing.
       setPhase((was) => (next === 'idle' && (was === 'failed' || was === 'limited') ? was : next));
@@ -219,7 +225,10 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
         setPhase('opening');
         // Followed even if the read fails: it may be paid, and then a new one would be paid twice.
         setOrder(held);
-        const state = await client.orderStatus(held.orderId, address);
+        const state = await client.orderStatus(held.orderId, address).catch((err) => {
+          setOwnId(held.orderId);
+          throw err;
+        });
         const givenUp = startNew && state.status === 'PENDING' && !linkLives(held);
         if (!mountedRef.current || (inFlight(state.status) && !givenUp) || state.status === 'COMPLETED') {
           tab?.close();
@@ -259,6 +268,7 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
       if (tab && !tab.closed) tab.location.replace(next.openUrl);
       else setBlockedUrl(next.openUrl);
       setOrder(next);
+      setOwnId(next.orderId);
       setPhase('waiting');
     } catch (err) {
       console.error('[JAW] the purchase could not be opened:', err);
@@ -301,6 +311,13 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
     };
   }, [client, order, address, completed, show]);
 
-  // A payment that is in must not be opened again.
-  return { phase, canBuy, blockedUrl: phase === 'waiting' || phase === 'declined' ? blockedUrl : null, buy };
+  return {
+    phase,
+    canBuy,
+    // A payment that is in must not be opened again.
+    blockedUrl: phase === 'waiting' || phase === 'declined' ? blockedUrl : null,
+    /** A purchase may still be paid, or has a result to show. The phase alone cannot tell: an expired order is `idle`. */
+    running: phase === 'opening' || (!!order && order.orderId === ownId),
+    buy,
+  };
 }

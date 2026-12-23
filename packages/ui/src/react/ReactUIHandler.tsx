@@ -198,6 +198,12 @@ export interface ReactUIHandlerOptions {
   readonly onAccountCreated?: () => void;
   /** Sells crypto on the add funds screen. Absent, that screen only takes deposits. */
   readonly onramp?: OnrampClient;
+  /**
+   * Told when a purchase starts, and when it is over or the user closed its screen. A phone can
+   * discard the page while the user pays, with no event at all, so a host that needs to know
+   * afterwards has to note it here.
+   */
+  readonly onPurchaseChange?: (running: boolean) => void;
 }
 
 /**
@@ -240,9 +246,11 @@ export class ReactUIHandler implements UIHandler {
   private expectedAccount?: string;
   private onAccountCreated?: () => void;
   private onramp?: OnrampClient;
+  private onPurchaseChange?: (running: boolean) => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
-  private dismissers = new Set<() => void>();
+  /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
+  private dismissers = new Set<() => boolean>();
 
   constructor(options?: ReactUIHandlerOptions) {
     this.localTheme = options?.theme;
@@ -250,6 +258,7 @@ export class ReactUIHandler implements UIHandler {
     this.expectedAccount = options?.expectedAccount;
     this.onAccountCreated = options?.onAccountCreated;
     this.onramp = options?.onramp;
+    this.onPurchaseChange = options?.onPurchaseChange;
   }
 
   /**
@@ -357,6 +366,13 @@ export class ReactUIHandler implements UIHandler {
         // report "rejected" for a submission that may still land on chain.
         let settled = false;
         let submissionInFlight = false;
+        // Not `submissionInFlight`: a crash of that screen must still answer the request.
+        let purchaseRunning = false;
+        const setPurchaseRunning = (running: boolean) => {
+          if (running === purchaseRunning) return;
+          purchaseRunning = running;
+          this.onPurchaseChange?.(running);
+        };
 
         const settle = (response: UIResponse<T>) => {
           if (settled) return;
@@ -375,6 +391,7 @@ export class ReactUIHandler implements UIHandler {
           }
           if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
           this.dismissers.delete(dismiss);
+          setPurchaseRunning(false);
 
           try {
             document.body.style.removeProperty('pointer-events');
@@ -416,14 +433,22 @@ export class ReactUIHandler implements UIHandler {
         };
 
         const dismiss = () => {
+          if (purchaseRunning && !settled) return true;
           if (!submissionInFlight && !settled) handleReject();
+          return false;
         };
         this.dismissers.add(dismiss);
 
         // Render appropriate dialog based on request type
-        const dialog = this.renderDialog(request, handleApprove, handleReject, (inFlight: boolean) => {
-          submissionInFlight = inFlight;
-        });
+        const dialog = this.renderDialog(
+          request,
+          handleApprove,
+          handleReject,
+          (inFlight: boolean) => {
+            submissionInFlight = inFlight;
+          },
+          setPurchaseRunning
+        );
         const effectiveTheme = this.effectiveTheme;
         root.render(
           React.createElement(
@@ -479,10 +504,13 @@ export class ReactUIHandler implements UIHandler {
   /**
    * Closes every open dialog and rejects its request, except one whose submission is in
    * flight, which reports its own outcome, and one already answered, which keeps its
-   * "Signed" tick until its hold ends.
+   * "Signed" tick until its hold ends. An add funds screen with a purchase running also stays,
+   * until the user closes it.
+   *
+   * @returns whether a screen stays open for a purchase.
    */
-  dismiss(): void {
-    [...this.dismissers].forEach((dismiss) => dismiss());
+  dismiss(): boolean {
+    return [...this.dismissers].map((dismiss) => dismiss()).some(Boolean);
   }
 
   async cleanup(): Promise<void> {
@@ -510,7 +538,8 @@ export class ReactUIHandler implements UIHandler {
     request: UIRequest,
     onApprove: (data: any) => void,
     onReject: (error?: Error) => void,
-    onSubmissionInFlight?: (inFlight: boolean) => void
+    onSubmissionInFlight?: (inFlight: boolean) => void,
+    onPurchaseChange?: (running: boolean) => void
   ): React.ReactElement {
     switch (request.type) {
       case 'wallet_connect':
@@ -753,6 +782,7 @@ export class ReactUIHandler implements UIHandler {
             request={request as AddFundsUIRequest}
             onApprove={onApprove}
             onramp={this.onramp}
+            onPurchaseChange={onPurchaseChange}
             apiKey={this.config.apiKey}
             appName={this.config.appName}
             appLogoUrl={this.config.appLogoUrl}
@@ -3143,6 +3173,7 @@ function AddFundsDialogWrapper({
   request,
   onApprove,
   onramp,
+  onPurchaseChange,
   apiKey,
   appName,
   appLogoUrl,
@@ -3150,6 +3181,7 @@ function AddFundsDialogWrapper({
   request: AddFundsUIRequest;
   onApprove: (data: unknown) => void;
   onramp?: OnrampClient;
+  onPurchaseChange?: (running: boolean) => void;
   apiKey?: string;
   appName?: string;
   appLogoUrl?: string | null;
@@ -3173,6 +3205,7 @@ function AddFundsDialogWrapper({
       chains={request.data.chains}
       token={request.data.token}
       onramp={onramp}
+      onPurchaseChange={onPurchaseChange}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
       appName={appName}

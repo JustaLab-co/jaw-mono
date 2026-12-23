@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import { MAINNET_CHAINS, SUPPORTED_CHAINS } from '@jaw.id/core';
 import { ShellDialog } from '../ShellDialog';
 import { DialogAppHeader } from '../DialogAppHeader';
@@ -64,6 +65,7 @@ export const AddFundsDialog = ({
   appLogoUrl,
   origin,
   onramp,
+  onPurchaseChange,
   token,
   onDone,
 }: AddFundsDialogProps) => {
@@ -101,7 +103,7 @@ export const AddFundsDialog = ({
   } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
   const name = pinnedChainId === undefined ? plainName : chainScopedName;
 
-  const { phase, canBuy, blockedUrl, buy } = useBuyCrypto({
+  const { phase, canBuy, blockedUrl, running, buy } = useBuyCrypto({
     client: onramp,
     address,
     chainId,
@@ -117,6 +119,10 @@ export const AddFundsDialog = ({
   const compact = canBuy || buyLine !== '';
   // A second purchase is not what most people waiting for a payment want.
   const buyLeads = canBuy && phase !== 'checking';
+
+  const onPurchaseChangeRef = useRef(onPurchaseChange);
+  onPurchaseChangeRef.current = onPurchaseChange;
+  useEffect(() => onPurchaseChangeRef.current?.(running), [running]);
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
