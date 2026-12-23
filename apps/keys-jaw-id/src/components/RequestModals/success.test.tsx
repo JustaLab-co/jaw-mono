@@ -62,6 +62,8 @@ const TX: TransactionRequestData = {
   chainId: CHAIN.id,
 };
 
+const ZERO_ID = `0x${'0'.repeat(64)}`;
+
 const cases = [
   ['a transaction', request(SDKRequestType.SEND_TRANSACTION, 'wallet_sendCalls', [{ calls: [] }]), TX, { id: '0x1' }],
   [
@@ -86,6 +88,7 @@ async function open(pendingRequest: PendingRequest, txData: TransactionRequestDa
     setPhase: vi.fn(),
     scheduleClose: vi.fn(),
     finishDeliveredFlow: vi.fn(),
+    setError: vi.fn(),
     communicator: { requestClose: vi.fn() },
   };
   await act(async () => {
@@ -97,7 +100,7 @@ async function open(pendingRequest: PendingRequest, txData: TransactionRequestDa
         currentOrigin={ORIGIN}
         txData={txData}
         setPhase={page.setPhase}
-        setError={vi.fn()}
+        setError={page.setError}
         scheduleClose={page.scheduleClose}
         finishDeliveredFlow={page.finishDeliveredFlow}
         closeDelayMs={300}
@@ -157,6 +160,37 @@ describe('RequestModals success tick', () => {
 
     expect(page.finishDeliveredFlow).not.toHaveBeenCalled();
     expect(page.setPhase).toHaveBeenCalledWith('failed');
+  });
+
+  it.each([
+    [cases[0], 'Failed to send transaction'],
+    [cases[1], 'Failed to grant permission'],
+    [cases[2], 'Failed to revoke permission'],
+  ] as const)('says what failed when %s cannot be delivered for a reason that is not an Error', async (c, message) => {
+    const [, pending, tx, result] = c;
+    vi.mocked(pending.onApprove).mockRejectedValue('channel closed');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const page = await open(pending, tx);
+
+    await act(() => screen!.onSuccess(result));
+
+    expect(page.setError).toHaveBeenCalledWith(message);
+    expect(page.finishDeliveredFlow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['wallet_sendCalls', { id: '0x1', chainId: CHAIN.id }, { id: '0x1', chainId: CHAIN.id }],
+    ['wallet_sendCalls', { chainId: CHAIN.id }, { id: ZERO_ID, chainId: CHAIN.id }],
+    ['eth_sendTransaction', { hash: '0xabc' }, '0xabc'],
+    ['eth_sendTransaction', {}, ZERO_ID],
+  ] as const)('answers %s with what the send returned, before the tick (%o)', async (method, result, answer) => {
+    const pending = request(SDKRequestType.SEND_TRANSACTION, method, [{}]);
+    const page = await open(pending, { ...TX, method });
+
+    await act(() => screen!.onSuccess(result));
+
+    expect(pending.onApprove).toHaveBeenCalledWith(answer);
+    expect(page.finishDeliveredFlow).toHaveBeenCalledTimes(1);
   });
 
   it.each(cases)('hands the page tick to the screen for %s', async (_n, pending, tx) => {
