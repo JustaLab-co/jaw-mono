@@ -58,6 +58,13 @@ export interface TransactionDialogProps {
   onConfirm: () => Promise<void>;
   onCancel: () => void;
   isProcessing: boolean;
+  /**
+   * The result reached the dApp: the dialog shows the success tick under `successLabel` until
+   * the host closes it. Set only after delivery, never on a guess that it will land.
+   */
+  isSuccess?: boolean;
+  /** Label under the success tick; see `transactionSuccessLabel`. */
+  successLabel?: string;
 
   // Display utilities
   networkName: string;
