@@ -99,7 +99,15 @@ function KeysJawIdAppContent({
   const [isSDKMode, setIsSDKMode] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>('starting');
   const [config, setConfig] = useState<PopupConfig | null>(null);
-  const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
+  const [pendingRequest, setPendingRequestState] = useState<PendingRequest | null>(null);
+  // Which request has the screen, written with the state rather than when it renders: a new
+  // request resets the screen in the message listener, React renders that a task later, and the
+  // previous request's answer can land in between (useDeliveredFlow).
+  const requestOnScreenRef = useRef<string | null>(null);
+  const setPendingRequest = useCallback((request: PendingRequest | null) => {
+    requestOnScreenRef.current = request?.requestId ?? null;
+    setPendingRequestState(request);
+  }, []);
   // Parent-owned so the "Signed ✓" tick appears only AFTER onApprove confirms delivery,
   // never before. Reset per request (below) so a prior tick can't bleed into the next.
   const [signDelivered, setSignDelivered] = useState(false);
@@ -164,7 +172,7 @@ function KeysJawIdAppContent({
     setPendingRequest(null);
     setError(null);
     setPhase('reading-passkeys');
-  }, []);
+  }, [setPendingRequest]);
 
   /**
    * Schedule the dialog close after a flow completes. Cancelable: starting a new
@@ -196,7 +204,7 @@ function KeysJawIdAppContent({
    * close run only while the delivered request is the pending one (useDeliveredFlow).
    */
   const finishDeliveredFlow = useDeliveredFlow({
-    pendingRequestId: pendingRequest?.requestId ?? null,
+    onScreen: requestOnScreenRef,
     onDelivered: () => {
       setSignDelivered(true);
       scheduleClose(SUCCESS_TICK_MS + CLOSE_DELAY_MS);

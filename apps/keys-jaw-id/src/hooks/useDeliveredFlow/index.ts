@@ -8,24 +8,28 @@ import { useCallback, useRef } from 'react';
  * take the screen while the first is still being sent. When the first answer then lands, its
  * tick and close must not fall on the second request, which nobody has approved yet.
  *
+ * `onScreen` holds the id of the request that has the screen. The page writes it where it sets
+ * the pending request, not when it renders: a new request resets the screen in the message
+ * listener and React renders that a task later, and an answer can land in between.
+ *
  * Returns `finishDeliveredFlow(requestId)`: runs the page's latest `onDelivered` (show the tick,
- * then close) when `requestId` is the pending request, and does nothing otherwise.
+ * then close) when `requestId` has the screen, and does nothing otherwise.
  */
 export function useDeliveredFlow({
-  pendingRequestId,
+  onScreen,
   onDelivered,
 }: {
-  pendingRequestId: string | null;
+  onScreen: { readonly current: string | null };
   onDelivered: () => void;
 }): (requestId: string) => void {
-  // Read when the answer lands, which is after any newer request has rendered.
-  const pending = useRef(pendingRequestId);
-  pending.current = pendingRequestId;
   const deliver = useRef(onDelivered);
   deliver.current = onDelivered;
 
-  return useCallback((requestId: string) => {
-    if (pending.current !== requestId) return;
-    deliver.current();
-  }, []);
+  return useCallback(
+    (requestId: string) => {
+      if (onScreen.current !== requestId) return;
+      deliver.current();
+    },
+    [onScreen]
+  );
 }

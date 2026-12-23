@@ -12,14 +12,16 @@ import { useDeliveredFlow } from './index';
 let root: Root;
 let container: HTMLDivElement;
 let finish: (requestId: string) => void;
+let onScreen: { current: string | null };
 
-function Page({ pendingRequestId, onDelivered }: { pendingRequestId: string | null; onDelivered: () => void }) {
-  finish = useDeliveredFlow({ pendingRequestId, onDelivered });
+function Page({ onDelivered }: { onDelivered: () => void }) {
+  finish = useDeliveredFlow({ onScreen, onDelivered });
   return null;
 }
 
-async function show(pendingRequestId: string | null, onDelivered: () => void) {
-  await act(async () => root.render(<Page pendingRequestId={pendingRequestId} onDelivered={onDelivered} />));
+async function show(requestId: string | null, onDelivered: () => void) {
+  onScreen.current = requestId;
+  await act(async () => root.render(<Page onDelivered={onDelivered} />));
 }
 
 beforeEach(() => {
@@ -27,6 +29,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  onScreen = { current: null };
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -46,18 +49,19 @@ describe('useDeliveredFlow', () => {
   it('does nothing for a request that answered after a newer one took the screen', async () => {
     const onDelivered = vi.fn();
     await show('A', onDelivered);
-    const finishA = finish;
     await show('B', onDelivered);
 
-    finishA('A');
+    finish('A');
 
     expect(onDelivered).not.toHaveBeenCalled();
   });
 
-  it('does nothing once the screen was cleared', async () => {
+  // The page resets the screen for B inside its message listener; React renders it a task later,
+  // and A's answer can land in between.
+  it('does nothing when the newer request has the screen but has not rendered yet', async () => {
     const onDelivered = vi.fn();
     await show('A', onDelivered);
-    await show(null, onDelivered);
+    onScreen.current = null;
 
     finish('A');
 
