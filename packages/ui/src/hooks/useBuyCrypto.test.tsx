@@ -753,4 +753,64 @@ describe('Buy crypto on the add funds screen', () => {
     await tap('Buy crypto');
     expect(onPurchaseChange).toHaveBeenLastCalledWith(false);
   });
+
+  describe('with an order left from an earlier screen, tells the host', () => {
+    const open = async (over: Partial<OnrampClient> = {}) => {
+      saved = {
+        orderId: 'order-1',
+        openUrl: OPEN_URL,
+        expiresAt: new Date(Date.now() + HOUR).toISOString(),
+        fits: true,
+      };
+      const onPurchaseChange = vi.fn();
+      await show({ onramp: client(over), onPurchaseChange });
+      return onPurchaseChange;
+    };
+
+    // Opened only to copy the address: the session may still be open, so the link still has a use.
+    it.each<OnrampOrderStatus>(['LINK_ISSUED', 'FAILED', 'EXPIRED'])(
+      'nothing while it is %s and was not opened from here',
+      async (next) => {
+        status = next;
+        const onPurchaseChange = await open();
+        await later(5_000);
+        expect(onPurchaseChange).not.toHaveBeenCalledWith(true);
+      }
+    );
+
+    it('that a purchase is running once it is opened from here', async () => {
+      const onPurchaseChange = await open();
+      await tap('Buy crypto');
+      await later(5_000);
+      expect(onPurchaseChange).toHaveBeenLastCalledWith(true);
+    });
+
+    it.each<OnrampOrderStatus>(['PENDING', 'PROCESSING', 'COMPLETED'])(
+      'that a purchase is running when it is %s',
+      async (next) => {
+        status = next;
+        expect(await open()).toHaveBeenLastCalledWith(true);
+      }
+    );
+
+    it('that a purchase is running when a tap could not read it, since it may be paid', async () => {
+      const onPurchaseChange = await open({ orderStatus: vi.fn(async () => Promise.reject(new Error('offline'))) });
+      await tap('Buy crypto');
+      expect(line()).toMatch(/not available right now/i);
+      expect(onPurchaseChange).toHaveBeenLastCalledWith(true);
+    });
+  });
+
+  // Its payment page was opened in time, so it can still be paid.
+  it('keeps telling the host a purchase is running once its order expired, until it is given up', async () => {
+    const onPurchaseChange = vi.fn();
+    await show({ onramp: client(), onPurchaseChange });
+    await buyUntil('EXPIRED');
+    expect(line()).toBe('');
+    expect(onPurchaseChange).toHaveBeenLastCalledWith(true);
+
+    vi.setSystemTime(Date.now() + 26 * HOUR);
+    await act(async () => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(onPurchaseChange).toHaveBeenLastCalledWith(false);
+  });
 });

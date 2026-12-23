@@ -103,7 +103,7 @@ export const AddFundsDialog = ({
   } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
   const name = pinnedChainId === undefined ? plainName : chainScopedName;
 
-  const { phase, canBuy, blockedUrl, buy } = useBuyCrypto({
+  const { phase, canBuy, blockedUrl, running, buy } = useBuyCrypto({
     client: onramp,
     address,
     chainId,
@@ -120,10 +120,9 @@ export const AddFundsDialog = ({
   // A second purchase is not what most people waiting for a payment want.
   const buyLeads = canBuy && phase !== 'checking';
 
-  const purchaseRunning = phase !== 'hidden' && phase !== 'idle' && phase !== 'failed';
   const onPurchaseChangeRef = useRef(onPurchaseChange);
   onPurchaseChangeRef.current = onPurchaseChange;
-  useEffect(() => onPurchaseChangeRef.current?.(purchaseRunning), [purchaseRunning]);
+  useEffect(() => onPurchaseChangeRef.current?.(running), [running]);
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.

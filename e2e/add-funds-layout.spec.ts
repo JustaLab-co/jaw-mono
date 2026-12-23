@@ -38,6 +38,8 @@ const OUTCOMES = [
   { status: 'PROCESSING', line: /^Payment received/, button: 'Buy crypto' },
   { status: 'FAILED', line: /^Payment declined/, button: 'Try again' },
   { status: 'COMPLETED', line: /^Purchase complete/, button: 'Buy again' },
+  // Two lines of status, once a payment is pending past its link.
+  { status: 'PENDING', line: /^Waiting for your payment/, button: 'Start a new purchase', expired: true },
   // The tallest screen: a link to the payment page sits under the status line.
   { status: 'LINK_ISSUED', line: /^Finish paying/, button: 'Buy crypto', blocked: true },
 ];
@@ -45,6 +47,7 @@ const OUTCOMES = [
 for (const [named, params] of Object.entries(REQUESTS)) {
   test(`the address is in view on every screen with ${named}`, async ({ page, context, passkey }) => {
     let status = '';
+    let expiresAt = '';
     // A name adds a row above the address, so the card is measured with one.
     await context.route('**/ens/v2/reverse?*', (route) => {
       const data = new URL(route.request().url()).searchParams.getAll('address').map((asked) => {
@@ -60,7 +63,7 @@ for (const [named, params] of Object.entries(REQUESTS)) {
       })
     );
     await context.route('**/api/onramp/orders', (route) =>
-      route.fulfill({ json: { orderId: 'o1', openUrl: 'https://pay.test/', expiresAt: '2100-01-01T00:00:00Z' } })
+      route.fulfill({ json: { orderId: 'o1', openUrl: 'https://pay.test/', expiresAt } })
     );
     await context.route('**/api/onramp/orders/*', (route) => route.fulfill({ json: { status, attempts: 1 } }));
     // The payment tab would cover the page and pause it, so it is a stand-in here.
@@ -86,6 +89,7 @@ for (const [named, params] of Object.entries(REQUESTS)) {
 
     for (const outcome of OUTCOMES) {
       ({ status } = outcome);
+      expiresAt = new Date(Date.now() + (outcome.expired ? -60_000 : 3_600_000)).toISOString();
       // Each outcome is a purchase of its own, and the last one is remembered.
       await page.evaluate(() =>
         Object.keys(localStorage)

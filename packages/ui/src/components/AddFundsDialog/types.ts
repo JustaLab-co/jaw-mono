@@ -33,7 +33,10 @@ export interface AddFundsDialogProps {
   origin?: string;
   /** Offers buying crypto. Absent, the screen only takes deposits. */
   onramp?: OnrampClient;
-  /** Told whether a purchase is running or has a result to show, so the host can keep the screen up. */
+  /**
+   * Told whether a purchase may still be paid or has a result to show, so the host can keep the
+   * screen up. An unpaid order from an earlier screen does not count until it is opened from this one.
+   */
   onPurchaseChange?: (running: boolean) => void;
   /** The only coin a purchase may be for. Never a default: absent unless the user chose one. */
   token?: string;
