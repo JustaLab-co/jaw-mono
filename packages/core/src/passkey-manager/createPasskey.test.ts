@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPasskeyUtils } from './utils.js';
 
 // Runs the real viem and ox, so what the browser's answer goes through is what an app gets.
@@ -48,6 +48,8 @@ const create = (response: object) =>
     );
 
 describe('creating a passkey', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
     it('uses the public key the browser gives', async () => {
         const { spki, attestationObject, key } = await newPasskey();
         const passkey = await create({
@@ -76,6 +78,17 @@ describe('creating a passkey', () => {
         const passkey = await create({ ...members, attestationObject, clientDataJSON: new ArrayBuffer(0) });
         expect(passkey).toMatchObject({ credentialId: 'new-passkey', publicKey: key });
         expect(passkey.webAuthnAccount.publicKey).toBe(key);
+    });
+
+    it('does so for the passkey the browser itself makes, when the app brings no create function', async () => {
+        const { attestationObject, key } = await newPasskey();
+        const response = { getPublicKey: () => null, attestationObject, clientDataJSON: new ArrayBuffer(0) };
+        const credentials = { create: vi.fn(async () => ({ id: 'new-passkey', type: 'public-key', response })) };
+        vi.stubGlobal('window', { PublicKeyCredential: class {}, navigator: { credentials } });
+
+        const passkey = await createPasskeyUtils('alice', 'example.com', 'JAW');
+        expect(passkey).toMatchObject({ credentialId: 'new-passkey', publicKey: key });
+        expect(credentials.create.mock.contexts[0]).toBe(credentials);
     });
 
     it('fails when neither holds a P-256 key', async () => {
