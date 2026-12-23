@@ -204,44 +204,49 @@ describe('ReactUIHandler transaction success', () => {
     expect(dialog?.isSuccess).toBe(true);
   });
 
-  // With no session the provider sends through a temporary signer and cleans it up as soon as the
-  // request resolves. That cleanup must not cut the tick short.
-  it('holds the tick for a wallet_sendCalls sent without connecting first', async () => {
+  // The handler itself goes to JAW.create, as an app passes it: the SDK store persists the
+  // preference, handler included, with JSON.stringify, right after the dialog answers, so whatever
+  // the handler holds during the tick must serialize. wallet_sendCalls is sent without connecting
+  // first, through a temporary signer the provider cleans up as soon as the request resolves; that
+  // cleanup must not cut the tick short. eth_sendTransaction needs a connection.
+  it.each([
+    [
+      'wallet_sendCalls',
+      'without connecting first',
+      [{ version: '2.0.0', chainId: '0x14a34', from: FROM, calls: [{ to: TO, value: '0x0' }] }],
+      { id: BATCH },
+    ],
+    ['eth_sendTransaction', 'after connecting', [{ from: FROM, to: TO, value: '0x0' }], HASH],
+  ] as const)('answers a %s sent %s, then holds the tick', async (method, when, params, sent) => {
     const handler = new ReactUIHandler();
     handlers.push(handler);
+    // The temporary signer signs in first; that screen is not what this test is about.
+    const answerDialogs = handler.request.bind(handler);
+    vi.spyOn(handler, 'request').mockImplementation((async (request: UIRequest) =>
+      request.type === 'wallet_connect'
+        ? { id: request.id, approved: true, data: { accounts: [{ address: FROM }] } }
+        : answerDialogs(request)) as typeof handler.request);
     const { provider } = JAW.create({
       apiKey: 'test-key',
       defaultChainId: 84532,
-      preference: {
-        mode: Mode.AppSpecific,
-        showTestnets: true,
-        // The temporary signer signs in first; that screen is not what this test is about. Its
-        // cleanup goes through to the real handler, as it does in an app.
-        uiHandler: {
-          init: (config) => handler.init(config),
-          request: async <T,>(request: UIRequest) =>
-            request.type === 'wallet_connect'
-              ? { id: request.id, approved: true, data: { accounts: [{ address: FROM }] } as T }
-              : handler.request<T>(request),
-          cleanup: () => handler.cleanup(),
-        },
-      },
+      preference: { mode: Mode.AppSpecific, showTestnets: true, uiHandler: handler },
     });
+    if (when === 'after connecting') await act(() => provider.request({ method: 'eth_requestAccounts' }));
     let answer: unknown;
+    let failure: unknown;
     await act(async () => {
-      void provider
-        .request({
-          method: 'wallet_sendCalls',
-          params: [{ version: '2.0.0', chainId: '0x14a34', from: FROM, calls: [{ to: TO, value: '0x0' }] }],
-        })
-        .then((r) => (answer = r));
+      void provider.request({ method, params: params as unknown as unknown[] }).then(
+        (r) => (answer = r),
+        (e) => (failure = e)
+      );
     });
     await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
 
     await act(() => dialog!.onConfirm());
-    await vi.waitFor(() => expect(answer).toBeDefined());
+    await vi.waitFor(() => expect(answer ?? failure).toBeDefined());
 
-    expect(answer).toMatchObject({ id: BATCH });
+    expect(failure).toBeUndefined();
+    expect(answer).toMatchObject(sent);
     expect(dialog?.isSuccess).toBe(true);
     expect(container()).not.toBeNull();
     await vi.waitFor(() => expect(container()).toBeNull(), { timeout: 2000 });

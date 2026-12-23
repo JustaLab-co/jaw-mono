@@ -249,8 +249,12 @@ export class ReactUIHandler implements UIHandler {
   private onPurchaseChange?: (running: boolean) => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
-  /** The container of the dialog whose teardown is held, so cleanup() leaves it to finish. */
-  private heldContainer: HTMLElement | null = null;
+  /**
+   * The container of the dialog whose teardown is held, so cleanup() leaves it to finish.
+   * A #private field: the SDK store persists the preference, this handler included, with
+   * JSON.stringify, and a DOM node React has rendered into is circular.
+   */
+  #heldContainer: HTMLElement | null = null;
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
 
@@ -393,7 +397,7 @@ export class ReactUIHandler implements UIHandler {
           }
           if (this.pendingTeardown === cleanup) {
             this.pendingTeardown = null;
-            this.heldContainer = null;
+            this.#heldContainer = null;
           }
           this.dismissers.delete(dismiss);
           setPurchaseRunning(false);
@@ -425,7 +429,7 @@ export class ReactUIHandler implements UIHandler {
             document.body.style.removeProperty('pointer-events');
             settle({ id: request.id, approved: true, data });
             this.pendingTeardown = cleanup;
-            this.heldContainer = container;
+            this.#heldContainer = container;
             holdTimer = setTimeout(cleanup, holdMs);
           } else {
             cleanup();
@@ -530,7 +534,7 @@ export class ReactUIHandler implements UIHandler {
     // timer unmounts it.
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {
-      if (container === this.heldContainer) return;
+      if (container === this.#heldContainer) return;
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }
