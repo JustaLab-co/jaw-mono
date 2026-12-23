@@ -51,13 +51,13 @@ import { standardErrorCodes } from '@jaw.id/core';
 // comfortable headroom.
 const CLOSE_DELAY_MS = 300;
 
-// After a signature is delivered, hold the "Signed ✓" confirmation on screen this
-// long before the dialog closes. This delays ONLY the close — the signature is
+// After a signature, transaction or permission is delivered, hold the success tick on screen this
+// long before the dialog closes. This delays ONLY the close — the response is
 // already posted to the dApp via `await onApprove(...)` before the hold — so the
 // dApp never waits on the animation. The hold rides on the cancelable close timer
 // rather than an awaited sleep, so a new request arriving mid-tick simply cancels
 // it (see finishDeliveredFlow).
-const SIGNED_TICK_MS = 850;
+const SUCCESS_TICK_MS = 850;
 
 export default function KeysJawIdApp() {
   // Single communicator instance, shared by the embedded shell (presentation
@@ -191,7 +191,7 @@ function KeysJawIdAppContent({
    */
   const finishDeliveredFlow = useCallback(() => {
     setSignDelivered(true);
-    scheduleClose(SIGNED_TICK_MS + CLOSE_DELAY_MS);
+    scheduleClose(SUCCESS_TICK_MS + CLOSE_DELAY_MS);
   }, [scheduleClose]);
 
   // The user walked away (dialog X, or a tap outside an inline screen — modals
@@ -1034,9 +1034,9 @@ function KeysJawIdAppContent({
       );
     }
 
-    // 'done' is a terminal marker only — it renders no UI. Each completed flow
-    // closes the dialog immediately (see scheduleClose on every onSuccess),
-    // matching the connect flow; the dApp surfaces its own confirmation. Keeping
+    // 'done' is a terminal marker only — it renders no UI. A flow that ends on it
+    // closes the dialog immediately (connect, add funds); flows with a success
+    // tick stay on their modal through finishDeliveredFlow instead. Keeping
     // the phase (rather than dropping it) preserves the cross-flow reset sentinel
     // and stops selectScreen reopening the modal; returning null avoids a
     // success interstitial flashing during the brief close window.

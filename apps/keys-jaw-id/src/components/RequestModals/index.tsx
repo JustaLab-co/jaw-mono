@@ -47,7 +47,7 @@ export interface RequestModalsProps {
   finishDeliveredFlow: () => void;
   /** Delay before the dialog closes once a flow completes (page-owned). */
   closeDelayMs: number;
-  /** True once a signature has been delivered — drives the modals' tick. */
+  /** True once a signature, transaction or permission has been delivered — drives the modals' tick. */
   signDelivered: boolean;
   /** The account this app is connected as. A request for another account is checked first. */
   connectedAccount: ConnectedAccount;
@@ -112,6 +112,7 @@ function RequestModal({
         origin={currentOrigin || undefined}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
         onSuccess={async (result: TransactionResult) => {
           setPhase('working');
           try {
@@ -132,8 +133,8 @@ function RequestModal({
 
             debugLog('✅ Transaction response:', response);
             await pendingRequest.onApprove(response);
-            setPhase('done');
-            scheduleClose(closeDelayMs);
+            // Delivery confirmed — show the tick, then close.
+            finishDeliveredFlow();
           } catch (err) {
             console.error('❌ Failed to send transaction:', err);
             setError(err instanceof Error ? err.message : 'Failed to send transaction');
@@ -344,13 +345,14 @@ function RequestModal({
         origin={pendingRequest.origin}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
         onSuccess={async (result) => {
           setPhase('working');
           try {
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission granted successfully');
-            setPhase('done');
-            scheduleClose(closeDelayMs);
+            // Delivery confirmed — show the tick, then close.
+            finishDeliveredFlow();
           } catch (err) {
             console.error('❌ Failed to grant permission:', err);
             setError(err instanceof Error ? err.message : 'Failed to grant permission');
@@ -387,13 +389,14 @@ function RequestModal({
         origin={pendingRequest.origin}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
         onSuccess={async (result) => {
           setPhase('working');
           try {
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission revoked successfully');
-            setPhase('done');
-            scheduleClose(closeDelayMs);
+            // Delivery confirmed — show the tick, then close.
+            finishDeliveredFlow();
           } catch (err) {
             console.error('❌ Failed to revoke permission:', err);
             setError(err instanceof Error ? err.message : 'Failed to revoke permission');
