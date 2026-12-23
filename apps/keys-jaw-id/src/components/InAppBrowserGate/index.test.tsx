@@ -79,10 +79,13 @@ describe('in a known in-app browser', () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
-  it('offers Chrome on Android', async () => {
+  it('offers the default browser on Android, and says what to do when the app does not open it', async () => {
     browser(WEBVIEW);
     await open(LONG);
-    expect(button('Open in Chrome')!.getAttribute('href')).toContain('package=com.android.chrome');
+    const href = button('Open in your browser')!.getAttribute('href')!;
+    expect(href).toMatch(/^intent:/);
+    expect(href).not.toContain('package=');
+    expect(host.textContent).toContain('If nothing happens, copy the link and paste it in your browser.');
     expect(button('Open in Safari')).toBeUndefined();
   });
 
@@ -145,6 +148,16 @@ describe('when the app closes the page under a passkey prompt, as ChatGPT on iPh
     expect(button('Open in Safari')).toBeDefined();
     await settle();
     expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  // This page had connected, and the server may not give the next one the request.
+  it('does not promise that the request carries over', async () => {
+    browser(SAFARI);
+    await open(LONG);
+    void navigator.credentials.get({});
+    await open(LONG);
+    expect(host.textContent).not.toContain('carries over');
+    expect(host.textContent).toContain('If the link no longer works there, ask for a new one.');
   });
 
   it('points at the toolbar button too, in case the link does nothing', async () => {

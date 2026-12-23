@@ -15,7 +15,7 @@ type Offer = { link: string; phone: Phone | undefined; cutOff: boolean };
 
 /**
  * Stands before an owner link's page. In an in-app browser where passkeys do not work it offers the same link in
- * Safari or Chrome. Until the owner chooses to continue, the page behind it does not mount, so it takes neither the
+ * Safari, or the default browser on Android. Until the owner chooses to continue, the page behind it does not mount, so it takes neither the
  * key from the address nor the request from the server.
  */
 export function InAppBrowserGate({ children }: { children: ReactNode }) {
@@ -54,7 +54,7 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
 function OpenInBrowser({ link, phone, cutOff, onContinue }: Offer & { onContinue: () => void }) {
   const [copy, setCopy] = useState<'copied' | 'blocked'>();
   const href = browserLink(link, phone);
-  const name = phone === 'android' ? 'Chrome' : 'Safari';
+  const name = phone === 'android' ? 'your browser' : 'Safari';
 
   const copyLink = async () => {
     try {
@@ -68,7 +68,12 @@ function OpenInBrowser({ link, phone, cutOff, onContinue }: Offer & { onContinue
   return (
     <Screen>
       <span className="text-foreground block text-xl font-semibold">Open this in your browser</span>
-      <span className="mt-2 block">Passkeys do not work in this app&apos;s browser. Your request carries over.</span>
+      <span className="mt-2 block">
+        {cutOff
+          ? // The page that closed had connected. The server keeps a connect link, and a send it may have got, with it.
+            'This app closed the page during your passkey. Continue in Safari. If the link no longer works there, ask for a new one.'
+          : "Passkeys do not work in this app's browser. Your request carries over."}
+      </span>
       {href && (
         <a
           href={href}
@@ -80,6 +85,10 @@ function OpenInBrowser({ link, phone, cutOff, onContinue }: Offer & { onContinue
       {cutOff && (
         // This view is Apple's own, whose toolbar opens the address in Safari, key included.
         <span className="mt-2 block">If nothing happens, tap the compass button in the toolbar.</span>
+      )}
+      {phone === 'android' && (
+        // The app decides whether an `intent:` link opens, and does not say when it does not.
+        <span className="mt-2 block">If nothing happens, copy the link and paste it in your browser.</span>
       )}
       <button
         type="button"

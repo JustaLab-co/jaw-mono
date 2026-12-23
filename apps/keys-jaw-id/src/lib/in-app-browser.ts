@@ -12,14 +12,15 @@ export function phoneOf(userAgent: string, touchPoints: number): Phone | undefin
 }
 
 /**
- * An address that opens `link` in Safari or Chrome from inside another app, fragment included. Apple does not
- * document `x-safari-`, so a page that offers this also offers the link to copy.
+ * An address that opens `link` in Safari, or in Android's default browser, from inside another app, fragment included.
+ * Apple does not document `x-safari-`, and an Android app can ignore `intent:`, so a page that offers this also offers
+ * the link to copy.
  */
 export function browserLink(link: string, phone: Phone | undefined): string | undefined {
   if (phone === 'ios') return `x-safari-${link}`;
   if (phone !== 'android') return undefined;
   const { protocol, href } = new URL(link);
-  return `intent:${href.slice(protocol.length)}#Intent;scheme=${protocol.slice(0, -1)};package=com.android.chrome;end`;
+  return `intent:${href.slice(protocol.length)}#Intent;scheme=${protocol.slice(0, -1)};end`;
 }
 
 /**

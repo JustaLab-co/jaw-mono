@@ -65,7 +65,7 @@ describe('browserLink', () => {
     const intent = browserLink(link, 'android')!;
     // Android takes what follows the last "#" as the intent, and the rest as the address.
     const cut = intent.lastIndexOf('#');
-    expect(intent.slice(cut)).toBe('#Intent;scheme=https;package=com.android.chrome;end');
+    expect(intent.slice(cut)).toBe('#Intent;scheme=https;end');
     expect(intent.slice(0, cut).replace(/^intent:/, 'https:')).toBe(link);
   });
 
