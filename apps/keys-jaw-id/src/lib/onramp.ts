@@ -1,4 +1,4 @@
-import type { OnrampClient, OnrampOffer, OnrampOrder } from '@jaw.id/ui';
+import type { OnrampClient, OnrampOffer, SavedOrder } from '@jaw.id/ui';
 
 /** Where the backend's onramp routes live. Read by the browser and by the server routes, so both use one backend. */
 export const ONRAMP_API_URL = process.env.NEXT_PUBLIC_ONRAMP_API_URL || 'https://api.justaname.id/proxy/v2/onramp';
@@ -24,11 +24,12 @@ const SAVED_KEY = 'jaw-onramp-order:';
 const savedKey = (address: string) => SAVED_KEY + address.toLowerCase();
 
 /** The order kept for the account, with the offer it was made for. Null when storage is blocked or holds something else. */
-function readSaved(address: string): (OnrampOrder & { offer: string }) | null {
+function readSaved(address: string): (Omit<SavedOrder, 'fits'> & { offer: string }) | null {
   try {
-    const { orderId, openUrl, expiresAt, offer } = JSON.parse(localStorage.getItem(savedKey(address)) ?? 'null') ?? {};
+    const { orderId, openUrl, expiresAt, retried, offer } =
+      JSON.parse(localStorage.getItem(savedKey(address)) ?? 'null') ?? {};
     if (typeof orderId !== 'string' || !isOpenUrl(openUrl) || Number.isNaN(Date.parse(expiresAt))) return null;
-    return { orderId, openUrl, expiresAt, offer };
+    return { orderId, openUrl, expiresAt, ...(Number.isSafeInteger(retried) && { retried }), offer };
   } catch {
     return null;
   }
@@ -89,6 +90,7 @@ export function keysOnramp({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ ...offer, tokens }),
       });
+      if (res.status === 429) return 'limited';
       if (!res.ok) throw new Error(`order refused: ${res.status}`);
       return res.json();
     },
@@ -110,9 +112,9 @@ export function keysOnramp({
       return { ...order, fits: soldAs === sells(offer) };
     },
 
-    saveOrder(offer, { orderId, openUrl, expiresAt }) {
+    saveOrder(offer, { orderId, openUrl, expiresAt, retried }) {
       try {
-        const saved = JSON.stringify({ orderId, openUrl, expiresAt, offer: sells(offer) });
+        const saved = JSON.stringify({ orderId, openUrl, expiresAt, retried, offer: sells(offer) });
         localStorage.setItem(savedKey(offer.address), saved);
       } catch {
         // Storage can be blocked. The purchase is then known only to the screen that started it.

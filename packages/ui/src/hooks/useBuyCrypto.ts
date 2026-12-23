@@ -23,6 +23,11 @@ export interface OnrampOrder {
 /** An order kept in this browser. `fits` when it sells what the screen now offers. */
 export interface SavedOrder extends OnrampOrder {
   fits: boolean;
+  /**
+   * The payments that had failed when the order was last opened again. While no more than these have
+   * failed, the new try has not reached the backend, which still answers `FAILED`.
+   */
+  retried?: number;
 }
 
 export interface OnrampOrderState {
@@ -35,28 +40,32 @@ export interface OnrampOrderState {
 export interface OnrampClient {
   /** Whether this user can buy anything of the offer where they are. */
   isAvailable(offer: OnrampOffer): Promise<boolean>;
-  createOrder(offer: OnrampOffer): Promise<OnrampOrder>;
+  /** `limited` when too many were made for now, so a retry in a minute would fail as well. */
+  createOrder(offer: OnrampOffer): Promise<OnrampOrder | 'limited'>;
   orderStatus(orderId: string, address: string): Promise<OnrampOrderState>;
   /**
    * The last order opened for the account in this browser, by any screen or tab. A purchase outlives
    * the screen that started it, and one that knows nothing of it would sell the same thing again.
    */
   savedOrder(offer: OnrampOffer): SavedOrder | null;
-  saveOrder(offer: OnrampOffer, order: OnrampOrder): void;
+  saveOrder(offer: OnrampOffer, order: Omit<SavedOrder, 'fits'>): void;
   /** Does nothing when another order was saved since. */
   forgetOrder(address: string, orderId: string): void;
 }
 
 export type BuyPhase =
-  | 'hidden'
   | 'idle'
   | 'opening'
   | 'waiting'
-  /** A payment is held, usually by an identity check, and its link can no longer be opened. */
+  /**
+   * A payment was started and its link can no longer be opened. An identity check may hold it, or the
+   * user may have left before paying, and the backend cannot tell which.
+   */
   | 'checking'
   | 'processing'
   | 'completed'
   | 'declined'
+  | 'limited'
   | 'failed';
 
 const POLL_MS = 4_000;
@@ -70,6 +79,12 @@ const GIVEN_UP_MS = 24 * 60 * 60_000;
 
 const linkLives = (order: OnrampOrder) => Date.parse(order.expiresAt) > Date.now();
 const inFlight = (status: OnrampOrderStatus) => status === 'PENDING' || status === 'PROCESSING';
+
+/** An order opened again after a failed payment is an unpaid one until the new try shows. */
+function statusOf(order: SavedOrder, { status, attempts }: OnrampOrderState): OnrampOrderStatus {
+  if (status !== 'FAILED' || !order.retried || attempts > order.retried) return status;
+  return linkLives(order) ? 'LINK_ISSUED' : 'EXPIRED';
+}
 
 /** What the screen says about an order, `idle` when there is nothing to say. */
 function phaseOf(status: OnrampOrderStatus, order: SavedOrder): BuyPhase {
@@ -108,15 +123,17 @@ export interface UseBuyCryptoOptions {
  * tab while this screen stays open and reads how it went.
  */
 export function useBuyCrypto({ client, address, chainId, anyChain, chains, token }: UseBuyCryptoOptions) {
-  const [phase, setPhase] = useState<BuyPhase>('hidden');
+  const [phase, setPhase] = useState<BuyPhase>('idle');
+  /** Apart from the phase: a saved order is told about even where nothing more can be bought. */
+  const [canBuy, setCanBuy] = useState(false);
   const [order, setOrder] = useState<SavedOrder | null>(null);
   /** Set when the browser refused the tab, so the user can open it with a tap of their own. */
   const [blockedUrl, setBlockedUrl] = useState<string | null>(null);
   const openingRef = useRef(false);
   /** The order this screen has read or made, and still takes a payment. Any other is read before it is opened. */
   const knownRef = useRef<string | null>(null);
-  /** The payments that had failed when the order was last read, and when it was last opened again. */
-  const failuresRef = useRef({ seen: 0, retried: 0 });
+  /** The payments that had failed when the order was last read. */
+  const failuresRef = useRef(0);
   const mountedRef = useRef(true);
 
   // A list the host rebuilds on every render must not ask again.
@@ -143,35 +160,36 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
   }, []);
 
   const show = useCallback(
-    (held: SavedOrder, { status, attempts }: OnrampOrderState) => {
+    (order: SavedOrder, state: OnrampOrderState) => {
+      // Another tab may have opened it again since this screen read it.
+      const saved = client?.savedOrder(offer());
+      const held = saved?.orderId === order.orderId ? saved : order;
+      const status = statusOf(held, state);
       knownRef.current = status === 'EXPIRED' ? null : held.orderId;
-      const failures = failuresRef.current;
-      failures.seen = status === 'FAILED' ? attempts : 0;
-      // The backend keeps answering FAILED until the new try reaches it.
-      const retrying = status === 'FAILED' && failures.retried > 0 && attempts <= failures.retried;
-      setPhase((was) => {
-        const next = retrying ? 'waiting' : phaseOf(status, held);
-        // An order with nothing to say does not bring out a button that was not offered.
-        return next === 'idle' && was === 'hidden' ? was : next;
-      });
+      failuresRef.current = state.status === 'FAILED' ? state.attempts : 0;
+      const next = phaseOf(status, held);
+      // An order with nothing to say does not take away why the last tap opened nothing.
+      setPhase((was) => (next === 'idle' && (was === 'failed' || was === 'limited') ? was : next));
       const dead = status === 'EXPIRED' && Date.parse(held.expiresAt) + GIVEN_UP_MS < Date.now();
       // Told once: its link opens nothing any more, so the next screen starts clean.
-      const told = status === 'COMPLETED' || (status === 'FAILED' && !retrying && !linkLives(held));
+      const told = status === 'COMPLETED' || (status === 'FAILED' && !linkLives(held));
       if (dead || told) client?.forgetOrder(address, held.orderId);
       if (dead) setOrder(null);
+      return status;
     },
-    [client, address]
+    [client, address, offer]
   );
 
   useEffect(() => {
-    setPhase('hidden');
-    failuresRef.current = { seen: 0, retried: 0 };
+    setPhase('idle');
+    setCanBuy(false);
+    failuresRef.current = 0;
     setBlockedUrl(null);
     setOrder(offered && client ? client.savedOrder(offer()) : null);
     if (!offered || !client) return;
     let active = true;
     client.isAvailable(offer()).then(
-      (available) => active && available && setPhase((was) => (was === 'hidden' ? 'idle' : was)),
+      (available) => active && setCanBuy(available),
       (err) => console.warn('[JAW] buying could not be checked, so it is not offered:', err)
     );
     return () => {
@@ -191,31 +209,46 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
       // Another tab may have started a purchase since this screen opened.
       const saved = client.savedOrder(offer());
       const own = phase === 'completed' ? null : order;
-      const held = saved && saved.orderId !== order?.orderId ? saved : own;
+      const held = saved && (own || saved.orderId !== order?.orderId) ? saved : own;
+      // The button said so, and only about the order this screen shows.
+      const startNew = phase === 'checking' && held?.orderId === order?.orderId;
       // An order that was not paid stays open, so a second try does not use up another one.
+      let unsettled = false;
       let reusable = !!held?.fits && linkLives(held) && knownRef.current === held.orderId;
       if (held && !reusable) {
         setPhase('opening');
         // Followed even if the read fails: it may be paid, and then a new one would be paid twice.
         setOrder(held);
         const state = await client.orderStatus(held.orderId, address);
-        if (!mountedRef.current || inFlight(state.status) || state.status === 'COMPLETED') {
+        const givenUp = startNew && state.status === 'PENDING' && !linkLives(held);
+        if (!mountedRef.current || (inFlight(state.status) && !givenUp) || state.status === 'COMPLETED') {
           tab?.close();
           if (mountedRef.current) show(held, state);
           return;
         }
-        failuresRef.current.seen = state.status === 'FAILED' ? state.attempts : 0;
+        failuresRef.current = state.status === 'FAILED' ? state.attempts : 0;
         reusable = held.fits && linkLives(held) && state.status !== 'EXPIRED';
+        unsettled = givenUp || statusOf(held, state) === 'EXPIRED';
       }
       let next = reusable ? held : null;
       if (next) {
-        failuresRef.current.retried = failuresRef.current.seen;
+        if (failuresRef.current > 0) {
+          next = { ...next, retried: failuresRef.current };
+          client.saveOrder(offer(), next);
+        }
       } else {
         setPhase('opening');
-        // Dropped before the next one exists, so nothing can read or open the old one again.
-        setOrder(null);
-        failuresRef.current = { seen: 0, retried: 0 };
-        next = { ...(await client.createOrder(offer())), fits: true };
+        // One that may still be paid is followed until the next one exists. Any other is dropped now,
+        // so nothing can read or open it again.
+        if (!unsettled) setOrder(null);
+        failuresRef.current = 0;
+        const made = await client.createOrder(offer());
+        if (made === 'limited') {
+          tab?.close();
+          if (mountedRef.current) setPhase('limited');
+          return;
+        }
+        next = { ...made, fits: true };
         client.saveOrder(offer(), next);
       }
       knownRef.current = next.orderId;
@@ -250,8 +283,7 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
       try {
         const state = await client.orderStatus(order.orderId, address);
         if (!active || openingRef.current) return;
-        notBefore = state.status === 'EXPIRED' ? Date.now() + EXPIRED_POLL_MS : 0;
-        show(order, state);
+        notBefore = show(order, state) === 'EXPIRED' ? Date.now() + EXPIRED_POLL_MS : 0;
       } catch (err) {
         console.warn('[JAW] the purchase status could not be read:', err);
       } finally {
@@ -270,5 +302,5 @@ export function useBuyCrypto({ client, address, chainId, anyChain, chains, token
   }, [client, order, address, completed, show]);
 
   // A payment that is in must not be opened again.
-  return { phase, blockedUrl: phase === 'waiting' || phase === 'declined' ? blockedUrl : null, buy };
+  return { phase, canBuy, blockedUrl: phase === 'waiting' || phase === 'declined' ? blockedUrl : null, buy };
 }

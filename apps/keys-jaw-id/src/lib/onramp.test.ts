@@ -111,8 +111,13 @@ describe('the keys onramp client', () => {
   });
 
   it('fails when the order was refused', async () => {
+    reply({}, 502);
+    await expect(keysOnramp({ apiKey: 'k' }).createOrder(OFFER)).rejects.toThrow('502');
+  });
+
+  it('tells a limit apart from any other refusal', async () => {
     reply({}, 429);
-    await expect(keysOnramp({ apiKey: 'k' }).createOrder(OFFER)).rejects.toThrow('429');
+    await expect(keysOnramp({ apiKey: 'k' }).createOrder(OFFER)).resolves.toBe('limited');
   });
 
   it('reads the status of an order for its account', async () => {
@@ -167,6 +172,11 @@ describe('the order kept in the browser', () => {
   ])('does not fit %s', (_what, tokens, offer) => {
     keysOnramp({ apiKey: 'k' }).saveOrder(OFFER, order);
     expect(keysOnramp({ apiKey: 'k', tokens }).savedOrder(offer)).toEqual({ ...order, fits: false });
+  });
+
+  it('keeps that it was opened again after a failed payment', () => {
+    keysOnramp({ apiKey: 'k' }).saveOrder(OFFER, { ...order, retried: 2 });
+    expect(keysOnramp({ apiKey: 'k' }).savedOrder(OFFER)).toEqual({ ...order, fits: true, retried: 2 });
   });
 
   it('is forgotten only while it is still the last one', () => {

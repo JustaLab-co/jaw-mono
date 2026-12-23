@@ -20,14 +20,22 @@ const ETHEREUM = 1;
 
 const BUY_LINE: Partial<Record<BuyPhase, string>> = {
   waiting: 'Finish paying in the other tab. This screen shows how it went.',
-  checking: 'Your payment is being checked. This can take a while.',
+  checking: 'Waiting for your payment to be confirmed.',
   processing: 'Payment received. Your crypto is on its way.',
   completed: 'Purchase complete. The crypto was sent to this wallet.',
-  declined: 'Payment declined. You can try again.',
+  declined: 'Payment declined.',
+  limited: 'Too many purchases were started. Try again later.',
   failed: 'Buying is not available right now. Try again in a minute.',
 };
 
+/** Said after the line, only while the button it is about is there. */
+const BUY_HINT: Partial<Record<BuyPhase, string>> = {
+  checking: 'If you did not pay, you can start a new purchase.',
+  declined: 'You can try again.',
+};
+
 const BUY_LABEL: Partial<Record<BuyPhase, string>> = {
+  checking: 'Start a new purchase',
   completed: 'Buy again',
   declined: 'Try again',
 };
@@ -93,13 +101,22 @@ export const AddFundsDialog = ({
   } = useReverseIdentity(address, pinnedChainId ?? ETHEREUM, mainnetRpcUrl);
   const name = pinnedChainId === undefined ? plainName : chainScopedName;
 
-  const { phase, blockedUrl, buy } = useBuyCrypto({ client: onramp, address, chainId, anyChain, chains, token });
-  const buyLine = BUY_LINE[phase];
+  const { phase, canBuy, blockedUrl, buy } = useBuyCrypto({
+    client: onramp,
+    address,
+    chainId,
+    anyChain,
+    chains,
+    token,
+  });
+  const buyLine = [BUY_LINE[phase], canBuy && BUY_HINT[phase]].filter(Boolean).join(' ');
   // The buy button and its status line take room the card's height cap does not
   // give back, so the rest tightens to keep the address in view without a
   // scroll. The size is the same in every phase, or the code would jump under a
   // camera when the status line appears. e2e/add-funds-layout.spec.ts holds it.
-  const compact = phase !== 'hidden';
+  const compact = canBuy || buyLine !== '';
+  // A second purchase is not what most people waiting for a payment want.
+  const buyLeads = canBuy && phase !== 'checking';
 
   // ENS records are attacker-controlled, so the scheme is checked before the URL
   // reaches an <img src>: `isSafeImageUrl` allows only https and data:image.
@@ -237,37 +254,36 @@ export const AddFundsDialog = ({
         </div>
 
         <div className="border-border/40 flex flex-none flex-col gap-2 border-t px-6 pb-5 pt-3">
-          {phase !== 'hidden' && (
-            <>
-              {buyLine && (
-                <p
-                  role="status"
-                  className={`${phase === 'declined' || phase === 'failed' ? 'text-destructive' : phase === 'completed' ? 'text-success' : 'text-muted-foreground'} text-body-xs text-center`}
-                >
-                  {buyLine}
-                </p>
-              )}
-              {blockedUrl && (
-                <a
-                  href={blockedUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-foreground text-body-xs text-center underline"
-                >
-                  Open the payment page
-                </a>
-              )}
-              <Button
-                onClick={buy}
-                disabled={phase === 'opening' || phase === 'checking' || phase === 'processing'}
-                className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
-              >
-                {BUY_LABEL[phase] ?? 'Buy crypto'}
-              </Button>
-            </>
+          {buyLine && (
+            <p
+              role="status"
+              className={`${phase === 'declined' || phase === 'failed' || phase === 'limited' ? 'text-destructive' : phase === 'completed' ? 'text-success' : 'text-muted-foreground'} text-body-xs text-center`}
+            >
+              {buyLine}
+            </p>
+          )}
+          {blockedUrl && (
+            <a
+              href={blockedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-foreground text-body-xs text-center underline"
+            >
+              Open the payment page
+            </a>
+          )}
+          {canBuy && (
+            <Button
+              variant={buyLeads ? 'default' : 'outline'}
+              onClick={buy}
+              disabled={phase === 'opening' || phase === 'processing'}
+              className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
+            >
+              {BUY_LABEL[phase] ?? 'Buy crypto'}
+            </Button>
           )}
           <Button
-            variant={phase === 'hidden' ? 'default' : 'outline'}
+            variant={buyLeads ? 'outline' : 'default'}
             onClick={onDone}
             className="rounded-box text-button h-10 w-full font-semibold focus-visible:ring-1"
           >
