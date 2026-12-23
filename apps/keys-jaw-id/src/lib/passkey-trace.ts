@@ -57,22 +57,28 @@ export function startPasskeyTrace() {
       tell(`${kind} asked`, { visible: document.visibilityState });
       answer.then(
         (passkey) => {
-          const response = (passkey as PublicKeyCredential | null)?.response as
-            | AuthenticatorAttestationResponse
-            | undefined;
-          let publicKey: unknown;
-          try {
-            publicKey = response?.getPublicKey ? (response.getPublicKey()?.byteLength ?? null) : 'no function';
-          } catch (error) {
-            publicKey = String(error);
-          }
-          tell(`${kind} answered`, {
-            answer: passkey === null ? 'null' : typeof passkey,
-            type: passkey?.type,
-            publicKey,
-            algorithm: response?.getPublicKeyAlgorithm?.(),
-            attestation: response?.attestationObject?.byteLength,
+          // Each part is read on its own: a passkey can come back with members that throw.
+          const credential = passkey as PublicKeyCredential | null | undefined;
+          const response = credential?.response as AuthenticatorAttestationResponse | undefined;
+          const parts: Record<string, () => unknown> = {
+            answer: () => (passkey === null ? 'null' : Object.prototype.toString.call(passkey)),
+            type: () => credential?.type,
+            attachment: () => credential?.authenticatorAttachment,
+            idLength: () => credential?.id?.length,
+            response: () => Object.prototype.toString.call(response),
+            publicKey: () => (response?.getPublicKey ? (response.getPublicKey()?.byteLength ?? 'null') : 'no function'),
+            algorithm: () => response?.getPublicKeyAlgorithm?.(),
+            attestation: () => response?.attestationObject && attestationShape(response.attestationObject),
+            extensions: () => Object.keys(credential?.getClientExtensionResults?.() ?? {}),
+          };
+          const read = Object.entries(parts).map(([name, part]) => {
+            try {
+              return [name, part() ?? 'undefined'];
+            } catch (error) {
+              return [name, `threw ${String(error)}`];
+            }
           });
+          tell(`${kind} answered`, Object.fromEntries(read));
         },
         (error) => tell(`${kind} failed`, { name: error?.name, message: error?.message })
       );
@@ -88,4 +94,26 @@ export function startPasskeyTrace() {
   }
   for (const event of ['pagehide', 'pageshow', 'blur', 'focus']) window.addEventListener(event, () => tell(event));
   document.addEventListener('visibilitychange', () => tell('visibility', { now: document.visibilityState }));
+}
+
+/** What kind of key an attestation holds and which passkey app made it (its AAGUID), without the key or its id. */
+function attestationShape(attestation: ArrayBuffer) {
+  const bytes = new Uint8Array(attestation);
+  const hex = (from: number, to: number) =>
+    Array.from(bytes.slice(from, to), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const label = Array.from('authData', (letter) => letter.charCodeAt(0));
+  const found = bytes.findIndex((_, i) => label.every((code, j) => bytes[i + j] === code));
+  if (found < 0) return { length: bytes.length, authData: 'missing' };
+  const head = found + label.length;
+  const start = head + (bytes[head] === 0x59 ? 3 : 2);
+  const idLength = (bytes[start + 53] << 8) | bytes[start + 54];
+  const key = start + 55 + idLength;
+  return {
+    length: bytes.length,
+    flags: hex(start + 32, start + 33),
+    aaguid: hex(start + 37, start + 53),
+    idLength,
+    // The key's type, algorithm and curve; its coordinates start after these ten bytes.
+    keyHeader: hex(key, key + 10),
+  };
 }
