@@ -27,7 +27,6 @@ type DialogProps = {
   estimatingTokenCosts: boolean;
   assetsOut: unknown;
   isSuccess?: boolean;
-  successLabel?: string;
 };
 /** Props the modal handed the dialog on the last render. */
 let dialog: DialogProps;
@@ -459,16 +458,9 @@ describe('TransactionModal success tick', () => {
     expect(dialog.isSuccess).toBeFalsy();
   });
 
-  it('shows the tick once delivered, saying a wallet_sendCalls batch was submitted', async () => {
+  it('shows the tick once the page says the result was delivered', async () => {
     await open(request(), { isSuccess: true });
 
     expect(dialog.isSuccess).toBe(true);
-    expect(dialog.successLabel).toBe('Transaction submitted');
-  });
-
-  it('says an eth_sendTransaction was confirmed, since it answers after the receipt', async () => {
-    await open({ ...request(), method: 'eth_sendTransaction' }, { isSuccess: true });
-
-    expect(dialog.successLabel).toBe('Transaction confirmed');
   });
 });

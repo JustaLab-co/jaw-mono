@@ -9,7 +9,6 @@ import {
   useAssetPreview,
   usePermissionExecution,
   isPasskeyCancel,
-  transactionSuccessLabel,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -497,8 +496,6 @@ export const TransactionModal = ({
       onCancel={handleCancel}
       isProcessing={isProcessing}
       isSuccess={isSuccess}
-      // The same split handleConfirm sends by: only wallet_sendCalls answers before mining.
-      successLabel={transactionSuccessLabel(transactionRequest?.method ?? 'eth_sendTransaction')}
       networkName={networkName ?? 'Ethereum'}
       apiKey={effectiveApiKey}
       mainnetRpcUrl={mainnetRpcUrl}

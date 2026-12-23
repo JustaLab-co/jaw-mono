@@ -47,7 +47,7 @@ export interface RequestModalsProps {
   finishDeliveredFlow: () => void;
   /** Delay before the dialog closes once a flow completes (page-owned). */
   closeDelayMs: number;
-  /** True once a signature, transaction or permission has been delivered — drives the modals' tick. */
+  /** True once a signature, transaction or permission grant has been delivered — drives the modals' tick. */
   signDelivered: boolean;
   /** The account this app is connected as. A request for another account is checked first. */
   connectedAccount: ConnectedAccount;
@@ -389,14 +389,15 @@ function RequestModal({
         origin={pendingRequest.origin}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
-        isSuccess={signDelivered}
         onSuccess={async (result) => {
           setPhase('working');
           try {
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission revoked successfully');
-            // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            // No success tick: core does not report whether the revoke reverted, and a green tick
+            // on one that did would tell the user the spender is cut off when it is not.
+            setPhase('done');
+            scheduleClose(closeDelayMs);
           } catch (err) {
             console.error('❌ Failed to revoke permission:', err);
             setError(err instanceof Error ? err.message : 'Failed to revoke permission');

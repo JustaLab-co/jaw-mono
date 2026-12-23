@@ -51,7 +51,7 @@ import { standardErrorCodes } from '@jaw.id/core';
 // comfortable headroom.
 const CLOSE_DELAY_MS = 300;
 
-// After a signature, transaction or permission is delivered, hold the success tick on screen this
+// After a signature, transaction or permission grant is delivered, hold the success tick on screen this
 // long before the dialog closes. This delays ONLY the close — the response is
 // already posted to the dApp via `await onApprove(...)` before the hold — so the
 // dApp never waits on the animation. The hold rides on the cancelable close timer
@@ -1034,7 +1034,7 @@ function KeysJawIdAppContent({
     }
 
     // 'done' is a terminal marker only — it renders no UI. A flow that ends on it
-    // closes the dialog immediately (connect, add funds); flows with a success
+    // closes the dialog immediately (connect, add funds, revoke); flows with a success
     // tick stay on their modal through finishDeliveredFlow instead. Keeping
     // the phase (rather than dropping it) preserves the cross-flow reset sentinel
     // and stops selectScreen reopening the modal; returning null avoids a

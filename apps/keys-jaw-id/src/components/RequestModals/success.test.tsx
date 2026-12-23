@@ -72,12 +72,14 @@ const cases = [
     null,
     { permissionId: '0x2' },
   ],
-  [
-    'a permission revoke',
-    request(SDKRequestType.REVOKE_PERMISSIONS, 'wallet_revokePermissions', [{ id: '0x3' }]),
-    null,
-    { success: true },
-  ],
+] as const;
+
+/** A revoke shows no tick: core does not report whether it reverted, so it closes as before. */
+const REVOKE = [
+  'a permission revoke',
+  request(SDKRequestType.REVOKE_PERMISSIONS, 'wallet_revokePermissions', [{ id: '0x3' }]),
+  null,
+  { success: true },
 ] as const;
 
 let root: Root;
@@ -165,7 +167,7 @@ describe('RequestModals success tick', () => {
   it.each([
     [cases[0], 'Failed to send transaction'],
     [cases[1], 'Failed to grant permission'],
-    [cases[2], 'Failed to revoke permission'],
+    [REVOKE, 'Failed to revoke permission'],
   ] as const)('says what failed when %s cannot be delivered for a reason that is not an Error', async (c, message) => {
     const [, pending, tx, result] = c;
     vi.mocked(pending.onApprove).mockRejectedValue('channel closed');
@@ -197,5 +199,21 @@ describe('RequestModals success tick', () => {
     await open(pending, tx, true);
 
     expect(screen?.isSuccess).toBe(true);
+  });
+
+  // A green tick on a revoke that reverted would tell the user the spender is cut off when it is
+  // not, and core returns without reading whether it did. So a revoke closes as before.
+  it('closes a delivered revoke at once, with no tick', async () => {
+    const [, , tx, result] = REVOKE;
+    const pending = request(SDKRequestType.REVOKE_PERMISSIONS, 'wallet_revokePermissions', [{ id: '0x3' }]);
+    const page = await open(pending, tx, true);
+    expect(screen?.isSuccess).toBeFalsy();
+
+    await act(() => screen!.onSuccess(result));
+
+    expect(pending.onApprove).toHaveBeenCalledTimes(1);
+    expect(page.finishDeliveredFlow).not.toHaveBeenCalled();
+    expect(page.setPhase).toHaveBeenCalledWith('done');
+    expect(page.scheduleClose).toHaveBeenCalledWith(300);
   });
 });
