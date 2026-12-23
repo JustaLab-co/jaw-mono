@@ -1,5 +1,5 @@
 import { createWebAuthnCredential, toWebAuthnAccount } from 'viem/account-abstraction';
-import type { CreateWebAuthnCredentialParameters } from 'viem/account-abstraction';
+import type { CreateWebAuthnCredentialParameters, CreateWebAuthnCredentialReturnType } from 'viem/account-abstraction';
 import type * as WebAuthnP256 from 'ox/WebAuthnP256';
 import * as PublicKey from 'ox/PublicKey';
 import { restCall } from '../api/index.js';
@@ -231,8 +231,7 @@ function toBytes(base64url: string): Uint8Array {
  * 0x22 (y) with CBOR byte-string prefix [key, 0x58, 0x20] and extracts the
  * 32-byte coordinates to construct the uncompressed P-256 point (0x04 + x + y).
  */
-function extractPublicKeyFromAttestation(attestationObjectBase64url: string): `0x${string}` {
-    const data = toBytes(attestationObjectBase64url);
+function extractPublicKeyFromAttestation(data: Uint8Array): `0x${string}` {
     const coordinateLength = 0x20; // 32 bytes per coordinate
     const cborPrefix = 0x58; // CBOR byte string prefix
 
@@ -331,7 +330,7 @@ export function wrapNativeCreateFn(nativeCreateFn: NativePasskeyCreateFn): Inter
             extensions: PASSKEY_CREATION_EXTENSIONS,
         });
 
-        const publicKey = extractPublicKeyFromAttestation(result.response.attestationObject);
+        const publicKey = extractPublicKeyFromAttestation(toBytes(result.response.attestationObject));
         const authenticator = readAuthenticatorInfo(
             toBytes(result.response.attestationObject),
             result.clientExtensionResults
@@ -444,6 +443,35 @@ export async function authenticateWithWebAuthnUtils(
 }
 
 /**
+ * Create a passkey in the browser. `getPublicKey()` can return null for a good P-256 passkey, as seen in the Claude
+ * app on iPhone. viem then throws, though the passkey is already saved on the device, so its key is read from the
+ * attestation instead.
+ */
+async function createWebCredential(
+    parameters: CreateWebAuthnCredentialParameters
+): Promise<CreateWebAuthnCredentialReturnType> {
+    // viem's own type for this, which differs from PasskeyCreateFn by the ox version behind it.
+    type CreateFn = NonNullable<CreateWebAuthnCredentialParameters['createFn']>;
+    const create: CreateFn =
+        parameters.createFn ??
+        ((options) => window.navigator.credentials.create(options as CredentialCreationOptions | undefined));
+    let created: Awaited<ReturnType<CreateFn>> = null;
+    const createFn: CreateFn = async (options) => (created = await create(options));
+    try {
+        return await createWebAuthnCredential({ ...parameters, createFn } as CreateWebAuthnCredentialParameters);
+    } catch (error) {
+        const raw = created as CreateWebAuthnCredentialReturnType['raw'] | null;
+        if (!raw) throw error;
+        try {
+            const { attestationObject } = raw.response as AuthenticatorAttestationResponse;
+            return { id: raw.id, publicKey: extractPublicKeyFromAttestation(new Uint8Array(attestationObject)), raw };
+        } catch {
+            throw error;
+        }
+    }
+}
+
+/**
  * Create a passkey credential and WebAuthn account.
  * NOTE: This does NOT register the passkey with the backend.
  * Callers must separately call `registerPasskeyInBackend()` or use
@@ -488,7 +516,7 @@ export async function createPasskeyUtils(
         throw new PasskeyRegistrationError('WebAuthn is not supported in this environment');
     }
 
-    const credential = await createWebAuthnCredential({
+    const credential = await createWebCredential({
         name: username,
         rp: {
             id: rpId,
