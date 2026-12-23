@@ -53,6 +53,16 @@ describe('upstashKv', () => {
     });
   });
 
+  it('takes back with a negative count', async () => {
+    const fetcher = answering([{ result: 2 }, { result: 1 }]);
+
+    expect(await upstashKv(URL_, 'tok', fetcher).count('rl:x', 120, -1)).toBe(2);
+    expect(sent(fetcher).body).toEqual([
+      ['INCRBY', 'rl:x', '-1'],
+      ['EXPIRE', 'rl:x', '120'],
+    ]);
+  });
+
   it('throws on an error answer, naming only the status', async () => {
     const fetcher = vi.fn(
       async () => new Response(JSON.stringify({ error: 'WRONGPASS secret detail' }), { status: 401 })

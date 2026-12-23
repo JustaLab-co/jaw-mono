@@ -128,12 +128,71 @@ describe('POST /api/onramp/orders', () => {
     expect(backend).not.toHaveBeenCalled();
   });
 
-  it('lets one IP make no more than 20 orders in a day, however it spreads them', async () => {
+  const counting = () => {
     const counts = new Map<string, number>();
-    kv.count.mockImplementation(async (key: string) => {
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+    kv.count.mockImplementation(async (key: string, _ttl: number, by = 1) => {
+      counts.set(key, (counts.get(key) ?? 0) + by);
       return counts.get(key);
     });
+  };
+  /** Tries `times` orders, one a minute, and returns the statuses. */
+  const spread = async (times: number) => {
+    const statuses: number[] = [];
+    for (let i = 0; i < times; i++) {
+      vi.setSystemTime(Date.now() + 60_000);
+      statuses.push((await post(BODY)).status);
+    }
+    return statuses;
+  };
+
+  // An office or a mobile carrier shares one IP, and a try that made no order costs the backend nothing.
+  it.each([429, 503, 400])('does not count orders the backend refused with %i', async (refusal) => {
+    counting();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T00:00:00Z') });
+    try {
+      answers(null, refusal);
+      await spread(30);
+      backend.mockImplementation(async () => Response.json({ result: { data: ORDER } }, { status: 201 }));
+      const after = await spread(25);
+      expect(after.filter((s) => s === 201)).toHaveLength(20);
+      expect(after.slice(20)).toEqual(Array(5).fill(429));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Each of these may have made the order all the same.
+  it.each<[string, () => void]>([
+    ['a timeout', () => backend.mockRejectedValue(new DOMException('timed out', 'TimeoutError'))],
+    ['a gateway timeout', () => answers(null, 504)],
+    ['a server error', () => answers(null, 500)],
+    ['an answer without an order', () => answers(null, 201)],
+  ])('still counts %s', async (_what, fail) => {
+    counting();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T00:00:00Z') });
+    try {
+      fail();
+      expect(await spread(21)).toEqual([...Array(20).fill(502), 429]);
+      expect(backend).toHaveBeenCalledTimes(20);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('limits attempts by the minute, even when none makes an order', async () => {
+    counting();
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T00:00:00Z') });
+    try {
+      answers(null, 503);
+      for (let i = 0; i < 15; i++) await post(BODY);
+      expect(backend).toHaveBeenCalledTimes(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets one IP make no more than 20 orders in a day, however it spreads them', async () => {
+    counting();
     backend.mockImplementation(async () => Response.json({ result: { data: ORDER } }, { status: 201 }));
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-22T00:00:00Z') });
     try {

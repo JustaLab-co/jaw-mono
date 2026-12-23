@@ -5,8 +5,8 @@ export interface Kv {
   get(key: string): Promise<string | null>;
   /** Overwrites a value that exists and keeps its expiry. */
   replace(key: string, value: string): Promise<void>;
-  /** Adds one to a counter that disappears `ttlSeconds` after its last use, and returns the new count. */
-  count(key: string, ttlSeconds: number): Promise<number>;
+  /** Adds `by`, or one, to a counter that disappears `ttlSeconds` after its last use, and returns the new count. */
+  count(key: string, ttlSeconds: number, by?: number): Promise<number>;
 }
 
 type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -34,9 +34,9 @@ export function upstashKv(url: string, token: string, fetcher: Fetcher = fetch):
       (await run(['SET', key, value, 'NX', 'PXAT', String(expiresAtMs)])) === 'OK',
     get: async (key) => ((await run(['GET', key])) as string | null) ?? null,
     replace: async (key, value) => void (await run(['SET', key, value, 'XX', 'KEEPTTL'])),
-    async count(key, ttlSeconds) {
+    async count(key, ttlSeconds, by = 1) {
       const replies = (await call('/pipeline', [
-        ['INCR', key],
+        by === 1 ? ['INCR', key] : ['INCRBY', key, String(by)],
         ['EXPIRE', key, String(ttlSeconds)],
       ])) as Reply[];
       if (replies.some((r) => r.error !== undefined)) throw new Error('kv command failed');
