@@ -5,6 +5,7 @@ import {
   browserLink,
   forgetCutOff,
   isInAppBrowser,
+  openAgain,
   phoneOf,
   watchPasskeyPrompts,
   wasCutOff,
@@ -31,8 +32,10 @@ export function InAppBrowserGate({ children }: { children: ReactNode }) {
     // opening the link again, and there is always a whole link to offer.
     const whole = hash.length > 1;
     const cutOff = whole && phone !== undefined && wasCutOff(link);
-    setOffer(cutOff || (whole && isInAppBrowser(userAgent)) ? { link: href, phone, cutOff } : null);
-    return phone && credentials ? watchPasskeyPrompts(credentials, link) : undefined;
+    // Safari and Chrome on a phone always have this, so without it the sign in screen could only fail.
+    const noPasskeys = phone !== undefined && !window.PublicKeyCredential;
+    setOffer(cutOff || (whole && (noPasskeys || isInAppBrowser(userAgent))) ? { link: href, phone, cutOff } : null);
+    return phone && credentials ? watchPasskeyPrompts(credentials, link, () => whole && openAgain(href)) : undefined;
   }, []);
 
   if (offer === undefined) return <Screen>Loading...</Screen>;

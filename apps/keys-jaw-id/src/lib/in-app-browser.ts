@@ -38,14 +38,32 @@ export const REMEMBERED_MS = 10 * 60_000;
 /** `link` is the path and query, never the key in the fragment. */
 type Note = { link: string; at: number; cut?: true };
 
-/** Notes each passkey prompt this page starts on `link`. Returns a function that stops it. */
-export function watchPasskeyPrompts(credentials: CredentialsContainer, link: string, now = Date.now): () => void {
+/**
+ * Notes each passkey prompt this page starts on `link`. Returns a function that stops it.
+ *
+ * `onEmpty` hears a prompt that came back with no passkey and no error, as in the Claude app on iPhone. A browser that
+ * can use passkeys gives one or rejects, a cancel included. It is noted as cut off, so the link opened again offers
+ * the browser at once, and `onEmpty` is not called when that note could not be kept.
+ */
+export function watchPasskeyPrompts(
+  credentials: CredentialsContainer,
+  link: string,
+  onEmpty: () => void = () => undefined,
+  now = Date.now
+): () => void {
   const { get, create } = credentials;
   const noted =
-    <A extends unknown[], R>(prompt: (...args: A) => Promise<R>) =>
-    (...args: A): Promise<R> => {
+    <A extends unknown[]>(prompt: (...args: A) => Promise<Credential | null>) =>
+    (...args: A): Promise<Credential | null> => {
       write({ link, at: now() });
-      return prompt.apply(credentials, args);
+      const answer = prompt.apply(credentials, args);
+      answer.then(
+        (passkey) => {
+          if (passkey === null && write({ link, at: now(), cut: true })) onEmpty();
+        },
+        () => undefined
+      );
+      return answer;
     };
   try {
     credentials.get = noted(get);
@@ -74,6 +92,12 @@ export function wasCutOff(link: string, openedAt = performance.timeOrigin): bool
   return true;
 }
 
+/** Loads `href` as a new page even when only its fragment differs, so the open dialog and the socket go with this one. */
+export function openAgain(href: string) {
+  window.history.replaceState(null, '', href);
+  window.location.reload();
+}
+
 export function forgetCutOff() {
   try {
     localStorage.removeItem(NOTE_KEY);
@@ -82,11 +106,13 @@ export function forgetCutOff() {
   }
 }
 
-function write(note: Note) {
+function write(note: Note): boolean {
   try {
     localStorage.setItem(NOTE_KEY, JSON.stringify(note));
+    return true;
   } catch {
     // Storage can be blocked; a cut off prompt then goes unnoticed, and the prompt itself still runs.
+    return false;
   }
 }
 

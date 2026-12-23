@@ -78,21 +78,23 @@ describe('a passkey prompt cut off by the app closing the page', () => {
   let settle: { resolve: (v: Credential | null) => void; reject: (e: Error) => void };
   let credentials: CredentialsContainer;
   let native: ReturnType<typeof vi.fn>;
+  const onEmpty = vi.fn();
 
   beforeEach(() => {
     localStorage.clear();
+    onEmpty.mockClear();
     native = vi.fn(() => new Promise((resolve, reject) => (settle = { resolve, reject })));
     credentials = { get: native, create: native } as unknown as CredentialsContainer;
   });
   afterEach(() => vi.unstubAllGlobals());
 
   const prompt = () => {
-    watchPasskeyPrompts(credentials, LINK, () => ASKED);
+    watchPasskeyPrompts(credentials, LINK, onEmpty, () => ASKED);
     return credentials.get({});
   };
 
   it.each(['get', 'create'] as const)('is seen when the link opens again under %s', (ceremony) => {
-    watchPasskeyPrompts(credentials, LINK, () => ASKED);
+    watchPasskeyPrompts(credentials, LINK, onEmpty, () => ASKED);
     void credentials[ceremony]({});
     expect(wasCutOff(LINK, ASKED + 500)).toBe(true);
   });
@@ -121,6 +123,26 @@ describe('a passkey prompt cut off by the app closing the page', () => {
   ])('is not seen by a page opened %s', (_, since) => {
     void prompt();
     expect(wasCutOff(LINK, ASKED + since)).toBe(false);
+  });
+
+  it.each(['get', 'create'] as const)('an empty answer from %s is told, and remembered', async (ceremony) => {
+    watchPasskeyPrompts(credentials, LINK, onEmpty, () => ASKED);
+    const asked = credentials[ceremony]({});
+    settle.resolve(null);
+    await expect(asked).resolves.toBeNull();
+    expect(onEmpty).toHaveBeenCalledOnce();
+    expect(wasCutOff(LINK, ASKED + 60_000)).toBe(true);
+  });
+
+  it('a passkey or a cancel is not an empty answer', async () => {
+    const signed = prompt();
+    settle.resolve({ id: 'passkey' } as Credential);
+    await signed;
+    const cancelled = credentials.get({});
+    settle.reject(new DOMException('cancelled', 'NotAllowedError'));
+    await expect(cancelled).rejects.toThrow('cancelled');
+    expect(onEmpty).not.toHaveBeenCalled();
+    expect(wasCutOff(LINK, ASKED + 60_000)).toBe(false);
   });
 
   it('is not seen on another link', () => {
@@ -169,6 +191,7 @@ describe('a passkey prompt cut off by the app closing the page', () => {
     const asked = prompt();
     settle.resolve(null);
     await expect(asked).resolves.toBeNull();
+    expect(onEmpty).not.toHaveBeenCalled();
     expect(wasCutOff(LINK, ASKED + 500)).toBe(false);
   });
 });
