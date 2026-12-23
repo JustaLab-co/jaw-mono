@@ -9,6 +9,7 @@ import {
   useAssetPreview,
   usePermissionExecution,
   isPasskeyCancel,
+  transactionSuccessLabel,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -70,6 +71,8 @@ export interface TransactionModalProps {
   appLogoUrl?: string;
   onSuccess?: (result: TransactionResult) => void;
   onError?: (error: Error, errorCode?: number) => void;
+  /** The page delivered the result to the dApp: show the success tick until it closes the dialog. */
+  isSuccess?: boolean;
 }
 
 export const TransactionModal = ({
@@ -83,6 +86,7 @@ export const TransactionModal = ({
   appLogoUrl,
   onSuccess,
   onError,
+  isSuccess = false,
 }: TransactionModalProps) => {
   // Single hook handles session lookup + account restoration
   const {
@@ -492,6 +496,9 @@ export const TransactionModal = ({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
+      // The same split handleConfirm sends by: only wallet_sendCalls answers before mining.
+      successLabel={transactionSuccessLabel(transactionRequest?.method ?? 'eth_sendTransaction')}
       networkName={networkName ?? 'Ethereum'}
       apiKey={effectiveApiKey}
       mainnetRpcUrl={mainnetRpcUrl}

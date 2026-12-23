@@ -59,6 +59,8 @@ export interface PermissionModalProps {
   appLogoUrl?: string;
   onSuccess?: (result: WalletGrantPermissionsResponse | RevokePermissionApiResponse) => void;
   onError?: (error: Error, errorCode?: number) => void;
+  /** The page delivered the result to the dApp: show the success tick until it closes the dialog. */
+  isSuccess?: boolean;
 }
 
 // Format period to human-readable duration with multiplier support
@@ -146,6 +148,7 @@ export const PermissionModal = ({
   appLogoUrl,
   onSuccess,
   onError,
+  isSuccess = false,
 }: PermissionModalProps) => {
   // Single hook handles session lookup + account restoration
   const {
@@ -860,6 +863,7 @@ export const PermissionModal = ({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       status={status}
       isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
       gasFee={gasFee}

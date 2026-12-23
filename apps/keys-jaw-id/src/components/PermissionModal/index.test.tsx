@@ -18,6 +18,7 @@ type DialogProps = {
   note?: string;
   swapDestination?: string;
   spenderAddress?: string;
+  isSuccess?: boolean;
 };
 let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
@@ -548,5 +549,33 @@ describe('PermissionModal and the note of a permission', () => {
     await open(REQUEST);
 
     expect(dialogProps.note).toBe('Daily DCA into ETH');
+  });
+});
+
+describe('PermissionModal success tick', () => {
+  const render = (isSuccess?: boolean) =>
+    act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={REQUEST as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={() => undefined}
+          onError={() => undefined}
+          isSuccess={isSuccess}
+        />
+      );
+    });
+
+  it('shows no tick until the page says the result was delivered', async () => {
+    await render();
+
+    expect(dialogProps.isSuccess).toBeFalsy();
+  });
+
+  it('shows the tick once the page delivered the result', async () => {
+    await render(true);
+
+    expect(dialogProps.isSuccess).toBe(true);
   });
 });
