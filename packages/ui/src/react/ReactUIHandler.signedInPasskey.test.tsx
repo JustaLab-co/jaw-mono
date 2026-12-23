@@ -259,6 +259,16 @@ async function click(label: string) {
 /** Every handler a test opened, closed after it so its dialogs stop running into the next test. */
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
+/** Closes every dialog, and unmounts one still holding its success tick so no timer outlives the test. */
+async function closeHandlers() {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
+      await handler.cleanup();
+    }
+  });
+}
+
 /** Open a request and settle it. `answer` is what the dApp gets back. */
 async function open(request: unknown): Promise<{ answer: Promise<unknown> }> {
   const handler = new ReactUIHandler();
@@ -331,7 +341,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   // Rejects and unmounts what is still open. `open` already catches the answer.
-  await act(async () => handlers.splice(0).forEach((handler) => handler.dismiss()));
+  await closeHandlers();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

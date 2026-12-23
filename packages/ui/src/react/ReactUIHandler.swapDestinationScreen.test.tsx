@@ -61,6 +61,16 @@ const fixtureParams = {
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
+/** Closes every dialog, and unmounts one still holding its success tick so no timer outlives the test. */
+async function closeHandlers() {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
+      await handler.cleanup();
+    }
+  });
+}
+
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('matchMedia', (query: string) => ({
@@ -71,7 +81,7 @@ beforeEach(() => {
   }));
 });
 afterEach(async () => {
-  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
+  await closeHandlers();
   document.body.innerHTML = '';
 });
 

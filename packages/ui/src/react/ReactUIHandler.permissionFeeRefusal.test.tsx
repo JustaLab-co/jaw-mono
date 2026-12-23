@@ -87,6 +87,8 @@ vi.mock('../components/PermissionDialog', () => ({
 }));
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
+/** Every handler a test opens, so afterEach can unmount a dialog still holding its success tick. */
+const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
 const usdcEstimate: TokenEstimate = {
   tokenAddress: USDC,
@@ -156,6 +158,7 @@ let settled: { approved?: boolean; error?: { code?: number } } | undefined;
 async function open(request: unknown, offered: FeeTokenOption[]) {
   tokens = offered;
   const handler = new ReactUIHandler();
+  handlers.push(handler);
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 84532,
@@ -192,7 +195,10 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
-afterEach(() => {
+afterEach(async () => {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) await handler.cleanup();
+  });
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
