@@ -5,6 +5,7 @@
 //
 //   bun tools/bridge-table/bridge-table.mts      Exits 1 on any difference.
 import { BRIDGE_CHAINS } from '../../packages/ui/src/utils/bridgeCalls/contracts.ts';
+import { facetOfSwap } from './facet.mts';
 
 type RelayRouters = { erc20Router?: string; approvalProxy?: string };
 type RelayChain = {
@@ -20,8 +21,6 @@ const ACROSS_DEPLOYMENTS = 'https://raw.githubusercontent.com/across-protocol/co
 const RELAY = 'https://api.relay.link/chains';
 const LIFI = 'https://li.quest/v1/chains?chainTypes=EVM';
 const LIFI_DEPLOYMENTS = 'https://raw.githubusercontent.com/lifinance/contracts/main/deployments';
-// facetAddress(swapTokensSingleV3ERC20ToERC20), the only diamond function the reader accepts.
-const FACET_OF_SWAP = '0xcdffacc64666fc8000000000000000000000000000000000000000000000000000000000';
 const LIFI_NETWORKS: Readonly<Record<number, { name: string; rpc: string }>> = {
   4663: { name: 'robinhood', rpc: 'https://rpc.mainnet.chain.robinhood.com' },
 };
@@ -53,21 +52,6 @@ const get = async (url: string) => {
 const across = (await get(ACROSS_ADDRESSES)).chains;
 const relay: RelayChain[] = [...(await get(RELAY)).chains, ...(await get(RELAY_TESTNETS)).chains];
 const lifi: { id: number; diamondAddress?: string }[] = (await get(LIFI)).chains;
-
-async function facetOfSwap(diamond: string, rpc: string): Promise<string> {
-  const res = await fetch(rpc, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'eth_call',
-      params: [{ to: diamond, data: FACET_OF_SWAP }, 'latest'],
-    }),
-  });
-  const { result } = await res.json();
-  return `0x${String(result).slice(26)}`;
-}
 
 let diffs = 0;
 function report(same: boolean, line: string) {
