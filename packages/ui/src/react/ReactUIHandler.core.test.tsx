@@ -47,6 +47,17 @@ function siwe(domain: string) {
  */
 const handlers: ReactUIHandler[] = [];
 
+/** Closes every dialog, and unmounts one still holding its success tick. */
+async function closeHandlers() {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
+      // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
+      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
+    }
+  });
+}
+
 function signedInHandler(): UIHandler {
   const dialogs = new ReactUIHandler();
   handlers.push(dialogs);
@@ -107,7 +118,7 @@ beforeEach(() => {
 // Unmount inside act, or a dialog's pending timers run after jsdom is torn down
 // and the run fails on an uncaught "window is not defined".
 afterEach(async () => {
-  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
+  await closeHandlers();
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
   localStorage.clear();

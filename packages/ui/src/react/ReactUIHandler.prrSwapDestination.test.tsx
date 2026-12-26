@@ -61,6 +61,17 @@ const CALL = { target: '0x3333333333333333333333333333333333333333', selector: '
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
+/** Closes every dialog, and unmounts one still holding its success tick. */
+async function closeHandlers() {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
+      // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
+      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
+    }
+  });
+}
+
 /** Opens the grant dialog for a request whose capabilities carry `swapDestination`. */
 async function openGrant(swapDestination?: unknown, calls = [CALL]) {
   const h = new ReactUIHandler();
@@ -108,7 +119,7 @@ beforeEach(() => {
   dialogProps = {};
 });
 afterEach(async () => {
-  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
+  await closeHandlers();
   document.body.innerHTML = '';
 });
 
@@ -150,7 +161,7 @@ describe('ReactUIHandler and the swap destination of a grant', () => {
     const withDestination = grantPermissions.mock.calls[0];
 
     grantPermissions.mockClear();
-    await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
+    await closeHandlers();
     dialogProps = {};
     await openGrant();
     await act(async () => dialogProps.onConfirm?.());

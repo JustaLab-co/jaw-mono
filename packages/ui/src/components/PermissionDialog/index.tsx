@@ -6,6 +6,7 @@ import { TriangleAlert } from 'lucide-react';
 import { Button } from '../ui/button';
 import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
+import { SuccessScreen } from '../SuccessScreen';
 import { DialogAppHeader } from '../DialogAppHeader';
 import { NetworkFeeRow } from '../NetworkFeeRow';
 import { AppAvatar } from '../AppAvatar';
@@ -62,6 +63,7 @@ export const PermissionDialog = ({
   onConfirm,
   onCancel,
   isProcessing,
+  isSuccess = false,
   status,
   isLoadingTokenInfo = false,
   gasFee,
@@ -284,11 +286,19 @@ export const PermissionDialog = ({
     <ShellDialog
       open={open}
       onOpenChange={onOpenChange}
-      dismissable={!isProcessing}
-      onClose={onCancel}
+      dismissable={!isProcessing && !isSuccess}
+      // No X once the result is delivered: there is nothing left to cancel.
+      onClose={isSuccess ? undefined : onCancel}
       contentClassName="min-h-[510px]"
     >
-      {isProcessing ? (
+      {isSuccess ? (
+        // Brief success beat before the host closes the dialog.
+        <SuccessScreen
+          seedAddress={accountAddress || spenderAddress}
+          avatarUrl={avatarOf(accountAddress || spenderAddress)}
+          label={isGrant ? 'Permission granted' : 'Permission revoked'}
+        />
+      ) : isProcessing ? (
         <ProcessingScreen
           seedAddress={accountAddress || spenderAddress}
           avatarUrl={avatarOf(accountAddress || spenderAddress)}

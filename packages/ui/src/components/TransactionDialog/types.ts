@@ -58,6 +58,12 @@ export interface TransactionDialogProps {
   onConfirm: () => Promise<void>;
   onCancel: () => void;
   isProcessing: boolean;
+  /**
+   * The result reached the dApp: the dialog shows the success tick under "Transaction submitted"
+   * until the host closes it. Set only after delivery, never on a guess that it will land. It
+   * says submitted, not confirmed: core does not report whether a mined operation reverted.
+   */
+  isSuccess?: boolean;
 
   // Display utilities
   networkName: string;

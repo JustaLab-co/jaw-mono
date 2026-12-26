@@ -44,10 +44,11 @@ export interface RequestModalsProps {
   setPhase: (phase: Phase) => void;
   setError: (error: string | null) => void;
   scheduleClose: (delayMs: number) => void;
-  finishDeliveredFlow: () => void;
+  /** Shows the tick, then closes, for the request that was delivered; a no-op once another request has the screen. */
+  finishDeliveredFlow: (requestId: string) => void;
   /** Delay before the dialog closes once a flow completes (page-owned). */
   closeDelayMs: number;
-  /** True once a signature has been delivered — drives the modals' tick. */
+  /** True once a signature, transaction or permission grant has been delivered — drives the modals' tick. */
   signDelivered: boolean;
   /** The account this app is connected as. A request for another account is checked first. */
   connectedAccount: ConnectedAccount;
@@ -112,6 +113,7 @@ function RequestModal({
         origin={currentOrigin || undefined}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
         onSuccess={async (result: TransactionResult) => {
           setPhase('working');
           try {
@@ -132,8 +134,8 @@ function RequestModal({
 
             debugLog('✅ Transaction response:', response);
             await pendingRequest.onApprove(response);
-            setPhase('done');
-            scheduleClose(closeDelayMs);
+            // Delivery confirmed — show the tick, then close.
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send transaction:', err);
             setError(err instanceof Error ? err.message : 'Failed to send transaction');
@@ -199,7 +201,7 @@ function RequestModal({
               await pendingRequest.onApprove(signature);
               debugLog('✅ SIWE signature sent successfully');
               // Delivery confirmed — show the tick, then close.
-              finishDeliveredFlow();
+              finishDeliveredFlow(pendingRequest.requestId);
             } catch (err) {
               console.error('❌ Failed to send SIWE signature:', err);
               setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -243,7 +245,7 @@ function RequestModal({
             await pendingRequest.onApprove(signature);
             debugLog('✅ Signature sent successfully');
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send signature:', err);
             setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -307,7 +309,7 @@ function RequestModal({
             await pendingRequest.onApprove(signature);
             debugLog('✅ Typed data signature sent successfully');
             // Delivery confirmed — show the tick, then close.
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send signature:', err);
             setError(err instanceof Error ? err.message : 'Failed to send signature');
@@ -344,13 +346,14 @@ function RequestModal({
         origin={pendingRequest.origin}
         appName={pendingRequest.metadata?.appName}
         appLogoUrl={pendingRequest.metadata?.appLogoUrl}
+        isSuccess={signDelivered}
         onSuccess={async (result) => {
           setPhase('working');
           try {
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission granted successfully');
-            setPhase('done');
-            scheduleClose(closeDelayMs);
+            // Delivery confirmed — show the tick, then close.
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to grant permission:', err);
             setError(err instanceof Error ? err.message : 'Failed to grant permission');
@@ -392,6 +395,8 @@ function RequestModal({
           try {
             await pendingRequest.onApprove(result);
             debugLog('✅ Permission revoked successfully');
+            // No success tick: core does not report whether the revoke reverted, and a green tick
+            // on one that did would tell the user the spender is cut off when it is not.
             setPhase('done');
             scheduleClose(closeDelayMs);
           } catch (err) {
@@ -481,7 +486,7 @@ function RequestModal({
           setPhase('working');
           try {
             await pendingRequest.onApprove({ key });
-            finishDeliveredFlow();
+            finishDeliveredFlow(pendingRequest.requestId);
           } catch (err) {
             console.error('❌ Failed to send app key:', err);
             setError(err instanceof Error ? err.message : 'Failed to send the key');

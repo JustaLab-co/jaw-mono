@@ -84,6 +84,17 @@ const REQUEST = {
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
+/** Closes every dialog, and unmounts one still holding its success tick. */
+async function closeHandlers() {
+  await act(async () => {
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
+      // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
+      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
+    }
+  });
+}
+
 /** Open the grant dialog and settle the wrapper's mount effects. */
 async function openGrant(capabilities?: Record<string, unknown>, permissions?: Record<string, unknown>) {
   const handler = new ReactUIHandler();
@@ -129,7 +140,7 @@ beforeEach(() => {
 // Unmount inside act, or React renders after jsdom is torn down and the run
 // fails on an uncaught "window is not defined".
 afterEach(async () => {
-  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
+  await closeHandlers();
   document.body.innerHTML = '';
 });
 

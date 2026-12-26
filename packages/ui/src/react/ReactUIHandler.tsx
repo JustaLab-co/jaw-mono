@@ -84,9 +84,9 @@ import { resolveTheme } from '../theme/resolve-theme.js';
 import { applyThemeToContainer } from '../theme/apply-theme.js';
 import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.js';
 
-// How long signing dialogs hold the "Signed ✓" tick after delivery (dApp promise is
-// already resolved by then — see handleApprove — so it never delays the dApp).
-const SIGNED_TICK_MS = 850;
+// How long signing, transaction and permission dialogs hold the success tick after delivery
+// (dApp promise is already resolved by then — see handleApprove — so it never delays the dApp).
+const SUCCESS_TICK_MS = 850;
 
 // ============================================================================
 // Chain Utilities
@@ -249,6 +249,12 @@ export class ReactUIHandler implements UIHandler {
   private onPurchaseChange?: (running: boolean) => void;
   /** Teardown of the request that resolved but is still holding its success tick. */
   private pendingTeardown: (() => void) | null = null;
+  /**
+   * The container of the dialog whose teardown is held, so cleanup() leaves it to finish.
+   * A #private field: the SDK store persists the preference, this handler included, with
+   * JSON.stringify, and a DOM node React has rendered into is circular.
+   */
+  #heldContainer: HTMLElement | null = null;
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
 
@@ -389,7 +395,10 @@ export class ReactUIHandler implements UIHandler {
             clearTimeout(holdTimer);
             holdTimer = null;
           }
-          if (this.pendingTeardown === cleanup) this.pendingTeardown = null;
+          if (this.pendingTeardown === cleanup) {
+            this.pendingTeardown = null;
+            this.#heldContainer = null;
+          }
           this.dismissers.delete(dismiss);
           setPurchaseRunning(false);
 
@@ -411,11 +420,16 @@ export class ReactUIHandler implements UIHandler {
 
         const handleApprove = (data: T, holdMs = 0) => {
           if (holdMs > 0) {
-            // Signing dialogs: resolve the dApp first, then defer teardown so the tick
+            // Dialogs with a success tick: resolve the dApp first, then defer teardown so the tick
             // shows. Registered on the handler so the next request can flush it instead
             // of letting it fire underneath a newer dialog.
+            // The held dialog takes no clicks, so give the page its pointer back before the dApp
+            // hears: a host that opens its own Radix modal on the answer would otherwise save
+            // `none` as the body's value and restore it when that modal closes.
+            document.body.style.removeProperty('pointer-events');
             settle({ id: request.id, approved: true, data });
             this.pendingTeardown = cleanup;
+            this.#heldContainer = container;
             holdTimer = setTimeout(cleanup, holdMs);
           } else {
             cleanup();
@@ -514,9 +528,13 @@ export class ReactUIHandler implements UIHandler {
   }
 
   async cleanup(): Promise<void> {
-    // Cleanup any remaining modals
+    // Cleanup any remaining modals. A dialog that has answered and is holding its success tick
+    // is left to finish: a temporary signer cleans up as soon as its request resolves, and
+    // cutting the tick there would hide it for every request made before connecting. Its own
+    // timer unmounts it.
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {
+      if (container === this.#heldContainer) return;
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }
@@ -1623,7 +1641,7 @@ function SignatureDialogWrapper({
 
       setSignatureStatus('Signature successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('Signature failed:', error);
@@ -1748,7 +1766,7 @@ function Eip712DialogWrapper({
 
       setSignatureStatus('Signature successful!');
       // Deliver to the dApp, then hold the tick (no delay — see handleApprove).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('EIP-712 signature failed:', error);
@@ -1824,7 +1842,7 @@ function TransactionDialogWrapper({
   serverUrl,
 }: {
   request: TransactionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   /** Marks the window where a signed submission is racing the UI (see request()). */
   onSubmissionInFlight?: (inFlight: boolean) => void;
@@ -1838,6 +1856,7 @@ function TransactionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
@@ -2061,10 +2080,14 @@ function TransactionDialogWrapper({
         computedPaymasterContext
       );
 
-      onApprove({
-        id: result.id,
-        chainId: result.chainId,
-      });
+      onApprove(
+        {
+          id: result.id,
+          chainId: result.chainId,
+        },
+        SUCCESS_TICK_MS
+      );
+      setIsSuccess(true);
     } catch (error) {
       console.error('Transaction failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2146,6 +2169,7 @@ function TransactionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -2180,7 +2204,7 @@ function SendTransactionDialogWrapper({
   serverUrl,
 }: {
   request: SendTransactionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   /** Marks the window where a signed submission is racing the UI (see request()). */
   onSubmissionInFlight?: (inFlight: boolean) => void;
@@ -2194,6 +2218,7 @@ function SendTransactionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds (permission
   // and EIP-7702 paths sign without a passkey prompt).
@@ -2399,7 +2424,8 @@ function SendTransactionDialogWrapper({
         request.data.from
       );
 
-      onApprove(txHash);
+      onApprove(txHash, SUCCESS_TICK_MS);
+      setIsSuccess(true);
     } catch (error) {
       console.error('Transaction failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2477,6 +2503,7 @@ function SendTransactionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       networkName={networkName}
       mainnetRpcUrl={getMainnetRpcUrl(apiKey)}
       apiKey={apiKey}
@@ -2510,7 +2537,7 @@ function PermissionDialogWrapper({
   serverUrl,
 }: {
   request: PermissionUIRequest;
-  onApprove: (data: any) => void;
+  onApprove: (data: any, holdMs?: number) => void;
   onReject: (error?: Error) => void;
   onSubmissionInFlight?: (inFlight: boolean) => void;
   apiKey?: string;
@@ -2522,6 +2549,7 @@ function PermissionDialogWrapper({
 }) {
   const [open, setOpen] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isSuccess, setIsSuccess] = useState(false);
   const [status, setStatus] = useState<string>('');
   const [tokenInfoMap, setTokenInfoMap] = useState<TokenInfoMap>({});
   const [isLoadingTokenInfo, setIsLoadingTokenInfo] = useState(true);
@@ -2920,7 +2948,8 @@ function PermissionDialogWrapper({
       );
 
       setStatus('Permissions granted successfully!');
-      onApprove(result);
+      onApprove(result, SUCCESS_TICK_MS);
+      setIsSuccess(true);
     } catch (error) {
       console.error('Permission grant failed:', error);
       // The paymaster refused the fee token: the dialog stays open on another token to pay with.
@@ -2997,6 +3026,7 @@ function PermissionDialogWrapper({
       onConfirm={handleConfirm}
       onCancel={handleCancel}
       isProcessing={isProcessing}
+      isSuccess={isSuccess}
       status={status}
       isLoadingTokenInfo={isLoadingTokenInfo}
       gasFee={gasFee}
@@ -3101,7 +3131,7 @@ function SiweDialogWrapper({
 
       setSiweStatus('Sign-in successful!');
       // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
-      onApprove(signature, SIGNED_TICK_MS);
+      onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
       console.error('SIWE signature failed:', error);
@@ -3598,6 +3628,8 @@ function RevokePermissionDialogWrapper({
 
       // The revoke has mined, so it succeeded even if the relay had no row left to remove.
       setStatus('Permission revoked successfully!');
+      // No success tick: core does not report whether the revoke reverted, and a green tick on one
+      // that did would tell the user the spender is cut off when it is not.
       onApprove(result.pending ? { success: true, pending: true } : { success: true });
     } catch (error) {
       console.error('Permission revoke failed:', error);
