@@ -1,0 +1,219 @@
+// @vitest-environment jsdom
+// While the success tick is held the dApp already has its answer, so the page must be its own again:
+// focus it sets stays, and a modal it opens keeps its lock on the body. The transaction dialog is
+// stubbed down to a button in the real modal (native <dialog> and Radix), which is what is tested.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+
+const send = vi.hoisted(() => ({ sendCalls: vi.fn(), sendTransaction: vi.fn() }));
+const markFeeRefused = vi.hoisted(() => vi.fn(() => false));
+vi.mock('@jaw.id/core', async (importActual) => {
+  const actual = await importActual<typeof import('@jaw.id/core')>();
+  return {
+    ...actual,
+    Account: {
+      get: async () => send,
+      getAuthenticatedAddress: () => null,
+      getStoredAccounts: () => [],
+      getCurrentAccount: () => null,
+    },
+    handleGetCapabilitiesRequest: async () => ({}),
+  };
+});
+vi.mock('../hooks/useGasEstimation', () => ({
+  useGasEstimation: () => ({
+    gasFee: '0.0002',
+    gasFeeLoading: false,
+    gasEstimationError: '',
+    tokenEstimates: [],
+    estimatingTokenCosts: false,
+    selectedFeeToken: null,
+    setSelectedFeeToken: () => undefined,
+    isPayingWithErc20: false,
+    refetch: () => undefined,
+    markFeeRefused,
+  }),
+}));
+vi.mock('../hooks/useAssetPreview', () => ({
+  useAssetPreview: () => ({ assetsOut: [], assetsIn: [], error: false, simulated: true }),
+}));
+vi.mock('../hooks/usePermissionExecution', () => ({
+  usePermissionExecution: () => ({ onBehalfOf: undefined, loading: false, problem: undefined }),
+}));
+
+type DialogProps = { open: boolean; onConfirm: () => Promise<void>; isSuccess?: boolean };
+let crashOnHold = false;
+vi.mock('../components/TransactionDialog', async (importActual) => {
+  const { DefaultDialog } = await import('../components/DefaultDialog');
+  const { DialogHeldContext } = await import('../lib/utils');
+  const { useContext } = await import('react');
+  return {
+    ...(await importActual<typeof import('../components/TransactionDialog')>()),
+    TransactionDialog: ({ open, onConfirm, isSuccess }: DialogProps) => {
+      if (useContext(DialogHeldContext) && crashOnHold) throw new Error('render failed');
+      return (
+        <DefaultDialog open={open}>
+          {isSuccess ? <h2>Transaction submitted</h2> : <button onClick={() => void onConfirm()}>Confirm</button>}
+        </DefaultDialog>
+      );
+    },
+  };
+});
+
+const { ReactUIHandler } = await import('./ReactUIHandler');
+
+const FROM = '0x1111111111111111111111111111111111111111';
+const TO = '0x2222222222222222222222222222222222222222';
+const cases = [
+  [
+    'wallet_sendCalls',
+    { id: 'c', type: 'wallet_sendCalls', data: { from: FROM, chainId: 84532, calls: [{ to: TO }] } },
+  ],
+  ['eth_sendTransaction', { id: 't', type: 'eth_sendTransaction', data: { from: FROM, chainId: 84532, to: TO } }],
+] as const;
+
+const container = () => document.querySelector('[data-jaw-modal-container]');
+
+/**
+ * What jsdom lacks of the native modal dialog: while one is open the page outside it cannot take
+ * focus, and closing it returns focus to the element that had it before.
+ */
+function installNativeModal() {
+  const proto = HTMLDialogElement.prototype;
+  const original = { showModal: proto.showModal, close: proto.close, focus: HTMLElement.prototype.focus };
+  const before = new WeakMap<HTMLElement, HTMLElement>();
+  const modals = new Set<HTMLDialogElement>();
+  proto.showModal = function () {
+    before.set(this, document.activeElement as HTMLElement);
+    this.open = true;
+    modals.add(this);
+  };
+  proto.close = function () {
+    const wasModal = modals.delete(this);
+    this.open = false;
+    const previous = before.get(this);
+    before.delete(this);
+    if (previous && (wasModal || this.contains(document.activeElement))) previous.focus();
+  };
+  HTMLElement.prototype.focus = function (options) {
+    if ([...modals].some((modal) => !modal.contains(this))) return;
+    original.focus.call(this, options);
+  };
+  return () => {
+    proto.showModal = original.showModal;
+    proto.close = original.close;
+    HTMLElement.prototype.focus = original.focus;
+  };
+}
+
+let handler: InstanceType<typeof ReactUIHandler>;
+let restoreNative: () => void;
+let opener: HTMLButtonElement;
+let input: HTMLInputElement;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+  send.sendCalls.mockResolvedValue({ id: '0xef', chainId: 84532 });
+  send.sendTransaction.mockResolvedValue('0xcd');
+  crashOnHold = false;
+  restoreNative = installNativeModal();
+  opener = document.body.appendChild(document.createElement('button'));
+  input = document.body.appendChild(document.createElement('input'));
+  opener.focus();
+});
+afterEach(async () => {
+  // Unmount a dialog still holding its tick, so its Radix layers don't reach the next test.
+  await act(async () => (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.());
+  await act(async () => vi.advanceTimersByTime(0));
+  vi.useRealTimers();
+  restoreNative();
+  document.body.innerHTML = '';
+  document.body.removeAttribute('style');
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+/** Sends the request, confirms it, and runs `onAnswer` the moment the dApp hears. */
+async function confirm(request: (typeof cases)[number][1], onAnswer: () => void) {
+  handler = new ReactUIHandler();
+  (handler as unknown as { config: Record<string, unknown> }).config = {
+    apiKey: 'test-key',
+    defaultChainId: 84532,
+    paymasters: {},
+  };
+  let answer: unknown;
+  await act(async () => {
+    void handler.request(request as Parameters<ReactUIHandler['request']>[0]).then((r) => {
+      answer = r;
+      onAnswer();
+    });
+  });
+  const button = await vi.waitFor(() => {
+    const found = container()?.querySelector('button');
+    expect(found).toBeTruthy();
+    return found as HTMLButtonElement;
+  });
+  // The modal is really up: the page can't take focus and the body takes no clicks.
+  input.focus();
+  expect(document.activeElement).not.toBe(input);
+  expect(document.body.style.pointerEvents).toBe('none');
+
+  vi.useFakeTimers();
+  await act(async () => button.click());
+  await act(async () => vi.advanceTimersByTime(0));
+  return answer;
+}
+
+describe('ReactUIHandler while the success tick is held', () => {
+  it.each(cases)('for %s, focus the dApp sets on the answer stays, through the teardown', async (_name, request) => {
+    await confirm(request, () => input.focus());
+
+    expect(container()?.textContent).toContain('Transaction submitted');
+    expect(document.activeElement).toBe(input);
+
+    await act(async () => vi.advanceTimersByTime(850));
+    expect(container()).toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it.each(cases)('for %s, focus is back on the opener when the dApp hears', async (_name, request) => {
+    let focused: Element | null = null;
+    await confirm(request, () => (focused = document.activeElement));
+
+    expect(focused).toBe(opener);
+  });
+
+  it.each(cases)('for %s, a modal the dApp opens on the answer keeps the body locked', async (_name, request) => {
+    await confirm(request, () => (document.body.style.pointerEvents = 'none'));
+    expect(container()).not.toBeNull();
+
+    await act(async () => vi.advanceTimersByTime(850));
+    expect(container()).toBeNull();
+    expect(document.body.style.pointerEvents).toBe('none');
+  });
+
+  it.each(cases)('for %s, only the card takes clicks during the hold', async (_name, request) => {
+    await confirm(request, () => undefined);
+
+    expect((container() as HTMLElement).style.pointerEvents).toBe('none');
+    expect((container()?.querySelector('[data-slot="dialog-content"]') as HTMLElement).style.pointerEvents).toBe(
+      'auto'
+    );
+    expect(document.body.style.pointerEvents).toBe('');
+  });
+
+  it.each(cases)('for %s, a tick that fails to render still answers with the result', async (_name, request) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    crashOnHold = true;
+
+    expect(await confirm(request, () => undefined)).toMatchObject({ approved: true });
+    expect(container()).toBeNull();
+  });
+});

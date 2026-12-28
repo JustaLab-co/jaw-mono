@@ -37,9 +37,9 @@ and any registry override in it are never read.
 
 ## Playwright suites (real browser, SDK and keys together)
 
-`connect-flows.spec.ts`, `iframe-transport.spec.ts` and `passkey-blocked.spec.ts`
-run the SDK and the keys app together through the playground, with Playwright
-Test. The config starts
+`connect-flows.spec.ts`, `held-dialog.spec.ts`, `iframe-transport.spec.ts` and
+`passkey-blocked.spec.ts` run the SDK and the keys app together through the
+playground, with Playwright Test. The config starts
 both apps (or reuses them if they are already up) and mocks everything they
 call on `api.justaname.id`, so no API key and no network are needed.
 

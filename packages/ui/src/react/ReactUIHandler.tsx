@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   UIHandler,
@@ -78,7 +79,7 @@ import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
 import { getPublicClient } from '../utils/publicClient';
 import { getSiweOriginWarning, getSiweOriginWarningFromMessage, isSiweMessage, hexToUtf8 } from '../utils/siwe';
-import { PortalContainerContext } from '../lib/utils';
+import { DialogHeldContext, PortalContainerContext } from '../lib/utils';
 import type { JawTheme } from '@jaw.id/core';
 import { resolveTheme } from '../theme/resolve-theme.js';
 import { applyThemeToContainer } from '../theme/apply-theme.js';
@@ -372,6 +373,8 @@ export class ReactUIHandler implements UIHandler {
         // report "rejected" for a submission that may still land on chain.
         let settled = false;
         let submissionInFlight = false;
+        // The dialog has its result and is only showing its success tick (see release()).
+        let held = false;
         // Not `submissionInFlight`: a crash of that screen must still answer the request.
         let purchaseRunning = false;
         const setPurchaseRunning = (running: boolean) => {
@@ -387,8 +390,8 @@ export class ReactUIHandler implements UIHandler {
         };
 
         const cleanup = () => {
-          // Idempotent: a held teardown can be raced by ESC/outside-click during the
-          // tick, by the next request flushing it, and by its own timer.
+          // Idempotent: a held teardown can be raced by the next request flushing it and by
+          // its own timer.
           if (torndown) return;
           torndown = true;
           if (holdTimer) {
@@ -403,7 +406,9 @@ export class ReactUIHandler implements UIHandler {
           setPurchaseRunning(false);
 
           try {
-            document.body.style.removeProperty('pointer-events');
+            // A held dialog gave the body back when it answered: what is there now was set by
+            // the page since, e.g. by a modal it opened on the answer.
+            if (!held) document.body.style.removeProperty('pointer-events');
 
             root.unmount();
             container.removeEventListener('cancel', preventNativeClose);
@@ -418,16 +423,40 @@ export class ReactUIHandler implements UIHandler {
           }
         };
 
+        // Turns the modal dialog into plain content that shows the tick, before the dApp hears:
+        // whatever the dApp does on the answer (focus an input, open its own modal) must work at
+        // once and must not be undone when the tick goes.
+        const release = () => {
+          held = true;
+          try {
+            // Synchronous, so the Radix focus trap and body lock are gone before the answer.
+            flushSync(() => renderTree());
+          } catch (releaseError) {
+            console.error('[ReactUIHandler] Release error:', releaseError);
+          }
+          document.body.style.removeProperty('pointer-events');
+          if (torndown) return;
+          // close() ends the page's inertness and returns focus to where it was before the dialog,
+          // now rather than after the tick. Setting `open` then shows the element again without
+          // moving focus, which show() would.
+          if (container.open) {
+            container.close();
+            container.open = true;
+          }
+          // Out of the top layer, so it needs a z-index to stay above the page. Only the card
+          // takes clicks.
+          container.style.zIndex = '2147483647';
+          container.style.pointerEvents = 'none';
+        };
+
         const handleApprove = (data: T, holdMs = 0) => {
           if (holdMs > 0) {
             // Dialogs with a success tick: resolve the dApp first, then defer teardown so the tick
             // shows. Registered on the handler so the next request can flush it instead
             // of letting it fire underneath a newer dialog.
-            // The held dialog takes no clicks, so give the page its pointer back before the dApp
-            // hears: a host that opens its own Radix modal on the answer would otherwise save
-            // `none` as the body's value and restore it when that modal closes.
-            document.body.style.removeProperty('pointer-events');
+            release();
             settle({ id: request.id, approved: true, data });
+            if (torndown) return;
             this.pendingTeardown = cleanup;
             this.#heldContainer = container;
             holdTimer = setTimeout(cleanup, holdMs);
@@ -464,36 +493,48 @@ export class ReactUIHandler implements UIHandler {
           setPurchaseRunning
         );
         const effectiveTheme = this.effectiveTheme;
-        root.render(
-          React.createElement(
-            PortalContainerContext.Provider,
-            { value: container },
-            React.createElement(ThemeWatcher, {
-              theme: effectiveTheme,
-              container,
-            }),
-            React.createElement(DialogErrorBoundary, {
-              onError: (error: Error) => {
-                if (submissionInFlight) {
-                  // The UI crashed while a signed submission is racing it. Tear down the
-                  // broken dialog but do NOT settle: the in-flight sendCalls closure is
-                  // still alive and its own onApprove/onReject delivers the true outcome
-                  // (rejecting here could report "rejected" for a tx that lands on chain).
-                  console.error('[ReactUIHandler] Dialog crashed mid-submission:', error);
-                  cleanup();
-                  return;
-                }
-                handleReject(new Error(`The wallet could not display this request: ${error.message}`));
-              },
-              // No host shell lays these dialogs out (the iframe transport has
-              // EmbeddedShell), so the presentation is chosen from the viewport
-              // here: bottom sheet on phones, centered card otherwise. Inside
-              // the boundary, so a throw from it is caught like any other
-              // render failure.
-              children: React.createElement(ResponsiveDialogAnchor, null, dialog),
-            })
-          )
+        const tree = React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(ThemeWatcher, {
+            theme: effectiveTheme,
+            container,
+          }),
+          React.createElement(DialogErrorBoundary, {
+            onError: (error: Error) => {
+              if (held) {
+                // Already approved: only the tick is lost.
+                cleanup();
+                return;
+              }
+              if (submissionInFlight) {
+                // The UI crashed while a signed submission is racing it. Tear down the
+                // broken dialog but do NOT settle: the in-flight sendCalls closure is
+                // still alive and its own onApprove/onReject delivers the true outcome
+                // (rejecting here could report "rejected" for a tx that lands on chain).
+                console.error('[ReactUIHandler] Dialog crashed mid-submission:', error);
+                cleanup();
+                return;
+              }
+              handleReject(new Error(`The wallet could not display this request: ${error.message}`));
+            },
+            // No host shell lays these dialogs out (the iframe transport has
+            // EmbeddedShell), so the presentation is chosen from the viewport
+            // here: bottom sheet on phones, centered card otherwise. Inside
+            // the boundary, so a throw from it is caught like any other
+            // render failure.
+            children: React.createElement(ResponsiveDialogAnchor, null, dialog),
+          })
         );
+        const renderTree = () =>
+          root.render(
+            React.createElement(
+              PortalContainerContext.Provider,
+              { value: container },
+              React.createElement(DialogHeldContext.Provider, { value: held }, tree)
+            )
+          );
+        renderTree();
       } catch (error) {
         console.error('[ReactUIHandler] Error in request:', error);
         reject(error);

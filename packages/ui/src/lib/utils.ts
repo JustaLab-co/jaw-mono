@@ -79,3 +79,10 @@ export const SHEET_BREAKPOINT_PX = 460;
  * by the app-specific handler sits directly ON the dApp and must dim it.
  */
 export const DialogScrimContext = createContext(true);
+
+/**
+ * True once a dialog has answered and stays up only to show its success tick. It is then plain
+ * content rather than a modal: no focus trap, no body `pointer-events`, no scroll lock, so the
+ * page has its focus and clicks back while the tick plays.
+ */
+export const DialogHeldContext = createContext(false);
