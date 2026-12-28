@@ -53,7 +53,15 @@ async function actOnTheAnswer(page: Page) {
   }, CONTAINER);
 }
 
-/** Where the card is the moment the dApp is answered, and whether it is in the top layer. */
+interface Card {
+  topLayer: boolean;
+  /** Pixels between the middle of the card and the middle of the viewport. */
+  offCentre: number;
+  /** Whether a click on the middle of the card lands on it. A hidden or inert card is not hit. */
+  hit: boolean;
+}
+
+/** Where the card is the moment the dApp is answered, and whether it is on top. */
 async function watchCardOnTheAnswer(page: Page) {
   await page.evaluate((selector) => {
     const observer = new MutationObserver(() => {
@@ -63,10 +71,12 @@ async function watchCardOnTheAnswer(page: Page) {
       if (!answered) return;
       observer.disconnect();
       const container = document.querySelector(selector);
-      const card = container?.querySelector('[data-slot="dialog-content"]')?.getBoundingClientRect();
-      (window as { jawCard?: unknown }).jawCard = {
+      const card = container?.querySelector('[data-slot="dialog-content"]');
+      const box = card?.getBoundingClientRect() ?? new DOMRect();
+      (window as { jawCard?: Card }).jawCard = {
         topLayer: container?.matches(':popover-open') ?? false,
-        offCentre: card ? Math.abs(card.top + card.height / 2 - window.innerHeight / 2) : null,
+        offCentre: Math.abs(box.top + box.height / 2 - window.innerHeight / 2),
+        hit: !!card?.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
       };
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -95,15 +105,23 @@ test('what the dApp does on the answer outlives the success tick', async ({ dapp
 });
 
 // A native modal is in the top layer, above any z-index, and a transformed body is what fixed
-// elements outside the top layer are laid out against.
-test('the success tick is in view over a native modal and a transformed page', async ({ dapp, passkey }) => {
+// elements outside the top layer are laid out against. The modal also makes the page around it
+// inert, and the stylesheet rule, which Pico and sanitize.css ship, hides a dialog without `open`.
+test('the success tick is in view and takes clicks over a native modal and a transformed page', async ({
+  dapp,
+  passkey,
+}) => {
   const { page } = dapp;
   await openAppSpecific(dapp, passkey);
   await dapp.select('Signing', 'personal_sign');
   await page.evaluate(() => {
     document.body.style.transform = 'translateZ(0)';
     document.body.style.height = '4000px';
+    const style = document.createElement('style');
+    style.textContent = 'dialog:not([open]) { display: none }';
+    document.head.append(style);
     const modal = document.createElement('dialog');
+    modal.id = 'dapp-modal';
     modal.textContent = 'dApp modal';
     document.body.append(modal);
     modal.showModal();
@@ -118,9 +136,12 @@ test('the success tick is in view over a native modal and a transformed page', a
   await watchCardOnTheAnswer(page);
   await sign.click();
 
-  const card = () =>
-    page.evaluate(() => (window as { jawCard?: { topLayer: boolean; offCentre: number } }).jawCard ?? null);
+  const card = () => page.evaluate(() => (window as { jawCard?: Card }).jawCard ?? null);
   await expect.poll(card, { timeout: SETTLES }).not.toBeNull();
   expect((await card())?.topLayer).toBe(true);
   expect((await card())?.offCentre).toBeLessThan(5);
+  expect((await card())?.hit).toBe(true);
+
+  await expect(page.locator(CONTAINER)).toHaveCount(0);
+  expect(await page.locator('#dapp-modal').evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
 });

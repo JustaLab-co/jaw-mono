@@ -81,7 +81,12 @@ const container = () => document.querySelector('[data-jaw-modal-container]');
  */
 function installNativeModal() {
   const proto = HTMLDialogElement.prototype;
-  const original = { showModal: proto.showModal, close: proto.close, focus: HTMLElement.prototype.focus };
+  const original = {
+    showModal: proto.showModal,
+    close: proto.close,
+    focus: HTMLElement.prototype.focus,
+    matches: proto.matches,
+  };
   const before = new WeakMap<HTMLElement, HTMLElement>();
   const modals = new Set<HTMLDialogElement>();
   proto.showModal = function () {
@@ -104,8 +109,12 @@ function installNativeModal() {
     this.tabIndex = -1;
     this.focus();
   };
+  proto.matches = function (selector: string) {
+    return selector === ':modal' ? modals.has(this) : original.matches.call(this, selector);
+  };
   HTMLElement.prototype.focus = function (options) {
-    if ([...modals].some((modal) => !modal.contains(this))) return;
+    const top = [...modals].pop();
+    if (top && !top.contains(this)) return;
     original.focus.call(this, options);
   };
   return () => {
@@ -113,6 +122,7 @@ function installNativeModal() {
     proto.close = original.close;
     HTMLElement.prototype.focus = original.focus;
     delete (proto as { showPopover?: unknown }).showPopover;
+    delete (proto as { matches?: unknown }).matches;
   };
 }
 
@@ -219,6 +229,53 @@ describe('ReactUIHandler while the success tick is held', () => {
     expect((container() as HTMLDialogElement).open).toBe(false);
   });
 
+  // Pico and sanitize.css ship `dialog:not([open]) { display: none }`, and a popover has no `open`.
+  it('shows the tick on a page whose CSS hides closed dialogs', async () => {
+    const style = document.head.appendChild(document.createElement('style'));
+    style.textContent = 'dialog:not([open]) { display: none }';
+    try {
+      await confirm(cases[0][1], () => undefined);
+
+      expect(getComputedStyle(container() as Element).display).toBe('block');
+    } finally {
+      style.remove();
+    }
+  });
+
+  // Everything outside an open native modal is inert, so a card left there would let clicks through.
+  it('shows the tick inside a native modal the page has open, and leaves the modal as it was', async () => {
+    const modal = document.body.appendChild(document.createElement('dialog'));
+    const field = modal.appendChild(document.createElement('input'));
+    modal.showModal();
+    field.focus();
+    await confirm(cases[0][1], () => undefined);
+
+    expect(modal.contains(container())).toBe(true);
+    expect(poppedOver.has(container() as Element)).toBe(true);
+    expect(document.activeElement).toBe(field);
+
+    await act(async () => vi.advanceTimersByTime(850));
+    expect(container()).toBeNull();
+    expect(modal.open).toBe(true);
+    expect(Array.from(modal.childNodes)).toEqual([field]);
+  });
+
+  it('picks the topmost of several native modals, whatever their order in the page', async () => {
+    const top = document.body.appendChild(document.createElement('dialog'));
+    const below = document.body.appendChild(document.createElement('dialog'));
+    below.showModal();
+    top.showModal();
+    // jsdom has no layout: a browser hits the topmost modal, the others being inert.
+    document.elementFromPoint = () => top;
+    try {
+      await confirm(cases[0][1], () => undefined);
+
+      expect(container()?.parentElement).toBe(top);
+    } finally {
+      delete (document as { elementFromPoint?: unknown }).elementFromPoint;
+    }
+  });
+
   it('leaves nothing focused when nothing was', async () => {
     opener.blur();
     await confirm(cases[0][1], () => undefined);
@@ -248,7 +305,7 @@ describe('ReactUIHandler while the success tick is held', () => {
   it.each(cases)('for %s, the page does not hear a click on the card', async (_name, request) => {
     await confirm(request, () => input.focus());
     const heard = vi.fn();
-    const types = ['pointerdown', 'mousedown', 'touchstart', 'click'];
+    const types = ['pointerdown', 'mousedown', 'touchstart', 'pointerup', 'mouseup', 'touchend', 'click'];
     for (const type of types) document.addEventListener(type, heard);
     try {
       const card = container()?.querySelector('h2') as HTMLElement;
@@ -257,7 +314,7 @@ describe('ReactUIHandler while the success tick is held', () => {
       );
       expect(heard).not.toHaveBeenCalled();
       // The default of mousedown is what would take focus from the input.
-      expect(notPrevented).toEqual([true, false, true, true]);
+      expect(notPrevented).toEqual([true, false, true, true, true, true, true]);
 
       opener.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
       expect(heard).toHaveBeenCalledTimes(1);

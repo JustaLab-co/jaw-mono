@@ -95,7 +95,9 @@ const SUCCESS_TICK_MS = 850;
 
 /** Keeps what the user does on a held card from reaching the page's outside-click handlers. */
 function containHeldEvents(container: HTMLElement) {
-  for (const type of ['pointerdown', 'mousedown', 'touchstart', 'click', 'focusin']) {
+  const press = ['pointerdown', 'mousedown', 'touchstart'];
+  const release = ['pointerup', 'mouseup', 'touchend', 'click'];
+  for (const type of [...press, ...release, 'focusin']) {
     container.addEventListener(type, (event) => {
       event.stopPropagation();
       // Pressing the card must not take focus from what the dApp focused.
@@ -111,6 +113,17 @@ function deepActiveElement(): HTMLElement | null {
   return active as HTMLElement | null;
 }
 
+/** The page's open native modal, the topmost if there are several. */
+function topPageModal(): Element | null {
+  const modals = Array.from(document.querySelectorAll('dialog[open]')).filter((dialog) => dialog.matches(':modal'));
+  if (modals.length < 2) return modals[0] ?? null;
+  // Everything outside the topmost one is inert, so only it can be hit or hold focus. The list is
+  // in document order, so of nested modals the last that contains a node is the innermost.
+  const around = (node: Element | null) => modals.filter((modal) => modal.contains(node)).pop();
+  const hit = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+  return around(hit) ?? around(document.activeElement) ?? modals[modals.length - 1];
+}
+
 /**
  * Shows a closed dialog again without making it modal, and leaves focus where it is. A manual
  * popover stays in the top layer, so the card is above a native modal of the page and is laid out
@@ -120,6 +133,11 @@ function showHeld(container: HTMLDialogElement) {
   if (typeof container.showPopover === 'function') {
     const focused = deepActiveElement();
     try {
+      // A native modal makes everything outside it inert, and a click on an inert card would land on
+      // whatever it covers.
+      topPageModal()?.appendChild(container);
+      // Inline, since a popover has no `open` and some stylesheets hide `dialog:not([open])`.
+      container.style.display = 'block';
       container.setAttribute('popover', 'manual');
       container.showPopover();
       // On a <dialog>, showPopover() moves focus into it.
@@ -131,6 +149,7 @@ function showHeld(container: HTMLDialogElement) {
     } catch (popoverError) {
       console.error('[ReactUIHandler] Popover error:', popoverError);
       container.removeAttribute('popover');
+      if (container.parentNode !== document.body) document.body.appendChild(container);
     }
   }
   // No popover support: out of the top layer, with a z-index to stay above most of the page.
