@@ -86,6 +86,7 @@ function installNativeModal() {
     close: proto.close,
     focus: HTMLElement.prototype.focus,
     matches: proto.matches,
+    remove: proto.remove,
   };
   const before = new WeakMap<HTMLElement, HTMLElement>();
   const modals = new Set<HTMLDialogElement>();
@@ -95,6 +96,11 @@ function installNativeModal() {
     before.set(this, (active?.shadowRoot?.activeElement ?? active) as HTMLElement);
     this.open = true;
     modals.add(this);
+  };
+  // A removed dialog stops being modal.
+  proto.remove = function () {
+    modals.delete(this);
+    original.remove.call(this);
   };
   proto.close = function () {
     const wasModal = modals.delete(this);
@@ -123,6 +129,7 @@ function installNativeModal() {
     HTMLElement.prototype.focus = original.focus;
     delete (proto as { showPopover?: unknown }).showPopover;
     delete (proto as { matches?: unknown }).matches;
+    delete (proto as { remove?: unknown }).remove;
   };
 }
 
@@ -258,6 +265,36 @@ describe('ReactUIHandler while the success tick is held', () => {
     expect(container()).toBeNull();
     expect(modal.open).toBe(true);
     expect(Array.from(modal.childNodes)).toEqual([field]);
+  });
+
+  it.each([
+    ['closes', (modal: HTMLDialogElement) => modal.close()],
+    ['removes', (modal: HTMLDialogElement) => modal.remove()],
+  ])('keeps the tick when the dApp %s its native modal on the answer', async (_name, end) => {
+    const modal = document.body.appendChild(document.createElement('dialog'));
+    modal.showModal();
+    await confirm(cases[0][1], () => {
+      end(modal);
+      input.focus();
+    });
+
+    expect(container()?.parentElement).toBe(document.body);
+    expect(container()?.textContent).toContain('Transaction submitted');
+    expect(document.activeElement).toBe(input);
+
+    await act(async () => vi.advanceTimersByTime(850));
+    expect(container()).toBeNull();
+  });
+
+  it('does not come back when the dApp closes its native modal after the tick', async () => {
+    const modal = document.body.appendChild(document.createElement('dialog'));
+    modal.showModal();
+    await confirm(cases[0][1], () => undefined);
+    await act(async () => vi.advanceTimersByTime(850));
+
+    await act(async () => modal.close());
+
+    expect(container()).toBeNull();
   });
 
   it('picks the topmost of several native modals, whatever their order in the page', async () => {

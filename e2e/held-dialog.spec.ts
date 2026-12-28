@@ -61,26 +61,38 @@ interface Card {
   hit: boolean;
 }
 
-/** Where the card is the moment the dApp is answered, and whether it is on top. */
-async function watchCardOnTheAnswer(page: Page) {
-  await page.evaluate((selector) => {
-    const observer = new MutationObserver(() => {
-      const answered = Array.from(document.querySelectorAll('body *')).some(
-        (el) => !el.children.length && /^OK · \d+ms$/.test(el.textContent ?? '')
-      );
-      if (!answered) return;
-      observer.disconnect();
-      const container = document.querySelector(selector);
-      const card = container?.querySelector('[data-slot="dialog-content"]');
-      const box = card?.getBoundingClientRect() ?? new DOMRect();
-      (window as { jawCard?: Card }).jawCard = {
-        topLayer: container?.matches(':popover-open') ?? false,
-        offCentre: Math.abs(box.top + box.height / 2 - window.innerHeight / 2),
-        hit: !!card?.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+/** What the dApp does with its own native modal once it is answered. */
+type OnAnswer = 'keeps' | 'closes' | 'removes';
+
+/** Where the card is once the dApp is answered and has acted on it, and whether it is on top. */
+async function watchCardOnTheAnswer(page: Page, onAnswer: OnAnswer) {
+  await page.evaluate(
+    ({ selector, onAnswer }) => {
+      const observer = new MutationObserver(() => {
+        const answered = Array.from(document.querySelectorAll('body *')).some(
+          (el) => !el.children.length && /^OK · \d+ms$/.test(el.textContent ?? '')
+        );
+        if (!answered) return;
+        observer.disconnect();
+        const modal = document.querySelector<HTMLDialogElement>('#dapp-modal');
+        if (onAnswer === 'closes') modal?.close();
+        if (onAnswer === 'removes') modal?.remove();
+        setTimeout(measure);
+      });
+      const measure = () => {
+        const container = document.querySelector(selector);
+        const card = container?.querySelector('[data-slot="dialog-content"]');
+        const box = card?.getBoundingClientRect() ?? new DOMRect();
+        (window as { jawCard?: Card }).jawCard = {
+          topLayer: container?.matches(':popover-open') ?? false,
+          offCentre: Math.abs(box.top + box.height / 2 - window.innerHeight / 2),
+          hit: !!card?.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)),
+        };
       };
-    });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
-  }, CONTAINER);
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    },
+    { selector: CONTAINER, onAnswer }
+  );
 }
 
 test('what the dApp does on the answer outlives the success tick', async ({ dapp, passkey }) => {
@@ -107,41 +119,44 @@ test('what the dApp does on the answer outlives the success tick', async ({ dapp
 // A native modal is in the top layer, above any z-index, and a transformed body is what fixed
 // elements outside the top layer are laid out against. The modal also makes the page around it
 // inert, and the stylesheet rule, which Pico and sanitize.css ship, hides a dialog without `open`.
-test('the success tick is in view and takes clicks over a native modal and a transformed page', async ({
-  dapp,
-  passkey,
-}) => {
-  const { page } = dapp;
-  await openAppSpecific(dapp, passkey);
-  await dapp.select('Signing', 'personal_sign');
-  await page.evaluate(() => {
-    document.body.style.transform = 'translateZ(0)';
-    document.body.style.height = '4000px';
-    const style = document.createElement('style');
-    style.textContent = 'dialog:not([open]) { display: none }';
-    document.head.append(style);
-    const modal = document.createElement('dialog');
-    modal.id = 'dapp-modal';
-    modal.textContent = 'dApp modal';
-    document.body.append(modal);
-    modal.showModal();
+for (const onAnswer of ['keeps', 'closes', 'removes'] as const) {
+  test(`the success tick is in view and takes clicks when the dApp ${onAnswer} its native modal on the answer`, async ({
+    dapp,
+    passkey,
+  }) => {
+    const { page } = dapp;
+    await openAppSpecific(dapp, passkey);
+    await dapp.select('Signing', 'personal_sign');
+    await page.evaluate(() => {
+      document.body.style.transform = 'translateZ(0)';
+      document.body.style.height = '4000px';
+      const style = document.createElement('style');
+      style.textContent = 'dialog:not([open]) { display: none }';
+      document.head.append(style);
+      const modal = document.createElement('dialog');
+      modal.id = 'dapp-modal';
+      modal.textContent = 'dApp modal';
+      document.body.append(modal);
+      modal.showModal();
+    });
+    // From script: the page behind the dApp's modal takes no real click.
+    await page
+      .getByText('Execute', { exact: true })
+      .last()
+      .evaluate((el) => (el.closest('button') as HTMLButtonElement).click());
+    const sign = page.locator(CONTAINER).getByRole('button', { name: 'Sign', exact: true });
+    await expect(sign).toBeEnabled({ timeout: SETTLES });
+    await watchCardOnTheAnswer(page, onAnswer);
+    await sign.click();
+
+    const card = () => page.evaluate(() => (window as { jawCard?: Card }).jawCard ?? null);
+    await expect.poll(card, { timeout: SETTLES }).not.toBeNull();
+    expect((await card())?.topLayer).toBe(true);
+    expect((await card())?.offCentre).toBeLessThan(5);
+    expect((await card())?.hit).toBe(true);
+
+    await expect(page.locator(CONTAINER)).toHaveCount(0);
+    if (onAnswer === 'keeps')
+      expect(await page.locator('#dapp-modal').evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
   });
-  // From script: the page behind the dApp's modal takes no real click.
-  await page
-    .getByText('Execute', { exact: true })
-    .last()
-    .evaluate((el) => (el.closest('button') as HTMLButtonElement).click());
-  const sign = page.locator(CONTAINER).getByRole('button', { name: 'Sign', exact: true });
-  await expect(sign).toBeEnabled({ timeout: SETTLES });
-  await watchCardOnTheAnswer(page);
-  await sign.click();
-
-  const card = () => page.evaluate(() => (window as { jawCard?: Card }).jawCard ?? null);
-  await expect.poll(card, { timeout: SETTLES }).not.toBeNull();
-  expect((await card())?.topLayer).toBe(true);
-  expect((await card())?.offCentre).toBeLessThan(5);
-  expect((await card())?.hit).toBe(true);
-
-  await expect(page.locator(CONTAINER)).toHaveCount(0);
-  expect(await page.locator('#dapp-modal').evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
-});
+}

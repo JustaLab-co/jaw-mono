@@ -114,8 +114,10 @@ function deepActiveElement(): HTMLElement | null {
 }
 
 /** The page's open native modal, the topmost if there are several. */
-function topPageModal(): Element | null {
-  const modals = Array.from(document.querySelectorAll('dialog[open]')).filter((dialog) => dialog.matches(':modal'));
+function topPageModal(): HTMLDialogElement | null {
+  const modals = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).filter((dialog) =>
+    dialog.matches(':modal')
+  );
   if (modals.length < 2) return modals[0] ?? null;
   // Everything outside the topmost one is inert, so only it can be hit or hold focus. The list is
   // in document order, so of nested modals the last that contains a node is the innermost.
@@ -128,14 +130,18 @@ function topPageModal(): Element | null {
  * Shows a closed dialog again without making it modal, and leaves focus where it is. A manual
  * popover stays in the top layer, so the card is above a native modal of the page and is laid out
  * against the viewport even when the body has a transform or a filter.
+ *
+ * @returns the modal of the page it was put in, if any.
  */
-function showHeld(container: HTMLDialogElement) {
+function placeHeld(container: HTMLDialogElement): HTMLDialogElement | null {
   if (typeof container.showPopover === 'function') {
     const focused = deepActiveElement();
     try {
       // A native modal makes everything outside it inert, and a click on an inert card would land on
       // whatever it covers.
-      topPageModal()?.appendChild(container);
+      const modal = topPageModal();
+      const home = modal ?? document.body;
+      if (container.parentNode !== home) home.appendChild(container);
       // Inline, since a popover has no `open` and some stylesheets hide `dialog:not([open])`.
       container.style.display = 'block';
       container.setAttribute('popover', 'manual');
@@ -145,7 +151,7 @@ function showHeld(container: HTMLDialogElement) {
         deepActiveElement()?.blur();
         focused?.focus({ preventScroll: true });
       }
-      return;
+      return modal;
     } catch (popoverError) {
       console.error('[ReactUIHandler] Popover error:', popoverError);
       container.removeAttribute('popover');
@@ -156,6 +162,23 @@ function showHeld(container: HTMLDialogElement) {
   // Setting `open` does not move focus, which show() would.
   container.open = true;
   container.style.zIndex = '2147483647';
+  return null;
+}
+
+/**
+ * Shows the held card until the returned function is called. The dApp may well close or remove its
+ * modal on the answer, which would take the card inside it along, so the card then moves out.
+ */
+function showHeld(container: HTMLDialogElement): () => void {
+  let modal = placeHeld(container);
+  if (!modal) return () => undefined;
+  const observer = new MutationObserver(() => {
+    if (!modal || (modal.isConnected && modal.open)) return;
+    modal = placeHeld(container);
+    if (!modal) observer.disconnect();
+  });
+  observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+  return () => observer.disconnect();
 }
 
 // ============================================================================
@@ -444,6 +467,7 @@ export class ReactUIHandler implements UIHandler {
         let submissionInFlight = false;
         // The dialog has its result and is only showing its success tick (see release()).
         let held = false;
+        let stopShowingHeld: (() => void) | null = null;
         // Not `submissionInFlight`: a crash of that screen must still answer the request.
         let purchaseRunning = false;
         const setPurchaseRunning = (running: boolean) => {
@@ -479,6 +503,8 @@ export class ReactUIHandler implements UIHandler {
             // the page since, e.g. by a modal it opened on the answer.
             if (!held) document.body.style.removeProperty('pointer-events');
 
+            // First, or it would put the container back once it is removed.
+            stopShowingHeld?.();
             root.unmount();
             container.removeEventListener('cancel', preventNativeClose);
             if (container.open) {
@@ -513,7 +539,7 @@ export class ReactUIHandler implements UIHandler {
             // Ends the page's inertness and returns focus to where it was before the dialog, now
             // rather than after the tick.
             container.close();
-            showHeld(container);
+            stopShowingHeld = showHeld(container);
           }
         };
 
