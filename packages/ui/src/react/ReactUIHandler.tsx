@@ -93,17 +93,99 @@ const SUCCESS_TICK_MS = 850;
 // Held Success Tick
 // ============================================================================
 
-/** Keeps what the user does on a held card from reaching the page's outside-click handlers. */
-function containHeldEvents(container: HTMLElement) {
-  const press = ['pointerdown', 'mousedown', 'touchstart'];
-  const release = ['pointerup', 'mouseup', 'touchend', 'click'];
-  for (const type of [...press, ...release, 'focusin']) {
-    container.addEventListener(type, (event) => {
-      event.stopPropagation();
-      // Pressing the card must not take focus from what the dApp focused.
-      if (type === 'mousedown') event.preventDefault();
-    });
+/** The native modal an element is in, looked up through open shadow roots. */
+function modalAround(element: Element | null): Element | null {
+  for (let current = element; current; ) {
+    const modal = current.closest('dialog:modal');
+    if (modal) return modal;
+    const root = current.getRootNode();
+    current = root instanceof ShadowRoot ? root.host : null;
   }
+  return null;
+}
+
+/** The native modals the page has open: those in the document, and the topmost if it is in a shadow root. */
+function openPageModals(): Set<Element> {
+  const modals = new Set<Element>(document.querySelectorAll('dialog:modal'));
+  // Everything outside the topmost one is inert, so any point hits it.
+  const point = [window.innerWidth / 2, window.innerHeight / 2] as const;
+  let hit = document.elementFromPoint(...point);
+  for (let root = hit?.shadowRoot; root; ) {
+    const inner = root.elementFromPoint(...point);
+    if (!inner || inner === hit) break;
+    hit = inner;
+    root = inner.shadowRoot;
+  }
+  const top = modalAround(hit);
+  if (top) modals.add(top);
+  return modals;
+}
+
+/** A click from the keyboard can have a position, but was not aimed at it. */
+const isKeyboardClick = (event: Event) => event.type === 'click' && (event as MouseEvent).detail === 0;
+
+const PRESSES = ['pointerdown', 'mousedown', 'touchstart'];
+const RELEASES = ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'click'];
+
+/**
+ * Keeps what the user presses on a held card from the page: its outside-click handlers, and, when a
+ * native modal of the page makes the card inert, whatever the modal has under the card, which is
+ * what the browser hits instead. Clicks inside an iframe under the card never reach this window.
+ *
+ * @param modalsBelow the native modals the card is shown above, or null if it is not in the top layer.
+ * @returns stops it, once a press that is still down on the card has ended.
+ */
+function containHeldPresses(container: HTMLElement, modalsBelow: Set<Element> | null): () => void {
+  const isOnCard = (event: Event) => {
+    const target = event.composedPath()[0];
+    if (!(target instanceof Element)) return false;
+    if (container.contains(target)) return true;
+    if (isKeyboardClick(event)) return false;
+    const card = container.querySelector('[data-slot="dialog-content"]')?.getBoundingClientRect();
+    const point = 'changedTouches' in event ? (event as TouchEvent).changedTouches[0] : (event as MouseEvent);
+    if (!modalsBelow || !card || !point) return false;
+    const { clientX: x, clientY: y } = point;
+    if (x < card.left || x >= card.right || y < card.top || y >= card.bottom) return false;
+    // The card can be hit, so it was not: the page has something above it.
+    if (document.elementsFromPoint(x, y).some((element) => container.contains(element))) return false;
+    // The card is inert. A modal opened since is above it, and its clicks are its own.
+    const modal = modalAround(target);
+    return !modal || modalsBelow.has(modal);
+  };
+
+  // Where the current press began, which decides for its release too. Undefined between presses.
+  let pressedCard: boolean | undefined;
+  let isDown = false;
+  let stopped = false;
+  const types = [...PRESSES, ...RELEASES, 'cancel'];
+
+  const onEvent = (event: Event) => {
+    const { type } = event;
+    if (PRESSES.includes(type)) pressedCard = isOnCard(event);
+    // `cancel` is how a press on the backdrop closes a modal with closedby="any". Escape sends it too.
+    let contained = pressedCard;
+    if (type !== 'cancel' && (contained === undefined || isKeyboardClick(event))) contained = isOnCard(event);
+    if (type === 'pointerdown') isDown = !!contained;
+    if (type === 'pointerup' || type === 'pointercancel') {
+      isDown = false;
+      // The click follows in this same task.
+      setTimeout(() => {
+        pressedCard = undefined;
+        if (stopped) remove();
+      });
+    }
+    if (!contained) return;
+    event.stopImmediatePropagation();
+    // Also keeps focus where the dApp put it.
+    event.preventDefault();
+  };
+  const remove = () => types.forEach((type) => window.removeEventListener(type, onEvent, true));
+  types.forEach((type) => window.addEventListener(type, onEvent, { capture: true, passive: false }));
+
+  return () => {
+    stopped = true;
+    if (!isDown) remove();
+  };
 }
 
 /** The focused element, looked up through open shadow roots. */
@@ -113,35 +195,18 @@ function deepActiveElement(): HTMLElement | null {
   return active as HTMLElement | null;
 }
 
-/** The page's open native modal, the topmost if there are several. */
-function topPageModal(): HTMLDialogElement | null {
-  const modals = Array.from(document.querySelectorAll<HTMLDialogElement>('dialog[open]')).filter((dialog) =>
-    dialog.matches(':modal')
-  );
-  if (modals.length < 2) return modals[0] ?? null;
-  // Everything outside the topmost one is inert, so only it can be hit or hold focus. The list is
-  // in document order, so of nested modals the last that contains a node is the innermost.
-  const around = (node: Element | null) => modals.filter((modal) => modal.contains(node)).pop();
-  const hit = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
-  return around(hit) ?? around(document.activeElement) ?? modals[modals.length - 1];
-}
-
 /**
  * Shows a closed dialog again without making it modal, and leaves focus where it is. A manual
  * popover stays in the top layer, so the card is above a native modal of the page and is laid out
- * against the viewport even when the body has a transform or a filter.
+ * against the viewport even when the body has a transform or a filter. It stays in the body, so
+ * nothing the page does to its modal takes the card along.
  *
- * @returns the modal of the page it was put in, if any.
+ * @returns whether it is in the top layer.
  */
-function placeHeld(container: HTMLDialogElement): HTMLDialogElement | null {
+function showHeld(container: HTMLDialogElement): boolean {
   if (typeof container.showPopover === 'function') {
     const focused = deepActiveElement();
     try {
-      // A native modal makes everything outside it inert, and a click on an inert card would land on
-      // whatever it covers.
-      const modal = topPageModal();
-      const home = modal ?? document.body;
-      if (container.parentNode !== home) home.appendChild(container);
       // Inline, since a popover has no `open` and some stylesheets hide `dialog:not([open])`.
       container.style.display = 'block';
       container.setAttribute('popover', 'manual');
@@ -151,34 +216,17 @@ function placeHeld(container: HTMLDialogElement): HTMLDialogElement | null {
         deepActiveElement()?.blur();
         focused?.focus({ preventScroll: true });
       }
-      return modal;
+      return true;
     } catch (popoverError) {
       console.error('[ReactUIHandler] Popover error:', popoverError);
       container.removeAttribute('popover');
-      if (container.parentNode !== document.body) document.body.appendChild(container);
     }
   }
   // No popover support: out of the top layer, with a z-index to stay above most of the page.
   // Setting `open` does not move focus, which show() would.
   container.open = true;
   container.style.zIndex = '2147483647';
-  return null;
-}
-
-/**
- * Shows the held card until the returned function is called. The dApp may well close or remove its
- * modal on the answer, which would take the card inside it along, so the card then moves out.
- */
-function showHeld(container: HTMLDialogElement): () => void {
-  let modal = placeHeld(container);
-  if (!modal) return () => undefined;
-  const observer = new MutationObserver(() => {
-    if (!modal || (modal.isConnected && modal.open)) return;
-    modal = placeHeld(container);
-    if (!modal) observer.disconnect();
-  });
-  observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
-  return () => observer.disconnect();
+  return false;
 }
 
 // ============================================================================
@@ -467,7 +515,7 @@ export class ReactUIHandler implements UIHandler {
         let submissionInFlight = false;
         // The dialog has its result and is only showing its success tick (see release()).
         let held = false;
-        let stopShowingHeld: (() => void) | null = null;
+        let stopContaining: (() => void) | null = null;
         // Not `submissionInFlight`: a crash of that screen must still answer the request.
         let purchaseRunning = false;
         const setPurchaseRunning = (running: boolean) => {
@@ -503,8 +551,7 @@ export class ReactUIHandler implements UIHandler {
             // the page since, e.g. by a modal it opened on the answer.
             if (!held) document.body.style.removeProperty('pointer-events');
 
-            // First, or it would put the container back once it is removed.
-            stopShowingHeld?.();
+            stopContaining?.();
             root.unmount();
             container.removeEventListener('cancel', preventNativeClose);
             if (container.open) {
@@ -534,13 +581,15 @@ export class ReactUIHandler implements UIHandler {
           // Only the card takes clicks, and the page must not see them: a modal the dApp opened on
           // the answer would take one for a click outside it and close.
           container.style.pointerEvents = 'none';
-          containHeldEvents(container);
+          container.addEventListener('focusin', (event) => event.stopPropagation());
+          let onTop = false;
           if (container.open) {
             // Ends the page's inertness and returns focus to where it was before the dialog, now
             // rather than after the tick.
             container.close();
-            stopShowingHeld = showHeld(container);
+            onTop = showHeld(container);
           }
+          stopContaining = containHeldPresses(container, onTop ? openPageModals() : null);
         };
 
         const handleApprove = (data: T, holdMs = 0) => {

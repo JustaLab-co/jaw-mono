@@ -85,8 +85,9 @@ function installNativeModal() {
     showModal: proto.showModal,
     close: proto.close,
     focus: HTMLElement.prototype.focus,
-    matches: proto.matches,
     remove: proto.remove,
+    closest: Element.prototype.closest,
+    querySelectorAll: document.querySelectorAll,
   };
   const before = new WeakMap<HTMLElement, HTMLElement>();
   const modals = new Set<HTMLDialogElement>();
@@ -115,9 +116,22 @@ function installNativeModal() {
     this.tabIndex = -1;
     this.focus();
   };
-  proto.matches = function (selector: string) {
-    return selector === ':modal' ? modals.has(this) : original.matches.call(this, selector);
+  // jsdom has no `:modal` and no hit test. Here any point hits the topmost modal.
+  Element.prototype.closest = function (this: Element, selector: string) {
+    if (selector !== 'dialog:modal') return original.closest.call(this, selector);
+    return [...modals].reverse().find((modal) => modal.contains(this)) ?? null;
+  } as typeof original.closest;
+  document.querySelectorAll = ((selector: string) =>
+    selector === 'dialog:modal'
+      ? [...modals].filter((modal) => document.contains(modal))
+      : original.querySelectorAll.call(document, selector)) as typeof document.querySelectorAll;
+  const hit = () => [...modals].pop() ?? document.body;
+  document.elementFromPoint = () => {
+    const root = hit().getRootNode();
+    return root instanceof ShadowRoot ? root.host : hit();
   };
+  ShadowRoot.prototype.elementFromPoint = hit;
+  document.elementsFromPoint = () => (modals.size ? [hit()] : [container() as Element]);
   HTMLElement.prototype.focus = function (options) {
     const top = [...modals].pop();
     if (top && !top.contains(this)) return;
@@ -128,7 +142,10 @@ function installNativeModal() {
     proto.close = original.close;
     HTMLElement.prototype.focus = original.focus;
     delete (proto as { showPopover?: unknown }).showPopover;
-    delete (proto as { matches?: unknown }).matches;
+    Element.prototype.closest = original.closest;
+    for (const own of ['querySelectorAll', 'elementFromPoint', 'elementsFromPoint'])
+      delete (document as unknown as Record<string, unknown>)[own];
+    delete (ShadowRoot.prototype as { elementFromPoint?: unknown }).elementFromPoint;
     delete (proto as { remove?: unknown }).remove;
   };
 }
@@ -249,68 +266,134 @@ describe('ReactUIHandler while the success tick is held', () => {
     }
   });
 
-  // Everything outside an open native modal is inert, so a card left there would let clicks through.
-  it('shows the tick inside a native modal the page has open, and leaves the modal as it was', async () => {
+  // The card stays in the body, so nothing the dApp does to its own modal takes the tick along.
+  it.each([
+    ['keeps', () => undefined],
+    ['closes', (modal: HTMLDialogElement) => modal.close()],
+    ['removes', (modal: HTMLDialogElement) => modal.remove()],
+    ['replaces the contents of', (modal: HTMLDialogElement) => modal.replaceChildren('Done')],
+    ['hides', (modal: HTMLDialogElement) => (modal.style.display = 'none')],
+  ])('keeps the tick when the dApp %s its native modal on the answer', async (_name, change) => {
     const modal = document.body.appendChild(document.createElement('dialog'));
     const field = modal.appendChild(document.createElement('input'));
     modal.showModal();
     field.focus();
-    await confirm(cases[0][1], () => undefined);
-
-    expect(modal.contains(container())).toBe(true);
-    expect(poppedOver.has(container() as Element)).toBe(true);
-    expect(document.activeElement).toBe(field);
-
-    await act(async () => vi.advanceTimersByTime(850));
-    expect(container()).toBeNull();
-    expect(modal.open).toBe(true);
-    expect(Array.from(modal.childNodes)).toEqual([field]);
-  });
-
-  it.each([
-    ['closes', (modal: HTMLDialogElement) => modal.close()],
-    ['removes', (modal: HTMLDialogElement) => modal.remove()],
-  ])('keeps the tick when the dApp %s its native modal on the answer', async (_name, end) => {
-    const modal = document.body.appendChild(document.createElement('dialog'));
-    modal.showModal();
+    let focused: Element | null = null;
     await confirm(cases[0][1], () => {
-      end(modal);
-      input.focus();
+      focused = document.activeElement;
+      change(modal);
     });
 
+    expect(focused).toBe(field);
     expect(container()?.parentElement).toBe(document.body);
+    expect(poppedOver.has(container() as Element)).toBe(true);
     expect(container()?.textContent).toContain('Transaction submitted');
-    expect(document.activeElement).toBe(input);
 
     await act(async () => vi.advanceTimersByTime(850));
     expect(container()).toBeNull();
   });
 
-  it('does not come back when the dApp closes its native modal after the tick', async () => {
-    const modal = document.body.appendChild(document.createElement('dialog'));
-    modal.showModal();
-    await confirm(cases[0][1], () => undefined);
-    await act(async () => vi.advanceTimersByTime(850));
+  describe('with a native modal that makes the card inert', () => {
+    const TYPES = ['pointerdown', 'mousedown', 'touchstart', 'pointerup', 'mouseup', 'touchend', 'click'];
+    let heard: string[];
 
-    await act(async () => modal.close());
+    /** A modal holding a button, which is what a press on the inert card really hits. */
+    const openModal = (parent: Node = document.body) => {
+      const modal = parent.appendChild(document.createElement('dialog'));
+      const button = modal.appendChild(document.createElement('button'));
+      modal.showModal();
+      for (const type of [...TYPES, 'cancel']) button.addEventListener(type, () => heard.push(type));
+      return button;
+    };
+    const fire = (target: Element, type: string, at = 150, detail = 1) => {
+      const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, detail, clientX: at });
+      if (type.startsWith('touch')) Object.assign(event, { changedTouches: [{ clientX: at, clientY: 0 }] });
+      return target.dispatchEvent(event);
+    };
+    const hold = async (onAnswer: () => void = () => undefined) => {
+      await confirm(cases[0][1], onAnswer);
+      const card = container()?.querySelector('[data-slot="dialog-content"]') as HTMLElement;
+      card.getBoundingClientRect = () =>
+        card.isConnected ? ({ left: 100, right: 200, top: 0, bottom: 100 } as DOMRect) : new DOMRect();
+    };
+    beforeEach(() => (heard = []));
 
-    expect(container()).toBeNull();
-  });
+    it.each(['the page', 'an open shadow root', 'a closed shadow root'])(
+      'keeps a press on the card from a modal in %s',
+      async (where) => {
+        const mode = where.includes('closed') ? 'closed' : 'open';
+        const host = document.body.appendChild(document.createElement('div'));
+        const button = openModal(where === 'the page' ? document.body : host.attachShadow({ mode }));
+        await hold();
 
-  it('picks the topmost of several native modals, whatever their order in the page', async () => {
-    const top = document.body.appendChild(document.createElement('dialog'));
-    const below = document.body.appendChild(document.createElement('dialog'));
-    below.showModal();
-    top.showModal();
-    // jsdom has no layout: a browser hits the topmost modal, the others being inert.
-    document.elementFromPoint = () => top;
-    try {
-      await confirm(cases[0][1], () => undefined);
+        expect(TYPES.map((type) => fire(button, type))).toEqual(TYPES.map(() => false));
+        expect(heard).toEqual([]);
+      }
+    );
 
-      expect(container()?.parentElement).toBe(top);
-    } finally {
-      delete (document as { elementFromPoint?: unknown }).elementFromPoint;
-    }
+    it('leaves presses beside the card, and clicks from the keyboard, to the modal', async () => {
+      const button = openModal();
+      await hold();
+
+      TYPES.forEach((type) => fire(button, type, 50));
+      expect(heard).toEqual(TYPES);
+      act(() => void vi.advanceTimersByTime(0));
+      fire(button, 'click', 150, 0);
+      expect(heard).toEqual([...TYPES, 'click']);
+    });
+
+    it('lets a drag that began beside the card end over it', async () => {
+      const button = openModal();
+      await hold();
+
+      fire(button, 'pointerdown', 50);
+      fire(button, 'pointerup');
+      expect(heard).toEqual(['pointerdown', 'pointerup']);
+    });
+
+    it('leaves a modal opened on the answer, above the card, its clicks', async () => {
+      openModal();
+      let above: HTMLElement | undefined;
+      await hold(() => (above = openModal()));
+
+      TYPES.forEach((type) => fire(above as HTMLElement, type));
+      expect(heard).toEqual(TYPES);
+    });
+
+    // A press on the backdrop asks a modal with closedby="any" to close.
+    it('stops a press on the card from closing the modal, but not Escape', async () => {
+      const button = openModal();
+      await hold();
+
+      expect(fire(button, 'cancel')).toBe(true);
+      fire(button, 'pointerdown');
+      expect(fire(button, 'cancel')).toBe(false);
+      expect(heard).toEqual(['cancel']);
+    });
+
+    it('contains a press that outlasts the hold, and nothing after it', async () => {
+      const button = openModal();
+      await hold();
+      fire(button, 'pointerdown');
+      await act(async () => vi.advanceTimersByTime(850));
+      expect(container()).toBeNull();
+
+      fire(button, 'pointerup');
+      fire(button, 'click');
+      expect(heard).toEqual([]);
+      await act(async () => vi.advanceTimersByTime(0));
+      TYPES.forEach((type) => fire(button, type));
+      expect(heard).toEqual(TYPES);
+    });
+
+    it('gives the modal its clicks back once the hold is over', async () => {
+      const button = openModal();
+      await hold();
+      await act(async () => vi.advanceTimersByTime(850));
+
+      TYPES.forEach((type) => fire(button, type));
+      expect(heard).toEqual(TYPES);
+    });
   });
 
   it('leaves nothing focused when nothing was', async () => {
@@ -351,7 +434,7 @@ describe('ReactUIHandler while the success tick is held', () => {
       );
       expect(heard).not.toHaveBeenCalled();
       // The default of mousedown is what would take focus from the input.
-      expect(notPrevented).toEqual([true, false, true, true, true, true, true]);
+      expect(notPrevented).toEqual(types.map(() => false));
 
       opener.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
       expect(heard).toHaveBeenCalledTimes(1);
