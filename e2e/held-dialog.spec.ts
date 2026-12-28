@@ -26,8 +26,8 @@ async function openAppSpecific(dapp: Dapp, passkey: Passkey) {
   );
   await dapp.page.goto('/core?mode=app-specific');
   await dapp.executeWithoutDialog();
+  // Picking the account is the whole sign-in here: there is no Connect step as in the keys dialog.
   await keys.account(dapp.page).click();
-  await dapp.page.locator(CONTAINER).getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(dapp.result()).toHaveText(/^OK/, { timeout: SETTLES });
   await expect(dapp.page.locator(CONTAINER)).toHaveCount(0);
 }

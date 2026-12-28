@@ -41,7 +41,7 @@ and any registry override in it are never read.
 `passkey-blocked.spec.ts` run the SDK and the keys app together through the
 playground, with Playwright Test. The config starts
 both apps (or reuses them if they are already up) and mocks everything they
-call on `api.justaname.id`, so no API key and no network are needed.
+call on `api.justaname.id`, so no real API key and no network are needed.
 
 The passkey is the test's own: a P-256 key held by Chromium's virtual
 authenticator, with the matching account seeded in the keys app's local list.
