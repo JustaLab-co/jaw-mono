@@ -108,9 +108,12 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await act(async () => {
-    // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
-    for (const handler of handlers.splice(0))
+    // A test can end with its dialog open or holding its success tick. Unmount it now: left mounted,
+    // a token read that is still retrying updates it once jsdom is gone, which fails the run.
+    for (const handler of handlers.splice(0)) {
+      handler.dismiss();
       (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
+    }
   });
   document.body.innerHTML = '';
   vi.restoreAllMocks();
