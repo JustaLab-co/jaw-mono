@@ -90,6 +90,56 @@ import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.
 const SUCCESS_TICK_MS = 850;
 
 // ============================================================================
+// Held Success Tick
+// ============================================================================
+
+/** Keeps what the user does on a held card from reaching the page's outside-click handlers. */
+function containHeldEvents(container: HTMLElement) {
+  for (const type of ['pointerdown', 'mousedown', 'touchstart', 'click', 'focusin']) {
+    container.addEventListener(type, (event) => {
+      event.stopPropagation();
+      // Pressing the card must not take focus from what the dApp focused.
+      if (type === 'mousedown') event.preventDefault();
+    });
+  }
+}
+
+/** The focused element, looked up through open shadow roots. */
+function deepActiveElement(): HTMLElement | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active as HTMLElement | null;
+}
+
+/**
+ * Shows a closed dialog again without making it modal, and leaves focus where it is. A manual
+ * popover stays in the top layer, so the card is above a native modal of the page and is laid out
+ * against the viewport even when the body has a transform or a filter.
+ */
+function showHeld(container: HTMLDialogElement) {
+  if (typeof container.showPopover === 'function') {
+    const focused = deepActiveElement();
+    try {
+      container.setAttribute('popover', 'manual');
+      container.showPopover();
+      // On a <dialog>, showPopover() moves focus into it.
+      if (deepActiveElement() !== focused) {
+        deepActiveElement()?.blur();
+        focused?.focus({ preventScroll: true });
+      }
+      return;
+    } catch (popoverError) {
+      console.error('[ReactUIHandler] Popover error:', popoverError);
+      container.removeAttribute('popover');
+    }
+  }
+  // No popover support: out of the top layer, with a z-index to stay above most of the page.
+  // Setting `open` does not move focus, which show() would.
+  container.open = true;
+  container.style.zIndex = '2147483647';
+}
+
+// ============================================================================
 // Chain Utilities
 // ============================================================================
 
@@ -436,17 +486,16 @@ export class ReactUIHandler implements UIHandler {
           }
           document.body.style.removeProperty('pointer-events');
           if (torndown) return;
-          // close() ends the page's inertness and returns focus to where it was before the dialog,
-          // now rather than after the tick. Setting `open` then shows the element again without
-          // moving focus, which show() would.
-          if (container.open) {
-            container.close();
-            container.open = true;
-          }
-          // Out of the top layer, so it needs a z-index to stay above the page. Only the card
-          // takes clicks.
-          container.style.zIndex = '2147483647';
+          // Only the card takes clicks, and the page must not see them: a modal the dApp opened on
+          // the answer would take one for a click outside it and close.
           container.style.pointerEvents = 'none';
+          containHeldEvents(container);
+          if (container.open) {
+            // Ends the page's inertness and returns focus to where it was before the dialog, now
+            // rather than after the tick.
+            container.close();
+            showHeld(container);
+          }
         };
 
         const handleApprove = (data: T, holdMs = 0) => {

@@ -75,8 +75,9 @@ const cases = [
 const container = () => document.querySelector('[data-jaw-modal-container]');
 
 /**
- * What jsdom lacks of the native modal dialog: while one is open the page outside it cannot take
- * focus, and closing it returns focus to the element that had it before.
+ * What jsdom lacks of the native modal dialog and popovers: while a modal is open the page outside
+ * it cannot take focus, closing it returns focus to the element that had it before, and showing a
+ * dialog as a popover moves focus into it.
  */
 function installNativeModal() {
   const proto = HTMLDialogElement.prototype;
@@ -84,7 +85,9 @@ function installNativeModal() {
   const before = new WeakMap<HTMLElement, HTMLElement>();
   const modals = new Set<HTMLDialogElement>();
   proto.showModal = function () {
-    before.set(this, document.activeElement as HTMLElement);
+    // Browsers remember the element itself, not the shadow host the document reports.
+    const active = document.activeElement;
+    before.set(this, (active?.shadowRoot?.activeElement ?? active) as HTMLElement);
     this.open = true;
     modals.add(this);
   };
@@ -95,6 +98,12 @@ function installNativeModal() {
     before.delete(this);
     if (previous && (wasModal || this.contains(document.activeElement))) previous.focus();
   };
+  proto.showPopover = function () {
+    if (modals.has(this) || !this.hasAttribute('popover')) throw new DOMException('', 'InvalidStateError');
+    poppedOver.add(this);
+    this.tabIndex = -1;
+    this.focus();
+  };
   HTMLElement.prototype.focus = function (options) {
     if ([...modals].some((modal) => !modal.contains(this))) return;
     original.focus.call(this, options);
@@ -103,9 +112,12 @@ function installNativeModal() {
     proto.showModal = original.showModal;
     proto.close = original.close;
     HTMLElement.prototype.focus = original.focus;
+    delete (proto as { showPopover?: unknown }).showPopover;
   };
 }
 
+/** The dialogs shown as popovers, so in the top layer without being modal. */
+let poppedOver: Set<Element>;
 let handler: InstanceType<typeof ReactUIHandler>;
 let restoreNative: () => void;
 let opener: HTMLButtonElement;
@@ -123,6 +135,7 @@ beforeEach(() => {
   send.sendCalls.mockResolvedValue({ id: '0xef', chainId: 84532 });
   send.sendTransaction.mockResolvedValue('0xcd');
   crashOnHold = false;
+  poppedOver = new Set();
   restoreNative = installNativeModal();
   opener = document.body.appendChild(document.createElement('button'));
   input = document.body.appendChild(document.createElement('input'));
@@ -197,6 +210,60 @@ describe('ReactUIHandler while the success tick is held', () => {
     await act(async () => vi.advanceTimersByTime(850));
     expect(container()).toBeNull();
     expect(document.body.style.pointerEvents).toBe('none');
+  });
+
+  it.each(cases)('for %s, the tick stays in the top layer', async (_name, request) => {
+    await confirm(request, () => undefined);
+
+    expect(poppedOver.has(container() as Element)).toBe(true);
+    expect((container() as HTMLDialogElement).open).toBe(false);
+  });
+
+  it('leaves nothing focused when nothing was', async () => {
+    opener.blur();
+    await confirm(cases[0][1], () => undefined);
+
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('gives focus back inside a shadow root', async () => {
+    const host = document.body.appendChild(document.createElement('div'));
+    const inner = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('button'));
+    inner.focus();
+    await confirm(cases[0][1], () => undefined);
+
+    expect(host.shadowRoot?.activeElement).toBe(inner);
+  });
+
+  it('still shows the tick, above the page, where popovers are not supported', async () => {
+    delete (HTMLDialogElement.prototype as { showPopover?: unknown }).showPopover;
+    await confirm(cases[0][1], () => input.focus());
+
+    expect((container() as HTMLDialogElement).open).toBe(true);
+    expect((container() as HTMLElement).style.zIndex).toBe('2147483647');
+    expect(document.activeElement).toBe(input);
+  });
+
+  // The host's modal closes on a press outside it, which it hears on the document.
+  it.each(cases)('for %s, the page does not hear a click on the card', async (_name, request) => {
+    await confirm(request, () => input.focus());
+    const heard = vi.fn();
+    const types = ['pointerdown', 'mousedown', 'touchstart', 'click'];
+    for (const type of types) document.addEventListener(type, heard);
+    try {
+      const card = container()?.querySelector('h2') as HTMLElement;
+      const notPrevented = types.map((type) =>
+        card.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+      );
+      expect(heard).not.toHaveBeenCalled();
+      // The default of mousedown is what would take focus from the input.
+      expect(notPrevented).toEqual([true, false, true, true]);
+
+      opener.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const type of types) document.removeEventListener(type, heard);
+    }
   });
 
   it.each(cases)('for %s, only the card takes clicks during the hold', async (_name, request) => {
