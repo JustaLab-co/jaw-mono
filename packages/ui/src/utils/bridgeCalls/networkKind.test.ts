@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { getAddress, hashStruct, pad, zeroAddress, type Address, type Hex } from 'viem';
+import type { AcrossAttestedOrder } from './acrossAttestation';
+import { readBridgeBatch } from './batch';
+import { ACROSS_CALLS, RELAY_USDC_DEPOSIT, RELAY_USDC_ORDER, SIGNER } from './fixtures';
+import { baseArbitrumAcrossMcp, baseArbitrumPolymerMcp, baseSepoliaSepoliaAcross } from './lifi.fixtures';
+import { ORDER_TYPES } from './relayOrder';
+import { snapshotContracts } from './table';
+import type { BridgeCall } from './view';
+
+const contracts = snapshotContracts();
+
+const ARBITRUM = { id: 42161, usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831' };
+const BASE = { id: 8453, usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' };
+const SEPOLIA = { id: 11155111, usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' };
+const FUJI = { id: 43113, usdc: '0x5425890298aed601595a70AB815c96711a31Bc65' };
+const BASE_SEPOLIA_USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const OTHER = '0x1111111111111111111111111111111111111111';
+
+const SEPOLIA_ROUTER = pad('0xA1BEa5fe917450041748Dbbbe7E9AC57A4bBEBaB');
+const BASE_SEPOLIA_ROUTER = pad('0xF5042e6ffaC5a625D4E7848e0b01373D8eB9e222');
+
+type Side = { id: number; usdc: string };
+const hex = (address: string) => address.slice(2).toLowerCase();
+const chainWord = (id: number) => id.toString(16).padStart(64, '0');
+
+/** The same call with its destination chain and the USDC paid there swapped for another chain's. */
+const redirect = (call: BridgeCall, from: Side, to: Side): BridgeCall => ({
+  ...call,
+  data: call.data
+    ?.toLowerCase()
+    .replaceAll(chainWord(from.id), chainWord(to.id))
+    .replaceAll(hex(from.usdc), hex(to.usdc)),
+});
+
+type Order = typeof RELAY_USDC_ORDER;
+const relayOrder = (change: (order: Order) => void): Order => {
+  const order = structuredClone(RELAY_USDC_ORDER);
+  change(order);
+  return order;
+};
+const toSepolia = (order: Order) => {
+  order.inputs[0].refunds.splice(1);
+  order.output.chainId = 'sepolia';
+  order.output.extraData = SEPOLIA_ROUTER;
+  order.output.payments[0].currency = SEPOLIA.usdc;
+};
+const readRelay = (order: Order, deposit: BridgeCall = RELAY_USDC_DEPOSIT) => {
+  const id = hashStruct({ types: ORDER_TYPES, primaryType: 'Order', data: order as never });
+  const call = { ...deposit, data: (deposit.data ?? '').slice(0, -64) + id.slice(2) };
+  return readBridgeBatch(contracts, [call], SIGNER, { optional: true, orderData: order });
+};
+
+const STORE_ORDER_ID = '0x433656bc0785064a0c9d6a59188b070b9f8f2824dec28bdb51214f06ce53fcb4';
+const STORE: BridgeCall = {
+  chainId: 8453,
+  to: '0xC3C54DEB984E847949CB0400e0baDA8103e1F069',
+  value: '0',
+  data: `0x1e04ce08${hex(STORE_ORDER_ID)}${pad(BASE.usdc as Hex).slice(2)}${(5_000_000).toString(16).padStart(64, '0')}`,
+};
+const readStore = (order: Partial<AcrossAttestedOrder>) =>
+  readBridgeBatch(contracts, [STORE], SIGNER, undefined, {
+    orderId: STORE_ORDER_ID,
+    destinationChainId: ARBITRUM.id,
+    token: ARBITRUM.usdc as Address,
+    recipient: SIGNER,
+    minAmount: 4_990_000n,
+    refund: null,
+    expiresAt: 2_000_000_000,
+    ...order,
+  });
+
+const lifiCall = ({ chainId, to, data, value }: typeof baseArbitrumAcrossMcp): BridgeCall => ({
+  chainId,
+  to,
+  data,
+  value,
+});
+const LIFI_ACCOUNT = getAddress(baseArbitrumAcrossMcp.receiver);
+const readLifi = (call: BridgeCall) => readBridgeBatch(contracts, [call], LIFI_ACCOUNT);
+
+const notice = (from: string, to: string) =>
+  `This screen does not recognize a route between ${from} and ${to}, so its terms are not shown.`;
+const sendOnly = (provider: string, origin: string) => ({
+  provider,
+  send: expect.anything(),
+  origin: { name: origin, nativeSymbol: 'ETH' },
+  details: [],
+});
+
+describe('given a bridge from Base to Sepolia', () => {
+  it.each([
+    [
+      'an Across deposit',
+      'across',
+      () => readBridgeBatch(contracts, [redirect(ACROSS_CALLS.usdcNofee, ARBITRUM, SEPOLIA)], SIGNER),
+    ],
+    [
+      'an order Across signed',
+      'across',
+      () => readStore({ destinationChainId: SEPOLIA.id, token: SEPOLIA.usdc as Address }),
+    ],
+    ['a Relay order', 'relay', () => readRelay(relayOrder(toSepolia))],
+    ['a LI.FI bridge', 'lifi', () => readLifi(redirect(lifiCall(baseArbitrumAcrossMcp), ARBITRUM, SEPOLIA))],
+  ])('when it is %s, then only what is sent shows, with the route notice', (_, provider, read) => {
+    const batch = read();
+    expect(batch?.transfer).toEqual(sendOnly(provider, 'Base'));
+    expect(batch?.notices).toEqual([notice('Base', 'Sepolia')]);
+    expect(batch?.alerts).toEqual([]);
+  });
+
+  it('when it pays another account, then that account is still named', () => {
+    const batch = readRelay(
+      relayOrder((order) => {
+        toSepolia(order);
+        order.output.payments[0].recipient = OTHER;
+      })
+    );
+    expect(batch?.notices).toEqual([`The recipient is not this account: ${OTHER}.`, notice('Base', 'Sepolia')]);
+  });
+});
+
+describe('given a bridge from Base to a test network the table lacks', () => {
+  it('when it is an Across deposit, then its destination and minimum show, with the notice of an unknown chain', () => {
+    const batch = readBridgeBatch(contracts, [redirect(ACROSS_CALLS.usdcNofee, ARBITRUM, FUJI)], SIGNER);
+    expect(batch?.transfer).toMatchObject({ destination: { name: 'chain 43113' }, receive: { kind: 'minimum' } });
+    expect(batch?.transfer?.details).toContainEqual(expect.objectContaining({ label: 'Recipient', value: SIGNER }));
+    expect(batch?.notices).toEqual([expect.stringMatching(/^This screen does not know chain 43113 /)]);
+  });
+});
+
+describe('given a bridge from Base to Arbitrum with a refund on Base Sepolia', () => {
+  it('when it is an order Across signed, then only what is sent shows, with the route notice', () => {
+    const batch = readStore({ refund: { recipient: SIGNER, tokens: [{ chainId: 84532, address: zeroAddress }] } });
+    expect(batch?.transfer).toEqual(sendOnly('across', 'Base'));
+    expect(batch?.notices).toEqual([notice('Base', 'Base Sepolia')]);
+  });
+});
+
+describe('given a bridge from Base Sepolia to Base', () => {
+  it('when it is a LI.FI bridge, then only what is sent shows, with the route notice', () => {
+    const batch = readLifi(redirect(lifiCall(baseSepoliaSepoliaAcross), SEPOLIA, BASE));
+    expect(batch?.transfer).toEqual(sendOnly('lifi', 'Base Sepolia'));
+    expect(batch?.notices).toEqual([notice('Base Sepolia', 'Base')]);
+  });
+});
+
+describe('given a bridge between networks of the same kind', () => {
+  it.each([
+    ['an Across deposit', () => readBridgeBatch(contracts, [ACROSS_CALLS.usdcNofee], SIGNER), 'Arbitrum'],
+    ['an order Across signed', () => readStore({}), 'Arbitrum'],
+    ['a Relay order', () => readRelay(RELAY_USDC_ORDER), 'Arbitrum'],
+    ['a LI.FI bridge over Across', () => readLifi(lifiCall(baseArbitrumAcrossMcp)), 'Arbitrum'],
+    ['a LI.FI bridge over Polymer', () => readLifi(lifiCall(baseArbitrumPolymerMcp)), 'Arbitrum'],
+    ['a LI.FI bridge between test networks', () => readLifi(lifiCall(baseSepoliaSepoliaAcross)), 'Sepolia'],
+  ])('when it is %s, then its destination and minimum show with no notice', (_, read, destination) => {
+    const batch = read();
+    expect(batch?.transfer).toMatchObject({ destination: { name: destination }, receive: { kind: 'minimum' } });
+    expect(batch?.transfer?.details).toContainEqual(
+      expect.objectContaining({ label: 'Recipient', value: 'This account' })
+    );
+    expect(batch?.notices).toEqual([]);
+  });
+
+  it('when it is a Relay order between test networks, then its destination and minimum show with no notice', () => {
+    const order = relayOrder((o) => {
+      toSepolia(o);
+      o.solverChainId = 'base-sepolia';
+      o.solver = '0x3e34b27a9bf37D8424e1a58aC7fc4D06914B76B9';
+      o.inputs[0].payment.chainId = 'base-sepolia';
+      o.inputs[0].payment.currency = BASE_SEPOLIA_USDC;
+      o.inputs[0].refunds[0].chainId = 'base-sepolia';
+      o.inputs[0].refunds[0].extraData = BASE_SEPOLIA_ROUTER;
+    });
+    const batch = readRelay(order, {
+      ...RELAY_USDC_DEPOSIT,
+      chainId: 84532,
+      to: '0x5Feab8dB4534F9F7E2669Bb260c57a01aD1c12e3',
+      data: RELAY_USDC_DEPOSIT.data?.toLowerCase().replace(hex(BASE.usdc), hex(BASE_SEPOLIA_USDC)),
+    });
+    expect(batch?.transfer).toMatchObject({ destination: { name: 'Sepolia' }, receive: { kind: 'minimum' } });
+    expect(batch?.notices).toEqual([]);
+  });
+});
