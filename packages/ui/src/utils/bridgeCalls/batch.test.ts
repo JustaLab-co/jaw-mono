@@ -382,6 +382,12 @@ describe('given an Across deposit whose terms are not plain', () => {
     expect(batch?.notices).toEqual([]);
   });
 
+  it('when it is the only deposit and its fee goes to another address, then the batch adds no details of its own', () => {
+    const batch = readBridgeBatch(contracts, [withFee(ATTACKER, '6184')], SIGNER);
+    expect(batch?.transfer).toBeDefined();
+    expect(batch?.details).toBeUndefined();
+  });
+
   it('when the JAW fee is any share of the input, then nothing warns about its size', () => {
     const batch = readBridgeBatch(contracts, [withFee('0xc529edd6d47c60923902514c7c0b3993ae42c2ec', '61a9')], SIGNER);
     expect(batch?.transfer?.details[1]).toEqual({ label: 'Fee', value: '0.025001 USDC to JAW' });
