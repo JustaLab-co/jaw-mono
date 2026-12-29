@@ -423,6 +423,65 @@ describe('given an Across deposit whose terms are not plain', () => {
   });
 });
 
+describe('given a batch with two or more bridge deposits', () => {
+  const hex = (address: string) => address.slice(2).toLowerCase();
+  const JAW = '0xC529EDD6D47C60923902514C7C0B3993ae42C2ec';
+  const jawFee = ACROSS_CALLS.prod;
+  const otherFee: BridgeCall = { ...jawFee, data: jawFee.data.toLowerCase().replaceAll(hex(JAW), hex(OTHER)) };
+  const feeInStep = (step: number) => ({
+    label: `Fee in step ${step}`,
+    value: `0.024964 USDC to ${OTHER}`,
+    copy: OTHER,
+  });
+  const lifiCall = ({ chainId, to, data, value }: typeof baseArbitrumAcrossMcp): BridgeCall => ({
+    chainId,
+    to,
+    data,
+    value,
+  });
+
+  it('when each pays a fee to an address other than JAW, then the details name each fee by its step', () => {
+    const batch = readBridgeBatch(contracts, [approve(BASE_SPOKE_POOL, '1312d00'), otherFee, otherFee], SIGNER);
+    expect(batch?.details).toEqual([feeInStep(2), feeInStep(3)]);
+    expect(batch?.transfer).toBeUndefined();
+    expect(batch?.notices).toEqual([]);
+    expect(batch?.alerts).toEqual([]);
+  });
+
+  it('when only one of them pays an address other than JAW, then the details name that fee alone', () => {
+    expect(readBridgeBatch(contracts, [jawFee, otherFee], SIGNER)?.details).toEqual([feeInStep(2)]);
+  });
+
+  it('when every fee goes to JAW, then there are no details', () => {
+    expect(readBridgeBatch(contracts, [jawFee, jawFee], SIGNER)?.details).toBeUndefined();
+  });
+
+  it.each([
+    ['a Relay deposit', RELAY_USDC_DEPOSIT],
+    ['a Relay swap', RELAY_SWAP],
+    ['a LI.FI bridge over Across', lifiCall(baseArbitrumAcrossMcp)],
+    ['a LI.FI bridge over Polymer', lifiCall(baseArbitrumPolymerMcp)],
+    ['a LI.FI swap', lifiCall(baseUsdcWethMcp)],
+  ])('when an Across deposit that pays one sits with %s, then the details name that fee', (_, call) => {
+    // A Relay swap reads only for the account it pays.
+    const account = call === RELAY_SWAP ? RELAY_SWAP_ACCOUNT : SIGNER;
+    expect(readBridgeBatch(contracts, [call, otherFee], account)?.details).toEqual([feeInStep(2)]);
+    expect(readBridgeBatch(contracts, [call, call], account)?.details).toBeUndefined();
+  });
+
+  it('when the fee is in a token the table lacks, then the details give its address, in units once it is read', async () => {
+    const token = getAddress('0x3333333333333333333333333333333333333333');
+    const unpinned = { ...otherFee, data: otherFee.data?.replaceAll(hex(ARB_USDC), hex(token)) };
+    const first = readBridgeBatchWithUnread(contracts, [unpinned, jawFee], SIGNER);
+    expect(first?.batch.details).toEqual([{ ...feeInStep(1), value: `24,964 base units (${token}) to ${OTHER}` }]);
+
+    const reads = await readTokens(first?.unread ?? [], nodeFor({ [token]: { symbol: 'FOO', decimals: 6n } }));
+    expect(readBridgeBatch(contracts.withReads(reads), [unpinned, jawFee], SIGNER)?.details).toEqual([
+      { ...feeInStep(1), value: `0.024964 FOO (${token}) to ${OTHER}` },
+    ]);
+  });
+});
+
 describe('given an approve the owner must check', () => {
   const USDBC = '0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA';
   const UNLIMITED = '8' + '0'.repeat(63);

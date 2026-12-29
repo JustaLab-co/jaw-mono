@@ -198,6 +198,7 @@ export const TransactionDialog = ({
     quoteChecked &&
     !lifiBlocked;
   const transfer = bridge?.transfer;
+  const bridgeDetails = transfer?.details ?? bridge?.details ?? [];
   const title = screenTitle({
     transfer: !!transfer,
     nativeSend: isNativeSend,
@@ -399,9 +400,9 @@ export const TransactionDialog = ({
 
             {bridge && <BridgeNotices messages={bridge.notices} />}
 
-            {transfer && transfer.details.length > 0 && (
+            {bridgeDetails.length > 0 && (
               <Accordion type="single" collapsible>
-                <BridgeDetails details={transfer.details} />
+                <BridgeDetails details={bridgeDetails} />
               </Accordion>
             )}
 

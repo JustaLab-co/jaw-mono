@@ -1,7 +1,7 @@
 import { TESTNET_CHAINS } from '@jaw.id/core';
 import { formatUnits, getAddress, isAddressEqual, type Address } from 'viem';
 import { groupNumber } from '../displayFormat';
-import type { AcrossDeposit, AcrossOrder } from './across';
+import type { AcrossDeposit, AcrossFee, AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import type { LifiBridge, LifiSwap } from './lifi';
 import type { BridgeChain } from './contracts';
@@ -27,7 +27,8 @@ export type BridgeTransfer = {
   details: Detail[];
 };
 
-export type TransferRead = { transfer: BridgeTransfer; notices: string[] };
+/** `otherFee` is set when the terms are shown and an address other than JAW gets the fee. */
+export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFee?: AcrossFee };
 
 export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay', lifi: 'LI.FI' };
 
@@ -39,6 +40,13 @@ const unknownRoute = (from: ChainLabel, to: ChainLabel) =>
 const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
+
+/** The fee row of one deposit among several. No column names its token there, so one outside the table shows its address. */
+export function stepFeeDetail({ amount, recipient }: AcrossFee, step: number): Detail {
+  const token = amount.token.known ? '' : ` (${getAddress(amount.token.address)})`;
+  const to = getAddress(recipient);
+  return { label: `Fee in step ${step}`, value: `${amountText(amount)}${token} to ${to}`, copy: to };
+}
 
 export function transferOf(
   contracts: BridgeContracts,
@@ -97,6 +105,7 @@ function acrossTransfer(
       details,
     },
     notices,
+    otherFee: fee?.jaw ? undefined : fee,
   };
   return sameKindOnly(contracts, read, [deposit.destinationChainId]);
 }

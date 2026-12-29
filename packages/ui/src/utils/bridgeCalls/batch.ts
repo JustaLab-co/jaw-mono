@@ -6,7 +6,7 @@ import { lifiCannotRead, lifiSpender, readLifiCall, type LifiBridge, type LifiSw
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
-import { transferOf, type BridgeTransfer } from './transfer';
+import { stepFeeDetail, transferOf, type BridgeTransfer, type Detail, type TransferRead } from './transfer';
 import {
   pinnedToken,
   unreadRefs,
@@ -23,7 +23,14 @@ const CHECK_RAW = 'Check the raw details before you confirm.';
 export type BridgeStep = { unreadable: true } | null;
 
 /** `alerts` are red: a bridge call this screen cannot read. `notices` are yellow: worth a look, maybe intended. */
-export type BridgeBatch = { transfer?: BridgeTransfer; steps: BridgeStep[]; alerts: string[]; notices: string[] };
+export type BridgeBatch = {
+  transfer?: BridgeTransfer;
+  /** With several deposits there is no `transfer`: the fees they pay to addresses other than JAW. */
+  details?: Detail[];
+  steps: BridgeStep[];
+  alerts: string[];
+  notices: string[];
+};
 
 type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap | LifiBridge;
 export type BridgeRead = Deposit | BridgeApprove | Inert | Unreadable | undefined;
@@ -101,6 +108,7 @@ export function readBridgeBatchWithUnread(
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
+      details: deposits.length > 1 ? otherFees(reads, transfers) : undefined,
       steps,
       alerts: unreadableAlerts(reads),
       notices: [...new Set(notices)],
@@ -110,6 +118,13 @@ export function readBridgeBatchWithUnread(
       ...unreadRefs(approves.map(({ chainId, read }) => ({ chainId, amount: read.amount, token: read.token }))),
     ],
   };
+}
+
+// `transfers` holds one entry per deposit in `reads`, in the same order.
+function otherFees(reads: BridgeRead[], transfers: TransferRead[]): Detail[] | undefined {
+  const steps = reads.flatMap((read, at) => (isDeposit(read) ? [at + 1] : []));
+  const fees = transfers.flatMap(({ otherFee }, at) => (otherFee ? [stepFeeDetail(otherFee, steps[at])] : []));
+  return fees.length > 0 ? fees : undefined;
 }
 
 // What LI.FI's diamond or Permit2Proxy may still spend after the batch: each approve sets the allowance of its

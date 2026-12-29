@@ -29,6 +29,7 @@ import {
   ACROSS_QUOTES_LIVE_AT,
   ACROSS_QUOTE_DEPOSITOR,
 } from '../../utils/bridgeCalls/acrossAttestation.fixtures';
+import { JAW_FEE_RECIPIENT } from '../../utils/bridgeCalls/contracts';
 import type { BridgeCall } from '../../utils/bridgeCalls/view';
 import type { AssetDelta } from '../../utils/assetPreview';
 import { Accordion } from '../ui/accordion';
@@ -576,6 +577,31 @@ describe('TransactionDialog with a destination swap that pays the JAW fee', () =
     expect(column(root, 'They get')).toContain(receive);
     expect(root.textContent).not.toContain(UNREADABLE);
     expect(red(root)).toEqual([]);
+  });
+});
+
+describe('TransactionDialog with two bridge deposits', () => {
+  const feeTo = (payee: string): BridgeCall => ({
+    ...ACROSS_CALLS.prod,
+    data: ACROSS_CALLS.prod.data.toLowerCase().replaceAll(JAW_FEE_RECIPIENT.slice(2).toLowerCase(), payee.slice(2)),
+  });
+  const detailsButton = (root: HTMLElement) =>
+    [...root.querySelectorAll('button')].find((button) => button.textContent === 'Details');
+
+  it('lists the fee each pays to an address other than JAW under Details, with no notice', async () => {
+    const root = await renderLive([approve(SPOKE_POOL), feeTo(OTHER), feeTo(OTHER)]);
+    await act(async () => detailsButton(root)?.click());
+    expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Fee in step 2', 'Fee in step 3']);
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
+      `0.024964 USDC to ${OTHER}`,
+      `0.024964 USDC to ${OTHER}`,
+    ]);
+    expect(root.querySelector('[aria-label="Copy fee in step 2"]')).not.toBeNull();
+    expect(yellow(root)).toEqual([]);
+  });
+
+  it('has no Details when every fee goes to JAW', () => {
+    expect(detailsButton(render([ACROSS_CALLS.prod, ACROSS_CALLS.prod]))).toBeUndefined();
   });
 });
 
