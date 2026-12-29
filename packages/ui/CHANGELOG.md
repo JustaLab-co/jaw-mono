@@ -1,3 +1,13 @@
+## 1.28.4 (2026-12-29)
+
+### 🩹 Fixes
+
+- **ui:** check both bridge networks are of the same kind ([#801](https://github.com/JustaLab-co/jaw-mono/pull/801))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.28.3 (2026-12-26)
 
 ### 🩹 Fixes
