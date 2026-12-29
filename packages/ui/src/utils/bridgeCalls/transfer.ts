@@ -36,9 +36,15 @@ const unknownChain = (id: number) =>
   `This screen does not know chain ${id} and cannot confirm that the recipient there is this account. Check it before you confirm.`;
 const unknownRoute = (from: ChainLabel, to: ChainLabel) =>
   `This screen does not recognize a route between ${from.name} and ${to.name}, so its terms are not shown.`;
-const unknownRefund = (refund: ChainLabel, from: ChainLabel, to: ChainLabel) =>
-  `This screen does not recognize a refund on ${refund.name} for a route between ${from.name} and ${to.name}, so its terms are not shown.`;
-const feeTo = ({ amount, recipient }: AcrossFee) => `A fee of ${amountText(amount)} goes to ${getAddress(recipient)}.`;
+const unknownRefund = (refunds: ChainLabel[], from: ChainLabel, to: ChainLabel) =>
+  `This screen does not recognize a refund on ${refunds.map(({ name }) => name).join(' and ')} for a route between ${from.name} and ${to.name}, so its terms are not shown.`;
+// Nothing else on the screen names this token, so one outside the table goes by its address.
+const feeTo = ({ amount: { amount, token }, recipient }: AcrossFee) => {
+  const paid = token.known
+    ? amountText({ amount, token })
+    : `${groupNumber(amount.toString())} base units of ${getAddress(token.address)}`;
+  return `A fee of ${paid} goes to ${getAddress(recipient)}.`;
+};
 const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
@@ -225,8 +231,8 @@ function mixedKinds(
   const origin = labelOf(contracts, originId);
   const destination = labelOf(contracts, destinationId);
   if (otherKind(destinationId)) return unknownRoute(origin, destination);
-  const refundId = refundIds.find(otherKind);
-  return refundId === undefined ? undefined : unknownRefund(labelOf(contracts, refundId), origin, destination);
+  const refunds = refundIds.filter(otherKind).map((id) => labelOf(contracts, id));
+  return refunds.length > 0 ? unknownRefund(refunds, origin, destination) : undefined;
 }
 
 // What is sent, without the terms. `added` says what the person still has to know about them.

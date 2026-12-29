@@ -163,6 +163,12 @@ describe('given a bridge from Base to Arbitrum with a refund on Base Sepolia', (
     expect(batch?.transfer).toEqual(sendOnly('across', 'Base'));
     expect(batch?.notices).toEqual([refundNotice]);
   });
+
+  it('when it also refunds on Sepolia, then both refund networks are named', () => {
+    const tokens = [84532, SEPOLIA.id].map((chainId) => ({ chainId, address: zeroAddress }));
+    const batch = readStore({ refund: { recipient: SIGNER, tokens } });
+    expect(batch?.notices).toEqual([refundNotice.replace('Base Sepolia', 'Base Sepolia and Sepolia')]);
+  });
 });
 
 describe('given an Across deposit from Base Sepolia to Arbitrum with a fee', () => {
@@ -171,6 +177,15 @@ describe('given an Across deposit from Base Sepolia to Arbitrum with a fee', () 
     expect(batch?.transfer).toEqual(sendOnly('across', 'Base Sepolia'));
     expect(batch?.notices).toEqual([`A fee of 0.024964 USDC goes to ${OTHER}.`, notice('Base Sepolia', 'Arbitrum')]);
     expect(batch?.alerts).toEqual([]);
+  });
+
+  it('when the fee is in a token the table lacks, then it is named by its address', () => {
+    const token = getAddress('0x3333333333333333333333333333333333333333');
+    const batch = readFee(OTHER, redirect(FEE_FROM_BASE_SEPOLIA, ARBITRUM, { ...ARBITRUM, usdc: token }));
+    expect(batch?.notices).toEqual([
+      `A fee of 24,964 base units of ${token} goes to ${OTHER}.`,
+      notice('Base Sepolia', 'Arbitrum'),
+    ]);
   });
 
   it('when JAW gets the fee, then only the route notice shows', () => {
