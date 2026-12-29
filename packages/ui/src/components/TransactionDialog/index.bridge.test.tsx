@@ -637,6 +637,24 @@ describe('BridgeDetails', () => {
     expect(root.querySelector('[aria-label="Copy recipient"]')).not.toBeNull();
     expect(root.querySelector('[aria-label="Copy fee"]')).toBeNull();
   });
+
+  it('puts a note on its own line under the value, and adds no line without one', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <Accordion type="single" defaultValue="details">
+        <BridgeDetails
+          details={[
+            { label: 'Fee', value: '1 FOO', note: 'Unverified token.' },
+            { label: 'Fee', value: '1 USDC' },
+          ]}
+        />
+      </Accordion>
+    );
+    const noteLines = [...root.querySelectorAll('dd')].map((row) =>
+      [...row.querySelectorAll('.block')].map((line) => line.textContent)
+    );
+    expect(noteLines).toEqual([['Unverified token.'], []]);
+  });
 });
 
 describe('TransactionDialog names the provider of a swap it read, small, below the amounts', () => {
