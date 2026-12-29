@@ -1,7 +1,7 @@
 import { TESTNET_CHAINS } from '@jaw.id/core';
 import { formatUnits, getAddress, isAddressEqual, type Address } from 'viem';
 import { groupNumber } from '../displayFormat';
-import type { AcrossDeposit, AcrossOrder } from './across';
+import type { AcrossDeposit, AcrossFee, AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import type { LifiBridge, LifiSwap } from './lifi';
 import type { BridgeChain } from './contracts';
@@ -36,6 +36,9 @@ const unknownChain = (id: number) =>
   `This screen does not know chain ${id} and cannot confirm that the recipient there is this account. Check it before you confirm.`;
 const unknownRoute = (from: ChainLabel, to: ChainLabel) =>
   `This screen does not recognize a route between ${from.name} and ${to.name}, so its terms are not shown.`;
+const unknownRefund = (refund: ChainLabel, from: ChainLabel, to: ChainLabel) =>
+  `This screen does not recognize a refund on ${refund.name} for a route between ${from.name} and ${to.name}, so its terms are not shown.`;
+const feeTo = ({ amount, recipient }: AcrossFee) => `A fee of ${amountText(amount)} goes to ${getAddress(recipient)}.`;
 const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
@@ -98,7 +101,9 @@ function acrossTransfer(
     },
     notices,
   };
-  return sameKindOnly(contracts, read, [deposit.destinationChainId]);
+  const mixed = mixedKinds(contracts, deposit.send.chainId, deposit.destinationChainId, []);
+  if (!mixed) return read;
+  return sendOnly(read, fee && !fee.jaw ? [feeTo(fee), mixed] : [mixed]);
 }
 
 function relayTransfer(
@@ -201,21 +206,33 @@ function verifiedOrderTransfer(
     },
     notices,
   };
-  return sameKindOnly(contracts, read, [terms.destinationChainId, ...terms.refunds.map(({ chainId }) => chainId)]);
+  const refundChainIds = terms.refunds.map(({ chainId }) => chainId);
+  const mixed = mixedKinds(contracts, deposit.send.chainId, terms.destinationChainId, refundChainIds);
+  return mixed ? sendOnly(read, [mixed]) : read;
 }
 
 const isTestnet = (chainId: number) => TESTNET_CHAINS.some(({ id }) => id === chainId);
 
-// A route between a main network and a test network shows what is sent and a notice, not its terms.
+// The notice for a route that mixes main and test networks, naming the one that does not fit.
 // A chain the table lacks has its own notice.
-function sameKindOnly(contracts: BridgeContracts, read: TransferRead, chainIds: number[]): TransferRead {
-  const { provider, send, origin } = read.transfer;
-  const other = chainIds.find((id) => contracts.chain(id) && isTestnet(id) !== isTestnet(send.chainId));
-  if (other === undefined) return read;
-  return {
-    transfer: { provider, send, origin, details: [] },
-    notices: [...read.notices, unknownRoute(origin, labelOf(contracts, other))],
-  };
+function mixedKinds(
+  contracts: BridgeContracts,
+  originId: number,
+  destinationId: number,
+  refundIds: number[]
+): string | undefined {
+  const otherKind = (id: number) => contracts.chain(id) !== undefined && isTestnet(id) !== isTestnet(originId);
+  const origin = labelOf(contracts, originId);
+  const destination = labelOf(contracts, destinationId);
+  if (otherKind(destinationId)) return unknownRoute(origin, destination);
+  const refundId = refundIds.find(otherKind);
+  return refundId === undefined ? undefined : unknownRefund(labelOf(contracts, refundId), origin, destination);
+}
+
+// What is sent, without the terms. `added` says what the person still has to know about them.
+function sendOnly({ transfer, notices }: TransferRead, added: string[]): TransferRead {
+  const { provider, send, origin } = transfer;
+  return { transfer: { provider, send, origin, details: [] }, notices: [...notices, ...added] };
 }
 
 function relaySwapTransfer(contracts: BridgeContracts, swap: RelaySwap): TransferRead {

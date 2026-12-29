@@ -79,6 +79,22 @@ const lifiCall = ({ chainId, to, data, value }: typeof baseArbitrumAcrossMcp): B
 const LIFI_ACCOUNT = getAddress(baseArbitrumAcrossMcp.receiver);
 const readLifi = (call: BridgeCall) => readBridgeBatch(contracts, [call], LIFI_ACCOUNT);
 
+const JAW_FEE = '0xc529EDD6D47C60923902514c7C0B3993Ae42c2EC';
+const ACROSS_ACCOUNT = getAddress('0x6ca44a56b06869530c953dfa7868973be1456769');
+/** An Across deposit with a 0.024964 USDC fee, with that fee paid to `payee`. */
+const readFee = (payee: string, deposit: BridgeCall = ACROSS_CALLS.prod) =>
+  readBridgeBatch(
+    contracts,
+    [{ ...deposit, data: deposit.data?.toLowerCase().replaceAll(hex(JAW_FEE), hex(payee)) }],
+    ACROSS_ACCOUNT
+  );
+const FEE_FROM_BASE_SEPOLIA: BridgeCall = {
+  ...ACROSS_CALLS.prod,
+  chainId: 84532,
+  to: '0x82B564983aE7274c86695917BBf8C99ECb6F0F8F',
+  data: ACROSS_CALLS.prod.data?.toLowerCase().replaceAll(hex(BASE.usdc), hex(BASE_SEPOLIA_USDC)),
+};
+
 const notice = (from: string, to: string) =>
   `This screen does not recognize a route between ${from} and ${to}, so its terms are not shown.`;
 const sendOnly = (provider: string, origin: string) => ({
@@ -118,6 +134,15 @@ describe('given a bridge from Base to Sepolia', () => {
     );
     expect(batch?.notices).toEqual([`The recipient is not this account: ${OTHER}.`, notice('Base', 'Sepolia')]);
   });
+
+  it('when its refund is on a test network too, then the notice names the destination', () => {
+    const batch = readStore({
+      destinationChainId: SEPOLIA.id,
+      token: SEPOLIA.usdc as Address,
+      refund: { recipient: SIGNER, tokens: [{ chainId: 84532, address: zeroAddress }] },
+    });
+    expect(batch?.notices).toEqual([notice('Base', 'Sepolia')]);
+  });
 });
 
 describe('given a bridge from Base to a test network the table lacks', () => {
@@ -130,10 +155,26 @@ describe('given a bridge from Base to a test network the table lacks', () => {
 });
 
 describe('given a bridge from Base to Arbitrum with a refund on Base Sepolia', () => {
-  it('when it is an order Across signed, then only what is sent shows, with the route notice', () => {
+  const refundNotice =
+    'This screen does not recognize a refund on Base Sepolia for a route between Base and Arbitrum, so its terms are not shown.';
+
+  it('when it is an order Across signed, then only what is sent shows, with the refund network named', () => {
     const batch = readStore({ refund: { recipient: SIGNER, tokens: [{ chainId: 84532, address: zeroAddress }] } });
     expect(batch?.transfer).toEqual(sendOnly('across', 'Base'));
-    expect(batch?.notices).toEqual([notice('Base', 'Base Sepolia')]);
+    expect(batch?.notices).toEqual([refundNotice]);
+  });
+});
+
+describe('given an Across deposit from Base Sepolia to Arbitrum with a fee', () => {
+  it('when an address other than JAW gets the fee, then the fee is still named', () => {
+    const batch = readFee(OTHER, FEE_FROM_BASE_SEPOLIA);
+    expect(batch?.transfer).toEqual(sendOnly('across', 'Base Sepolia'));
+    expect(batch?.notices).toEqual([`A fee of 0.024964 USDC goes to ${OTHER}.`, notice('Base Sepolia', 'Arbitrum')]);
+    expect(batch?.alerts).toEqual([]);
+  });
+
+  it('when JAW gets the fee, then only the route notice shows', () => {
+    expect(readFee(JAW_FEE, FEE_FROM_BASE_SEPOLIA)?.notices).toEqual([notice('Base Sepolia', 'Arbitrum')]);
   });
 });
 
@@ -159,6 +200,12 @@ describe('given a bridge between networks of the same kind', () => {
     expect(batch?.transfer?.details).toContainEqual(
       expect.objectContaining({ label: 'Recipient', value: 'This account' })
     );
+    expect(batch?.notices).toEqual([]);
+  });
+
+  it('when it pays a fee to an address other than JAW, then the fee shows in the details with no notice', () => {
+    const batch = readFee(OTHER);
+    expect(batch?.transfer?.details).toContainEqual({ label: 'Fee', value: `0.024964 USDC to ${OTHER}`, copy: OTHER });
     expect(batch?.notices).toEqual([]);
   });
 
