@@ -91,7 +91,10 @@ export function readBridgeBatchWithUnread(
       ? readRelayOrder(contracts, relayCapability, deposit)
       : undefined
   );
-  const transfers = deposits.map((deposit, at) => transferOf(contracts, deposit, account, orders[at], acrossOrder));
+  const depositSteps = reads.flatMap((read, at) => (isDeposit(read) ? [at + 1] : []));
+  const transfers = deposits.map((deposit, at) =>
+    transferOf(contracts, deposit, account, orders[at], acrossOrder, deposits.length > 1 ? depositSteps[at] : undefined)
+  );
   const notices = transfers.flatMap((read) => read.notices);
   const approves = reads.flatMap((read, at) =>
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []

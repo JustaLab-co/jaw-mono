@@ -37,30 +37,33 @@ const unknownChain = (id: number) =>
 const unknownRoute = (from: ChainLabel, to: ChainLabel) =>
   `This screen does not recognize a route between ${from.name} and ${to.name}, so its terms are not shown.`;
 const unknownRefund = (refunds: ChainLabel[], from: ChainLabel, to: ChainLabel) =>
-  `This screen does not recognize a refund on ${refunds.map(({ name }) => name).join(' and ')} for a route between ${from.name} and ${to.name}, so its terms are not shown.`;
+  `This screen does not recognize a refund on ${new Intl.ListFormat('en').format(refunds.map(({ name }) => name))} for a route between ${from.name} and ${to.name}, so its terms are not shown.`;
 // Nothing else on the screen names this token, so one outside the table goes by its address.
-const feeTo = ({ amount: { amount, token }, recipient }: AcrossFee) => {
+const feeTo = ({ amount: { amount, token }, recipient }: AcrossFee, chain: ChainLabel, step?: number) => {
   const paid = token.known
     ? amountText({ amount, token })
     : `${groupNumber(amount.toString())} base units of ${getAddress(token.address)}`;
-  return `A fee of ${paid} goes to ${getAddress(recipient)}.`;
+  const payer = step === undefined ? 'This deposit' : `Step ${step}`;
+  return `${payer} pays a fee of ${paid} on ${chain.name} to ${getAddress(recipient)}.`;
 };
 const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
 
+/** `step` is where the deposit sits in a batch that holds several. */
 export function transferOf(
   contracts: BridgeContracts,
   deposit: AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap | LifiBridge,
   account: Address,
   relayOrder?: RelayOrder | OrderUnshown,
-  acrossOrder: AcrossAttestedOrder | null = null
+  acrossOrder: AcrossAttestedOrder | null = null,
+  step?: number
 ): TransferRead {
   if (deposit.provider === 'lifi' && deposit.kind === 'swap') return lifiSwapTransfer(contracts, deposit, account);
   if (deposit.provider === 'lifi') return acrossTransfer(contracts, deposit, account);
   if (deposit.kind === 'swap') return relaySwapTransfer(contracts, deposit);
   if (deposit.kind === 'order') return acrossOrderTransfer(contracts, deposit, account, acrossOrder);
-  if (deposit.provider === 'across') return acrossTransfer(contracts, deposit, account);
+  if (deposit.provider === 'across') return acrossTransfer(contracts, deposit, account, step);
   return relayTransfer(contracts, deposit, account, relayOrder);
 }
 
@@ -68,7 +71,8 @@ export function transferOf(
 function acrossTransfer(
   contracts: BridgeContracts,
   deposit: AcrossDeposit | LifiBridge,
-  account: Address
+  account: Address,
+  step?: number
 ): TransferRead {
   const fee = deposit.provider === 'across' ? deposit.fee : undefined;
   const notices: string[] = [];
@@ -109,7 +113,7 @@ function acrossTransfer(
   };
   const mixed = mixedKinds(contracts, deposit.send.chainId, deposit.destinationChainId, []);
   if (!mixed) return read;
-  return sendOnly(read, fee && !fee.jaw ? [feeTo(fee), mixed] : [mixed]);
+  return sendOnly(read, fee && !fee.jaw ? [feeTo(fee, destination, step), mixed] : [mixed]);
 }
 
 function relayTransfer(
