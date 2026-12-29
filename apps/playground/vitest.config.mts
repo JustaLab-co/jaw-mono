@@ -19,7 +19,7 @@ export default defineConfig({
       // A failing test still writes the summary the PR check compares.
       reportOnFailure: true,
       reportsDirectory: '../../coverage/apps/playground',
-      thresholds: { lines: 66, branches: 92, functions: 12, statements: 66 },
+      thresholds: { lines: 71, branches: 94, functions: 20, statements: 71 },
     },
     globals: true,
     environment: 'jsdom',
