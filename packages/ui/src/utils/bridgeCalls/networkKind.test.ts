@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { getAddress, hashStruct, pad, zeroAddress, type Address, type Hex } from 'viem';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeBatch } from './batch';
-import { ACROSS_CALLS, RELAY_USDC_DEPOSIT, RELAY_USDC_ORDER, SIGNER } from './fixtures';
+import { ACROSS_CALLS, RELAY_USDC_APPROVE, RELAY_USDC_DEPOSIT, RELAY_USDC_ORDER, SIGNER } from './fixtures';
 import { baseArbitrumAcrossMcp, baseArbitrumPolymerMcp, baseSepoliaSepoliaAcross } from './lifi.fixtures';
 import { ORDER_TYPES } from './relayOrder';
 import { snapshotContracts } from './table';
@@ -93,6 +93,12 @@ const FEE_FROM_BASE_SEPOLIA: BridgeCall = {
   chainId: 84532,
   to: '0x82B564983aE7274c86695917BBf8C99ECb6F0F8F',
   data: ACROSS_CALLS.prod.data?.toLowerCase().replaceAll(hex(BASE.usdc), hex(BASE_SEPOLIA_USDC)),
+};
+const APPROVE_ON_BASE_SEPOLIA: BridgeCall = {
+  ...RELAY_USDC_APPROVE,
+  chainId: 84532,
+  to: BASE_SEPOLIA_USDC,
+  data: RELAY_USDC_APPROVE.data?.replace(hex(RELAY_USDC_DEPOSIT.to), hex(FEE_FROM_BASE_SEPOLIA.to)),
 };
 
 const notice = (from: string, to: string) =>
@@ -197,6 +203,12 @@ describe('given an Across deposit from Base Sepolia to Arbitrum with a fee', () 
     const deposit = feePaidTo(OTHER, FEE_FROM_BASE_SEPOLIA);
     const batch = readBridgeBatch(contracts, [deposit, deposit], ACROSS_ACCOUNT);
     expect(batch?.notices).toEqual([feeNotice('Step 1'), notice('Base Sepolia', 'Arbitrum'), feeNotice('Step 2')]);
+  });
+
+  it('when an approve comes before two such deposits, then each fee is named by its place in the batch', () => {
+    const deposit = feePaidTo(OTHER, FEE_FROM_BASE_SEPOLIA);
+    const batch = readBridgeBatch(contracts, [APPROVE_ON_BASE_SEPOLIA, deposit, deposit], ACROSS_ACCOUNT);
+    expect(batch?.notices).toEqual([feeNotice('Step 2'), notice('Base Sepolia', 'Arbitrum'), feeNotice('Step 3')]);
   });
 
   it('when JAW gets the fee, then only the route notice shows', () => {
