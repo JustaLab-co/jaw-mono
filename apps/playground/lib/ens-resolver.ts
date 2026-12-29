@@ -16,12 +16,14 @@ interface ResolveEntry {
   records: {
     addresses?: ResolveAddressEntry[];
   };
+  /** Set when the mainnet address could not be read. It says nothing about other chains. */
+  addressError?: string;
 }
 
 interface ResolveResponse {
   statusCode: number;
   result: {
-    data: ResolveEntry | ResolveEntry[] | null;
+    data: ResolveEntry | (ResolveEntry | null)[] | null;
     error: string | null;
   };
 }
@@ -37,6 +39,9 @@ function pickAddressForChain(entry: ResolveEntry, chainId: number, ensName: stri
   const target = targetCoinId(chainId);
   const match = entry.records.addresses?.find((a) => a.id === target);
   if (!match) {
+    if (chainId === 1 && entry.addressError) {
+      throw new Error(`Failed to resolve ${ensName}: ${entry.addressError}`);
+    }
     throw new Error(`No address found for chain ${chainId} on ENS name ${ensName}`);
   }
   return match.value;
@@ -101,7 +106,10 @@ export async function resolveEnsToAddresses(ensNames: string[], chainId: number,
     );
   }
 
-  return entries.map((entry, i) => pickAddressForChain(entry, chainId, ensNames[i]));
+  return entries.map((entry, i) => {
+    if (!entry) throw new Error(`Failed to resolve ${ensNames[i]}: no records returned`);
+    return pickAddressForChain(entry, chainId, ensNames[i]);
+  });
 }
 
 interface ReverseResponse {
