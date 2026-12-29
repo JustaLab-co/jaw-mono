@@ -87,7 +87,7 @@ vi.mock('../components/PermissionDialog', () => ({
 }));
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
-/** Every handler a test opens, so afterEach can unmount a dialog still holding its success tick. */
+/** Every handler a test opens, so afterEach can unmount its dialog. */
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
 const usdcEstimate: TokenEstimate = {
@@ -196,14 +196,8 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(async () => {
-  await act(async () => {
-    // A test can end with its dialog open or holding its success tick. Unmount it now: left mounted,
-    // a token read that is still retrying updates it once jsdom is gone, which fails the run.
-    for (const handler of handlers.splice(0)) {
-      handler.dismiss();
-      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
-    }
-  });
+  // Left mounted, a token read that is still retrying updates a dialog once jsdom is gone, which fails the run.
+  await act(async () => handlers.splice(0).forEach((handler) => handler.dismiss()));
   document.body.innerHTML = '';
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -240,7 +234,8 @@ describe('ReactUIHandler permission dialogs on a fee token the paymaster refuses
       expect(account[send]).toHaveBeenCalledTimes(2);
       // The coin pays, so the second send goes through no paymaster.
       expect(account[send].mock.calls[1][urlArg]).toBeUndefined();
-      expect(settled?.approved).toBe(true);
+      // A grant answers once its success tick is over.
+      await vi.waitFor(() => expect(settled?.approved).toBe(true), { timeout: 2000 });
     }
   );
 

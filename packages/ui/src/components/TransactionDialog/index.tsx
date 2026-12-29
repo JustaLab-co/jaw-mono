@@ -221,7 +221,7 @@ export const TransactionDialog = ({
       open={open}
       onOpenChange={onOpenChange}
       dismissable={!isProcessing && !isSuccess}
-      // No X once the result is delivered: there is nothing left to cancel.
+      // No X once there is a result: there is nothing left to cancel.
       onClose={isSuccess ? undefined : onCancel}
       contentClassName="min-h-[510px]"
     >

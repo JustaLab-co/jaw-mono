@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import {
   UIHandler,
@@ -79,155 +78,15 @@ import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
 import { getPublicClient } from '../utils/publicClient';
 import { getSiweOriginWarning, getSiweOriginWarningFromMessage, isSiweMessage, hexToUtf8 } from '../utils/siwe';
-import { DialogHeldContext, PortalContainerContext } from '../lib/utils';
+import { PortalContainerContext } from '../lib/utils';
 import type { JawTheme } from '@jaw.id/core';
 import { resolveTheme } from '../theme/resolve-theme.js';
 import { applyThemeToContainer } from '../theme/apply-theme.js';
 import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.js';
 
-// How long signing, transaction and permission dialogs hold the success tick after delivery
-// (dApp promise is already resolved by then — see handleApprove — so it never delays the dApp).
+// How long signing, transaction and permission dialogs show the success tick. The dApp gets its answer
+// when the tick ends and the dialog is gone, so nothing of ours is on the page by then.
 const SUCCESS_TICK_MS = 850;
-
-// ============================================================================
-// Held Success Tick
-// ============================================================================
-
-/** The native modal an element is in, looked up through open shadow roots. */
-function modalAround(element: Element | null): Element | null {
-  for (let current = element; current; ) {
-    const modal = current.closest('dialog:modal');
-    if (modal) return modal;
-    const root = current.getRootNode();
-    current = root instanceof ShadowRoot ? root.host : null;
-  }
-  return null;
-}
-
-/** The native modals the page has open: those in the document, and the topmost if it is in a shadow root. */
-function openPageModals(): Set<Element> {
-  const modals = new Set<Element>(document.querySelectorAll('dialog:modal'));
-  // Everything outside the topmost one is inert, so any point hits it.
-  const point = [window.innerWidth / 2, window.innerHeight / 2] as const;
-  let hit = document.elementFromPoint(...point);
-  for (let root = hit?.shadowRoot; root; ) {
-    const inner = root.elementFromPoint(...point);
-    if (!inner || inner === hit) break;
-    hit = inner;
-    root = inner.shadowRoot;
-  }
-  const top = modalAround(hit);
-  if (top) modals.add(top);
-  return modals;
-}
-
-/** A click from the keyboard can have a position, but was not aimed at it. */
-const isKeyboardClick = (event: Event) => event.type === 'click' && (event as MouseEvent).detail === 0;
-
-const PRESSES = ['pointerdown', 'mousedown', 'touchstart'];
-const RELEASES = ['pointerup', 'pointercancel', 'mouseup', 'touchend', 'click'];
-
-/**
- * Keeps what the user presses on a held card from the page: its outside-click handlers, and, when a
- * native modal of the page makes the card inert, whatever the modal has under the card, which is
- * what the browser hits instead. Clicks inside an iframe under the card never reach this window.
- *
- * @param modalsBelow the native modals the card is shown above, or null if it is not in the top layer.
- * @returns stops it, once a press that is still down on the card has ended.
- */
-function containHeldPresses(container: HTMLElement, modalsBelow: Set<Element> | null): () => void {
-  const isOnCard = (event: Event) => {
-    const target = event.composedPath()[0];
-    if (!(target instanceof Element)) return false;
-    if (container.contains(target)) return true;
-    if (isKeyboardClick(event)) return false;
-    const card = container.querySelector('[data-slot="dialog-content"]')?.getBoundingClientRect();
-    const point = 'changedTouches' in event ? (event as TouchEvent).changedTouches[0] : (event as MouseEvent);
-    if (!modalsBelow || !card || !point) return false;
-    const { clientX: x, clientY: y } = point;
-    if (x < card.left || x >= card.right || y < card.top || y >= card.bottom) return false;
-    // The card can be hit, so it was not: the page has something above it.
-    if (document.elementsFromPoint(x, y).some((element) => container.contains(element))) return false;
-    // The card is inert. A modal opened since is above it, and its clicks are its own.
-    const modal = modalAround(target);
-    return !modal || modalsBelow.has(modal);
-  };
-
-  // Where the current press began, which decides for its release too. Undefined between presses.
-  let pressedCard: boolean | undefined;
-  let isDown = false;
-  let stopped = false;
-  const types = [...PRESSES, ...RELEASES, 'cancel'];
-
-  const onEvent = (event: Event) => {
-    const { type } = event;
-    if (PRESSES.includes(type)) pressedCard = isOnCard(event);
-    // `cancel` is how a press on the backdrop closes a modal with closedby="any". Escape sends it too.
-    let contained = pressedCard;
-    if (type !== 'cancel' && (contained === undefined || isKeyboardClick(event))) contained = isOnCard(event);
-    if (type === 'pointerdown') isDown = !!contained;
-    if (type === 'pointerup' || type === 'pointercancel') {
-      isDown = false;
-      // The click follows in this same task.
-      setTimeout(() => {
-        pressedCard = undefined;
-        if (stopped) remove();
-      });
-    }
-    if (!contained) return;
-    event.stopImmediatePropagation();
-    // Also keeps focus where the dApp put it.
-    event.preventDefault();
-  };
-  const remove = () => types.forEach((type) => window.removeEventListener(type, onEvent, true));
-  types.forEach((type) => window.addEventListener(type, onEvent, { capture: true, passive: false }));
-
-  return () => {
-    stopped = true;
-    if (!isDown) remove();
-  };
-}
-
-/** The focused element, looked up through open shadow roots. */
-function deepActiveElement(): HTMLElement | null {
-  let active = document.activeElement;
-  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
-  return active as HTMLElement | null;
-}
-
-/**
- * Shows a closed dialog again without making it modal, and leaves focus where it is. A manual
- * popover stays in the top layer, so the card is above a native modal of the page and is laid out
- * against the viewport even when the body has a transform or a filter. It stays in the body, so
- * nothing the page does to its modal takes the card along.
- *
- * @returns whether it is in the top layer.
- */
-function showHeld(container: HTMLDialogElement): boolean {
-  if (typeof container.showPopover === 'function') {
-    const focused = deepActiveElement();
-    try {
-      // Inline, since a popover has no `open` and some stylesheets hide `dialog:not([open])`.
-      container.style.display = 'block';
-      container.setAttribute('popover', 'manual');
-      container.showPopover();
-      // On a <dialog>, showPopover() moves focus into it.
-      if (deepActiveElement() !== focused) {
-        deepActiveElement()?.blur();
-        focused?.focus({ preventScroll: true });
-      }
-      return true;
-    } catch (popoverError) {
-      console.error('[ReactUIHandler] Popover error:', popoverError);
-      container.removeAttribute('popover');
-    }
-  }
-  // No popover support: out of the top layer, with a z-index to stay above most of the page.
-  // Setting `open` does not move focus, which show() would.
-  container.open = true;
-  container.style.zIndex = '2147483647';
-  return false;
-}
 
 // ============================================================================
 // Chain Utilities
@@ -388,14 +247,8 @@ export class ReactUIHandler implements UIHandler {
   private onAccountCreated?: () => void;
   private onramp?: OnrampClient;
   private onPurchaseChange?: (running: boolean) => void;
-  /** Teardown of the request that resolved but is still holding its success tick. */
-  private pendingTeardown: (() => void) | null = null;
-  /**
-   * The container of the dialog whose teardown is held, so cleanup() leaves it to finish.
-   * A #private field: the SDK store persists the preference, this handler included, with
-   * JSON.stringify, and a DOM node React has rendered into is circular.
-   */
-  #heldContainer: HTMLElement | null = null;
+  /** Ends the success tick of each approved dialog: closes it and answers with its result. */
+  private ticking = new Set<() => void>();
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
 
@@ -432,11 +285,10 @@ export class ReactUIHandler implements UIHandler {
   }
 
   async request<T = unknown>(request: UIRequest): Promise<UIResponse<T>> {
-    // The previous request may have resolved and left its teardown on a timer so its
-    // success tick could finish showing. Flush it now: left to fire on its own it
-    // would land mid-flow and strip the body pointer-events lock and focus scope that
-    // Radix sets up for THIS dialog, and briefly stack two modals in the top layer.
-    this.pendingTeardown?.();
+    // A previous request may still be showing its success tick. End it now, which answers it: left
+    // to its timer it would land mid-flow and strip the body pointer-events lock and focus scope
+    // that Radix sets up for THIS dialog, and briefly stack two modals in the top layer.
+    this.endTicks();
 
     return new Promise((resolve, reject) => {
       try {
@@ -506,16 +358,16 @@ export class ReactUIHandler implements UIHandler {
         const root = createRoot(container);
 
         let torndown = false;
-        let holdTimer: ReturnType<typeof setTimeout> | null = null;
+        let tickTimer: ReturnType<typeof setTimeout> | null = null;
         // The host promise must settle exactly once, and with the TRUE outcome.
         // `settled` makes first-wins explicit; `submissionInFlight` marks the window
         // where a signed transaction is racing the UI, so a render crash must not
         // report "rejected" for a submission that may still land on chain.
         let settled = false;
         let submissionInFlight = false;
-        // The dialog has its result and is only showing its success tick (see release()).
-        let held = false;
-        let stopContaining: (() => void) | null = null;
+        // Set once the request is approved. From then on every way the dialog can go ends in this
+        // answer: what was signed or sent stays so, whatever happens to its tick.
+        let approved: UIResponse<T> | null = null;
         // Not `submissionInFlight`: a crash of that screen must still answer the request.
         let purchaseRunning = false;
         const setPurchaseRunning = (running: boolean) => {
@@ -531,27 +383,19 @@ export class ReactUIHandler implements UIHandler {
         };
 
         const cleanup = () => {
-          // Idempotent: a held teardown can be raced by the next request flushing it and by
-          // its own timer.
+          // Idempotent: a dialog showing its tick can be closed by its timer, the next request,
+          // dismiss(), the handler's cleanup() or the page being hidden.
           if (torndown) return;
           torndown = true;
-          if (holdTimer) {
-            clearTimeout(holdTimer);
-            holdTimer = null;
-          }
-          if (this.pendingTeardown === cleanup) {
-            this.pendingTeardown = null;
-            this.#heldContainer = null;
-          }
+          if (tickTimer) clearTimeout(tickTimer);
+          this.ticking.delete(cleanup);
+          document.removeEventListener('visibilitychange', endTickWhenHidden);
           this.dismissers.delete(dismiss);
-          setPurchaseRunning(false);
 
           try {
-            // A held dialog gave the body back when it answered: what is there now was set by
-            // the page since, e.g. by a modal it opened on the answer.
-            if (!held) document.body.style.removeProperty('pointer-events');
+            setPurchaseRunning(false);
+            document.body.style.removeProperty('pointer-events');
 
-            stopContaining?.();
             root.unmount();
             container.removeEventListener('cancel', preventNativeClose);
             if (container.open) {
@@ -562,54 +406,37 @@ export class ReactUIHandler implements UIHandler {
             }
           } catch (cleanupError) {
             console.error('[ReactUIHandler] Cleanup error:', cleanupError);
+          } finally {
+            if (approved) settle(approved);
           }
         };
 
-        // Turns the modal dialog into plain content that shows the tick, before the dApp hears:
-        // whatever the dApp does on the answer (focus an input, open its own modal) must work at
-        // once and must not be undone when the tick goes.
-        const release = () => {
-          held = true;
-          try {
-            // Synchronous, so the Radix focus trap and body lock are gone before the answer.
-            flushSync(() => renderTree());
-          } catch (releaseError) {
-            console.error('[ReactUIHandler] Release error:', releaseError);
-          }
-          document.body.style.removeProperty('pointer-events');
-          if (torndown) return;
-          // Only the card takes clicks, and the page must not see them: a modal the dApp opened on
-          // the answer would take one for a click outside it and close.
-          container.style.pointerEvents = 'none';
-          container.addEventListener('focusin', (event) => event.stopPropagation());
-          let onTop = false;
-          if (container.open) {
-            // Ends the page's inertness and returns focus to where it was before the dialog, now
-            // rather than after the tick.
-            container.close();
-            onTop = showHeld(container);
-          }
-          stopContaining = containHeldPresses(container, onTop ? openPageModals() : null);
+        // A phone can freeze the timers of a page the user has left, and the answer with them.
+        const endTickWhenHidden = () => {
+          if (document.visibilityState === 'hidden') cleanup();
         };
 
         const handleApprove = (data: T, holdMs = 0) => {
-          if (holdMs > 0) {
-            // Dialogs with a success tick: resolve the dApp first, then defer teardown so the tick
-            // shows. Registered on the handler so the next request can flush it instead
-            // of letting it fire underneath a newer dialog.
-            release();
-            settle({ id: request.id, approved: true, data });
-            if (torndown) return;
-            this.pendingTeardown = cleanup;
-            this.#heldContainer = container;
-            holdTimer = setTimeout(cleanup, holdMs);
-          } else {
-            cleanup();
-            settle({ id: request.id, approved: true, data });
+          if (settled || approved) return;
+          approved = { id: request.id, approved: true, data };
+          // The dialog went while the request was being sent.
+          if (torndown) {
+            settle(approved);
+            return;
           }
+          if (!holdMs || !container.isConnected || document.visibilityState === 'hidden') {
+            cleanup();
+            return;
+          }
+          // Still the modal it was, so the page can't be used under it until it is answered.
+          this.ticking.add(cleanup);
+          document.addEventListener('visibilitychange', endTickWhenHidden);
+          tickTimer = setTimeout(cleanup, holdMs);
         };
 
         const handleReject = (error?: Error) => {
+          // Too late to refuse: the tick runs its course, then the result is the answer.
+          if (approved) return;
           cleanup();
           settle({
             id: request.id,
@@ -620,7 +447,8 @@ export class ReactUIHandler implements UIHandler {
 
         const dismiss = () => {
           if (purchaseRunning && !settled) return true;
-          if (!submissionInFlight && !settled) handleReject();
+          if (approved) cleanup();
+          else if (!submissionInFlight && !settled) handleReject();
           return false;
         };
         this.dismissers.add(dismiss);
@@ -636,48 +464,41 @@ export class ReactUIHandler implements UIHandler {
           setPurchaseRunning
         );
         const effectiveTheme = this.effectiveTheme;
-        const tree = React.createElement(
-          React.Fragment,
-          null,
-          React.createElement(ThemeWatcher, {
-            theme: effectiveTheme,
-            container,
-          }),
-          React.createElement(DialogErrorBoundary, {
-            onError: (error: Error) => {
-              if (held) {
-                // Already approved: only the tick is lost.
-                cleanup();
-                return;
-              }
-              if (submissionInFlight) {
-                // The UI crashed while a signed submission is racing it. Tear down the
-                // broken dialog but do NOT settle: the in-flight sendCalls closure is
-                // still alive and its own onApprove/onReject delivers the true outcome
-                // (rejecting here could report "rejected" for a tx that lands on chain).
-                console.error('[ReactUIHandler] Dialog crashed mid-submission:', error);
-                cleanup();
-                return;
-              }
-              handleReject(new Error(`The wallet could not display this request: ${error.message}`));
-            },
-            // No host shell lays these dialogs out (the iframe transport has
-            // EmbeddedShell), so the presentation is chosen from the viewport
-            // here: bottom sheet on phones, centered card otherwise. Inside
-            // the boundary, so a throw from it is caught like any other
-            // render failure.
-            children: React.createElement(ResponsiveDialogAnchor, null, dialog),
-          })
+        root.render(
+          React.createElement(
+            PortalContainerContext.Provider,
+            { value: container },
+            React.createElement(ThemeWatcher, {
+              theme: effectiveTheme,
+              container,
+            }),
+            React.createElement(DialogErrorBoundary, {
+              onError: (error: Error) => {
+                if (approved) {
+                  // Only the tick is lost.
+                  cleanup();
+                  return;
+                }
+                if (submissionInFlight) {
+                  // The UI crashed while a signed submission is racing it. Tear down the
+                  // broken dialog but do NOT settle: the in-flight sendCalls closure is
+                  // still alive and its own onApprove/onReject delivers the true outcome
+                  // (rejecting here could report "rejected" for a tx that lands on chain).
+                  console.error('[ReactUIHandler] Dialog crashed mid-submission:', error);
+                  cleanup();
+                  return;
+                }
+                handleReject(new Error(`The wallet could not display this request: ${error.message}`));
+              },
+              // No host shell lays these dialogs out (the iframe transport has
+              // EmbeddedShell), so the presentation is chosen from the viewport
+              // here: bottom sheet on phones, centered card otherwise. Inside
+              // the boundary, so a throw from it is caught like any other
+              // render failure.
+              children: React.createElement(ResponsiveDialogAnchor, null, dialog),
+            })
+          )
         );
-        const renderTree = () =>
-          root.render(
-            React.createElement(
-              PortalContainerContext.Provider,
-              { value: container },
-              React.createElement(DialogHeldContext.Provider, { value: held }, tree)
-            )
-          );
-        renderTree();
       } catch (error) {
         console.error('[ReactUIHandler] Error in request:', error);
         reject(error);
@@ -701,9 +522,9 @@ export class ReactUIHandler implements UIHandler {
 
   /**
    * Closes every open dialog and rejects its request, except one whose submission is in
-   * flight, which reports its own outcome, and one already answered, which keeps its
-   * "Signed" tick until its hold ends. An add funds screen with a purchase running also stays,
-   * until the user closes it.
+   * flight, which reports its own outcome, and one showing its success tick, which answers
+   * with its result. An add funds screen with a purchase running also stays, until the user
+   * closes it.
    *
    * @returns whether a screen stays open for a purchase.
    */
@@ -711,14 +532,16 @@ export class ReactUIHandler implements UIHandler {
     return [...this.dismissers].map((dismiss) => dismiss()).some(Boolean);
   }
 
+  private endTicks(): void {
+    [...this.ticking].forEach((end) => end());
+  }
+
   async cleanup(): Promise<void> {
-    // Cleanup any remaining modals. A dialog that has answered and is holding its success tick
-    // is left to finish: a temporary signer cleans up as soon as its request resolves, and
-    // cutting the tick there would hide it for every request made before connecting. Its own
-    // timer unmounts it.
+    // An approved request is answered with its result before its dialog goes.
+    this.endTicks();
+    // Cleanup any remaining modals
     const containers = document.querySelectorAll('[data-jaw-modal-container]');
     containers.forEach((container: Element) => {
-      if (container === this.#heldContainer) return;
       if (container.parentNode) {
         container.parentNode.removeChild(container);
       }
@@ -1824,7 +1647,7 @@ function SignatureDialogWrapper({
       const signature = await signer.signMessage(request.data.message, { address: request.data.address });
 
       setSignatureStatus('Signature successful!');
-      // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
+      // Shows the tick, then answers (see handleApprove).
       onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
@@ -1843,6 +1666,8 @@ function SignatureDialogWrapper({
   };
 
   const handleCancel = () => {
+    // Signed: closing the card in the middle of a press would let the rest of it land on the page.
+    if (isSuccess) return;
     setOpen(false);
     onReject(UIError.userRejected());
   };
@@ -1949,7 +1774,7 @@ function Eip712DialogWrapper({
       );
 
       setSignatureStatus('Signature successful!');
-      // Deliver to the dApp, then hold the tick (no delay — see handleApprove).
+      // Shows the tick, then answers (see handleApprove).
       onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
@@ -1968,6 +1793,8 @@ function Eip712DialogWrapper({
   };
 
   const handleCancel = () => {
+    // Signed: closing the card in the middle of a press would let the rest of it land on the page.
+    if (isSuccess) return;
     setOpen(false);
     onReject(UIError.userRejected());
   };
@@ -2293,7 +2120,7 @@ function TransactionDialogWrapper({
         onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorMessage));
       }
     } finally {
-      // Order matters: onApprove/onReject settled above, so clearing the in-flight
+      // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight
       // flag here never opens a window where a boundary crash could mis-settle.
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
@@ -2631,7 +2458,7 @@ function SendTransactionDialogWrapper({
         onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorMessage));
       }
     } finally {
-      // Order matters: onApprove/onReject settled above, so clearing the in-flight
+      // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight
       // flag here never opens a window where a boundary crash could mis-settle.
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
@@ -3150,7 +2977,7 @@ function PermissionDialogWrapper({
         onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
       }
     } finally {
-      // Order matters: onApprove/onReject settled above, so clearing the in-flight
+      // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight
       // flag here never opens a window where a boundary crash could mis-settle.
       onSubmissionInFlight?.(false);
       submittingRef.current = false;
@@ -3314,7 +3141,7 @@ function SiweDialogWrapper({
       const signature = await signer.signMessage(request.data.message, { address: request.data.address });
 
       setSiweStatus('Sign-in successful!');
-      // Deliver, then hold the tick (onApprove resolves now, defers teardown — no delay).
+      // Shows the tick, then answers (see handleApprove).
       onApprove(signature, SUCCESS_TICK_MS);
       setIsSuccess(true);
     } catch (error) {
@@ -3333,6 +3160,8 @@ function SiweDialogWrapper({
   };
 
   const handleCancel = () => {
+    // Signed: closing the card in the middle of a press would let the rest of it land on the page.
+    if (isSuccess) return;
     setOpen(false);
     onReject(UIError.userRejected());
   };
@@ -3831,7 +3660,7 @@ function RevokePermissionDialogWrapper({
         onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
       }
     } finally {
-      // Order matters: onApprove/onReject settled above, so clearing the in-flight
+      // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight
       // flag here never opens a window where a boundary crash could mis-settle.
       onSubmissionInFlight?.(false);
       submittingRef.current = false;

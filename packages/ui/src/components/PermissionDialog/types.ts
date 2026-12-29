@@ -106,8 +106,8 @@ export interface PermissionDialogProps {
   // Status
   isProcessing: boolean;
   /**
-   * The grant or revoke reached the dApp: the dialog shows the success tick until the host
-   * closes it. Set only after delivery.
+   * The grant was made: the dialog shows the success tick until the host closes it. Set only
+   * once there is a result to deliver.
    */
   isSuccess?: boolean;
   status?: string;

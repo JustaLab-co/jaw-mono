@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// After a permission is granted or revoked, the dApp gets its answer at once and the dialog holds
-// the success tick for a moment before it goes away, as the signing dialogs do. The dialog is
+// After a permission is granted the dialog shows the success tick, then goes, and then the dApp gets
+// its answer, as for a signature. A revoke answers and closes with no tick. The dialog is
 // stubbed and confirmed through its props, as in the permission fee refusal test.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
@@ -120,7 +120,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 afterEach(async () => {
-  await act(async () => (handler as unknown as { pendingTeardown?: () => void } | undefined)?.pendingTeardown?.());
+  await act(async () => void handler?.dismiss());
   handler = undefined;
   vi.useRealTimers();
   document.body.innerHTML = '';
@@ -130,7 +130,7 @@ afterEach(async () => {
 
 describe('ReactUIHandler permission success', () => {
   it.each([cases[0]])(
-    'for a %s, answers the dApp first, then holds the success tick',
+    'for a %s, shows the success tick, then answers the dApp',
     async (_mode, request, method, sent) => {
       account[method].mockResolvedValue(sent);
       const answer = await open(request);
@@ -140,14 +140,14 @@ describe('ReactUIHandler permission success', () => {
       await act(() => dialog!.onConfirm());
 
       expect(account[method]).toHaveBeenCalledTimes(1);
-      expect(answer.value).toMatchObject({ approved: true });
       expect(dialog?.isSuccess).toBe(true);
-      expect(container()).not.toBeNull();
 
       await act(async () => vi.advanceTimersByTime(849));
+      expect(answer.value).toBeUndefined();
       expect(container()).not.toBeNull();
       await act(async () => vi.advanceTimersByTime(1));
       expect(container()).toBeNull();
+      expect(answer.value).toMatchObject({ approved: true, data: sent });
     }
   );
 
@@ -168,23 +168,18 @@ describe('ReactUIHandler permission success', () => {
     expect(container()).toBeNull();
   });
 
-  // The provider cleans the handler up as soon as a request made through a temporary signer
-  // resolves, and on a disconnect. A dialog holding its tick finishes it, then goes with its root.
-  it('lets a dialog holding its tick finish when the handler is cleaned up, then unmounts it', async () => {
+  it('answers a grant with its result at once when the handler is cleaned up during the tick', async () => {
     account.grantPermissions.mockResolvedValue({ permissionsContext: '0x' });
-    await open(cases[0][1]);
+    const answer = await open(cases[0][1]);
     vi.useFakeTimers();
     await act(() => dialog!.onConfirm());
-    const held = container()!;
+    const shown = container()!;
 
     await act(async () => handler!.cleanup());
 
-    expect(container()).toBe(held);
-    expect(dialog?.isSuccess).toBe(true);
-    await act(async () => vi.advanceTimersByTime(850));
+    expect(answer.value).toMatchObject({ approved: true, data: { permissionsContext: '0x' } });
     expect(container()).toBeNull();
-    expect(held.childElementCount).toBe(0);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(shown.childElementCount).toBe(0);
   });
 
   it.each(cases)('for a %s, shows no success tick when it fails', async (_mode, request, method) => {
