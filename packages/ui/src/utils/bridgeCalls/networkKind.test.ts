@@ -13,6 +13,7 @@ const contracts = snapshotContracts();
 const ARBITRUM = { id: 42161, usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831' };
 const BASE = { id: 8453, usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' };
 const SEPOLIA = { id: 11155111, usdc: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' };
+const FUJI = { id: 43113, usdc: '0x5425890298aed601595a70AB815c96711a31Bc65' };
 const BASE_SEPOLIA_USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 const OTHER = '0x1111111111111111111111111111111111111111';
 
@@ -116,6 +117,15 @@ describe('given a bridge from Base to Sepolia', () => {
       })
     );
     expect(batch?.notices).toEqual([`The recipient is not this account: ${OTHER}.`, notice('Base', 'Sepolia')]);
+  });
+});
+
+describe('given a bridge from Base to a test network the table lacks', () => {
+  it('when it is an Across deposit, then its destination and minimum show, with the notice of an unknown chain', () => {
+    const batch = readBridgeBatch(contracts, [redirect(ACROSS_CALLS.usdcNofee, ARBITRUM, FUJI)], SIGNER);
+    expect(batch?.transfer).toMatchObject({ destination: { name: 'chain 43113' }, receive: { kind: 'minimum' } });
+    expect(batch?.transfer?.details).toContainEqual(expect.objectContaining({ label: 'Recipient', value: SIGNER }));
+    expect(batch?.notices).toEqual([expect.stringMatching(/^This screen does not know chain 43113 /)]);
   });
 });
 
