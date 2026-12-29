@@ -127,17 +127,6 @@ const requests = (address: string) => ({
 
 const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
-/** Closes every dialog, and unmounts one still holding its success tick. */
-async function closeHandlers() {
-  await act(async () => {
-    for (const handler of handlers.splice(0)) {
-      handler.dismiss();
-      // A dialog holding its success tick goes on a timer; unmount it now so none outlives the test.
-      (handler as unknown as { pendingTeardown: (() => void) | null }).pendingTeardown?.();
-    }
-  });
-}
-
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   confirm = undefined;
@@ -151,7 +140,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });
 afterEach(async () => {
-  await closeHandlers();
+  await act(async () => handlers.splice(0).forEach((h) => h.dismiss()));
   document.body.innerHTML = '';
   vi.restoreAllMocks();
 });

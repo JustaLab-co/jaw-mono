@@ -124,20 +124,9 @@ export function setUp() {
   root = createRoot(host);
 }
 
-const dialogs = () => document.querySelectorAll('[data-jaw-modal-container]');
-
-export async function tearDown() {
+export function tearDown() {
   act(() => root.unmount());
   host.remove();
-  // The SDK mounts its dialogs on the body, outside the host. One that answered holds its success
-  // tick and then unmounts itself on a timer: let it, inside this test, so nothing it schedules
-  // runs after jsdom is gone. Any other dialog is removed.
-  const deadline = Date.now() + 1500;
-  while (dialogs().length && Date.now() < deadline) {
-    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-  }
-  dialogs().forEach((dialog) => dialog.remove());
-  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   vi.unstubAllGlobals();
 }
 

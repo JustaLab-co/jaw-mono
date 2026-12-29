@@ -111,8 +111,8 @@ beforeEach(() => {
   } as unknown as Account);
 });
 
-afterEach(async () => {
-  await tearDown();
+afterEach(() => {
+  tearDown();
   vi.useRealTimers();
 });
 
