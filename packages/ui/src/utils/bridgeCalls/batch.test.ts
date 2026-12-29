@@ -31,6 +31,7 @@ const SIGNER_CHECKSUM = '0x6ca44a56b06869530c953dFa7868973be1456769';
 const OTHER = '0x1111111111111111111111111111111111111111';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
+const OP_USDC = '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85';
 const ARB = '0x912CE59144191C1204E64559FE8253a0e49E6548';
 
 const usdc = (chainId: number, address: string, amount: bigint) => ({
@@ -436,8 +437,14 @@ describe('given a batch with two or more bridge deposits', () => {
   const otherFee: BridgeCall = { ...jawFee, data: jawFee.data.toLowerCase().replaceAll(hex(JAW), hex(OTHER)) };
   const feeInStep = (step: number) => ({
     label: `Fee in step ${step}`,
-    value: `0.024964 USDC to ${OTHER}`,
+    value: `0.024964 USDC on Arbitrum to ${OTHER}`,
     copy: OTHER,
+  });
+  const LIFI_PAYEE = '0xC06ebbefD94032B85424D51906e2A335EFAe264B';
+  const lifiFeeInStep = (step: number, amount: string) => ({
+    label: `Fee in step ${step}`,
+    value: `${amount} USDC on Base to ${LIFI_PAYEE}`,
+    copy: LIFI_PAYEE,
   });
   const lifiCall = ({ chainId, to, data, value }: typeof baseArbitrumAcrossMcp): BridgeCall => ({
     chainId,
@@ -465,9 +472,6 @@ describe('given a batch with two or more bridge deposits', () => {
   it.each([
     ['a Relay deposit', RELAY_USDC_DEPOSIT],
     ['a Relay swap', RELAY_SWAP],
-    ['a LI.FI bridge over Across', lifiCall(baseArbitrumAcrossMcp)],
-    ['a LI.FI bridge over Polymer', lifiCall(baseArbitrumPolymerMcp)],
-    ['a LI.FI swap', lifiCall(baseUsdcWethMcp)],
   ])('when an Across deposit that pays one sits with %s, then the details name that fee', (_, call) => {
     // A Relay swap reads only for the account it pays.
     const account = call === RELAY_SWAP ? RELAY_SWAP_ACCOUNT : SIGNER;
@@ -475,15 +479,72 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(readBridgeBatch(contracts, [call, call], account)?.details).toBeUndefined();
   });
 
+  it.each([
+    ['a LI.FI bridge over Across', baseArbitrumAcrossMcp, '0.25'],
+    ['a LI.FI bridge over Polymer', baseArbitrumPolymerMcp, '0.25'],
+    ['a LI.FI swap', baseUsdcWethMcp, '0.025'],
+  ])('when an Across deposit that pays one sits with %s, then the details name both fees', (_, fixture, amount) => {
+    const call = lifiCall(fixture);
+    expect(readBridgeBatch(contracts, [call, otherFee], SIGNER)?.details).toEqual([
+      lifiFeeInStep(1, amount),
+      feeInStep(2),
+    ]);
+    expect(readBridgeBatch(contracts, [call, call], SIGNER)?.details).toEqual([
+      lifiFeeInStep(1, amount),
+      lifiFeeInStep(2, amount),
+    ]);
+  });
+
+  it('when a LI.FI fee is in a token the table lacks, then the batch asks for that token', () => {
+    const token = getAddress('0x3333333333333333333333333333333333333333');
+    const call = lifiCall(baseUsdcWethMcp);
+    // The fee step's own argument, which is the only place this token shows.
+    const inToken = { ...call, data: call.data?.replace(`332d746b${word(BASE_USDC)}`, `332d746b${word(token)}`) };
+    const several = readBridgeBatchWithUnread(contracts, [inToken, jawFee], SIGNER);
+    expect(several?.unread).toEqual([{ chainId: 8453, address: token }]);
+    expect(several?.batch.details).toEqual([
+      { ...lifiFeeInStep(1, ''), value: `25,000 base units (${token}) on Base to ${LIFI_PAYEE}` },
+    ]);
+    expect(readBridgeBatchWithUnread(contracts, [inToken], SIGNER)?.unread).toEqual([]);
+  });
+
+  it('when the deposits go to different chains, then each fee names the chain it is paid on', () => {
+    // The destination chain and the output token are words of the call, so both change together.
+    const toOptimism = {
+      ...otherFee,
+      data: otherFee.data?.replaceAll(word('a4b1'), word('a')).replaceAll(hex(ARB_USDC), hex(OP_USDC)),
+    };
+    expect(readBridgeBatch(contracts, [otherFee, toOptimism], SIGNER)?.details).toEqual([
+      feeInStep(1),
+      { ...feeInStep(2), value: `0.024964 USDC on Optimism to ${OTHER}` },
+    ]);
+  });
+
+  it('when a token the table lacks calls itself USDC, then the row says it is unverified', async () => {
+    const token = getAddress('0x3333333333333333333333333333333333333333');
+    const unpinned = { ...otherFee, data: otherFee.data?.replaceAll(hex(ARB_USDC), hex(token)) };
+    const unread = readBridgeBatchWithUnread(contracts, [unpinned, jawFee], SIGNER)?.unread ?? [];
+    const reads = await readTokens(unread, nodeFor({ [token]: { symbol: 'USDC', decimals: 6n } }));
+    expect(readBridgeBatch(contracts.withReads(reads), [unpinned, jawFee], SIGNER)?.details).toEqual([
+      {
+        ...feeInStep(1),
+        value: `0.024964 USDC (${token}) on Arbitrum to ${OTHER}`,
+        note: 'Unverified token.',
+      },
+    ]);
+  });
+
   it('when the fee is in a token the table lacks, then the details give its address, in units once it is read', async () => {
     const token = getAddress('0x3333333333333333333333333333333333333333');
     const unpinned = { ...otherFee, data: otherFee.data?.replaceAll(hex(ARB_USDC), hex(token)) };
     const first = readBridgeBatchWithUnread(contracts, [unpinned, jawFee], SIGNER);
-    expect(first?.batch.details).toEqual([{ ...feeInStep(1), value: `24,964 base units (${token}) to ${OTHER}` }]);
+    expect(first?.batch.details).toEqual([
+      { ...feeInStep(1), value: `24,964 base units (${token}) on Arbitrum to ${OTHER}` },
+    ]);
 
     const reads = await readTokens(first?.unread ?? [], nodeFor({ [token]: { symbol: 'FOO', decimals: 6n } }));
     expect(readBridgeBatch(contracts.withReads(reads), [unpinned, jawFee], SIGNER)?.details).toEqual([
-      { ...feeInStep(1), value: `0.024964 FOO (${token}) to ${OTHER}` },
+      { ...feeInStep(1), value: `0.024964 FOO (${token}) on Arbitrum to ${OTHER}` },
     ]);
   });
 });

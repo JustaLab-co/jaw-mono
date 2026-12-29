@@ -126,6 +126,7 @@ const OTHER = '0x1111111111111111111111111111111111111111';
 const SPOKE_POOL = '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const RELAY_HIDDEN =
   'Relay keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.';
 const RAW = 'Check the raw details before you confirm.';
@@ -593,10 +594,23 @@ describe('TransactionDialog with two bridge deposits', () => {
     await act(async () => detailsButton(root)?.click());
     expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Fee in step 2', 'Fee in step 3']);
     expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
-      `0.024964 USDC to ${OTHER}`,
-      `0.024964 USDC to ${OTHER}`,
+      `0.024964 USDC on Arbitrum to ${OTHER}`,
+      `0.024964 USDC on Arbitrum to ${OTHER}`,
     ]);
     expect(root.querySelector('[aria-label="Copy fee in step 2"]')).not.toBeNull();
+    expect(yellow(root)).toEqual([]);
+  });
+
+  it('says a fee token that calls itself USDC is unverified', async () => {
+    const token = '0x3333333333333333333333333333333333333333';
+    chain.tokens = { [token]: { symbol: 'USDC', decimals: 6n } };
+    const deposit = feeTo(OTHER);
+    const unpinned = { ...deposit, data: deposit.data?.replaceAll(ARB_USDC.slice(2).toLowerCase(), token.slice(2)) };
+    const root = await renderLive([unpinned, ACROSS_CALLS.prod]);
+    await act(async () => detailsButton(root)?.click());
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
+      `0.024964 USDC (${token}) on Arbitrum to ${OTHER}Unverified token.`,
+    ]);
     expect(yellow(root)).toEqual([]);
   });
 

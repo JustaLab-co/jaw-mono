@@ -24,6 +24,7 @@ import {
   pinnedToken,
   tokenAmount,
   type BridgeCall,
+  type PaidFee,
   type Inert,
   type Received,
   type TokenAmount,
@@ -89,7 +90,7 @@ const MIN_FILL_WINDOW = 600;
 const WHOLE_BYTES = /^(?:[0-9a-f]{2})*$/;
 const EVM_WORD = /^0x0{24}[0-9a-f]{40}$/;
 
-export type AcrossFee = { amount: TokenAmount; recipient: Address; jaw: boolean };
+export type AcrossFee = PaidFee & { jaw: boolean };
 
 export type AcrossDeposit = {
   kind: 'deposit';

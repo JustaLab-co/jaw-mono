@@ -1,16 +1,17 @@
 import { TESTNET_CHAINS } from '@jaw.id/core';
 import { formatUnits, getAddress, isAddressEqual, type Address } from 'viem';
 import { groupNumber } from '../displayFormat';
-import type { AcrossDeposit, AcrossFee, AcrossOrder } from './across';
+import type { AcrossDeposit, AcrossOrder } from './across';
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import type { LifiBridge, LifiSwap } from './lifi';
 import type { BridgeChain } from './contracts';
 import type { RelayDeposit, RelaySwap } from './relay';
 import type { OrderUnshown, RelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
-import { tokenAmount, type BridgeProvider, type Received, type TokenAmount } from './view';
+import { pinnedSymbol, tokenAmount, type BridgeProvider, type PaidFee, type Received, type TokenAmount } from './view';
 
-export type Detail = { label: string; value: string; copy?: string };
+/** `note` is a small line under the value. */
+export type Detail = { label: string; value: string; copy?: string; note?: string };
 
 export type ChainLabel = Pick<BridgeChain, 'name' | 'nativeSymbol'>;
 
@@ -27,8 +28,10 @@ export type BridgeTransfer = {
   details: Detail[];
 };
 
-/** `otherFee` is set when the terms are shown and an address other than JAW gets the fee. */
-export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFee?: AcrossFee };
+/** `otherFees` go to addresses other than JAW. Left out when the terms are not shown. */
+export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFees?: PaidFee[] };
+
+export const UNVERIFIED_TOKEN = 'Unverified token.';
 
 export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay', lifi: 'LI.FI' };
 
@@ -41,11 +44,21 @@ const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
 
-/** The fee row of one deposit among several. No column names its token there, so one outside the table shows its address. */
-export function stepFeeDetail({ amount, recipient }: AcrossFee, step: number): Detail {
-  const token = amount.token.known ? '' : ` (${getAddress(amount.token.address)})`;
+/**
+ * The fee row of one deposit among several. No column names its chain or its token there, so the row does, with the
+ * address of a token outside the table.
+ */
+export function stepFeeDetail(contracts: BridgeContracts, { amount, recipient }: PaidFee, step: number): Detail {
+  const { chainId, token } = amount;
+  const address = token.known ? '' : ` (${getAddress(token.address)})`;
   const to = getAddress(recipient);
-  return { label: `Fee in step ${step}`, value: `${amountText(amount)}${token} to ${to}`, copy: to };
+  return {
+    label: `Fee in step ${step}`,
+    value: `${amountText(amount)}${address} on ${labelOf(contracts, chainId).name} to ${to}`,
+    copy: to,
+    note:
+      !token.known && token.unverified && pinnedSymbol(contracts, chainId, token.symbol) ? UNVERIFIED_TOKEN : undefined,
+  };
 }
 
 export function transferOf(
@@ -70,6 +83,7 @@ function acrossTransfer(
   account: Address
 ): TransferRead {
   const fee = deposit.provider === 'across' ? deposit.fee : undefined;
+  const acrossFees = fee && !fee.jaw ? [fee] : [];
   const notices: string[] = [];
   // On a chain the table lacks, the same address may not be this account, so it is never called that.
   const knownChain = contracts.chain(deposit.destinationChainId) !== undefined;
@@ -105,7 +119,7 @@ function acrossTransfer(
       details,
     },
     notices,
-    otherFee: fee?.jaw ? undefined : fee,
+    otherFees: deposit.provider === 'lifi' ? deposit.otherFees : acrossFees,
   };
   return sameKindOnly(contracts, read, [deposit.destinationChainId]);
 }
@@ -257,6 +271,7 @@ function lifiSwapTransfer(contracts: BridgeContracts, swap: LifiSwap, account: A
       details: [accountDetail('Recipient', swap.receiver, account)],
     },
     notices,
+    otherFees: swap.otherFees,
   };
 }
 

@@ -108,23 +108,28 @@ export function readBridgeBatchWithUnread(
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
-      details: deposits.length > 1 ? otherFees(reads, transfers) : undefined,
+      details: deposits.length > 1 ? feeDetails(contracts, reads, transfers) : undefined,
       steps,
       alerts: unreadableAlerts(reads),
       notices: [...new Set(notices)],
     },
     unread: [
       ...unreadRefs(deposits.flatMap((deposit, at) => [deposit.send, transfers[at].transfer.receive?.amount])),
+      ...unreadRefs(
+        deposits.length > 1 ? transfers.flatMap(({ otherFees = [] }) => otherFees.map((fee) => fee.amount)) : []
+      ),
       ...unreadRefs(approves.map(({ chainId, read }) => ({ chainId, amount: read.amount, token: read.token }))),
     ],
   };
 }
 
 // `transfers` holds one entry per deposit in `reads`, in the same order.
-function otherFees(reads: BridgeRead[], transfers: TransferRead[]): Detail[] | undefined {
+function feeDetails(contracts: BridgeContracts, reads: BridgeRead[], transfers: TransferRead[]): Detail[] | undefined {
   const steps = reads.flatMap((read, at) => (isDeposit(read) ? [at + 1] : []));
-  const fees = transfers.flatMap(({ otherFee }, at) => (otherFee ? [stepFeeDetail(otherFee, steps[at])] : []));
-  return fees.length > 0 ? fees : undefined;
+  const rows = transfers.flatMap(({ otherFees = [] }, at) =>
+    otherFees.map((fee) => stepFeeDetail(contracts, fee, steps[at]))
+  );
+  return rows.length > 0 ? rows : undefined;
 }
 
 // What LI.FI's diamond or Permit2Proxy may still spend after the batch: each approve sets the allowance of its
