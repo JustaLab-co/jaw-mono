@@ -46,6 +46,17 @@ describe('apiKeyFromRequest', () => {
     expect(apiKeyFromRequest(configKey, `${RPC}&api-key=from-url`)).toBe('from-url');
   });
 
+  it.each([
+    ['as plain text', 'a+b'],
+    ['encoded', 'a%2Bb'],
+  ])('keeps the key sent %s in a url that does not parse', (_label, sent) => {
+    expect(apiKeyFromRequest('a+b', `/rpc?api-key=${sent}`)).toBe('a+b');
+  });
+
+  it('answers undefined when both keys are empty', () => {
+    expect(apiKeyFromRequest('', `${RPC}&api-key=`)).toBeUndefined();
+  });
+
   it('answers undefined when the url carries no key', () => {
     expect(apiKeyFromRequest('mine', RPC)).toBeUndefined();
     expect(apiKeyFromRequest('mine', undefined)).toBeUndefined();

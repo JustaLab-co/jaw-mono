@@ -304,6 +304,27 @@ describe('loadFeeTokenOptions', () => {
     );
   });
 
+  it.each([
+    ['the coin with 1 wei', zeroAddress, 18, 1n, true],
+    ['the coin with nothing', zeroAddress, 18, 0n, false],
+    ['an ERC-20 with exactly half a token', PAYMASTER, 6, 500_000n, true],
+    ['an ERC-20 just under half a token', PAYMASTER, 6, 499_999n, false],
+  ])('says whether a configured token can pay: %s', async (_name, address, decimals, balance, isSelectable) => {
+    vi.mocked(fetchTokenBalance).mockResolvedValue(balance);
+
+    const options = await loadFeeTokenOptions({
+      capability: {
+        supported: true,
+        tokens: [{ uid: 'token', symbol: 'TOKEN', address, decimals, interop: false, feeToken: true }],
+      },
+      account: ACCOUNT,
+      chainId: 84532,
+      rpcUrl: 'https://rpc.example',
+    });
+
+    expect(options).toMatchObject([{ balance, isSelectable }]);
+  });
+
   describe('with a balance that cannot be read', () => {
     const ETH = '0x0000000000000000000000000000000000000000';
     const USDC = '0x2222222222222222222222222222222222222222';

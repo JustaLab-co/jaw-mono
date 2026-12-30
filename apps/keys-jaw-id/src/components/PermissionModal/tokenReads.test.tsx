@@ -248,6 +248,27 @@ describe('PermissionModal token reads', () => {
     expect(first.spends[1]).toMatchObject(coin);
   });
 
+  it('waits for no token when the request names no network', async () => {
+    PermissionDialog.mockClear();
+    const request = {
+      method: 'wallet_grantPermissions' as const,
+      params: [{ expiry: 2_000_000_000, spender: SPENDER, permissions: { spends: [], calls: [{ target: TOKEN }] } }],
+    };
+    await act(async () => root.render(<PermissionModal permissionRequest={request as never} apiKey="key" />));
+
+    expect(PermissionDialog.mock.lastCall?.[0].isLoadingTokenInfo).toBe(false);
+    expect(tokenReads).toEqual([]);
+  });
+
+  it('does not go back to loading when a new request has no token to read', async () => {
+    await openGrant([]);
+    PermissionDialog.mockClear();
+    await openGrant([]);
+
+    expect(PermissionDialog.mock.calls.length).toBeGreaterThan(0);
+    for (const [props] of PermissionDialog.mock.calls) expect(props.isLoadingTokenInfo).toBe(false);
+  });
+
   it('reads the new token when the request on screen changes', async () => {
     await openGrant([TOKEN]);
     await openGrant([OTHER_TOKEN]);
