@@ -307,6 +307,14 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
     }
   );
 
+  it('given a swap step that calls a bridge contract of the chain, then it is unreadable', () => {
+    for (const f of [baseArbitrumAcrossMcp, baseArbitrumPolymerMcp]) {
+      const callTo = BRIDGE_CHAINS[f.chainId].relay!.depository;
+      const call = rebridge(f, (a) => ({ steps: [{ ...a.steps[0], callTo }] }));
+      expect(readLifiCall(contracts, call)).toEqual(UNREADABLE);
+    }
+  });
+
   it('given an Across fill deadline one second past the relative range, an hour and ten minutes past the quote, then it shows it', () => {
     const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
     const quoteTimestamp = fillDeadline - 4200;

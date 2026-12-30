@@ -17,6 +17,7 @@ import {
 } from 'viem';
 import { readAcrossCall } from './across';
 import { ACROSS_CALLS } from './fixtures';
+import { baseArbitrumPolymer, baseUsdcWeth } from './lifi.fixtures';
 import { pinnedToken, type BridgeCall } from './view';
 import { BridgeContracts, snapshotContracts } from './table';
 import { BRIDGE_CHAINS, type BridgeChain } from './contracts';
@@ -889,7 +890,7 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     expect(readAcrossCall(contracts, withSwap(ACROSS_CALLS.ethToUsdc, poc))).toEqual(unreadable);
   });
 
-  it('then any exchange, transfer type and router calldata read the same while the floor covers the output', () => {
+  it('then any other exchange, transfer type and router calldata read the same while the floor covers the output', () => {
     const edit = (d: SwapData) => {
       d.exchange = OTHER;
       d.transferType = 1;
@@ -899,6 +900,33 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
       expect(readAcrossCall(contracts, call)).toMatchObject({ kind: 'deposit' });
       expect(changes(call, withSwap(call, edit))).toBe(false);
     }
+  });
+
+  const base = BRIDGE_CHAINS[8453];
+  it.each([
+    ['the SpokePool', base.across!.spokePool],
+    ['the periphery', base.across!.periphery],
+    ['the previous periphery', base.across!.previousPeriphery!],
+    ['the prefunded store', base.across!.prefundedStore!],
+    ['the multicall handler', base.across!.multicallHandler],
+    ["Relay's depository", base.relay!.depository],
+    ["Relay's router", base.relay!.erc20Routers[0]],
+    ["Relay's approval proxy", base.relay!.approvalProxies![0].proxy],
+    ["LI.FI's Permit2Proxy", base.lifi!.permit2Proxy!],
+  ])('then %s as the exchange is unreadable', (_, exchange) => {
+    const call = withSwap(ACROSS_CALLS.ethToUsdc, set('exchange', exchange));
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it("then LI.FI's diamond as the exchange reads only with a same-chain swap", () => {
+    const through = (data: Hex) =>
+      withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = base.lifi!.diamond;
+        d.routerCalldata = data;
+      });
+    expect(readAcrossCall(contracts, through(baseUsdcWeth.data))).toMatchObject({ kind: 'deposit' });
+    expect(readAcrossCall(contracts, through(baseArbitrumPolymer.data))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, through('0x1234'))).toEqual(unreadable);
   });
 
   it('then a floor equal to the output reads, and one unit below is unreadable', () => {
@@ -1294,7 +1322,12 @@ describe('given the LiFi swap of a destination program', () => {
     });
   });
 
-  it('then the exchange call and its calldata read the same whatever they are', () => {
+  it('then a swap step that calls a bridge contract of the destination is unreadable', () => {
+    const call = withLifi((a) => void (a[5].callTo = BRIDGE_CHAINS[4663].across!.spokePool));
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it('then any other exchange call and its calldata read the same', () => {
     const call = withLifi((a) => {
       a[5].callTo = a[5].approveTo = ATTACKER;
       a[5].callData = '0x1234';

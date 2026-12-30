@@ -18,9 +18,11 @@ import {
   type Hex,
 } from 'viem';
 import { JAW_FEE_RECIPIENT, type AcrossContracts } from './contracts';
+import { readLifiCall } from './lifi';
 import type { BridgeContracts } from './table';
 import {
   callValue,
+  isBridgeContract,
   pinnedToken,
   tokenAmount,
   type BridgeCall,
@@ -256,8 +258,19 @@ function fieldsOf(
     };
   }
 
-  const [{ submissionFees, depositData, swapToken, swapTokenAmount, minExpectedInputTokenAmount, spokePool }] =
-    decoded.args;
+  const [
+    {
+      submissionFees,
+      depositData,
+      swapToken,
+      swapTokenAmount,
+      minExpectedInputTokenAmount,
+      spokePool,
+      exchange,
+      routerCalldata,
+    },
+  ] = decoded.args;
+  if (!isPlainExchange(contracts, call.chainId, exchange, routerCalldata)) return undefined;
   if (!isAddressEqual(spokePool, origin.spokePool) || submissionFees.amount !== 0n) return undefined;
   if (!isPeripheryDeadline(depositData)) return undefined;
   // The periphery deposits whatever the exchange returns and only checks it against
@@ -280,6 +293,15 @@ function fieldsOf(
   };
 }
 
+// Across quotes swap through LI.FI's diamond too, so there the call must read as a same-chain swap.
+function isPlainExchange(contracts: BridgeContracts, chainId: number, exchange: Address, data: Hex): boolean {
+  const diamond = contracts.chain(chainId)?.lifi?.diamond;
+  if (diamond && isAddressEqual(exchange, diamond)) {
+    return readLifiCall(contracts, { chainId, to: exchange, data })?.kind === 'swap';
+  }
+  return !isBridgeContract(contracts, chainId, exchange);
+}
+
 type SwapDeposit = { inputToken: Address; outputToken: Hex; outputAmount: bigint; destinationChainId: bigint };
 
 // Both tokens must be pinned as the same asset; amounts compare across their decimals.
@@ -293,7 +315,7 @@ function floorCoversOutput(contracts: BridgeContracts, chainId: number, deposit:
 function depositOf(contracts: BridgeContracts, chainId: number, fields: Fields): AcrossDeposit | undefined {
   const { destinationChainId, outputAmount } = fields;
   const destination = contracts.chain(destinationChainId)?.across;
-  const payout = destination ? payoutOf(fields, destination) : plainPayout(contracts, fields);
+  const payout = destination ? payoutOf(contracts, fields, destination) : plainPayout(contracts, fields);
   if (!payout) return undefined;
   // A swap payout's minimum is in the bought token and already net of its fee.
   if (payout.minimum === undefined && payout.fee && payout.fee.amount > outputAmount) return undefined;
@@ -319,7 +341,8 @@ function depositOf(contracts: BridgeContracts, chainId: number, fields: Fields):
 }
 
 function payoutOf(
-  { recipient, outputToken, outputAmount, message }: Fields,
+  contracts: BridgeContracts,
+  { recipient, outputToken, outputAmount, destinationChainId, message }: Fields,
   across: AcrossContracts
 ): Payout | undefined {
   const toHandler = isAddressEqual(recipient, across.multicallHandler);
@@ -327,11 +350,12 @@ function payoutOf(
   if (!toHandler) return undefined;
   const program = programOf(message);
   if (!program) return undefined;
+  const callsBridge = (target: Address) => isBridgeContract(contracts, destinationChainId, target);
   return (
     unwrapPayout(program, outputToken, across) ??
     tokenPayout(program, outputToken, across) ??
     swapPayout(program, outputToken, outputAmount, across) ??
-    lifiPayout(program, outputToken, outputAmount, across)
+    lifiPayout(program, outputToken, outputAmount, across, callsBridge)
   );
 }
 
@@ -455,14 +479,20 @@ function swapPayout({ calls, fallbackRecipient }: Program, bridged: Address, amo
 // Approve the pinned LiFi diamond, its swap of the whole bridged amount paid to the handler, [fee transfer
 // of the bought token], drain the bought token and the bridged one the diamond hands back, emits. LiFi's
 // allow list governs the exchange call and the diamond reverts below minAmountOut, so only that floor is
-// promised and callTo, approveTo and the exchange calldata are not read.
-function lifiPayout({ calls, fallbackRecipient }: Program, bridged: Address, amount: bigint, across: AcrossContracts) {
+// promised, and approveTo and the exchange calldata are not read. callTo must not be a bridge contract.
+function lifiPayout(
+  { calls, fallbackRecipient }: Program,
+  bridged: Address,
+  amount: bigint,
+  across: AcrossContracts,
+  callsBridge: (target: Address) => boolean
+) {
   const spender = approvedTo(calls[0], bridged);
   if (!spender || !calls[1] || !isAddressEqual(calls[1].target, spender)) return undefined;
   if (!isAddressEqual(spender, required(across.lifiDiamond))) return undefined;
   const swap = lifiSwap(calls[1]);
   const after = boughtAfterSwap(calls, 2, across);
-  if (!swap || !after) return undefined;
+  if (!swap || !after || callsBridge(swap.data.callTo)) return undefined;
   const { bought, fee, next } = after;
   if (bought.token === zeroAddress || isAddressEqual(bought.token, bridged)) return undefined;
   if (!isAddressEqual(swap.receiver, across.multicallHandler)) return undefined;
