@@ -293,6 +293,18 @@ describe('resolveFeeBlock', () => {
       expect(resolveFeeBlock({ ...short, gasEstimationError: '' }).blockReason).toBeNull();
     });
 
+    it.each([
+      ['short', false],
+      ['able to pay', true],
+    ])('keeps the shortfall when another token was read and is %s', (_name, isSelectable) => {
+      const oneRead = [...feeTokens, { isSelectable }];
+      expect(resolveFeeBlock({ ...short, feeTokens: oneRead }).blockReason).toBe('funds');
+    });
+
+    it('keeps the shortfall when no fee token is listed', () => {
+      expect(resolveFeeBlock({ ...short, feeTokens: [] }).blockReason).toBe('funds');
+    });
+
     it('keeps the block of calls that spend too much, or revert', () => {
       expect(resolveFeeBlock({ ...short, gasEstimationError: SPEND_SHORT_ERROR }).blockReason).toBe('funds');
       expect(resolveFeeBlock({ ...short, gasEstimationError: 'boom' }).blockReason).toBe('will-fail');

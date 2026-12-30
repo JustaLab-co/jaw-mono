@@ -124,7 +124,7 @@ export type BlockReason =
   | 'estimation-failed'
   /** The token the request names for the fee could not be read. */
   | 'fee-token-unread'
-  /** The fee looks short, but the balances could not be read. */
+  /** The fee looks short, but no fee token balance could be read. */
   | 'balances-unread'
   | null;
 
@@ -194,10 +194,10 @@ export function resolveFeeBlock({
   const feeEstimationFailure = failed?.estimationFailure;
   const callsRevert = !!failed?.estimationReverted;
   const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
+  const noneRead = !!feeTokens?.length && feeTokens.every((t) => t.balanceUnknown);
   let blockReason = reason;
   // Calls short of what they spend are short whatever the fee tokens hold.
-  if (reason === 'funds' && input.gasEstimationError !== SPEND_SHORT_ERROR && feeTokens?.some((t) => t.balanceUnknown))
-    blockReason = 'balances-unread';
+  if (reason === 'funds' && input.gasEstimationError !== SPEND_SHORT_ERROR && noneRead) blockReason = 'balances-unread';
   // A fee shortfall is not final until the estimate lands.
   if (reason === 'funds' && pending) blockReason = null;
   return { blockReason, hasSelectablePaymentOption, feeEstimationFailure };
