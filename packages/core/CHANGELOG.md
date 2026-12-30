@@ -1,3 +1,13 @@
+## 1.23.0 (2026-12-30)
+
+### 🚀 Features
+
+- **ui,keys:** show the success tick after a transaction or grant, and open the dialog on its own screen (ENGR-1235) ([#795](https://github.com/JustaLab-co/jaw-mono/pull/795))
+
+### ❤️ Thank You
+
+- Leo Franklin @LeoFranklin015
+
 ## 1.22.1 (2026-12-23)
 
 ### 🩹 Fixes
