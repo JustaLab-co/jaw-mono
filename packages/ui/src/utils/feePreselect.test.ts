@@ -37,6 +37,12 @@ describe('preselectFeeToken', () => {
     [[], 1n, null],
   ];
 
+  it('opens on a coin whose balance could not be read only when no ERC-20 is proven', () => {
+    const unread = { ...tok(true, 0n, true, false, 'coin'), balanceUnknown: true };
+    expect(preselectFeeToken([unread, tok(false, 5n, true, false, 'usdt')], 2n)).toBe(unread);
+    expect(preselectFeeToken([unread, usdc], 2n)).toBe(usdc);
+  });
+
   it.each(vectors)('agrees with the Lean model on vector %#', (tokens, need, expected) => {
     expect(preselectFeeToken(tokens, need)).toEqual(expected);
   });

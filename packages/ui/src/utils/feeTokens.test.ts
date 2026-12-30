@@ -303,4 +303,46 @@ describe('loadFeeTokenOptions', () => {
       expect.objectContaining({ balance: 2_000_000n, logoURI: 'https://example.com/usdc.png' })
     );
   });
+
+  describe('with a balance that cannot be read', () => {
+    const ETH = '0x0000000000000000000000000000000000000000';
+    const USDC = '0x2222222222222222222222222222222222222222';
+    const configured = { interop: false, feeToken: true };
+    const loadConfigured = () =>
+      loadFeeTokenOptions({
+        capability: {
+          supported: true,
+          tokens: [
+            { ...configured, uid: 'eth', symbol: 'ETH', address: ETH, decimals: 18 },
+            { ...configured, uid: 'usdc', symbol: 'USDC', address: USDC, decimals: 6 },
+          ],
+        },
+        account: ACCOUNT,
+        chainId: 84532,
+        rpcUrl: 'https://rpc.example',
+      });
+    const failFor = (unread: string[]) =>
+      vi.mocked(fetchTokenBalance).mockImplementation(async (address) => {
+        if (unread.includes(address)) throw new Error('unavailable');
+        return 2_000_000n;
+      });
+
+    it('offers the coin with its balance unknown', async () => {
+      failFor([ETH]);
+
+      const [coin, usdc] = await loadConfigured();
+
+      expect(coin).toMatchObject({ symbol: 'ETH', balanceUnknown: true, isSelectable: true });
+      expect(usdc).toMatchObject({ symbol: 'USDC', balance: 2_000_000n, isSelectable: true });
+    });
+
+    it('leaves an ERC-20 out', async () => {
+      failFor([USDC]);
+
+      const options = await loadConfigured();
+
+      expect(symbols(options)).toEqual(['ETH']);
+      expect(options[0].balanceUnknown).toBeUndefined();
+    });
+  });
 });

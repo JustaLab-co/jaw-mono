@@ -8,6 +8,7 @@ import {
   formatSpendAmount,
   getJawPublicClient,
   jawRpcUrl,
+  readTokenInfo,
   useFunctionSignatures,
   isNativeToken,
   isWildcard,
@@ -21,7 +22,7 @@ import {
   isPasskeyCancel,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { erc20Abi, getAddress, isAddress, type Address } from 'viem';
+import { getAddress, isAddress, type Address } from 'viem';
 import { getChainNameFromId } from '../../lib/chain-handlers';
 import { useSessionAccount } from '../../hooks';
 import {
@@ -691,18 +692,7 @@ export const PermissionModal = ({
 
       await Promise.all(
         pending.map(async (tokenAddress) => {
-          try {
-            const [decimals, symbol] = await Promise.all([
-              publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'decimals' }),
-              publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'symbol' }),
-            ]);
-            // viem decodes a uint8 without checking its range.
-            if (decimals > 255) throw new Error(`decimals out of range: ${decimals}`);
-            newTokenInfoMap[tokenAddress] = { decimals, symbol };
-          } catch {
-            // Not an ERC-20 (or unreachable) — unnamed, so the UI shows the address.
-            newTokenInfoMap[tokenAddress] = { decimals: null, symbol: '' };
-          }
+          newTokenInfoMap[tokenAddress] = await readTokenInfo(publicClient, tokenAddress as Address);
         })
       );
 

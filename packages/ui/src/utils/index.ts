@@ -13,6 +13,7 @@ export {
 export * from './tokenPrice';
 export * from './formatAddress';
 export * from './tokenBalance';
+export * from './readTokenInfo';
 export * from './resolveChainLabel';
 export * from './clearSigning';
 export * from './siwe';
