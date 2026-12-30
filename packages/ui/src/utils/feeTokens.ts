@@ -132,7 +132,16 @@ async function dynamicAssets(assets: Asset[], chainId: number, apiKey?: string):
   const nativeCoin = nativeRow ?? (aliasRow && { ...aliasRow, type: 'native' as const, address: null });
   const native = nativeCoin ? [nativeCoin] : [];
 
-  const held = assets.filter((asset) => asset.type === 'erc20' && asset.address && !isAlias(asset) && positive(asset));
+  // Decimals over a uint8 are unknown, and a fee in unknown units can't be shown.
+  const held = assets.filter(
+    (asset) =>
+      asset.type === 'erc20' &&
+      asset.address &&
+      !isAlias(asset) &&
+      positive(asset) &&
+      asset.metadata &&
+      asset.metadata.decimals <= 255
+  );
   if (held.length === 0) return native;
 
   const quotes = await quoteAll(

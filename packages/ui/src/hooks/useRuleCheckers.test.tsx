@@ -26,8 +26,14 @@ const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 
 /** The code each address has on the chain; anything missing reads as no code. */
 const chain = vi.hoisted(() => ({ code: {} as Record<string, string>, asked: [] as string[] }));
+/** The decimals each token answers; anything missing answers 6. */
+const tokenDecimals = vi.hoisted(() => ({}) as Record<string, number>);
 vi.mock('../utils/publicClient', () => ({
   jawRpcUrl: () => 'https://rpc.example',
+  getJawPublicClient: () => ({
+    readContract: async ({ address, functionName }: { address: string; functionName: string }) =>
+      functionName === 'symbol' ? 'USDC' : (tokenDecimals[address.toLowerCase()] ?? 6),
+  }),
   getPublicClient: () => ({
     getCode: async ({ address }: { address: string }) => {
       chain.asked.push(address.toLowerCase());
@@ -40,14 +46,15 @@ const registry = vi.hoisted(() => ({
   formats: {} as Record<string, { formatKey: string; format: { fields: Array<{ path: string; label: string }> } }>,
   asked: [] as string[],
 }));
-vi.mock('../utils/clearSigning', () => ({
+vi.mock('../utils/clearSigning', async () => ({
   getDefaultDescriptorSource: () => ({}),
   resolveCalldataDescriptor: async (_source: unknown, _chainId: number, target: string, calldata: string) => {
     const key = `${target.toLowerCase()}:${calldata.slice(0, 10).toLowerCase()}`;
     registry.asked.push(key);
     return registry.formats[key] ?? null;
   },
-  createTokenResolver: () => async () => ({ decimals: 6, symbol: 'USDC' }),
+  createTokenResolver: (await vi.importActual<typeof import('../utils/clearSigning')>('../utils/clearSigning'))
+    .createTokenResolver,
 }));
 
 let root: Root | null = null;
@@ -93,6 +100,19 @@ describe('useRuleCheckers', () => {
     expect(await read({ checker: LANDLORD.checker })).toMatchObject({
       tone: 'rule',
       groups: [[expect.anything(), ['Amount at most 0.25 USDC per call']]],
+    });
+  });
+
+  // The resolver remembers a token for the session, so each case reads its own address.
+  it.each([
+    [255, '0x00000000000000000000000000000000000000f1', `Amount at most 0.${'0'.repeat(249)}25 USDC per call`],
+    [256, '0x00000000000000000000000000000000000000f2', 'Amount at most 250,000 base units per call'],
+  ])('words the amount of a token that answers %d decimals', async (decimals, target, line) => {
+    tokenDecimals[target] = decimals;
+
+    expect(await read({ target, checker: LANDLORD.checker, rule: LANDLORD.rule })).toMatchObject({
+      tone: 'rule',
+      groups: [[expect.anything(), [line]]],
     });
   });
 
