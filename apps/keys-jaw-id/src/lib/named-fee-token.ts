@@ -1,5 +1,5 @@
 import { JAW_PAYMASTER_URL } from '@jaw.id/core';
-import { getJawPublicClient, type FeeTokenOption } from '@jaw.id/ui';
+import { getJawPublicClient, readTokenInfo, type FeeTokenOption } from '@jaw.id/ui';
 import { erc20Abi, formatUnits, type Address } from 'viem';
 
 const JAW_HOST = new URL(JAW_PAYMASTER_URL).hostname;
@@ -24,13 +24,12 @@ export async function loadNamedFeeToken(
   apiKey?: string
 ): Promise<FeeTokenOption[]> {
   if (!token) throw new Error('the request names no fee token');
-  const erc20 = { address: token, abi: erc20Abi } as const;
   const client = getJawPublicClient(chainId, apiKey);
-  const [decimals, symbol, balance] = await Promise.all([
-    client.readContract({ ...erc20, functionName: 'decimals' }),
-    client.readContract({ ...erc20, functionName: 'symbol' }),
-    client.readContract({ ...erc20, functionName: 'balanceOf', args: [account as Address] }),
+  const [{ decimals, symbol }, balance] = await Promise.all([
+    readTokenInfo(client, token),
+    client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [account as Address] }),
   ]);
+  if (decimals === null) throw new Error('the fee token could not be read');
   return [
     {
       uid: `${chainId}:${token}`,

@@ -463,6 +463,13 @@ describe('a request that names the JAW paymaster', () => {
     expect(result.signed).toContain(`paymaster ${JAW_PM}`);
   }, 20_000);
 
+  it('send: is not confirmable when the decimals of the token are out of range', async () => {
+    jaw = { ...TRUE, native: 10n ** 21n, decimals: 300 };
+    const result = await run(send, { url: OURS, context: { token: EURC } });
+    expect(result.text).not.toContain('Up to');
+    expect(result.enabled).toBe(false);
+  }, 20_000);
+
   it('send: is not confirmable when the balance does not cover the fee', async () => {
     jaw = { ...TRUE, native: 10n ** 21n, eurc: 1n };
     const result = await run(send, { url: OURS, context: { token: EURC } });

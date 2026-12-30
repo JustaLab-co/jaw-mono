@@ -385,7 +385,7 @@ export const PermissionModal = ({
     onFeeTokensUpdate: setFeeTokens,
   });
 
-  // Without its named token selected the screen would show one fee and sign another.
+  // The fee is known once the token the request names is read and selected.
   const namedTokenMissing = chargesNamedToken && !isPayingWithErc20;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
