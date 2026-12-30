@@ -123,18 +123,29 @@ function scratch(unpublished = {}, newPackages = []) {
     execFileSync('bash', [script], { cwd: repo, env: { ...env, ...extra }, encoding: 'utf8' });
     return { published: lines('published'), npm: lines('npm.calls') };
   };
-  return { git, run, lines };
+  return { run, lines };
 }
 
-test('a merge that bumps nothing never reaches npm', () => {
-  const { run } = scratch();
-  assert.deepEqual(run(), { published: [], npm: [] });
+test('with nothing bumped and every version on npm, nothing is built or published', () => {
+  const { run, lines } = scratch();
+  const { published, npm } = run();
+  assert.deepEqual(
+    npm.map((call) => call.split(' ')[1]),
+    ['@jaw.id/core', '@jaw.id/ui', '@jaw.id/wagmi']
+  );
+  assert.deepEqual(lines('bunx.calls'), ['nx release --skip-publish']);
+  assert.deepEqual(published, []);
 });
 
-test('a rerun on a release commit does not reach npm', () => {
-  const { git, run } = scratch();
-  git('reset', '-q', '--hard', 'HEAD~1');
-  assert.deepEqual(run(), { published: [], npm: [] });
+test('with nothing bumped, exactly the versions missing from npm are built and published', () => {
+  const { run, lines } = scratch({ core: '1.0.1', wagmi: '2.0.1' });
+  const { published } = run();
+  assert.deepEqual(lines('bunx.calls'), [
+    'nx release --skip-publish',
+    'nx run-many -t build --projects=@jaw.id/core,@jaw.id/wagmi',
+    'nx release publish --projects=@jaw.id/core,@jaw.id/wagmi',
+  ]);
+  assert.deepEqual(published, ['@jaw.id/core@1.0.1', '@jaw.id/wagmi@2.0.1']);
 });
 
 test('a bump publishes the bumped packages built at their new version', () => {
@@ -160,9 +171,14 @@ test('the first release of a new package publishes it with the bumped ones', () 
   assert.deepEqual(published, ['@jaw.id/core@1.0.1', '@jaw.id/kit@0.1.0']);
 });
 
-test('an npm error other than E404 stops the release before anything is built or published', () => {
-  const { run, lines } = scratch();
-  assert.throws(() => run({ BUMP: '@jaw.id/core@1.0.1', NPM_ERROR: 'ECONNREFUSED' }));
-  assert.deepEqual(lines('bunx.calls'), ['nx release --skip-publish']);
-  assert.deepEqual(lines('published'), []);
-});
+for (const [when, BUMP] of [
+  ['with a bump', '@jaw.id/core@1.0.1'],
+  ['with nothing bumped', ''],
+]) {
+  test(`${when}, an npm error other than E404 stops the release before anything is built or published`, () => {
+    const { run, lines } = scratch();
+    assert.throws(() => run({ BUMP, NPM_ERROR: 'ECONNREFUSED' }));
+    assert.deepEqual(lines('bunx.calls'), ['nx release --skip-publish']);
+    assert.deepEqual(lines('published'), []);
+  });
+}

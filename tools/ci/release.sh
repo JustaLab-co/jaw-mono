@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 # Versions the packages, then builds and publishes every package whose version
 # is not on npm yet: the ones this release bumped, and any an earlier release
-# tagged but failed to publish.
+# tagged but failed to publish. The comparison with npm runs even when nothing
+# was bumped, so the next release run publishes what a failed one left behind.
 # Build and publish run in their own processes because within one, Nx hashes
 # files once and restores the build from before the version bump. The build is
 # explicit because publish --projects skips task dependencies.
 # Usage: tools/ci/release.sh
 set -euo pipefail
-before=$(git rev-parse HEAD)
 bunx nx release --skip-publish
-if [ "$(git rev-parse HEAD)" = "$before" ]; then
-  echo "No new versions, skipping publish"
-  exit 0
-fi
 missing=()
 for manifest in packages/*/package.json; do
   name=$(node -p "require('./$manifest').name")
