@@ -10,6 +10,7 @@ import {
   RELAY_SWAP,
   RELAY_SWAP_ACCOUNT,
   RELAY_USDC_FEE_DEPOSIT,
+  RELAY_USDC_ORDER,
   SIGNER,
 } from './fixtures';
 import { baseArbitrumAcrossMcp, baseArbitrumPolymerMcp, baseUsdcWethMcp, LIFI_UNREAD_CALLS } from './lifi.fixtures';
@@ -33,6 +34,7 @@ const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const OP_USDC = '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85';
 const BNB_USDC = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d';
+const SEPOLIA_USDC = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238';
 const UNPINNED = '0x3333333333333333333333333333333333333333';
 const ARB = '0x912CE59144191C1204E64559FE8253a0e49E6548';
 
@@ -446,9 +448,9 @@ describe('given a batch with two or more bridge deposits', () => {
   });
 
   // The fee is paid in the output token on the destination chain, both words of the call, so they change together.
-  const paidOn = (chain: string, token: string): BridgeCall => ({
-    ...otherFee,
-    data: otherFee.data?.replaceAll(word('a4b1'), word(chain)).replaceAll(hex(ARB_USDC), hex(token)),
+  const paidOn = (chain: string, token: string, call: BridgeCall = otherFee): BridgeCall => ({
+    ...call,
+    data: call.data?.toLowerCase().replaceAll(word('a4b1'), word(chain)).replaceAll(hex(ARB_USDC), hex(token)),
   });
   // The fee step's own argument, which is the only place this token shows.
   const lifiFeeIn = (token: string): BridgeCall => {
@@ -456,7 +458,27 @@ describe('given a batch with two or more bridge deposits', () => {
     return { ...call, data: call.data?.replace(`332d746b${word(BASE_USDC)}`, `332d746b${word(token)}`) };
   };
 
-  it('when each pays a fee to an address other than JAW, then one line gives their total', () => {
+  // The fee step's offset to its payees, past the end of the step.
+  const undecodedFee: BridgeCall = {
+    ...lifiCall(baseUsdcWethMcp),
+    data: baseUsdcWethMcp.data.replace(
+      `332d746b${word(BASE_USDC)}${word('40')}`,
+      `332d746b${word(BASE_USDC)}${word('ffffff')}`
+    ),
+  };
+  const acrossStore: BridgeCall = {
+    chainId: 8453,
+    to: '0xC3C54DEB984E847949CB0400e0baDA8103e1F069',
+    value: '0',
+    data: '0x1e04ce08' + 'ab'.repeat(32) + word(BASE_USDC) + word('4c4b40'),
+  };
+  const permit2Approve: BridgeCall = {
+    ...RELAY_USDC_APPROVE,
+    to: PERMIT2_ADDRESS,
+    data: '0x87517c45' + word(RELAY_USDC_APPROVE.to) + word(DEPOSITORY) + word('989680') + word('ffffffffffff'),
+  };
+
+  it('when each pays a fee, then one line gives their total', () => {
     const batch = readBridgeBatch(contracts, [approve(BASE_SPOKE_POOL, '1312d00'), otherFee, otherFee], SIGNER);
     expect(batch?.fees).toEqual(total('0.049928 USDC'));
     expect(batch?.transfer).toBeUndefined();
@@ -464,29 +486,60 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(batch?.alerts).toEqual([]);
   });
 
-  it('when only one of them pays an address other than JAW, then the total is that fee alone', () => {
-    expect(readBridgeBatch(contracts, [jawFee, otherFee], SIGNER)?.fees).toEqual(total('0.024964 USDC'));
+  it.each([
+    ['one of them goes to JAW', [jawFee, otherFee]],
+    ['all of them go to JAW', [jawFee, jawFee]],
+  ])('when %s, then the total has them too', (_, calls) => {
+    expect(readBridgeBatch(contracts, calls, SIGNER)?.fees).toEqual(total('0.049928 USDC'));
   });
 
-  it('when every fee goes to JAW, then there is no total', () => {
-    expect(readBridgeBatch(contracts, [jawFee, jawFee], SIGNER)?.fees).toBeUndefined();
+  it('when no deposit pays a fee, then there is no total', () => {
+    expect(readBridgeBatch(contracts, [ACROSS_CALLS.usdcNofee, ACROSS_CALLS.usdcNofee], SIGNER)?.fees).toBeUndefined();
+    expect(readBridgeBatch(contracts, [ACROSS_CALLS.usdcNofee, otherFee], SIGNER)?.fees).toEqual(
+      total('0.024964 USDC')
+    );
   });
 
   it.each([
-    ['a Relay deposit', RELAY_USDC_DEPOSIT],
-    ['a Relay swap', RELAY_SWAP],
-  ])('when an Across deposit that pays one sits with %s, then the total is that fee', (_, call) => {
-    // A Relay swap reads only for the account it pays.
-    const account = call === RELAY_SWAP ? RELAY_SWAP_ACCOUNT : SIGNER;
-    expect(readBridgeBatch(contracts, [call, otherFee], account)?.fees).toEqual(total('0.024964 USDC'));
-    expect(readBridgeBatch(contracts, [call, call], account)?.fees).toBeUndefined();
+    ['a Relay deposit with a hidden order', RELAY_USDC_DEPOSIT, SIGNER],
+    // A Relay swap reads only for the account it pays, and not what its inner calls charge.
+    ['a Relay swap', RELAY_SWAP, RELAY_SWAP_ACCOUNT],
+    ['an unverified Across order', acrossStore, SIGNER],
+    ['a LI.FI swap whose fee step does not decode', undecodedFee, SIGNER],
+    ['a deposit between a main and a test network', paidOn('aa36a7', SEPOLIA_USDC, ACROSS_CALLS.usdcNofee), SIGNER],
+  ])('when the fees of %s are unknown, then there is no total', (_, call, account) => {
+    const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], account);
+    expect(batch?.alerts).toEqual([]);
+    expect(batch?.fees).toBeUndefined();
+  });
+
+  it.each([
+    ['a deposit', cut(jawFee)],
+    ['a LI.FI call', cut(lifiCall(baseArbitrumAcrossMcp))],
+  ])('when %s next to two others cannot be read, then there is no total', (_, call) => {
+    const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], SIGNER);
+    expect(batch?.alerts).toHaveLength(1);
+    expect(batch?.fees).toBeUndefined();
+  });
+
+  it('when only an approval cannot be read, then the total stays', () => {
+    const batch = readBridgeBatch(contracts, [permit2Approve, otherFee, otherFee], SIGNER);
+    expect(batch?.alerts).toEqual([APPROVAL_1]);
+    expect(batch?.fees).toEqual(total('0.049928 USDC'));
+  });
+
+  it('when a Relay order verifies, which it does only without fees, then the total has the fees of the others', () => {
+    const capability = { optional: true, orderData: RELAY_USDC_ORDER };
+    const batch = readBridgeBatch(contracts, [RELAY_USDC_DEPOSIT, otherFee], SIGNER, capability);
+    expect(batch?.fees).toEqual(total('0.024964 USDC'));
   });
 
   it.each([
     ['a LI.FI bridge over Across', baseArbitrumAcrossMcp, '0.274964 USDC', '0.5 USDC'],
-    ['a LI.FI bridge over Polymer', baseArbitrumPolymerMcp, '0.274964 USDC', '0.5 USDC'],
+    // 0.25 to LI.FI, 0.009975 to Polymer and at most 0.013098 to CCTP.
+    ['a LI.FI bridge over Polymer', baseArbitrumPolymerMcp, 'Up to 0.298037 USDC', 'Up to 0.546146 USDC'],
     ['a LI.FI swap', baseUsdcWethMcp, '0.049964 USDC', '0.05 USDC'],
-  ])('when an Across deposit that pays one sits with %s, then the total has both', (_, fixture, both, twice) => {
+  ])('when an Across deposit sits with %s, then the total has the fees of both', (_, fixture, both, twice) => {
     const call = lifiCall(fixture);
     expect(readBridgeBatch(contracts, [call, otherFee], SIGNER)?.fees).toEqual(total(both));
     expect(readBridgeBatch(contracts, [call, call], SIGNER)?.fees).toEqual(total(twice));
@@ -503,27 +556,34 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(readBridgeBatch(contracts, [paidOn('38', BNB_USDC), otherFee], SIGNER)?.fees).toEqual(expected);
   });
 
-  it('when the fees are in different tokens, then there is no total', () => {
-    expect(readBridgeBatch(contracts, [lifiFeeIn(BASE_WETH), otherFee], SIGNER)?.fees).toBeUndefined();
+  it('when the fees are in different tokens, then the line joins a subtotal per token', () => {
+    const fees = readBridgeBatch(contracts, [otherFee, lifiFeeIn(BASE_WETH), otherFee], SIGNER)?.fees;
+    expect(fees).toEqual(total('0.049928 USDC + 0.000000000000025 WETH'));
   });
 
-  it('when a LI.FI fee is in a token the table lacks, then there is no total and the batch does not ask for it', () => {
-    const read = readBridgeBatchWithUnread(contracts, [lifiFeeIn(UNPINNED), otherFee], SIGNER);
+  it('when a LI.FI fee is in a token the table lacks, then the line says so and the batch does not ask for it', () => {
+    const read = readBridgeBatchWithUnread(contracts, [lifiFeeIn(UNPINNED), otherFee, otherFee], SIGNER);
     expect(read?.unread).toEqual([]);
-    expect(read?.batch.fees).toBeUndefined();
+    expect(read?.batch.fees).toEqual(total('0.049928 USDC + fees that could not be added'));
   });
 
   it.each(['FOO', 'USDC'])(
-    'when a fee is in a token the table lacks, then there is no total before or after it reads as %s',
+    'when a fee is in a token the table lacks, then it is not added before or after it reads as %s',
     async (symbol) => {
       const calls = [paidOn('a4b1', UNPINNED), otherFee];
+      const expected = total('0.024964 USDC + fees that could not be added');
       const first = readBridgeBatchWithUnread(contracts, calls, SIGNER);
-      expect(first?.batch.fees).toBeUndefined();
+      expect(first?.batch.fees).toEqual(expected);
       const reads = await readTokens(first?.unread ?? [], nodeFor({ [UNPINNED]: { symbol, decimals: 6n } }));
       expect(reads.size).toBe(1);
-      expect(readBridgeBatch(contracts.withReads(reads), calls, SIGNER)?.fees).toBeUndefined();
+      expect(readBridgeBatch(contracts.withReads(reads), calls, SIGNER)?.fees).toEqual(expected);
     }
   );
+
+  it('when every fee is in a token the table lacks, then there is no total', () => {
+    const calls = [paidOn('a4b1', UNPINNED), lifiFeeIn(UNPINNED)];
+    expect(readBridgeBatch(contracts, calls, SIGNER)?.fees).toBeUndefined();
+  });
 });
 
 describe('given an approve the owner must check', () => {

@@ -8,7 +8,7 @@ import type { BridgeChain } from './contracts';
 import type { RelayDeposit, RelaySwap } from './relay';
 import type { OrderUnshown, RelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
-import { tokenAmount, type BridgeProvider, type Received, type TokenAmount } from './view';
+import { tokenAmount, type BridgeFee, type BridgeProvider, type Received, type Token, type TokenAmount } from './view';
 
 export type Detail = { label: string; value: string; copy?: string };
 
@@ -27,8 +27,8 @@ export type BridgeTransfer = {
   details: Detail[];
 };
 
-/** `otherFees` go to addresses other than JAW. Left out when the terms are not shown. */
-export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFees?: TokenAmount[] };
+/** `fees` is left out when they are unknown, and empty only when the deposit pays none. */
+export type TransferRead = { transfer: BridgeTransfer; notices: string[]; fees?: BridgeFee[] };
 
 export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay', lifi: 'LI.FI' };
 
@@ -41,15 +41,32 @@ const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
 
-/** One line with the total of the fees, across chains. Only pinned tokens of one symbol add up; otherwise none. */
-export function feeTotal(fees: TokenAmount[]): Detail | undefined {
-  const tokens = fees.flatMap(({ token }) => (token.known ? [token] : []));
-  if (fees.length === 0 || tokens.length < fees.length) return undefined;
-  if (tokens.some(({ symbol }) => symbol !== tokens[0].symbol)) return undefined;
-  // The same coin can have other decimals on another chain, as USDC does on BNB Chain.
-  const decimals = Math.max(...tokens.map((token) => token.decimals));
-  const amount = fees.reduce((sum, fee, at) => sum + fee.amount * 10n ** BigInt(decimals - tokens[at].decimals), 0n);
-  return { label: 'Bridge fees', value: amountText({ amount, token: { ...tokens[0], decimals } }) };
+/**
+ * One line with the total of the fees, across chains: a subtotal per pinned token, and a note when a fee is in a token
+ * outside the table. None when the fees of a deposit are unknown or no fee is in a pinned token.
+ */
+export function feeTotal(feesByDeposit: (BridgeFee[] | undefined)[]): Detail | undefined {
+  if (feesByDeposit.includes(undefined)) return undefined;
+  const fees = feesByDeposit.flatMap((fees) => fees ?? []).filter(({ amount }) => amount > 0n);
+  const subtotals = new Map<string, Subtotal>();
+  for (const { amount, token } of fees) {
+    if (token.known) subtotals.set(token.symbol, plus(subtotals.get(token.symbol), { amount, token }));
+  }
+  if (subtotals.size === 0) return undefined;
+  const parts = [...subtotals.values()].map(amountText);
+  if (fees.some(({ token }) => !token.known)) parts.push('fees that could not be added');
+  const upTo = fees.some(({ token, atMost }) => token.known && atMost) ? 'Up to ' : '';
+  return { label: 'Bridge fees', value: upTo + parts.join(' + ') };
+}
+
+type Subtotal = { amount: bigint; token: Extract<Token, { known: true }> };
+
+// The same coin can have other decimals on another chain, as USDC does on BNB Chain.
+function plus(sum: Subtotal | undefined, fee: Subtotal): Subtotal {
+  if (!sum) return fee;
+  const decimals = Math.max(sum.token.decimals, fee.token.decimals);
+  const scaled = ({ amount, token }: Subtotal) => amount * 10n ** BigInt(decimals - token.decimals);
+  return { amount: scaled(sum) + scaled(fee), token: { ...sum.token, decimals } };
 }
 
 export function transferOf(
@@ -74,7 +91,7 @@ function acrossTransfer(
   account: Address
 ): TransferRead {
   const fee = deposit.provider === 'across' ? deposit.fee : undefined;
-  const acrossFees = fee && !fee.jaw ? [fee.amount] : [];
+  const acrossFees = fee ? [fee.amount] : [];
   const notices: string[] = [];
   // On a chain the table lacks, the same address may not be this account, so it is never called that.
   const knownChain = contracts.chain(deposit.destinationChainId) !== undefined;
@@ -110,7 +127,7 @@ function acrossTransfer(
       details,
     },
     notices,
-    otherFees: deposit.provider === 'lifi' ? deposit.otherFees : acrossFees,
+    fees: deposit.provider === 'lifi' ? deposit.fees : acrossFees,
   };
   return sameKindOnly(contracts, read, [deposit.destinationChainId]);
 }
@@ -214,6 +231,8 @@ function verifiedOrderTransfer(
       ],
     },
     notices,
+    // A Relay order with fees never verifies. An Across order does not say what it pays.
+    fees: deposit.provider === 'relay' ? [] : undefined,
   };
   return sameKindOnly(contracts, read, [terms.destinationChainId, ...terms.refunds.map(({ chainId }) => chainId)]);
 }
@@ -262,7 +281,7 @@ function lifiSwapTransfer(contracts: BridgeContracts, swap: LifiSwap, account: A
       details: [accountDetail('Recipient', swap.receiver, account)],
     },
     notices,
-    otherFees: swap.otherFees,
+    fees: swap.fees,
   };
 }
 

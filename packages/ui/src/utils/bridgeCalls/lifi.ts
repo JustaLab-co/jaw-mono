@@ -5,15 +5,23 @@ import {
   isAddress,
   isAddressEqual,
   parseAbi,
+  toFunctionSelector,
   zeroAddress,
   type Address,
   type Hex,
 } from 'viem';
 import { PERMIT2_ADDRESS } from '../allowances';
 import { isPinnedHandler, leavesFillWindow } from './across';
-import { JAW_FEE_RECIPIENT } from './contracts';
 import type { BridgeContracts } from './table';
-import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
+import {
+  callValue,
+  tokenAmount,
+  type BridgeCall,
+  type BridgeFee,
+  type Received,
+  type TokenAmount,
+  type Unreadable,
+} from './view';
 
 // The diamond calls the MCP server builds: GenericSwapFacetV3's ERC-20 to ERC-20 swaps, and the AcrossV4 and
 // PolymerCCTP bridges after a swap. Every other call to the diamond is unreadable.
@@ -42,6 +50,7 @@ const FEE_ABI = parseAbi([
   'struct FeeDistribution { address recipient; uint256 amount; }',
   'function forwardERC20Fees(address token, FeeDistribution[] distributions)',
 ]);
+const FEE_SELECTOR = toFunctionSelector(FEE_ABI[0]);
 
 /** Circle's USDC on the chains a Polymer bridge pays on: CCTP mints it, whatever the call names. */
 const CCTP_USDC: Readonly<Record<number, Address>> = {
@@ -64,8 +73,8 @@ export type LifiSwap = {
   send: TokenAmount;
   receive: Received;
   receiver: Address;
-  /** Paid on this chain to addresses other than JAW. */
-  otherFees: TokenAmount[];
+  /** Paid on this chain. Undefined when a fee step cannot be decoded. */
+  fees?: BridgeFee[];
 };
 
 /** A bridge through LI.FI's diamond, after a swap on this chain. Polymer has no fill deadline. */
@@ -79,8 +88,8 @@ export type LifiBridge = {
   receive: Received;
   refundTo: Address;
   fillDeadline?: number;
-  /** Paid on the chain it starts on to addresses other than JAW. */
-  otherFees: TokenAmount[];
+  /** Paid on the chain it starts on. Undefined when a fee step cannot be decoded. */
+  fees?: BridgeFee[];
 };
 
 const UNREADABLE: Unreadable = { kind: 'unreadable', what: 'LI.FI call' };
@@ -146,21 +155,17 @@ function pulledFrom(steps: readonly Step[], all: boolean): { token: Address; amo
   return { token, amount: pulled.reduce((sum, s) => sum + s.fromAmount, 0n) };
 }
 
-function otherFeesOf(contracts: BridgeContracts, chainId: number, steps: readonly Step[]): TokenAmount[] {
-  return steps
-    .flatMap(({ callData }) => feesIn(callData))
-    .filter(({ recipient }) => !isAddressEqual(recipient, JAW_FEE_RECIPIENT))
-    .map(({ token, amount }) => tokenAmount(contracts, chainId, token, amount));
-}
-
 // Most steps are exchange calls, which pay no fee this screen reads. Extra bytes do not stop a fee from being paid, so
-// they do not hide it.
-function feesIn(callData: Hex): { token: Address; recipient: Address; amount: bigint }[] {
+// they do not hide it. Undefined when a fee step does not decode.
+function feesOf(contracts: BridgeContracts, chainId: number, steps: readonly Step[]): BridgeFee[] | undefined {
+  const feeSteps = steps.filter(({ callData }) => callData.startsWith(FEE_SELECTOR));
   try {
-    const [token, distributions] = decodeFunctionData({ abi: FEE_ABI, data: callData }).args;
-    return distributions.map((paid) => ({ token, ...paid }));
+    return feeSteps.flatMap(({ callData }) => {
+      const [token, distributions] = decodeFunctionData({ abi: FEE_ABI, data: callData }).args;
+      return distributions.map(({ amount }) => tokenAmount(contracts, chainId, token, amount));
+    });
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -207,7 +212,7 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
       send: tokenAmount(contracts, chainId, input.token, input.amount),
       receive: { kind: 'minimum', amount: tokenAmount(contracts, chainId, output, minAmountOut) },
       receiver,
-      otherFees: otherFeesOf(contracts, chainId, steps),
+      fees: feesOf(contracts, chainId, steps),
     };
   }
 
@@ -231,7 +236,7 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     send: tokenAmount(contracts, chainId, input.token, input.amount),
     destinationChainId,
     recipient: bridge.receiver,
-    otherFees: otherFeesOf(contracts, chainId, steps),
+    fees: feesOf(contracts, chainId, steps),
   } as const;
   const minimum = (token: Address, amount: bigint): Received => ({
     kind: 'minimum',
@@ -267,8 +272,13 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
     return undefined;
   }
   if (isAddressEqual(polymer.refundRecipient, zeroAddress)) return undefined;
+  const polymerFees: BridgeFee[] = [
+    tokenAmount(contracts, chainId, sent, polymer.polymerTokenFee),
+    { ...tokenAmount(contracts, chainId, sent, polymer.maxCCTPFee), atMost: true },
+  ];
   return {
     ...base,
+    fees: base.fees && [...base.fees, ...polymerFees],
     via: 'Polymer CCTP',
     receive: minimum(usdc, bridge.minAmount - fees),
     refundTo: polymer.refundRecipient,

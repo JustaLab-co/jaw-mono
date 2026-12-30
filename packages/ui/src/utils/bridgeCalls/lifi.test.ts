@@ -98,12 +98,12 @@ describe('readLifiCall, on calls LI.FI returned for a swap', () => {
         receive: { kind: 'minimum', amount: amount(fixture.toToken, fixture.toAmountMin) },
         receiver: getAddress(fixture.receiver),
         // Every quote pays 0.25% of what it pulls, in its forwardERC20Fees step.
-        otherFees: [amount(fixture.fromToken, fixture.fromAmount / 400n)],
+        fees: [amount(fixture.fromToken, fixture.fromAmount / 400n)],
       });
     }
   );
 
-  describe('given a fee step paying other addresses', () => {
+  describe('given a fee step', () => {
     const FOO = '0x3333333333333333333333333333333333333333';
     const PAYEE = '0x1111111111111111111111111111111111111111';
     const OTHER_PAYEE = '0x2222222222222222222222222222222222222222';
@@ -118,25 +118,25 @@ describe('readLifiCall, on calls LI.FI returned for a swap', () => {
     const feesWith = (callData: Hex) => {
       const data = route(([first, ...rest]) => ({ steps: [{ ...first, callData }, ...rest] }));
       const read = readLifiCall(contracts, callOf(baseUsdcWethMcp, data));
-      return read?.kind === 'swap' ? read.otherFees : undefined;
+      return read?.kind === 'swap' ? read.fees : 'not a swap';
     };
     const fee = (amount: bigint) => ({ chainId: 8453, amount, token: { address: FOO, known: false } });
 
-    it('when it pays several, then it reads each one but the one to JAW', () => {
+    it('when it pays several, then it reads each one, the one to JAW too', () => {
       const callData = feeStep([
         { recipient: PAYEE, amount: 7n },
         { recipient: JAW_FEE_RECIPIENT, amount: 8n },
         { recipient: OTHER_PAYEE, amount: 9n },
       ]);
-      expect(feesWith(callData)).toEqual([fee(7n), fee(9n)]);
+      expect(feesWith(callData)).toEqual([fee(7n), fee(8n), fee(9n)]);
     });
 
     it('when bytes follow its arguments, then the fee still reads', () => {
       expect(feesWith(`${feeStep([{ recipient: PAYEE, amount: 7n }])}00`)).toEqual([fee(7n)]);
     });
 
-    it('when its arguments do not decode, then the swap reads without a fee', () => {
-      expect(feesWith('0x332d746b')).toEqual([]);
+    it('when its arguments do not decode, then the swap reads and its fees are unknown', () => {
+      expect(feesWith('0x332d746b')).toBeUndefined();
     });
   });
 
@@ -340,7 +340,12 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
         recipient: getAddress(f.receiver),
         refundTo: getAddress(f.receiver),
         receive: { kind: 'minimum', amount: { chainId: f.toChainId, token: { address: getAddress(f.toToken) } } },
-        otherFees: [{ chainId: f.chainId, amount: f.fromAmount / 400n, token: { address: getAddress(f.fromToken) } }],
+        // Both Polymer quotes send 100 USDC and carry the same two fees of the bridge.
+        fees: [f.fromAmount / 400n, ...(f.tool === 'polymer' ? [9_975n, 13_098n] : [])].map((amount) => ({
+          chainId: f.chainId,
+          amount,
+          token: { address: getAddress(f.fromToken) },
+        })),
       });
       const floor = read?.kind === 'deposit' ? read.receive.amount.amount : 0n;
       // Across pays LI.FI's own minimum to the unit; Polymer's quote nets an estimated CCTP fee, the call the most.
@@ -680,7 +685,7 @@ describe('readLifiCall, on calls sent through the Permit2Proxy on Base', () => {
         send: amount(fixture.fromToken, fixture.fromAmount),
         receive: { kind: 'minimum', amount: amount(fixture.toToken, fixture.toAmountMin) },
         receiver: getAddress(fixture.receiver),
-        otherFees: fees.map((value) => amount(fixture.fromToken, value)),
+        fees: fees.map((value) => amount(fixture.fromToken, value)),
       });
     }
   );

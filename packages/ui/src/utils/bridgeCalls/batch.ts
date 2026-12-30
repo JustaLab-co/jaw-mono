@@ -25,7 +25,7 @@ export type BridgeStep = { unreadable: true } | null;
 /** `alerts` are red: a bridge call this screen cannot read. `notices` are yellow: worth a look, maybe intended. */
 export type BridgeBatch = {
   transfer?: BridgeTransfer;
-  /** With several deposits there is no `transfer`: the total of the fees they pay to addresses other than JAW. */
+  /** With several deposits there is no `transfer`: the total of the fees they pay, if all are known. */
   fees?: Detail;
   steps: BridgeStep[];
   alerts: string[];
@@ -99,6 +99,7 @@ export function readBridgeBatchWithUnread(
       : undefined
   );
   const transfers = deposits.map((deposit, at) => transferOf(contracts, deposit, account, orders[at], acrossOrder));
+  const unreadDeposit = reads.some((read) => read?.kind === 'unreadable' && read.what !== 'approval');
   const notices = transfers.flatMap((read) => read.notices);
   const approves = reads.flatMap((read, at) =>
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []
@@ -108,7 +109,7 @@ export function readBridgeBatchWithUnread(
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
-      fees: deposits.length > 1 ? feeTotal(transfers.flatMap(({ otherFees = [] }) => otherFees)) : undefined,
+      fees: deposits.length > 1 && !unreadDeposit ? feeTotal(transfers.map(({ fees }) => fees)) : undefined,
       steps,
       alerts: unreadableAlerts(reads),
       notices: [...new Set(notices)],

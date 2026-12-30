@@ -589,8 +589,8 @@ describe('TransactionDialog with two bridge deposits', () => {
   const detailsButton = (root: HTMLElement) =>
     [...root.querySelectorAll('button')].find((button) => button.textContent === 'Details');
 
-  it('gives the total of the fees that go to addresses other than JAW in one line under Details', async () => {
-    const root = await renderLive([approve(SPOKE_POOL), feeTo(OTHER), feeTo(OTHER)]);
+  it('gives the total of the fees in one line under Details', async () => {
+    const root = await renderLive([approve(SPOKE_POOL), ACROSS_CALLS.prod, feeTo(OTHER)]);
     await act(async () => detailsButton(root)?.click());
     expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Bridge fees']);
     expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual(['0.049928 USDC']);
@@ -598,18 +598,21 @@ describe('TransactionDialog with two bridge deposits', () => {
     expect(yellow(root)).toEqual([]);
   });
 
-  it('has no Details when a fee token only calls itself USDC', async () => {
+  it('does not add a fee whose token only calls itself USDC', async () => {
     const token = '0x3333333333333333333333333333333333333333';
     chain.tokens = { [token]: { symbol: 'USDC', decimals: 6n } };
     const deposit = feeTo(OTHER);
     const unpinned = { ...deposit, data: deposit.data?.replaceAll(ARB_USDC.slice(2).toLowerCase(), token.slice(2)) };
     const root = await renderLive([unpinned, deposit]);
-    expect(detailsButton(root)).toBeUndefined();
+    await act(async () => detailsButton(root)?.click());
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
+      '0.024964 USDC + fees that could not be added',
+    ]);
     expect(yellow(root)).toEqual([]);
   });
 
-  it('has no Details when every fee goes to JAW', () => {
-    expect(detailsButton(render([ACROSS_CALLS.prod, ACROSS_CALLS.prod]))).toBeUndefined();
+  it('has no Details when the fees of one deposit are unknown', () => {
+    expect(detailsButton(render([RELAY_USDC_DEPOSIT, ACROSS_CALLS.prod]))).toBeUndefined();
   });
 });
 

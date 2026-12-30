@@ -21,6 +21,8 @@ export type Token =
   | { address: Address; known: false; unverified?: undefined };
 export type TokenRef = { chainId: number; address: Address };
 export type TokenAmount = { chainId: number; amount: bigint; token: Token };
+/** `atMost` when the call only bounds the fee, as with CCTP. */
+export type BridgeFee = TokenAmount & { atMost?: true };
 
 /** What arrives: at least this amount. */
 export type Received = { kind: 'minimum'; amount: TokenAmount };
