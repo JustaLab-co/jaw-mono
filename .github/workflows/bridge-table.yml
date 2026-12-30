@@ -78,6 +78,8 @@ jobs:
         id: probe
         run: |
           set +e
+          # The readers import @jaw.id/core, which resolves to its build. Without it the probe fails and is reported.
+          bunx nx build @jaw.id/core
           bun tools/bridge-table/bridge-probe.mts > probe.log 2>&1
           code=$?
           cat probe.log
