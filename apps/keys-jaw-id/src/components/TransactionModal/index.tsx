@@ -314,14 +314,11 @@ export const TransactionModal = ({
           return;
         }
 
-        // Get RPC URL for balance fetching
-        const rpcUrl = chain.rpcUrl || `https://eth.llamarpc.com`;
-
         const tokensWithBalances = await loadFeeTokenOptions({
           capability: feeTokenCap,
           account: balanceAddress,
           chainId: chain.id,
-          rpcUrl,
+          rpcUrl: jawRpcUrl(chain.id, effectiveApiKey),
           apiKey: effectiveApiKey,
           showTestnets: true,
         });
