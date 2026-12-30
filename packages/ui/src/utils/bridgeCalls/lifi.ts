@@ -29,7 +29,7 @@ const LIFI_ABI = parseAbi([
 
 // Permit2Proxy's calls that pull the token from the caller, the account sending the batch, and forward a diamond call.
 // callDiamondWithPermit2Witness pulls from a signer the call names, which may be another address, so it is not read.
-const PROXY_ABI = parseAbi([
+export const PROXY_ABI = parseAbi([
   'struct TokenPermissions { address token; uint256 amount; }',
   'struct PermitTransferFrom { TokenPermissions permitted; uint256 nonce; uint256 deadline; }',
   'function callDiamondWithEIP2612Signature(address tokenAddress, uint256 amount, uint256 deadline, uint8 v, bytes32 r, bytes32 s, bytes diamondCalldata)',

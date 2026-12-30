@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { isAddress, type Address } from 'viem';
-import { readAcrossAttestation, type AcrossAttestedOrder } from '../utils/bridgeCalls/acrossAttestation';
+import {
+  readAcrossAttestation,
+  readSignedAcrossOrder,
+  type AcrossAttestedOrder,
+  type AcrossSignedOrder,
+} from '../utils/bridgeCalls/acrossAttestation';
 import { readBridgeBatch, readBridgeBatchWithUnread } from '../utils/bridgeCalls/batch';
 import { lifiBlocks } from '../utils/bridgeCalls/lifi';
+import { mixedRefusal } from '../utils/bridgeCalls/mixedNetworks';
 import { readKey, type BridgeContracts, type TokenReads } from '../utils/bridgeCalls/table';
 import { readTokens } from '../utils/bridgeCalls/readTokens';
 import { getJawPublicClient } from '../utils/publicClient';
@@ -48,8 +54,12 @@ export function useBridgeBatch(
   );
   // Read from the calls alone, so it holds while `bridge` waits for the account.
   const lifiBlocked = useMemo(() => lifiBlocks(contracts, transactions), [contracts, transactions]);
+  const refusal = useMemo(
+    () => mixedRefusal(contracts, transactions, relayCapability, across.signed),
+    [contracts, transactions, relayCapability, across.signed]
+  );
   // Confirm waits for the Across quote's signature. The token reads only name tokens, so it does not wait for them.
-  return { bridge, quoteChecked: across.checked, lifiBlocked };
+  return { bridge, quoteChecked: across.checked, lifiBlocked, refusal };
 }
 
 // setTimeout fires at once past this, and no dialog stays open that long.
@@ -57,16 +67,24 @@ const LONGEST_TIMEOUT = 2 ** 31 - 1;
 
 function useAcrossOrder(capability: unknown, transactions: TransactionData[], owner: Address | undefined) {
   const key = useMemo(
-    () => (capability === undefined || !owner ? '' : contentKey(capability, transactions, owner)),
+    () => (capability === undefined ? '' : contentKey(capability, transactions, owner)),
     [capability, transactions, owner]
   );
-  const [answer, setAnswer] = useState<{ key: string; order: AcrossAttestedOrder | null }>();
+  // `order` is this account's and lives until it expires. `signed` only needs Across's signature.
+  const [answer, setAnswer] = useState<{
+    key: string;
+    order: AcrossAttestedOrder | null;
+    signed: AcrossSignedOrder | null;
+  }>();
 
   useEffect(() => {
-    if (!key || !owner) return;
+    if (!key) return;
     let open = true;
-    void readAcrossAttestation(capability, transactions, owner).then((order) => {
-      if (open) setAnswer({ key, order });
+    void Promise.all([
+      owner ? readAcrossAttestation(capability, transactions, owner) : null,
+      readSignedAcrossOrder(capability),
+    ]).then(([order, signed]) => {
+      if (open) setAnswer({ key, order, signed });
     });
     return () => {
       open = false;
@@ -75,17 +93,18 @@ function useAcrossOrder(capability: unknown, transactions: TransactionData[], ow
 
   const answered = answer?.key === key;
   const order = answered ? answer.order : null;
+  const signed = answered ? answer.signed : null;
 
   // A dialog left open past expiresAt loses the order, as a fresh check would reject it.
   useEffect(() => {
     if (!order) return;
     const wait = order.expiresAt * 1000 - Date.now();
     if (wait > LONGEST_TIMEOUT) return;
-    const expiry = setTimeout(() => setAnswer({ key, order: null }), wait);
+    const expiry = setTimeout(() => setAnswer({ key, order: null, signed }), wait);
     return () => clearTimeout(expiry);
-  }, [order, key]);
+  }, [order, signed, key]);
 
-  return { order, checked: !key || answered };
+  return { order, signed, checked: !key || answered };
 }
 
 function contentKey(...parts: unknown[]): string {

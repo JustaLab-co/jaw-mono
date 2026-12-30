@@ -448,19 +448,26 @@ export const TransactionModal = ({
     markFeeRefused,
   ]);
 
-  const handleCancel = useCallback(() => {
-    // isProcessing commits a render late; a same-tick cancel must not report
-    // "rejected" while the signed submission proceeds and lands on chain.
-    if (submittingRef.current) return;
-    if (!isProcessing) {
-      debugLog('❌ User cancelled transaction request');
-      // User rejected request (EIP-1193 code 4001)
-      onError?.(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
-      // Reset fee token state
-      setFeeTokens([]);
-      setSelectedFeeToken(null);
-    }
-  }, [isProcessing, onError, setSelectedFeeToken]);
+  const handleCancel = useCallback(
+    (refusal?: string) => {
+      // isProcessing commits a render late; a same-tick cancel must not report
+      // "rejected" while the signed submission proceeds and lands on chain.
+      if (submittingRef.current) return;
+      if (!isProcessing) {
+        debugLog('❌ User cancelled transaction request');
+        if (refusal) {
+          onError?.(new Error(refusal), standardErrorCodes.rpc.invalidParams);
+        } else {
+          // User rejected request (EIP-1193 code 4001)
+          onError?.(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
+        }
+        // Reset fee token state
+        setFeeTokens([]);
+        setSelectedFeeToken(null);
+      }
+    },
+    [isProcessing, onError, setSelectedFeeToken]
+  );
 
   // Compute mainnet RPC URL for ENS resolution
   const mainnetRpcUrl = effectiveApiKey

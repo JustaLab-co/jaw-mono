@@ -124,6 +124,7 @@ export function extractTransactionData(
       ],
       chainId: chain.id,
       from: txParams.from,
+      capabilities: (txParams as { capabilities?: Record<string, unknown> }).capabilities,
     };
   }
 

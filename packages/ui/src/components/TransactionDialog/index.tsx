@@ -5,7 +5,7 @@ import { Accordion } from '../ui/accordion';
 import { ShellDialog } from '../ShellDialog';
 import { ProcessingScreen } from '../ProcessingScreen';
 import { SuccessScreen } from '../SuccessScreen';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ethAddress, type Hex } from 'viem';
 import { decodeExecTransaction } from '@jaw.id/core/internal';
 import { ArrowDown, LogIn } from 'lucide-react';
@@ -183,13 +183,18 @@ export const TransactionDialog = ({
     apiKey
   );
   // Under a permission the granter's funds move; until it is known, the batch is not read.
-  const { bridge, quoteChecked, lifiBlocked } = useBridgeBatch(
+  const { bridge, quoteChecked, lifiBlocked, refusal } = useBridgeBatch(
     bridgeContracts,
     transactions,
     isPermissioned ? onBehalfOf : walletAddress,
     capabilities,
     apiKey
   );
+  // Once refused, the request stays refused until it closes, whatever is read later.
+  const [heldRefusal, setHeldRefusal] = useState<string>();
+  const refused = open ? (heldRefusal ?? refusal) : undefined;
+  if (refused !== heldRefusal) setHeldRefusal(refused);
+  const cancel = () => onCancel(refused);
   const canConfirm =
     !isProcessing &&
     !feePending &&
@@ -198,7 +203,8 @@ export const TransactionDialog = ({
     !permissionBlocks &&
     bridgeSettled &&
     quoteChecked &&
-    !lifiBlocked;
+    !lifiBlocked &&
+    !refused;
   const transfer = bridge?.transfer;
   const title = screenTitle({
     transfer: !!transfer,
@@ -219,10 +225,13 @@ export const TransactionDialog = ({
   return (
     <ShellDialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next && refused) cancel();
+        else onOpenChange(next);
+      }}
       dismissable={!isProcessing && !isSuccess}
       // No X once there is a result: there is nothing left to cancel.
-      onClose={isSuccess ? undefined : onCancel}
+      onClose={isSuccess ? undefined : cancel}
       contentClassName="min-h-[510px]"
     >
       {isSuccess ? (
@@ -488,7 +497,7 @@ export const TransactionDialog = ({
               disabled={isProcessing}
             />
 
-            {lifiBlocked && <InlineWarning text={LIFI_BLOCKED} />}
+            {(refused || lifiBlocked) && <InlineWarning text={refused ?? LIFI_BLOCKED} />}
 
             {/* Actions. The spec gives Confirm the wider half — 128 / 165 of the content width.
                 `font-semibold` is repeated even though `text-button` carries weight 600: Button's
@@ -497,7 +506,7 @@ export const TransactionDialog = ({
             <div className="flex gap-2">
               <Button
                 variant="secondary"
-                onClick={onCancel}
+                onClick={cancel}
                 disabled={isProcessing}
                 className="rounded-box text-button h-10 flex-[44] font-semibold focus-visible:ring-1"
               >

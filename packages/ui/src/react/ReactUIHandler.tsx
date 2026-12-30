@@ -1067,7 +1067,7 @@ function PasskeySwitchDialog({
       innerStyle={{ padding: 0, overflow: 'visible' }}
     >
       <OnboardingDialog
-        onClose={onCancel}
+        onClose={() => onCancel()}
         accounts={accounts}
         onAccountSelect={handleAccountSelect}
         loggingInAccount={loggingInAccount}
@@ -2161,12 +2161,14 @@ function TransactionDialogWrapper({
     }
   };
 
-  const handleCancel = () => {
+  const handleCancel = (refusal?: string) => {
     // The disabled/dismissable gates commit a render late; a same-tick cancel must
     // not settle "rejected" while the signed submission proceeds and lands on chain.
     if (submittingRef.current) return;
     setOpen(false);
-    onReject(UIError.userRejected());
+    onReject(
+      refusal ? new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, refusal) : UIError.userRejected()
+    );
   };
 
   // Determine if fee token selector should be shown (not sponsored and has fee tokens)
@@ -2499,12 +2501,14 @@ function SendTransactionDialogWrapper({
     }
   };
 
-  const handleCancel = () => {
+  const handleCancel = (refusal?: string) => {
     // The disabled/dismissable gates commit a render late; a same-tick cancel must
     // not settle "rejected" while the signed submission proceeds and lands on chain.
     if (submittingRef.current) return;
     setOpen(false);
-    onReject(UIError.userRejected());
+    onReject(
+      refusal ? new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, refusal) : UIError.userRejected()
+    );
   };
 
   // Determine if fee token selector should be shown (not sponsored and has fee tokens)
@@ -2532,6 +2536,7 @@ function SendTransactionDialogWrapper({
         else setOpen(newOpen);
       }}
       transactions={transactions}
+      capabilities={request.data.capabilities}
       walletAddress={request.data.from}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}

@@ -1,0 +1,31 @@
+# Mutations for mutate.py. Each one swaps a piece of MixedBridge.lean for a
+# plausible bug. The text after `- ` must occur exactly once in the model;
+# `+ ` lines replace it.
+
+mutation leave the refusal out of canConfirm
+-   d.others && !(d.held || (refusal k calls).isSome)
++   d.others
+
+mutation refuse only once the account is known
+-   d.others && !(d.held || (refusal k calls).isSome)
++   d.others && !(d.held || (d.owner.isSome && (refusal k calls).isSome))
+
+mutation look only at the first call of the batch
+-   calls.flatten.find? (mixIn k)
++   (calls.take 1).flatten.find? (mixIn k)
+
+mutation look only at the call itself and not at what it forwards
+-   calls.flatten.find? (mixIn k)
++   (calls.map (List.take 1)).flatten.find? (mixIn k)
+
+mutation leave the refund networks out
+-   mixed (k r.origin) (k r.destination) || r.refunds.any fun c => mixed (k r.origin) (k c)
++   mixed (k r.origin) (k r.destination)
+
+mutation take a network that is not known as a real one
+- def mixed (a b : Kind) : Bool := (a == .real && b == .test) || (a == .test && b == .real)
++ def mixed (a b : Kind) : Bool := (a != .test && b == .test) || (a == .test && b != .test)
+
+mutation refuse only from a real network to a test one
+- def mixed (a b : Kind) : Bool := (a == .real && b == .test) || (a == .test && b == .real)
++ def mixed (a b : Kind) : Bool := a == .real && b == .test

@@ -128,21 +128,33 @@ const UNKNOWN_ROUTE = unshown(
 const isAddress = (hex: Hex): hex is Address => hex.length === 42;
 const sameBytes = (a: Hex, b: Hex) => a.toLowerCase() === b.toLowerCase();
 
+/** The order whose hash is the deposit's id, before any check of its terms. */
+function orderOfDeposit(capability: unknown, orderId: Hex): Order | undefined {
+  const data = (capability as { orderData?: unknown } | null | undefined)?.orderData;
+  if (unreadableCapability(data)) return undefined;
+  const order = orderSchema.safeParse(data).data;
+  const isOrder = order && hashStruct({ types: ORDER_TYPES, primaryType: 'Order', data: order }) === orderId;
+  return isOrder ? order : undefined;
+}
+
+/** Where the deposit's order pays out, even when its terms are not shown. */
+export function relayOrderDestination(
+  contracts: BridgeContracts,
+  capability: unknown,
+  orderId: Hex
+): number | undefined {
+  const order = orderOfDeposit(capability, orderId);
+  return order && contracts.relayByProtocolChain(order.output.chainId)?.chainId;
+}
+
 export function readRelayOrder(
   contracts: BridgeContracts,
   capability: unknown,
   deposit: RelayDeposit
 ): RelayOrder | OrderUnshown | undefined {
   if (capability === undefined) return undefined;
-  const data = (capability as { orderData?: unknown } | null)?.orderData;
-  if (unreadableCapability(data)) return MISMATCH;
-
-  const parsed = orderSchema.safeParse(data);
-  if (!parsed.success) return MISMATCH;
-  const order = parsed.data;
-  if (hashStruct({ types: ORDER_TYPES, primaryType: 'Order', data: order }) !== deposit.orderId) {
-    return MISMATCH;
-  }
+  const order = orderOfDeposit(capability, deposit.orderId);
+  if (!order) return MISMATCH;
   if (order.inputs.length !== 1) return undefined;
   const { payment } = order.inputs[0];
   const origin = contracts.chain(deposit.send.chainId)?.relay?.protocolChain;

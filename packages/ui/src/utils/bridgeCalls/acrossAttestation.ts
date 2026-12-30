@@ -125,6 +125,13 @@ const quoteSchema = z.strictObject({
   }),
 });
 
+// The id and the networks of any quote. The other fields stay as they came, for the signature check.
+const networksSchema = z.looseObject({
+  orderId: bytes32,
+  destination: z.looseObject({ token: z.looseObject({ chainId: uint }) }),
+  refundPolicy: z.looseObject({ tokens: z.array(z.looseObject({ chainId: uint })) }),
+});
+
 const capabilitySchema = z.object({
   attestation: z.object({
     scheme: z.literal('eip712'),
@@ -136,7 +143,7 @@ const capabilitySchema = z.object({
         chainId: z.number(),
         verifyingContract: z.literal(DOMAIN.verifyingContract),
       }),
-      message: quoteSchema,
+      message: z.unknown(),
     }),
     signature: z
       .string()
@@ -160,6 +167,9 @@ export type AcrossAttestedOrder = {
 const unpad = (word: Hex) => `0x${word.slice(26)}` as Address;
 const NO_ADDRESS = pad(zeroAddress);
 
+/** The networks of an order Across signed, whatever the calls, the account and the time. */
+export type AcrossSignedOrder = { orderId: Hex; destinationChainId: number; refundChainIds: number[] };
+
 export async function readAcrossAttestation(
   capability: unknown,
   calls: BridgeCall[],
@@ -168,26 +178,44 @@ export async function readAcrossAttestation(
 ): Promise<AcrossAttestedOrder | null> {
   // Input from the dapp that breaks the check reads as unverified, never as an error.
   try {
-    const parsed = unreadableCapability(capability) ? undefined : capabilitySchema.safeParse(capability).data;
-    const chainId = calls[0]?.chainId;
-    if (!parsed || chainId === undefined) return null;
-
-    const { typedData, signature } = parsed.attestation;
-    const quote = typedData.message;
+    const signed = await signedQuote(quoteSchema, capability);
+    if (!signed) return null;
+    const { quote, chainId } = signed;
     const accountWord = pad(account.toLowerCase() as Hex);
-    if (typedData.domain.chainId !== chainId) return null;
+    if (calls[0]?.chainId !== chainId) return null;
     if (quote.funding.caller !== accountWord || quote.origin.depositor !== accountWord) return null;
     if (!bindsCalls(quote.funding, calls, chainId)) return null;
     if (decodeStore(calls.at(-1)?.data)?.args[0] !== quote.orderId) return null;
     const order = orderOf(quote);
     // Across leaves the time between expiresAt and originValidUntil for the deposit to land,
     // and store() sets no deadline of its own.
-    if (!order || now >= order.expiresAt * 1000) return null;
-    if (!(await signedByAcross(quote, chainId, signature))) return null;
-    return order;
+    return order && now < order.expiresAt * 1000 ? order : null;
   } catch {
     return null;
   }
+}
+
+export async function readSignedAcrossOrder(capability: unknown): Promise<AcrossSignedOrder | null> {
+  const signed = await signedQuote(networksSchema, capability);
+  if (!signed) return null;
+  const { orderId, destination, refundPolicy } = signed.quote;
+  return {
+    orderId,
+    destinationChainId: Number(destination.token.chainId),
+    refundChainIds: refundPolicy.tokens.map(({ chainId }) => Number(chainId)),
+  };
+}
+
+async function signedQuote<T>(
+  schema: z.ZodType<T>,
+  capability: unknown
+): Promise<{ quote: T; chainId: number } | null> {
+  if (unreadableCapability(capability)) return null;
+  const attestation = capabilitySchema.safeParse(capability).data?.attestation;
+  const quote = schema.safeParse(attestation?.typedData.message).data;
+  if (!attestation || !quote) return null;
+  const { chainId } = attestation.typedData.domain;
+  return (await signedByAcross(quote, chainId, attestation.signature)) ? { quote, chainId } : null;
 }
 
 function bindsCalls({ approvals, transactions }: Quote['funding'], calls: BridgeCall[], chainId: number): boolean {
@@ -243,13 +271,13 @@ function orderOf(quote: Quote): AcrossAttestedOrder | undefined {
   };
 }
 
-async function signedByAcross(quote: Quote, chainId: number, signature: Hex): Promise<boolean> {
+async function signedByAcross(quote: unknown, chainId: number, signature: Hex): Promise<boolean> {
   try {
     const signer = await recoverTypedDataAddress({
       domain: { ...DOMAIN, chainId },
       types: QUOTE_TYPES,
       primaryType: 'Quote',
-      message: quote,
+      message: quote as Quote,
       signature,
     });
     return isAddressEqual(signer, PINNED_ACROSS_QUOTE_SIGNER);

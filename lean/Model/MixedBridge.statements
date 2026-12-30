@@ -1,0 +1,588 @@
+{
+  "format": 1,
+  "toolchain": "leanprover/lean4:v4.34.1",
+  "module": "Model.MixedBridge",
+  "declarations": [
+    {
+      "name": "MixedBridge.Call",
+      "kind": "definition",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "43992f462a0fce4bab9a6b156a4388cad14bb2ed6b364e49d853a6c2c7f42b44"
+    },
+    {
+      "name": "MixedBridge.Dialog",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.casesOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Dialog → Sort u} → (t : MixedBridge.Dialog) → ((others : Bool) → (owner : Option Nat) → (held : Bool) → motive { others := others, owner := owner, held := held }) → motive t",
+      "typeHash": "bdd9399333ccb64ad88474d5d30a550d4c08f39f159558d8d51b31fd876e97d2",
+      "valueHash": "88baeaf022e4c3dff4cacc199497b455edd8713f6e3808c542e1303bcda29722"
+    },
+    {
+      "name": "MixedBridge.Dialog.ctorIdx",
+      "kind": "definition",
+      "type": "MixedBridge.Dialog → Nat",
+      "typeHash": "e5947d17801a803f10dd0a920a565b70ce9f81d242bc6b94c0e701f9b02b120d",
+      "valueHash": "49386696177e386e8632661ef1f8871e97a30b99e1c2395610ad90fc794f36b7"
+    },
+    {
+      "name": "MixedBridge.Dialog.held",
+      "kind": "definition",
+      "type": "MixedBridge.Dialog → Bool",
+      "typeHash": "cb43759b72c8513984180fb63ca3844face36fbf4ac1a6e5031d74c1f31322cf",
+      "valueHash": "8c412414a4cc98996de4d6148b87d5cc0cec503c0b19bb37b3da834ab832e720"
+    },
+    {
+      "name": "MixedBridge.Dialog.mk",
+      "kind": "constructor",
+      "type": "Bool → Option Nat → Bool → MixedBridge.Dialog",
+      "typeHash": "378113df05dede06b3e9af6149ac57707edb22d0c1394fa7908f2a6faf1f6509",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {others : Bool} {owner : Option Nat} {held others_1 : Bool} {owner_1 : Option Nat} {held_1 : Bool}, { others := others, owner := owner, held := held } = { others := others_1, owner := owner_1, held := held_1 } → others = others_1 ∧ owner = owner_1 ∧ held = held_1",
+      "typeHash": "9cc793eadc9c6f6ef27c6415b36bd325aecf884cde53f4707c3768a11f242b46",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (others : Bool) (owner : Option Nat) (held others_1 : Bool) (owner_1 : Option Nat) (held_1 : Bool), ({ others := others, owner := owner, held := held } = { others := others_1, owner := owner_1, held := held_1 }) = (others = others_1 ∧ owner = owner_1 ∧ held = held_1)",
+      "typeHash": "0f778a6b93851ec0ae469021f378ef778664f33978f61ff39f1bb9e78a097b7a",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {others : Bool} → {owner : Option Nat} → {held others' : Bool} → {owner' : Option Nat} → {held' : Bool} → { others := others, owner := owner, held := held } = { others := others', owner := owner', held := held' } → (others = others' → owner = owner' → held = held' → P) → P",
+      "typeHash": "bea3a7ec86c525ecdb9bd9537d0b1988005e739746f5c915cc11c98419353cf7",
+      "valueHash": "0d8b9da1279064e876d80e5a145888714210d8d3154faefd2ee83692b502af04"
+    },
+    {
+      "name": "MixedBridge.Dialog.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (others : Bool) (owner : Option Nat) (held : Bool), sizeOf { others := others, owner := owner, held := held } = 1 + sizeOf others + sizeOf owner + sizeOf held",
+      "typeHash": "64693af512da713de9a10921bb505f3afa5f6326aefffcef5a8dbd9ae8dae938",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : MixedBridge.Dialog} → t = t' → MixedBridge.Dialog.noConfusionType P t t'",
+      "typeHash": "b6a086fc07b217e5b468c8e8e1fd43e8e568281e48e4ba3ffaceeb2d28bc2675",
+      "valueHash": "658c144dc77372ad36b0f139f19cd036b9951de2d48ecafad3d37ed3e5399f4f"
+    },
+    {
+      "name": "MixedBridge.Dialog.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → MixedBridge.Dialog → MixedBridge.Dialog → Sort u",
+      "typeHash": "2d2474a02051bd2f69e70f2ead33ed3a55996ad6b6d53e67e71e83d7d258920c",
+      "valueHash": "ce19fc3258933f6aec38858c2995cddb6e204b5fd4507c0f3c185408e0bef25c"
+    },
+    {
+      "name": "MixedBridge.Dialog.others",
+      "kind": "definition",
+      "type": "MixedBridge.Dialog → Bool",
+      "typeHash": "cb43759b72c8513984180fb63ca3844face36fbf4ac1a6e5031d74c1f31322cf",
+      "valueHash": "7047fb4a9ed6fb817dcffead5ee7a798ab79dff42e64834e3d45830d8e60b8e2"
+    },
+    {
+      "name": "MixedBridge.Dialog.owner",
+      "kind": "definition",
+      "type": "MixedBridge.Dialog → Option Nat",
+      "typeHash": "4eb3ddc839b389fcc06e6b8abeaaf8c33aa43cd77e1a2eb5a79a344cd37085d3",
+      "valueHash": "53629a931d4fdc62f60e7cc5aa4d1f94cc76a4e9c2c91ad3f9e0ff1222a8c2f0"
+    },
+    {
+      "name": "MixedBridge.Dialog.rec",
+      "kind": "recursor",
+      "type": "{motive : MixedBridge.Dialog → Sort u} → ((others : Bool) → (owner : Option Nat) → (held : Bool) → motive { others := others, owner := owner, held := held }) → (t : MixedBridge.Dialog) → motive t",
+      "typeHash": "ad75ab63df81f2d405dac4c55525b472e824018f6c288647f792153b317a3d38",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Dialog.recOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Dialog → Sort u} → (t : MixedBridge.Dialog) → ((others : Bool) → (owner : Option Nat) → (held : Bool) → motive { others := others, owner := owner, held := held }) → motive t",
+      "typeHash": "bdd9399333ccb64ad88474d5d30a550d4c08f39f159558d8d51b31fd876e97d2",
+      "valueHash": "fe576d85728eee0b2cd52cc03b5b5f188ee566e9dcddeaeca987804be24be8e1"
+    },
+    {
+      "name": "MixedBridge.Kind",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.casesOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (t : MixedBridge.Kind) → motive MixedBridge.Kind.real → motive MixedBridge.Kind.test → motive MixedBridge.Kind.unknown → motive t",
+      "typeHash": "197b9d4fc630a0bcd44fbaaa9ee10d77799aa320a04efa20f612acf0b29b5cc2",
+      "valueHash": "499a91e390a8d60ece88073f4cc754c3547c56b755d24ab0c75c97e8b7f9a6ac"
+    },
+    {
+      "name": "MixedBridge.Kind.ctorElim",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (ctorIdx : Nat) → (t : MixedBridge.Kind) → ctorIdx = t.ctorIdx → MixedBridge.Kind.ctorElimType ctorIdx → motive t",
+      "typeHash": "ea124be00ec774458b2c4965b71b37863bcaecaa618d9790cf210ef66cb1f843",
+      "valueHash": "2b5a8a51c2abc24d05843f515bf810e1379314c2ec980e557836150d9e270115"
+    },
+    {
+      "name": "MixedBridge.Kind.ctorElimType",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → Nat → Sort (max 1 u)",
+      "typeHash": "ae5f7eaa3672226e4e01f96b511c1e37e8cc5aedb23e037a6a8044dd3efdcda4",
+      "valueHash": "6d07268cb778b6350c721be6ec2fb6082744b78aded9e6513f7d837d011a8161"
+    },
+    {
+      "name": "MixedBridge.Kind.ctorIdx",
+      "kind": "definition",
+      "type": "MixedBridge.Kind → Nat",
+      "typeHash": "a70bf7dec0a100e5f8096b608699686fdbd2c1000eccc5ededdea57849597729",
+      "valueHash": "6bb6f03ef795928593cef858f9272e9441de961d3e128f419e36b1d5c9deb08a"
+    },
+    {
+      "name": "MixedBridge.Kind.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort v✝} → {x y : MixedBridge.Kind} → x = y → MixedBridge.Kind.noConfusionType P x y",
+      "typeHash": "e6df9b77cc903560b4667e870ec433ee5f494c0ba1bc08effc767050b408f6c7",
+      "valueHash": "731102338213a789d583a0429854af55bf0a0841e87d5b98bc63c1ca7be300ad"
+    },
+    {
+      "name": "MixedBridge.Kind.noConfusionType",
+      "kind": "definition",
+      "type": "Sort v✝ → MixedBridge.Kind → MixedBridge.Kind → Sort v✝",
+      "typeHash": "c1e39a09d90f11aa3d0f6f4fe2375227837b0e64ea2200a0a93bf6eef83eeb78",
+      "valueHash": "db9fd0638a53b47319227081f07b08e39bf190a43bc961275a5aab723f2787fb"
+    },
+    {
+      "name": "MixedBridge.Kind.ofNat",
+      "kind": "definition",
+      "type": "Nat → MixedBridge.Kind",
+      "typeHash": "a1e2f51e27a42b09c0ecd8c68eca19b3537096855410659ed912f7f0bcff65de",
+      "valueHash": "c5378f3788550082090bcf3d096c3c9b80279793e57527391a556aea80a18179"
+    },
+    {
+      "name": "MixedBridge.Kind.ofNat_ctorIdx",
+      "kind": "theorem",
+      "type": "∀ (x : MixedBridge.Kind), MixedBridge.Kind.ofNat x.ctorIdx = x",
+      "typeHash": "da7ece2d4f832eff43e57f89c7046c9946a7f679510eb27232d1e9061be40184",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.real",
+      "kind": "constructor",
+      "type": "MixedBridge.Kind",
+      "typeHash": "b6f6b7a485ae94d39d37ebf289b8c4af195779cff6cb5466f506853b14a9ff03",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.real.elim",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (t : MixedBridge.Kind) → t.ctorIdx = 0 → motive MixedBridge.Kind.real → motive t",
+      "typeHash": "2715df8b8242929f493f68d0229fc35a287113df62220b9f33261fa0388a4d6c",
+      "valueHash": "f8d986bbef1dc4fa4aaf5c69572432f24f2bc54e36cb98b5370668fd2a015489"
+    },
+    {
+      "name": "MixedBridge.Kind.real.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf MixedBridge.Kind.real = 1",
+      "typeHash": "b112b23a0ba4f6af59761dc8706c5b3011651d340341fc1599a7a30257126532",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.rec",
+      "kind": "recursor",
+      "type": "{motive : MixedBridge.Kind → Sort u} → motive MixedBridge.Kind.real → motive MixedBridge.Kind.test → motive MixedBridge.Kind.unknown → (t : MixedBridge.Kind) → motive t",
+      "typeHash": "b54d173c5ed0a4bd125680929204cf58a65e810b7aa82e7bff8b818ac53d0250",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.recOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (t : MixedBridge.Kind) → motive MixedBridge.Kind.real → motive MixedBridge.Kind.test → motive MixedBridge.Kind.unknown → motive t",
+      "typeHash": "197b9d4fc630a0bcd44fbaaa9ee10d77799aa320a04efa20f612acf0b29b5cc2",
+      "valueHash": "499a91e390a8d60ece88073f4cc754c3547c56b755d24ab0c75c97e8b7f9a6ac"
+    },
+    {
+      "name": "MixedBridge.Kind.test",
+      "kind": "constructor",
+      "type": "MixedBridge.Kind",
+      "typeHash": "b6f6b7a485ae94d39d37ebf289b8c4af195779cff6cb5466f506853b14a9ff03",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.test.elim",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (t : MixedBridge.Kind) → t.ctorIdx = 1 → motive MixedBridge.Kind.test → motive t",
+      "typeHash": "181d159f938f3bf16ae20e4fb648f4d051fbb14c18c15d8aff9fa3512665a4ef",
+      "valueHash": "621041546298adc2e1d29a8505e1be7d5c13bf8f7aa1ad0a45100bb8f5f63009"
+    },
+    {
+      "name": "MixedBridge.Kind.test.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf MixedBridge.Kind.test = 1",
+      "typeHash": "b81ccf0cd9487ba0b0b171679234143977522febc2a847a787a92cf953612c76",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.unknown",
+      "kind": "constructor",
+      "type": "MixedBridge.Kind",
+      "typeHash": "b6f6b7a485ae94d39d37ebf289b8c4af195779cff6cb5466f506853b14a9ff03",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kind.unknown.elim",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Kind → Sort u} → (t : MixedBridge.Kind) → t.ctorIdx = 2 → motive MixedBridge.Kind.unknown → motive t",
+      "typeHash": "b831717bc1b1bb057acb653cccdf274fa260d30d842d5520f2ccf26ffc1e6de4",
+      "valueHash": "c02b1fb1a917d70753b045ab3b8dec5048dfed7fa33c10ad20886e4b3b0a6b54"
+    },
+    {
+      "name": "MixedBridge.Kind.unknown.sizeOf_spec",
+      "kind": "theorem",
+      "type": "sizeOf MixedBridge.Kind.unknown = 1",
+      "typeHash": "c21355d0ab798b94ff51619e63b4d1f5d11d69d9ed11cdb78200f2c3022cce02",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Kinds",
+      "kind": "definition",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": "836741bad3aaeba4f47103965d4f4901542aa4f9daed38dd6ce4a8a8decbe660"
+    },
+    {
+      "name": "MixedBridge.Mixes",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds → MixedBridge.Route → Prop",
+      "typeHash": "2ff293e7c1c3107e2fd16e51ed64c93c4e8847872e6a61829c928eb25360cdb7",
+      "valueHash": "b05a1fee8a49c35f7b9cfa1aef138484663a73837ecf5210baa9d0b9e54892d2"
+    },
+    {
+      "name": "MixedBridge.Route",
+      "kind": "inductive",
+      "type": "Type",
+      "typeHash": "7051ab654d793c216d744f7920d98d672357a0efa67248ee75d146d668f60997",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.casesOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Route → Sort u} → (t : MixedBridge.Route) → ((origin destination : Nat) → (refunds : List Nat) → motive { origin := origin, destination := destination, refunds := refunds }) → motive t",
+      "typeHash": "2354190951137ba7df86a44cf2a9e2be6ead3e743a12a91966543b72919efcef",
+      "valueHash": "a4bf0cac131d4937ded5926aafb3ef8828347cbc129f7c2ae4922ff1bd3530d6"
+    },
+    {
+      "name": "MixedBridge.Route.ctorIdx",
+      "kind": "definition",
+      "type": "MixedBridge.Route → Nat",
+      "typeHash": "4cde93c8d27379a19a907eba8e333213afb20bd3ddd820bd85c7aec66bf6924a",
+      "valueHash": "5b137d5103a257a9354581ba4d25866ef795041575698dc55e9f9010800f3c34"
+    },
+    {
+      "name": "MixedBridge.Route.destination",
+      "kind": "definition",
+      "type": "MixedBridge.Route → Nat",
+      "typeHash": "66e46c985e187285fd872e6d4c70c21da64c0223d55696e22fc013b3bb8557ba",
+      "valueHash": "c3de301f9dc325103594abdd11f6c48835660642270894a55d4ae401b73ec108"
+    },
+    {
+      "name": "MixedBridge.Route.mk",
+      "kind": "constructor",
+      "type": "Nat → Nat → List Nat → MixedBridge.Route",
+      "typeHash": "7711bec5c31b6e548b7f2e1e7abd378950c14c1d9053ec524e96f81ec69669b4",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.mk.inj",
+      "kind": "theorem",
+      "type": "∀ {origin destination : Nat} {refunds : List Nat} {origin_1 destination_1 : Nat} {refunds_1 : List Nat}, { origin := origin, destination := destination, refunds := refunds } = { origin := origin_1, destination := destination_1, refunds := refunds_1 } → origin = origin_1 ∧ destination = destination_1 ∧ refunds = refunds_1",
+      "typeHash": "fba11d9465849be4bb4d564594aecdf851283b971b987adab68dba138ecb0efe",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.mk.injEq",
+      "kind": "theorem",
+      "type": "∀ (origin destination : Nat) (refunds : List Nat) (origin_1 destination_1 : Nat) (refunds_1 : List Nat), ({ origin := origin, destination := destination, refunds := refunds } = { origin := origin_1, destination := destination_1, refunds := refunds_1 }) = (origin = origin_1 ∧ destination = destination_1 ∧ refunds = refunds_1)",
+      "typeHash": "b633f541b6aeb3dbbed636c470656a15a509b10c69d2f9311bd8afd7f9d67c14",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.mk.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {origin destination : Nat} → {refunds : List Nat} → {origin' destination' : Nat} → {refunds' : List Nat} → { origin := origin, destination := destination, refunds := refunds } = { origin := origin', destination := destination', refunds := refunds' } → (origin = origin' → destination = destination' → refunds = refunds' → P) → P",
+      "typeHash": "c38bf56e09f96d58bb5b3a8e4782a5e3c0bbb31c5b681465ea8262921197ada8",
+      "valueHash": "1b6b5e8fda15156f56ef4cf3b5c6f5bed37c6501685b66f3f5b6df4fce37aa0a"
+    },
+    {
+      "name": "MixedBridge.Route.mk.sizeOf_spec",
+      "kind": "theorem",
+      "type": "∀ (origin destination : Nat) (refunds : List Nat), sizeOf { origin := origin, destination := destination, refunds := refunds } = 1 + sizeOf origin + sizeOf destination + sizeOf refunds",
+      "typeHash": "549c7af01f29e5d6b63b0e6b67999285068115e4ba877ac6c11f107440f3d906",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.noConfusion",
+      "kind": "definition",
+      "type": "{P : Sort u} → {t t' : MixedBridge.Route} → t = t' → MixedBridge.Route.noConfusionType P t t'",
+      "typeHash": "3dc9f15e14b219f73083d320316df106c10c490dd64df4cc784fb92ecc1a8898",
+      "valueHash": "60ee1fa364567b8ccd8e153f3678659c1a7f44a2fe10a77b23f58e1de8411ca1"
+    },
+    {
+      "name": "MixedBridge.Route.noConfusionType",
+      "kind": "definition",
+      "type": "Sort u → MixedBridge.Route → MixedBridge.Route → Sort u",
+      "typeHash": "2fe7c56fc78b091625d1ba70b088e7109efa6588b91cb432251f09f0ba292b4e",
+      "valueHash": "02151a2dbe45118712949773fb32d54f57b64a88f62e3ccb8f85dc0eb5930311"
+    },
+    {
+      "name": "MixedBridge.Route.origin",
+      "kind": "definition",
+      "type": "MixedBridge.Route → Nat",
+      "typeHash": "66e46c985e187285fd872e6d4c70c21da64c0223d55696e22fc013b3bb8557ba",
+      "valueHash": "b1852e68bc32b72c5c62105d271249c85646381448edaf5f2957b0f68e156d80"
+    },
+    {
+      "name": "MixedBridge.Route.rec",
+      "kind": "recursor",
+      "type": "{motive : MixedBridge.Route → Sort u} → ((origin destination : Nat) → (refunds : List Nat) → motive { origin := origin, destination := destination, refunds := refunds }) → (t : MixedBridge.Route) → motive t",
+      "typeHash": "a212815cbe140454c221bfc256396b810819b4184b4e0b4bb0a2144f94f0dc78",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.Route.recOn",
+      "kind": "definition",
+      "type": "{motive : MixedBridge.Route → Sort u} → (t : MixedBridge.Route) → ((origin destination : Nat) → (refunds : List Nat) → motive { origin := origin, destination := destination, refunds := refunds }) → motive t",
+      "typeHash": "2354190951137ba7df86a44cf2a9e2be6ead3e743a12a91966543b72919efcef",
+      "valueHash": "45b97452984e704141ac5c61ac46faf3777bf33adfc7a737e457ad1bed34a8de"
+    },
+    {
+      "name": "MixedBridge.Route.refunds",
+      "kind": "definition",
+      "type": "MixedBridge.Route → List Nat",
+      "typeHash": "f11042015ec7231a646159b44aefe3738c5b24e3a5c726528797b5b5461943a3",
+      "valueHash": "f6a36751bfccca774c4705614805d28dd65caa2ffff15bcdfff5e3485ada6f33"
+    },
+    {
+      "name": "MixedBridge.canConfirm",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds → MixedBridge.Dialog → List MixedBridge.Call → Bool",
+      "typeHash": "c12fae8aac0d9019b3bb6a0992c2a2a00bd664d1084ce7ecb73b2b61bcf9fb72",
+      "valueHash": "cce32f5af48994ff554444be7d44bcf181a463a35087539339ea7b4460080672"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqDialog",
+      "kind": "definition",
+      "type": "DecidableEq MixedBridge.Dialog",
+      "typeHash": "ae5fce2ece3ddf63bc374085ea5b449eb052d4f7832a5f139e6737b1414a79ec",
+      "valueHash": "c1dc67f3c6b08056375f5b66330dbb4a7b543ddce905f25a6dddfad46f44217f"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqDialog.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : MixedBridge.Dialog) → Decidable (x = x_1)",
+      "typeHash": "a0cc8a836ec8b185774f4f2a7e54653df1fec8a6cd1f407af931d9ea28597131",
+      "valueHash": "317bd1f0b31373b2632428ce92eb76a3b8d7cb5057fe4f74f87b694d7b6167d3"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqDialog.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : MixedBridge.Dialog → MixedBridge.Dialog → Sort u_1) → (x x_1 : MixedBridge.Dialog) → ((a : Bool) → (a_1 : Option Nat) → (a_2 b : Bool) → (b_1 : Option Nat) → (b_2 : Bool) → motive { others := a, owner := a_1, held := a_2 } { others := b, owner := b_1, held := b_2 }) → motive x x_1",
+      "typeHash": "70cfa14fbc9dd4e49612a062c5ef6eb869bb9da48a6cdb97eb766a822f5b8356",
+      "valueHash": "2654c58addce7a18927bce65baf5d83199040ae27e7dde12983f42ed20ed031b"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqKind",
+      "kind": "definition",
+      "type": "DecidableEq MixedBridge.Kind",
+      "typeHash": "f8ec619454d7e47789d95ab0cb6e1777090eb6e10432e23ba319eba02565a3fb",
+      "valueHash": "3a675e26336da8c122ee280e4f1928ca4251519048298f995b1c6c7a6e3bdea3"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqRoute",
+      "kind": "definition",
+      "type": "DecidableEq MixedBridge.Route",
+      "typeHash": "83c5fc915a04d1e3bfb496673a003d737f16f340a729d4eee1171485c8652adb",
+      "valueHash": "d6099629bb3a3e7d7da115449ecbb87f47eca0b1c54778c454dcd5945c797cf9"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqRoute.decEq",
+      "kind": "definition",
+      "type": "(x x_1 : MixedBridge.Route) → Decidable (x = x_1)",
+      "typeHash": "dd3763b36f664dd450d6c081accdb24466356cd41768ef7c02f1464c5410aae4",
+      "valueHash": "e0b0d53a157d9c609cfa3c7f51bab2b3f04ceed030bd08025353a865d1603d13"
+    },
+    {
+      "name": "MixedBridge.instDecidableEqRoute.decEq.match_1",
+      "kind": "definition",
+      "type": "(motive : MixedBridge.Route → MixedBridge.Route → Sort u_1) → (x x_1 : MixedBridge.Route) → ((a a_1 : Nat) → (a_2 : List Nat) → (b b_1 : Nat) → (b_2 : List Nat) → motive { origin := a, destination := a_1, refunds := a_2 } { origin := b, destination := b_1, refunds := b_2 }) → motive x x_1",
+      "typeHash": "4382281845972fd441e46c4322469776328d4b3708987b8e5f3365b9431ebe87",
+      "valueHash": "17f5c1f5f980b113bda25ef597ecb921c66c53fc1bf0857b7ec01f52963169b8"
+    },
+    {
+      "name": "MixedBridge.instDecidableMixes",
+      "kind": "definition",
+      "type": "(k : MixedBridge.Kinds) → (r : MixedBridge.Route) → Decidable (MixedBridge.Mixes k r)",
+      "typeHash": "9aa7208cee9e2efa12105cd5f57ae7edb5fa61d8e83a66b9118dccc617e474ed",
+      "valueHash": "3839804748e5294f3fb14879716a3cf773e7ae3131195982aadfaf5495f2ac61"
+    },
+    {
+      "name": "MixedBridge.instReprDialog",
+      "kind": "definition",
+      "type": "Repr MixedBridge.Dialog",
+      "typeHash": "07ed419a122d40abaf8788a880d938d7d7454b1b08d3503a38263832f1a3dff7",
+      "valueHash": "0027eda3bea9ee226e7c919152e7627eaad7a90d45d3fe4c011005d70f28bf45"
+    },
+    {
+      "name": "MixedBridge.instReprDialog.repr",
+      "kind": "definition",
+      "type": "MixedBridge.Dialog → Nat → Format",
+      "typeHash": "dd520016a389331bb31ce87ee70296555d33ffd8d898147bd479cc51ecd1c99f",
+      "valueHash": "d5b6cd5e7b99d184ea1653454c8835918c428855405ec718020bfeb4d136709f"
+    },
+    {
+      "name": "MixedBridge.instReprKind",
+      "kind": "definition",
+      "type": "Repr MixedBridge.Kind",
+      "typeHash": "f872a658048d14b1dc3ecdc50f72719f8da50910400d277e74a20de615236f40",
+      "valueHash": "1d344d0a1f46eac23e730df0ad2d82c63c8fb47256ec53aa0bc55c75ecb4d143"
+    },
+    {
+      "name": "MixedBridge.instReprKind.repr",
+      "kind": "definition",
+      "type": "MixedBridge.Kind → Nat → Format",
+      "typeHash": "c4e78819026d442abe3c9f0cb3aa092708e41f822a73054f2605c036f19789f0",
+      "valueHash": "91101eb9176efa52dd4168f33c551318b4fb7987296788856673bfe9d8627330"
+    },
+    {
+      "name": "MixedBridge.instReprKind.repr.match_1",
+      "kind": "definition",
+      "type": "(motive : MixedBridge.Kind → Sort u_1) → (x : MixedBridge.Kind) → (Unit → motive MixedBridge.Kind.real) → (Unit → motive MixedBridge.Kind.test) → (Unit → motive MixedBridge.Kind.unknown) → motive x",
+      "typeHash": "0805ea22ad1355022181f5fcd3a58e615b7f09d90db6e9634bae73ef10552629",
+      "valueHash": "e37ffda9a0463a87601f1715efc89bcc31e52165b74048816f9f885efc4d6857"
+    },
+    {
+      "name": "MixedBridge.instReprRoute",
+      "kind": "definition",
+      "type": "Repr MixedBridge.Route",
+      "typeHash": "809c82b1597b9d03588627008b4c38bfe8fd09f950b0da72072b771735cedc06",
+      "valueHash": "2c82cbe828acdc6dc5e1a34cb5bf168db20372e25560bfd6c679f8c7567cde98"
+    },
+    {
+      "name": "MixedBridge.instReprRoute.repr",
+      "kind": "definition",
+      "type": "MixedBridge.Route → Nat → Format",
+      "typeHash": "e260129a22b7bb6499ff1fb7bca83426047310778899c60ab98d00d515b9a33e",
+      "valueHash": "b899cfb10e614e9f9369eb6f84ef5afb4b9308e4ccc1553abc8a8e09f5c0eae9"
+    },
+    {
+      "name": "MixedBridge.kinds",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds",
+      "typeHash": "79df110553082f51d7cf0f54eb8b8a9dead25a321f0cce4a81c9d33011cecf8c",
+      "valueHash": "5c12fc8f2ea9eb2d790ea7476f0e2ba669f84c269faafb83e640bbf8890b489b"
+    },
+    {
+      "name": "MixedBridge.mixIn",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds → MixedBridge.Route → Bool",
+      "typeHash": "a8ea32dd09dd47e3805b56242f391628d93b1d4b36381d6c2ccfb1b540f12708",
+      "valueHash": "08595c86cc0609147820061fcf32d72a7e6c5117c8860294d9792ab61be719b9"
+    },
+    {
+      "name": "MixedBridge.mixIn_iff",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (r : MixedBridge.Route), k r.origin ≠ MixedBridge.Kind.unknown → (MixedBridge.mixIn k r = true ↔ MixedBridge.Mixes k r)",
+      "typeHash": "ff81840951d3417a6d7ef5215f63b6adbbb749ee154f7595371a78dcfa388565",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.mixed",
+      "kind": "definition",
+      "type": "MixedBridge.Kind → MixedBridge.Kind → Bool",
+      "typeHash": "c39381c3423c1b8cad07694c914abae42451a6277cd645280f1db215dd641a37",
+      "valueHash": "7b9c306a0fe21486fb280ddf1e028c88c51e4c2d71e6b064dcffdb32519b456e"
+    },
+    {
+      "name": "MixedBridge.mixed_never_confirms",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (d : MixedBridge.Dialog) (calls : List MixedBridge.Call) (r : MixedBridge.Route) (c : MixedBridge.Call), c ∈ calls → r ∈ c → k r.origin ≠ MixedBridge.Kind.unknown → MixedBridge.Mixes k r → MixedBridge.canConfirm k d calls = false",
+      "typeHash": "ba3ff3c2b17198f9e01074386149efa513e303685ab518a634db9fe7f02c9230",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.networks",
+      "kind": "definition",
+      "type": "MixedBridge.Route → List Nat",
+      "typeHash": "8b84c8673b12d349db77a4724bcc318eb0b3bc1c813685cfdbc0508d5fa05060",
+      "valueHash": "9c806bb7bd87c065e90d1ce22c1249c9d0b03eaba473ed1f6b222264bc75892e"
+    },
+    {
+      "name": "MixedBridge.order_free",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (a b : List MixedBridge.Call), a.Perm b → (MixedBridge.refusal k a).isSome = (MixedBridge.refusal k b).isSome",
+      "typeHash": "30047be1431f5f15a2a1c1b9644e12f17828560fb5857c70f0ac851f77750c16",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.originsKnown",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds → List MixedBridge.Call → Prop",
+      "typeHash": "db511ae0c00e649a184de1823f928f77614080fef01f4b6b215fbb0d53926045",
+      "valueHash": "ff92eb403b7eb5c96fafc8bf09b52bbfa495ca72aa061437408a840bca19d5a0"
+    },
+    {
+      "name": "MixedBridge.others_unchanged",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (d : MixedBridge.Dialog) (calls : List MixedBridge.Call), d.held = false → MixedBridge.originsKnown k calls → (∀ (r : MixedBridge.Route), r ∈ calls.flatten → ¬MixedBridge.Mixes k r) → MixedBridge.canConfirm k d calls = d.others",
+      "typeHash": "7d61a5ada91fba336cf8835b9afc1b0f03a53c3c10285f39d09ae5d5c408b0b3",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.refusal",
+      "kind": "definition",
+      "type": "MixedBridge.Kinds → List MixedBridge.Call → Option MixedBridge.Route",
+      "typeHash": "373712176de3cf0360fab601098ed96f3575e0019e946387e94edf481441b635",
+      "valueHash": "7b8ed6431e78bfc53771a9690f31a2f44487a32b3f9b3655e1279dbf957411a5"
+    },
+    {
+      "name": "MixedBridge.refusal_some",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (calls : List MixedBridge.Call), (MixedBridge.refusal k calls).isSome = true ↔ ∃ r, r ∈ calls.flatten ∧ MixedBridge.mixIn k r = true",
+      "typeHash": "4ed9f1fab309efbf553c2f5dec2b436bd9cc979625f8dd1ec87e2ddbb41cede1",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.routes",
+      "kind": "definition",
+      "type": "List MixedBridge.Route",
+      "typeHash": "baba3db58671d56ee474a54857575fe1c46d4d6bb1bc2e401357c6b210d4b8bd",
+      "valueHash": "1a1518a576400d20d604f5f39feafb849a90658e677cf22c17f146912d381d42"
+    },
+    {
+      "name": "MixedBridge.same_kind_not_mixed",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (r : MixedBridge.Route) (x : MixedBridge.Kind), (∀ (c : Nat), c ∈ MixedBridge.networks r → k c = x) → ¬MixedBridge.Mixes k r",
+      "typeHash": "2287b7b23d32b24ad0c5b1605ec04521b940afcea6d6ca3e8eb7c2fff45a6fdb",
+      "valueHash": null
+    },
+    {
+      "name": "MixedBridge.unknown_never_mixes",
+      "kind": "theorem",
+      "type": "∀ (k : MixedBridge.Kinds) (r : MixedBridge.Route) (c : Nat), k c = MixedBridge.Kind.unknown → (MixedBridge.Mixes k { origin := r.origin, destination := r.destination, refunds := c :: r.refunds } ↔ MixedBridge.Mixes k r)",
+      "typeHash": "2b191736998a616637dc857620bd1f9662a64b16d3bfac271536dfcfb6969d95",
+      "valueHash": null
+    }
+  ]
+}

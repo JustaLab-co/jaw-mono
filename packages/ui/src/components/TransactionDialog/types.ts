@@ -56,7 +56,8 @@ export interface TransactionDialogProps {
 
   // Actions
   onConfirm: () => Promise<void>;
-  onCancel: () => void;
+  /** `refusal` is set when this screen refused the request: answer the app with it, not with a rejection. */
+  onCancel: (refusal?: string) => void;
   isProcessing: boolean;
   /**
    * The transaction was sent: the dialog shows the success tick under "Transaction submitted"

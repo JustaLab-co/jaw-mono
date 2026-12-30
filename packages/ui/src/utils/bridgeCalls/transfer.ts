@@ -1,4 +1,3 @@
-import { TESTNET_CHAINS } from '@jaw.id/core';
 import { formatUnits, getAddress, isAddressEqual, type Address } from 'viem';
 import { groupNumber } from '../displayFormat';
 import type { AcrossDeposit, AcrossOrder } from './across';
@@ -34,8 +33,6 @@ export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across',
 const notThisAccount = (who: string, address: Address) => `${who} is not this account: ${getAddress(address)}.`;
 const unknownChain = (id: number) =>
   `This screen does not know chain ${id} and cannot confirm that the recipient there is this account. Check it before you confirm.`;
-const unknownRoute = (from: ChainLabel, to: ChainLabel) =>
-  `This screen does not recognize a route between ${from.name} and ${to.name}, so its terms are not shown.`;
 const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
@@ -86,7 +83,7 @@ function acrossTransfer(
 
   const origin = labelOf(contracts, deposit.send.chainId);
   const destination = labelOf(contracts, deposit.destinationChainId);
-  const read: TransferRead = {
+  return {
     transfer: {
       provider: deposit.provider,
       send: deposit.send,
@@ -98,7 +95,6 @@ function acrossTransfer(
     },
     notices,
   };
-  return sameKindOnly(contracts, read, [deposit.destinationChainId]);
 }
 
 function relayTransfer(
@@ -184,7 +180,7 @@ function verifiedOrderTransfer(
     accountDetail(`Refund on ${labelOf(contracts, chainId).name}`, to, account)
   );
   const destination = labelOf(contracts, terms.destinationChainId);
-  const read: TransferRead = {
+  return {
     transfer: {
       provider: deposit.provider,
       send: deposit.send,
@@ -200,21 +196,6 @@ function verifiedOrderTransfer(
       ],
     },
     notices,
-  };
-  return sameKindOnly(contracts, read, [terms.destinationChainId, ...terms.refunds.map(({ chainId }) => chainId)]);
-}
-
-const isTestnet = (chainId: number) => TESTNET_CHAINS.some(({ id }) => id === chainId);
-
-// A route between a main network and a test network shows what is sent and a notice, not its terms.
-// A chain the table lacks has its own notice.
-function sameKindOnly(contracts: BridgeContracts, read: TransferRead, chainIds: number[]): TransferRead {
-  const { provider, send, origin } = read.transfer;
-  const other = chainIds.find((id) => contracts.chain(id) && isTestnet(id) !== isTestnet(send.chainId));
-  if (other === undefined) return read;
-  return {
-    transfer: { provider, send, origin, details: [] },
-    notices: [...read.notices, unknownRoute(origin, labelOf(contracts, other))],
   };
 }
 
