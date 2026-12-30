@@ -22,9 +22,6 @@ export type Token =
 export type TokenRef = { chainId: number; address: Address };
 export type TokenAmount = { chainId: number; amount: bigint; token: Token };
 
-/** Taken out of a transfer and paid to `recipient`. */
-export type PaidFee = { amount: TokenAmount; recipient: Address };
-
 /** What arrives: at least this amount. */
 export type Received = { kind: 'minimum'; amount: TokenAmount };
 

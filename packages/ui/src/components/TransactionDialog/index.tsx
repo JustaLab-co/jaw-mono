@@ -198,7 +198,7 @@ export const TransactionDialog = ({
     quoteChecked &&
     !lifiBlocked;
   const transfer = bridge?.transfer;
-  const bridgeDetails = transfer?.details ?? bridge?.details ?? [];
+  const bridgeDetails = transfer?.details ?? (bridge?.fees ? [bridge.fees] : []);
   const title = screenTitle({
     transfer: !!transfer,
     nativeSend: isNativeSend,

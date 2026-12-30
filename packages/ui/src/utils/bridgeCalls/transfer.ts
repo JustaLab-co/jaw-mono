@@ -8,10 +8,9 @@ import type { BridgeChain } from './contracts';
 import type { RelayDeposit, RelaySwap } from './relay';
 import type { OrderUnshown, RelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
-import { pinnedSymbol, tokenAmount, type BridgeProvider, type PaidFee, type Received, type TokenAmount } from './view';
+import { tokenAmount, type BridgeProvider, type Received, type TokenAmount } from './view';
 
-/** `note` is a small line under the value. */
-export type Detail = { label: string; value: string; copy?: string; note?: string };
+export type Detail = { label: string; value: string; copy?: string };
 
 export type ChainLabel = Pick<BridgeChain, 'name' | 'nativeSymbol'>;
 
@@ -29,9 +28,7 @@ export type BridgeTransfer = {
 };
 
 /** `otherFees` go to addresses other than JAW. Left out when the terms are not shown. */
-export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFees?: PaidFee[] };
-
-export const UNVERIFIED_TOKEN = 'Unverified token.';
+export type TransferRead = { transfer: BridgeTransfer; notices: string[]; otherFees?: TokenAmount[] };
 
 export const PROVIDER_NAME: Record<BridgeProvider, string> = { across: 'Across', relay: 'Relay', lifi: 'LI.FI' };
 
@@ -44,21 +41,15 @@ const hiddenTerms = (provider: BridgeProvider) =>
   `${PROVIDER_NAME[provider]} keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.`;
 const orderDetail = (id: string): Detail => ({ label: 'Order', value: `${id.slice(0, 6)}…${id.slice(-4)}`, copy: id });
 
-/**
- * The fee row of one deposit among several. No column names its chain or its token there, so the row does, with the
- * address of a token outside the table.
- */
-export function stepFeeDetail(contracts: BridgeContracts, { amount, recipient }: PaidFee, step: number): Detail {
-  const { chainId, token } = amount;
-  const address = token.known ? '' : ` (${getAddress(token.address)})`;
-  const to = getAddress(recipient);
-  return {
-    label: `Fee in step ${step}`,
-    value: `${amountText(amount)}${address} on ${labelOf(contracts, chainId).name} to ${to}`,
-    copy: to,
-    note:
-      !token.known && token.unverified && pinnedSymbol(contracts, chainId, token.symbol) ? UNVERIFIED_TOKEN : undefined,
-  };
+/** One line with the total of the fees, across chains. Only pinned tokens of one symbol add up; otherwise none. */
+export function feeTotal(fees: TokenAmount[]): Detail | undefined {
+  const tokens = fees.flatMap(({ token }) => (token.known ? [token] : []));
+  if (fees.length === 0 || tokens.length < fees.length) return undefined;
+  if (tokens.some(({ symbol }) => symbol !== tokens[0].symbol)) return undefined;
+  // The same coin can have other decimals on another chain, as USDC does on BNB Chain.
+  const decimals = Math.max(...tokens.map((token) => token.decimals));
+  const amount = fees.reduce((sum, fee, at) => sum + fee.amount * 10n ** BigInt(decimals - tokens[at].decimals), 0n);
+  return { label: 'Bridge fees', value: amountText({ amount, token: { ...tokens[0], decimals } }) };
 }
 
 export function transferOf(
@@ -83,7 +74,7 @@ function acrossTransfer(
   account: Address
 ): TransferRead {
   const fee = deposit.provider === 'across' ? deposit.fee : undefined;
-  const acrossFees = fee && !fee.jaw ? [fee] : [];
+  const acrossFees = fee && !fee.jaw ? [fee.amount] : [];
   const notices: string[] = [];
   // On a chain the table lacks, the same address may not be this account, so it is never called that.
   const knownChain = contracts.chain(deposit.destinationChainId) !== undefined;

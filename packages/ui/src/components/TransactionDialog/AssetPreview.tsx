@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ethAddress, formatUnits, zeroAddress } from 'viem';
 import { ArrowDownLeft, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { AssetDelta, formatAssetAmount } from '../../utils/assetPreview';
-import { UNVERIFIED_TOKEN, type BridgeTransfer, type ChainLabel } from '../../utils/bridgeCalls/transfer';
+import type { BridgeTransfer, ChainLabel } from '../../utils/bridgeCalls/transfer';
 import { pinnedSymbol, pinnedToken, type Received, type Token, type TokenAmount } from '../../utils/bridgeCalls/view';
 import type { BridgeContracts } from '../../utils/bridgeCalls/table';
 import { useChainIcons } from '../../hooks/useChainIcons';
@@ -153,9 +153,7 @@ function AssetRow({
         )}
         {usd > 0 && <span className="text-muted-foreground text-body-xs">{formatUsd(usd)}</span>}
       </div>
-      {lookalike && (
-        <span className="text-muted-foreground text-body-xs basis-full text-right">{UNVERIFIED_TOKEN}</span>
-      )}
+      {lookalike && <span className="text-muted-foreground text-body-xs basis-full text-right">{LOOKALIKE}</span>}
     </div>
   );
 }
@@ -242,6 +240,8 @@ function DeltaColumn({
 }
 
 const SIMULATED_ONLY = 'Simulated, not guaranteed.';
+
+const LOOKALIKE = 'Unverified token.';
 
 // An unknown token has no decimals to scale by, so it gets no delta and PlainRow shows base units.
 const sentDeltas = ({ amount, token }: TokenAmount): AssetDelta[] =>

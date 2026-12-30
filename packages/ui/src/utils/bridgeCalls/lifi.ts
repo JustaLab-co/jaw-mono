@@ -13,15 +13,7 @@ import { PERMIT2_ADDRESS } from '../allowances';
 import { isPinnedHandler, leavesFillWindow } from './across';
 import { JAW_FEE_RECIPIENT } from './contracts';
 import type { BridgeContracts } from './table';
-import {
-  callValue,
-  tokenAmount,
-  type BridgeCall,
-  type PaidFee,
-  type Received,
-  type TokenAmount,
-  type Unreadable,
-} from './view';
+import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
 
 // The diamond calls the MCP server builds: GenericSwapFacetV3's ERC-20 to ERC-20 swaps, and the AcrossV4 and
 // PolymerCCTP bridges after a swap. Every other call to the diamond is unreadable.
@@ -73,7 +65,7 @@ export type LifiSwap = {
   receive: Received;
   receiver: Address;
   /** Paid on this chain to addresses other than JAW. */
-  otherFees: PaidFee[];
+  otherFees: TokenAmount[];
 };
 
 /** A bridge through LI.FI's diamond, after a swap on this chain. Polymer has no fill deadline. */
@@ -88,7 +80,7 @@ export type LifiBridge = {
   refundTo: Address;
   fillDeadline?: number;
   /** Paid on the chain it starts on to addresses other than JAW. */
-  otherFees: PaidFee[];
+  otherFees: TokenAmount[];
 };
 
 const UNREADABLE: Unreadable = { kind: 'unreadable', what: 'LI.FI call' };
@@ -154,11 +146,11 @@ function pulledFrom(steps: readonly Step[], all: boolean): { token: Address; amo
   return { token, amount: pulled.reduce((sum, s) => sum + s.fromAmount, 0n) };
 }
 
-function otherFeesOf(contracts: BridgeContracts, chainId: number, steps: readonly Step[]): PaidFee[] {
+function otherFeesOf(contracts: BridgeContracts, chainId: number, steps: readonly Step[]): TokenAmount[] {
   return steps
     .flatMap(({ callData }) => feesIn(callData))
     .filter(({ recipient }) => !isAddressEqual(recipient, JAW_FEE_RECIPIENT))
-    .map(({ token, recipient, amount }) => ({ amount: tokenAmount(contracts, chainId, token, amount), recipient }));
+    .map(({ token, amount }) => tokenAmount(contracts, chainId, token, amount));
 }
 
 // Most steps are exchange calls, which pay no fee this screen reads. Extra bytes do not stop a fee from being paid, so

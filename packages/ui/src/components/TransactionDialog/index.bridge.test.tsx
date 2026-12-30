@@ -589,28 +589,22 @@ describe('TransactionDialog with two bridge deposits', () => {
   const detailsButton = (root: HTMLElement) =>
     [...root.querySelectorAll('button')].find((button) => button.textContent === 'Details');
 
-  it('lists the fee each pays to an address other than JAW under Details, with no notice', async () => {
+  it('gives the total of the fees that go to addresses other than JAW in one line under Details', async () => {
     const root = await renderLive([approve(SPOKE_POOL), feeTo(OTHER), feeTo(OTHER)]);
     await act(async () => detailsButton(root)?.click());
-    expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Fee in step 2', 'Fee in step 3']);
-    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
-      `0.024964 USDC on Arbitrum to ${OTHER}`,
-      `0.024964 USDC on Arbitrum to ${OTHER}`,
-    ]);
-    expect(root.querySelector('[aria-label="Copy fee in step 2"]')).not.toBeNull();
+    expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Bridge fees']);
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual(['0.049928 USDC']);
+    expect(root.querySelector('[aria-label="Copy bridge fees"]')).toBeNull();
     expect(yellow(root)).toEqual([]);
   });
 
-  it('says a fee token that calls itself USDC is unverified', async () => {
+  it('has no Details when a fee token only calls itself USDC', async () => {
     const token = '0x3333333333333333333333333333333333333333';
     chain.tokens = { [token]: { symbol: 'USDC', decimals: 6n } };
     const deposit = feeTo(OTHER);
     const unpinned = { ...deposit, data: deposit.data?.replaceAll(ARB_USDC.slice(2).toLowerCase(), token.slice(2)) };
-    const root = await renderLive([unpinned, ACROSS_CALLS.prod]);
-    await act(async () => detailsButton(root)?.click());
-    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
-      `0.024964 USDC (${token}) on Arbitrum to ${OTHER}Unverified token.`,
-    ]);
+    const root = await renderLive([unpinned, deposit]);
+    expect(detailsButton(root)).toBeUndefined();
     expect(yellow(root)).toEqual([]);
   });
 
@@ -636,24 +630,6 @@ describe('BridgeDetails', () => {
     expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Recipient', 'Fee']);
     expect(root.querySelector('[aria-label="Copy recipient"]')).not.toBeNull();
     expect(root.querySelector('[aria-label="Copy fee"]')).toBeNull();
-  });
-
-  it('puts a note on its own line under the value, and adds no line without one', () => {
-    const root = document.createElement('div');
-    root.innerHTML = renderToStaticMarkup(
-      <Accordion type="single" defaultValue="details">
-        <BridgeDetails
-          details={[
-            { label: 'Fee', value: '1 FOO', note: 'Unverified token.' },
-            { label: 'Fee', value: '1 USDC' },
-          ]}
-        />
-      </Accordion>
-    );
-    const noteLines = [...root.querySelectorAll('dd')].map((row) =>
-      [...row.querySelectorAll('.block')].map((line) => line.textContent)
-    );
-    expect(noteLines).toEqual([['Unverified token.'], []]);
   });
 });
 
