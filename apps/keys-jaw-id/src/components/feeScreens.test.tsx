@@ -42,6 +42,7 @@ vi.mock('../hooks/useAuth', () => ({
 
 const { PermissionModal } = await import('./PermissionModal');
 const { TransactionModal } = await import('./TransactionModal');
+const { isJawPaymaster } = await import('../lib/named-fee-token');
 const { extractTransactionData } = await import('../lib/tx-handler');
 
 /** What one server says. An `Error` makes every answer of that server fail. */
@@ -54,6 +55,8 @@ interface Node {
   decimals: number;
   gas: bigint;
   fail?: boolean;
+  /** Methods this server refuses. */
+  refuse?: string[];
 }
 const TRUE: Node = {
   native: 0n,
@@ -69,6 +72,7 @@ let app: Node;
 let reads: { host: string; read: string }[];
 let sent: Record<string, Hex>[];
 let prompts: number;
+let chainId: number;
 
 const word = (n: bigint) => `0x${n.toString(16).padStart(64, '0')}` as Hex;
 const hex = (n: bigint) => `0x${n.toString(16)}` as Hex;
@@ -131,7 +135,7 @@ function answer(url: string, rpc: { method: string; params: any[] }, node: Node)
   seen(rpc.method);
   switch (rpc.method) {
     case 'eth_chainId':
-      return '0x2105';
+      return hex(BigInt(chainId));
     case 'eth_getBalance':
       return hex(node.native);
     case 'eth_getCode':
@@ -204,7 +208,7 @@ const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const body = JSON.parse(String(init.body));
   const one = (rpc: any) => {
     const result = answer(url, { method: rpc.method, params: rpc.params ?? [] }, node);
-    if (node.fail || result === undefined)
+    if (node.fail || node.refuse?.includes(rpc.method) || result === undefined)
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'not answered here' } };
     return { jsonrpc: '2.0', id: rpc.id, result };
   };
@@ -251,8 +255,9 @@ const button = () =>
     /^(Confirm|Approve|Grant|Send)/.test(b.textContent?.trim() ?? '')
   );
 
-async function run(screen: (chain: any) => React.ReactElement, paymaster?: object) {
-  const chain = { id: 8453, rpcUrl: `${APP}rpc?api-key=test-key`, ...(paymaster && { paymaster }) };
+async function run(screen: (chain: any) => React.ReactElement, paymaster?: object, id = 8453) {
+  chainId = id;
+  const chain = { id, rpcUrl: `${APP}rpc?api-key=test-key`, ...(paymaster && { paymaster }) };
   const container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   const client = new QueryClient();
@@ -275,7 +280,7 @@ async function run(screen: (chain: any) => React.ReactElement, paymaster?: objec
   };
 }
 
-const grant = (chain: any) => (
+const permission = (chain: any, capabilities: object) => (
   <PermissionModal
     permissionRequest={
       {
@@ -290,7 +295,7 @@ const grant = (chain: any) => (
               spends: [{ token: USDC, allowance: '50000000', unit: 'day', multiplier: 1 }],
               calls: [{ target: TO, selector: '0xa9059cbb' }],
             },
-            capabilities: { prefundSpender: true },
+            capabilities,
           },
         ],
       } as any
@@ -302,6 +307,7 @@ const grant = (chain: any) => (
     onError={onError}
   />
 );
+const grant = (chain: any) => permission(chain, { prefundSpender: true });
 const send = (chain: any) => (
   <TransactionModal
     transactionRequest={
@@ -375,6 +381,118 @@ describe('the balances of the fee tokens', () => {
 
       expect(result.app).toEqual([]);
       expect(result.signed).toContainEqual(expect.stringMatching(/^USDC\.approve/));
+    },
+    20_000
+  );
+});
+
+const OURS = `${JAW}proxy/v1/rpc/erc20-paymaster?chainId=8453`;
+const SCREENS = [
+  ['grant', grant],
+  ['grant with no transfer to the spender', (chain: any) => permission(chain, {})],
+  ['send', send],
+] as const;
+
+/** The most the screen says the fee can be, in base units of a 6 decimal token. */
+const shownLimit = (text: string) => {
+  const [, whole, fraction = ''] = /Up to (?:\$[\d.]+ ≈ )?(\d+)\.?(\d*)/.exec(text) ?? [];
+  return whole === undefined ? undefined : BigInt(whole + fraction.padEnd(6, '0'));
+};
+
+it.each([
+  'https://api.justaname.id.example/erc20-paymaster',
+  'https://app.example/api.justaname.id',
+  'not a url',
+  undefined,
+])('%s is not the JAW paymaster', (url) => expect(isJawPaymaster(url)).toBe(false));
+
+describe('a request that names the JAW paymaster', () => {
+  const named = { url: OURS, context: { token: EURC } };
+  it.each([
+    ...SCREENS.map(([name, screen]) => [name, screen, named] as const),
+    [
+      'grant naming it in the capabilities',
+      (chain: any) => permission(chain, { paymasterService: named }),
+      undefined,
+    ] as const,
+    ...[
+      ['a final slash', OURS.replace('?', '/?')],
+      ['the host in capitals', OURS.replace(/\/\/[^/]+/, (host) => host.toUpperCase())],
+      ['a dot after the host', OURS.replace(/\/\/[^/]+/, '$&.')],
+      ['an encoded character', OURS.replace('erc20-', 'erc20%2D')],
+    ].map(([name, url]) => [`send naming it with ${name}`, send, { ...named, url }] as const),
+  ])(
+    '%s: shows the fee it signs',
+    async (_name, screen, paymaster) => {
+      const result = await run(screen, paymaster);
+
+      expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+      const approve = result.signed.find((c) => c.startsWith('EURC.approve'));
+      const approved = /,(\d+)\)$/.exec(approve ?? '')?.[1];
+      expect(approved).toBeDefined();
+      // The screen shows four significant digits.
+      expect(shownLimit(result.text)).toBe(BigInt(Number(Number(approved).toPrecision(4))));
+      expect(result.signed).toContain(`paymaster ${JAW_PM}`);
+    },
+    20_000
+  );
+
+  it.each(SCREENS)(
+    '%s: is not confirmable when the token it names cannot be priced',
+    async (_name, screen) => {
+      jaw = { ...TRUE, native: 10n ** 21n, refuse: ['jaw_getTokenQuotes'] };
+      const unpriced = await run(screen, { url: OURS, context: { token: EURC } });
+      expect(unpriced.text).not.toMatch(/Sponsored|Gas fees covered/);
+      expect(unpriced.enabled).toBe(false);
+    },
+    20_000
+  );
+
+  it('send: takes a token the fee token list does not offer', async () => {
+    const result = await run(send, { url: OURS, context: { token: TO } });
+    expect(result.text).toContain('Up to');
+    expect(result.signed).toContainEqual(expect.stringMatching(new RegExp(`^${TO}\\.approve`)));
+  }, 20_000);
+
+  it('send: takes CELO by its ERC-20 address', async () => {
+    const celo = '0x471EcE3750Da237f93B8E339c536989b8978a438';
+    jaw = { ...TRUE, decimals: 18, usdc: 10n ** 18n };
+    const result = await run(send, { url: OURS.replace('8453', '42220'), context: { token: celo } }, 42220);
+    expect(result.text).not.toContain('Sponsored');
+    expect(result.signed).toContainEqual(expect.stringMatching(new RegExp(`^${celo}\\.approve`)));
+    expect(result.signed).toContain(`paymaster ${JAW_PM}`);
+  }, 20_000);
+
+  it('send: is not confirmable when the balance does not cover the fee', async () => {
+    jaw = { ...TRUE, native: 10n ** 21n, eurc: 1n };
+    const result = await run(send, { url: OURS, context: { token: EURC } });
+    expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+    expect(result.enabled).toBe(false);
+  }, 20_000);
+
+  it.each(
+    SCREENS.flatMap(([name, screen]) => [
+      [name, 'names no token', screen, undefined] as const,
+      [name, 'names one that cannot be read', screen, { token: 'not-a-token' }] as const,
+    ])
+  )(
+    '%s: is not confirmable when it %s',
+    async (_name, _case, screen, context) => {
+      jaw = { ...TRUE, native: 10n ** 21n };
+      const result = await run(screen, { url: OURS, context });
+      expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+      expect(result.enabled).toBe(false);
+    },
+    20_000
+  );
+
+  it.each(SCREENS)(
+    '%s: still says Sponsored for a paymaster of the app',
+    async (_name, screen) => {
+      const result = await run(screen, { url: `${APP}paymaster`, context: { token: EURC } });
+      expect(result.text).toContain('Sponsored');
+      expect(result.signed).toContain(`paymaster ${APP_PM}`);
+      expect(result.signed.join()).not.toContain('approve(');
     },
     20_000
   );

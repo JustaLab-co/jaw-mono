@@ -42,6 +42,7 @@ import {
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { isJawPaymaster, loadNamedFeeToken } from '../../lib/named-fee-token';
 
 // Known function selectors mapping
 // Permission request data
@@ -188,13 +189,17 @@ export const PermissionModal = ({
 
   // Extract paymasterUrl from capabilities (EIP-5792 paymasterService capability)
   // Priority: capabilities.paymasterService.url > chain.paymaster.url
-  const effectivePaymasterUrl = useMemo(() => {
+  const namedPaymasterUrl = useMemo(() => {
     if (!permissionRequest) return chain?.paymaster?.url;
 
     const params = permissionRequest.params[0];
     const capabilitiesPaymasterUrl = params?.capabilities?.paymasterService?.url;
     return capabilitiesPaymasterUrl || chain?.paymaster?.url;
   }, [permissionRequest, chain?.paymaster?.url]);
+
+  // The JAW paymaster charges the account in the token the request names, so it sponsors nothing.
+  const chargesNamedToken = isJawPaymaster(namedPaymasterUrl);
+  const effectivePaymasterUrl = chargesNamedToken ? undefined : namedPaymasterUrl;
 
   // Extract paymasterContext from capabilities (for ERC-20 token payments, mode flags, etc.)
   // Priority: capabilities.paymasterService.context > chain.paymaster.context
@@ -207,6 +212,9 @@ export const PermissionModal = ({
     )?.context;
     return capabilitiesPaymasterContext || chain?.paymaster?.context;
   }, [permissionRequest, chain?.paymaster?.context]);
+
+  // Null when the request names none, undefined when it is not the JAW paymaster.
+  const namedFeeToken = chargesNamedToken ? ((effectivePaymasterContext?.token as Address) ?? null) : undefined;
 
   // Get viem chain for fee token fetching
   const viemChain = useMemo(() => {
@@ -375,6 +383,9 @@ export const PermissionModal = ({
     address: permissionDetails?.address as Address | undefined,
     onFeeTokensUpdate: setFeeTokens,
   });
+
+  // Without its named token selected the screen would show one fee and sign another.
+  const namedTokenMissing = chargesNamedToken && !isPayingWithErc20;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -567,6 +578,12 @@ export const PermissionModal = ({
       try {
         setFeeTokensLoading(true);
 
+        if (namedFeeToken !== undefined) {
+          const named = await loadNamedFeeToken(namedFeeToken, balanceAddress, chain.id, extractedApiKey);
+          if (isMounted) setFeeTokens(named);
+          return;
+        }
+
         // Fetch capabilities from JAW RPC
         const capabilities = await handleGetCapabilitiesRequest(
           { method: 'wallet_getCapabilities', params: [] },
@@ -606,7 +623,15 @@ export const PermissionModal = ({
     return () => {
       isMounted = false;
     };
-  }, [chain, extractedApiKey, viemChain, walletAddress, permissionDetails?.address, effectivePaymasterUrl]);
+  }, [
+    chain,
+    extractedApiKey,
+    viemChain,
+    walletAddress,
+    permissionDetails?.address,
+    effectivePaymasterUrl,
+    namedFeeToken,
+  ]);
 
   const swapDestination =
     permissionDetails && 'swapDestination' in permissionDetails ? permissionDetails.swapDestination : undefined;
@@ -863,8 +888,8 @@ export const PermissionModal = ({
       status={status}
       isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
       gasFee={gasFee}
-      gasFeeLoading={gasFeeLoading}
-      gasEstimationError={gasEstimationError}
+      gasFeeLoading={gasFeeLoading || (namedTokenMissing && (feeTokensLoading || estimatingTokenCosts))}
+      gasEstimationError={gasEstimationError || (namedTokenMissing ? 'Failed to estimate gas' : '')}
       sponsored={isSponsored}
       mainnetRpcUrl={mainnetRpcUrl}
       // Fee token props for ERC-20 paymaster
