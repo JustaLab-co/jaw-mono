@@ -43,6 +43,7 @@ import {
 } from '../rpc/index.js';
 import { fetchRPCRequest, ensureIntNumber, hexStringFromNumber } from '../utils/index.js';
 import { withoutApiKey } from '../utils/redact.js';
+import { refuseMixedBridge } from './mixedBridge.js';
 import { clearSignerType } from './signerStorage.js';
 
 type ConstructorOptions = {
@@ -199,11 +200,17 @@ export abstract class JAWSigner implements Signer {
                 return undefined;
             }
 
-            case 'wallet_sendCalls':
-                return { method: 'wallet_sendCalls', params: normalizeSendCallsParams(request.params) };
+            case 'wallet_sendCalls': {
+                const params = normalizeSendCallsParams(request.params);
+                refuseMixedBridge(this.resolveChain(params.chainId).id, params.calls);
+                return { method: 'wallet_sendCalls', params };
+            }
 
-            case 'eth_sendTransaction':
-                return { method: 'eth_sendTransaction', params: normalizeSendTransactionParams(request.params) };
+            case 'eth_sendTransaction': {
+                const params = normalizeSendTransactionParams(request.params);
+                refuseMixedBridge(this.resolveChain(params.chainId).id, [params]);
+                return { method: 'eth_sendTransaction', params };
+            }
 
             // A call checker is part of the permission the user signs, and the screen names a call by
             // its functionSignature while the selector is what gets signed. So a malformed checker, or
