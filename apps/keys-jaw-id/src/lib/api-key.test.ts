@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { apiKeyFromChain } from './api-key';
+import { apiKeyFromChain, apiKeyFromRequest } from './api-key';
 
 const RPC = 'https://api.justaname.id/proxy/v1/rpc?chainId=8453';
 
@@ -25,5 +25,29 @@ describe('apiKeyFromChain', () => {
 
   it('treats an empty key handed in as no key', () => {
     expect(apiKeyFromChain('', RPC)).toBeUndefined();
+  });
+});
+
+describe('apiKeyFromRequest', () => {
+  const KEYS = ['a+b', 'a#b', 'k&chainId=1', 'k%26chainId%3D1', 'a%2Bb', 'jaw_Key-123'];
+
+  it.each(KEYS)('keeps the key %s an app sent as plain text', (key) => {
+    expect(apiKeyFromRequest(key, `${RPC}&api-key=${key}`)).toBe(key);
+  });
+
+  it.each(KEYS)('keeps the key %s an app sent encoded', (key) => {
+    expect(apiKeyFromRequest(key, `${RPC}&api-key=${encodeURIComponent(key)}`)).toBe(key);
+  });
+
+  it.each([
+    ['names another key', 'mine'],
+    ['is the only one with a key', undefined],
+  ])('takes the key of the url when it %s', (_label, configKey) => {
+    expect(apiKeyFromRequest(configKey, `${RPC}&api-key=from-url`)).toBe('from-url');
+  });
+
+  it('answers undefined when the url carries no key', () => {
+    expect(apiKeyFromRequest('mine', RPC)).toBeUndefined();
+    expect(apiKeyFromRequest('mine', undefined)).toBeUndefined();
   });
 });
