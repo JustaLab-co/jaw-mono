@@ -110,7 +110,7 @@ const MODES = {
         new AppSpecificSigner({ metadata, callback: null, uiHandler: { request: open }, apiKey: 'key' }),
 };
 
-describe.each(Object.entries(MODES))('given an app connected in %s mode', (_mode, signerOf) => {
+describe.each(Object.entries(MODES))('given an app connected in %s mode', (mode, signerOf) => {
     const open = vi.fn<() => Promise<never>>();
 
     beforeEach(() => {
@@ -141,6 +141,36 @@ describe.each(Object.entries(MODES))('given an app connected in %s mode', (_mode
         await expect(signerOf(open).request(request)).rejects.toBe(OPENED);
         expect(open).toHaveBeenCalledOnce();
     }
+
+    it('when the connected network is no longer configured, then the network it is sent on counts', async () => {
+        connect(SEPOLIA);
+        sdkstore.setState({ chains: [{ id: BASE }] });
+        // The popup is sent the connected network, and the embedded screen the default one.
+        const [same, other] = mode === 'popup' ? [BASE_SEPOLIA, BASE] : [ARBITRUM, SEPOLIA];
+        await expectOpened(sendCalls(undefined, across(same)));
+        open.mockClear();
+        await expectRefused(sendCalls(undefined, across(other)), mode === 'popup' ? SEPOLIA : BASE, other);
+    });
+
+    it.each([
+        ['0x864b314D4C5a0399368609581d3E8933a63b9232', 57073, 'Ink'],
+        ['0xDE1E598b81620773454588B85D6b5D4eEC32573e', 59144, 'Linea Mainnet'],
+        ['0xB477751B76CF82d00a686A1232f5fCD772414Af3', 4663, 'Robinhood Chain'],
+        ['0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37', 143, 'Monad'],
+    ])('when LI.FI at %s bridges from %i to Sepolia, then it is refused', async (diamond, from, name) => {
+        connect(from);
+        sdkstore.setState({ chains: [{ id: from }] });
+        await expect(signerOf(open).request(sendCalls(from, lifi(SEPOLIA, diamond)))).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(`${name} and Sepolia`),
+        });
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it('when LI.FI on Base Sepolia bridges to Base, then it is refused', async () => {
+        const call = lifi(BASE, '0x816Fc6EeE47e3157A666827a0C06205294C81770');
+        await expectRefused(sendCalls(BASE_SEPOLIA, call), BASE_SEPOLIA, BASE);
+    });
 
     describe.each(Object.entries(METHODS))('when %s asks for a bridge', (_method, request) => {
         it.each([

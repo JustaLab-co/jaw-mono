@@ -15,7 +15,7 @@ const ACROSS_DEPOSITS = parseAbi([
     'struct SwapAndDepositData { Fees submissionFees; BaseDepositData depositData; address swapToken; address exchange; uint8 transferType; uint256 swapTokenAmount; uint256 minExpectedInputTokenAmount; bytes routerCalldata; bool enableProportionalAdjustment; address spokePool; uint256 nonce; }',
     'function swapAndBridge(SwapAndDepositData swapAndDepositData)',
 ]);
-// Every LI.FI bridge function takes this struct first, whatever its selector.
+// LI.FI's bridge functions take this struct first, except the Packed ones, which are not read.
 const LIFI_BRIDGE = parseAbiParameters([
     'BridgeData bridgeData',
     'struct BridgeData { bytes32 transactionId; string bridge; string integrator; address referrer; address sendingAssetId; address receiver; uint256 minAmount; uint256 destinationChainId; bool hasSourceSwaps; bool hasDestinationCall; }',

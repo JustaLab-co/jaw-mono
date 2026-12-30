@@ -184,6 +184,11 @@ export class CrossPlatformSigner extends JAWSigner {
         return undefined;
     }
 
+    /** The popup is sent the connected chain even when it is not configured. */
+    protected override chainToSend(chainIdHex?: string): SDKChain {
+        return chainIdHex ? this.resolveChain(chainIdHex) : this.chain;
+    }
+
     override async cleanup(): Promise<void> {
         await this.keyManager.clear();
         await super.cleanup();

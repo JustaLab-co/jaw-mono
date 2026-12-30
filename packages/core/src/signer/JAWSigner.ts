@@ -202,13 +202,13 @@ export abstract class JAWSigner implements Signer {
 
             case 'wallet_sendCalls': {
                 const params = normalizeSendCallsParams(request.params);
-                refuseMixedBridge(this.resolveChain(params.chainId).id, params.calls);
+                refuseMixedBridge(this.chainToSend(params.chainId).id, params.calls);
                 return { method: 'wallet_sendCalls', params };
             }
 
             case 'eth_sendTransaction': {
                 const params = normalizeSendTransactionParams(request.params);
-                refuseMixedBridge(this.resolveChain(params.chainId).id, [params]);
+                refuseMixedBridge(this.chainToSend(params.chainId).id, [params]);
                 return { method: 'eth_sendTransaction', params };
             }
 
@@ -717,6 +717,11 @@ export abstract class JAWSigner implements Signer {
 
         // If nothing found, return current chain object (may be incomplete)
         return this.chain;
+    }
+
+    /** The chain a request goes out on. */
+    protected chainToSend(chainIdHex?: string): SDKChain {
+        return this.resolveChain(chainIdHex);
     }
 
     /**
