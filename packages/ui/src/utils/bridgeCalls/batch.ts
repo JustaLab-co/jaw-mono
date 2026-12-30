@@ -3,7 +3,7 @@ import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder }
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
 import { lifiCannotRead, lifiSpender, readLifiCall, type LifiBridge, type LifiSwap } from './lifi';
-import { callsRelaySwap, readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
+import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
 import { feeTotal, transferOf, type BridgeTransfer, type Detail } from './transfer';
@@ -99,9 +99,8 @@ export function readBridgeBatchWithUnread(
       : undefined
   );
   const transfers = deposits.map((deposit, at) => transferOf(contracts, deposit, account, orders[at], acrossOrder));
-  const unreadDeposit = reads.some((read) => read?.kind === 'unreadable' && read.what !== 'approval');
-  const unreadRelaySwap = calls.some((call, at) => reads[at] === undefined && callsRelaySwap(contracts, call));
-  const feesKnown = !unreadDeposit && !unreadRelaySwap;
+  // A step this screen does not recognize may charge a fee too. An approval charges none, even one it cannot read.
+  const feesKnown = reads.every((read) => read && (read.kind !== 'unreadable' || read.what === 'approval'));
   const notices = transfers.flatMap((read) => read.notices);
   const approves = reads.flatMap((read, at) =>
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []

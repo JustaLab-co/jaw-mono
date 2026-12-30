@@ -469,6 +469,11 @@ describe('given a batch with two or more bridge deposits', () => {
       `332d746b${word(BASE_USDC)}${word('ffffff')}`
     ),
   };
+  // The fee step calls another function, so it charges its fee in a way this screen does not read.
+  const otherFeeStep: BridgeCall = {
+    ...lifiCall(baseUsdcWethMcp),
+    data: baseUsdcWethMcp.data.replace('332d746b', 'deadbeef'),
+  };
   const orderId: Hex = `0x${'ab'.repeat(32)}`;
   const acrossStore: BridgeCall = {
     chainId: 8453,
@@ -538,6 +543,7 @@ describe('given a batch with two or more bridge deposits', () => {
     ['a call to a Relay router that does not read as a swap', RELAY_NATIVE_SWAP, SIGNER],
     ['an unverified Across order', acrossStore, SIGNER],
     ['a LI.FI swap whose fee step does not decode', undecodedFee, SIGNER],
+    ['a LI.FI swap that charges its fee in another way', otherFeeStep, SIGNER],
     ['a deposit between a main and a test network', paidOn('aa36a7', SEPOLIA_USDC, ACROSS_CALLS.usdcNofee), SIGNER],
   ])('when the fees of %s are unknown, then there is no total', (_, call, account) => {
     const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], account);
@@ -545,7 +551,18 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(batch?.fees).toBeUndefined();
   });
 
-  it('when the live table lists other Relay routers, then a call to one of those or of the build leaves no total', () => {
+  it('when a deposit goes to a contract the live table no longer lists, then there is no total', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const live = new BridgeContracts({
+      version: 2,
+      chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay: { ...base.relay!, depository: OTHER } } }),
+    });
+    const batch = readBridgeBatch(live, [RELAY_USDC_DEPOSIT, otherFee, otherFee], SIGNER);
+    expect(batch?.notices).toEqual([alsoCalls(1, DEPOSITORY)]);
+    expect(batch?.fees).toBeUndefined();
+  });
+
+  it('when the live table lists other Relay routers, then a call to any router leaves no total', () => {
     const base = BRIDGE_CHAINS[8453];
     const live = new BridgeContracts({
       version: 2,
@@ -554,7 +571,7 @@ describe('given a batch with two or more bridge deposits', () => {
     const fees = (call: BridgeCall) => readBridgeBatch(live, [call, otherFee, otherFee], SIGNER)?.fees;
     expect(fees(RELAY_NATIVE_SWAP)).toBeUndefined();
     expect(fees({ ...RELAY_NATIVE_SWAP, to: OTHER })).toBeUndefined();
-    expect(fees({ ...RELAY_NATIVE_SWAP, to: UNPINNED })).toEqual(total('0.049928 USDC'));
+    expect(fees({ ...RELAY_NATIVE_SWAP, to: UNPINNED })).toBeUndefined();
   });
 
   it('when the live table lists the LI.FI diamond as a Relay router, then a LI.FI swap keeps its fee in the total', () => {
@@ -568,12 +585,12 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(batch?.fees).toEqual(total('0.049964 USDC'));
   });
 
-  it('when a table lists no Relay proxies, then a call to a proxy of the build still leaves no total', () => {
+  it('when a table lists no Relay proxies, then a transfer or a call to a proxy of the build leaves no total', () => {
     const base = BRIDGE_CHAINS[8453];
     const relay = { ...base.relay!, approvalProxies: undefined };
     const table = new BridgeContracts({ version: 2, chains: { ...BRIDGE_CHAINS, 8453: { ...base, relay } } });
     const fees = (call: BridgeCall) => readBridgeBatch(table, [call, otherFee, otherFee], SIGNER)?.fees;
-    expect(fees(transfer)).toEqual(total('0.049928 USDC'));
+    expect(fees(transfer)).toBeUndefined();
     expect(fees(RELAY_BRIDGE_SWAP)).toBeUndefined();
   });
 
@@ -581,9 +598,9 @@ describe('given a batch with two or more bridge deposits', () => {
     ['does not go to an address', { ...transfer, to: 'not-an-address' }],
     ['is on a chain the table lacks', { ...transfer, chainId: 999_999 }],
     ['is on a chain without Relay', { ...transfer, chainId: 11155420 }],
-  ])('when another call %s, then the total stays', (_, call) => {
+  ])('when another call %s, then there is no total', (_, call) => {
     const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], SIGNER);
-    expect(batch?.fees).toEqual(total('0.049928 USDC'));
+    expect(batch?.fees).toBeUndefined();
   });
 
   it('when the address of a Relay router is in uppercase, then a call to it still leaves no total', () => {

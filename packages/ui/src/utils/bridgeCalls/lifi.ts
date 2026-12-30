@@ -155,10 +155,13 @@ function pulledFrom(steps: readonly Step[], all: boolean): { token: Address; amo
   return { token, amount: pulled.reduce((sum, s) => sum + s.fromAmount, 0n) };
 }
 
-// Most steps are exchange calls, which pay no fee this screen reads. Extra bytes do not stop a fee from being paid, so
-// they do not hide it. Undefined when a fee step does not decode.
+// Most steps are exchange calls, which pay no fee this screen reads. A step that keeps the token is no exchange, so it
+// counts as a fee step. Extra bytes do not stop a fee from being paid, so they do not hide it. Undefined when a fee
+// step does not decode, which includes any call other than forwardERC20Fees.
 function feesOf(contracts: BridgeContracts, chainId: number, steps: readonly Step[]): BridgeFee[] | undefined {
-  const feeSteps = steps.filter(({ callData }) => callData.startsWith(FEE_SELECTOR));
+  const feeSteps = steps.filter(
+    (s) => s.callData.startsWith(FEE_SELECTOR) || isAddressEqual(s.sendingAssetId, s.receivingAssetId)
+  );
   try {
     return feeSteps.flatMap(({ callData }) => {
       const [token, distributions] = decodeFunctionData({ abi: FEE_ABI, data: callData }).args;
