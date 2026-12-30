@@ -101,8 +101,12 @@ afterEach(async () => {
 });
 
 /** Opens the request's dialog. `onAnswer` runs the moment the dApp hears. */
-async function open(request: (typeof cases)[number][1], onAnswer: () => void = () => undefined) {
-  const handler = new ReactUIHandler();
+async function open(
+  request: (typeof cases)[number][1],
+  onAnswer: () => void = () => undefined,
+  options?: ConstructorParameters<typeof ReactUIHandler>[0]
+) {
+  const handler = new ReactUIHandler(options);
   handlers.push(handler);
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
@@ -119,6 +123,26 @@ async function open(request: (typeof cases)[number][1], onAnswer: () => void = (
   await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined());
   return { handler, answer };
 }
+
+/** A provider that shows its dialogs through `handler`. A temporary signer signs in first, with no screen here. */
+function createProvider(handler: InstanceType<typeof ReactUIHandler>) {
+  handlers.push(handler);
+  const answerDialogs = handler.request.bind(handler);
+  vi.spyOn(handler, 'request').mockImplementation((async (request: UIRequest) =>
+    request.type === 'wallet_connect'
+      ? { id: request.id, approved: true, data: { accounts: [{ address: FROM }] } }
+      : answerDialogs(request)) as typeof handler.request);
+  return JAW.create({
+    apiKey: 'test-key',
+    defaultChainId: 84532,
+    preference: { mode: Mode.AppSpecific, showTestnets: true, uiHandler: handler },
+  }).provider;
+}
+
+const SEND_CALLS = {
+  method: 'wallet_sendCalls',
+  params: [{ version: '2.0.0', chainId: '0x14a34', from: FROM, calls: [{ to: TO, value: '0x0' }] }],
+};
 
 describe('ReactUIHandler transaction success', () => {
   it.each(cases)('for %s, shows the success tick, then answers the dApp', async (_name, request, data) => {
@@ -211,10 +235,11 @@ describe('ReactUIHandler transaction success', () => {
       const sending = new Promise((resolve) => (sent = resolve));
       send.sendCalls.mockReturnValue(sending);
       send.sendTransaction.mockReturnValue(sending);
-      const { handler, answer } = await open(request);
+      const { answer } = await open(request);
       let confirming: Promise<void> | undefined;
       await act(async () => void (confirming = dialog!.onConfirm()));
-      await act(async () => handler.cleanup());
+      // The page took it out, as by emptying its body.
+      await act(async () => container()?.remove());
       expect(answer.value).toBeUndefined();
 
       await act(async () => {
@@ -258,27 +283,10 @@ describe('ReactUIHandler transaction success', () => {
   // temporary signer the provider cleans up once the request resolves. eth_sendTransaction needs a
   // connection, and a disconnect during its tick still answers with the hash.
   it.each([
-    [
-      'wallet_sendCalls',
-      'without connecting first',
-      [{ version: '2.0.0', chainId: '0x14a34', from: FROM, calls: [{ to: TO, value: '0x0' }] }],
-      { id: BATCH },
-    ],
+    ['wallet_sendCalls', 'without connecting first', SEND_CALLS.params, { id: BATCH }],
     ['eth_sendTransaction', 'after connecting', [{ from: FROM, to: TO, value: '0x0' }], HASH],
   ] as const)('shows the tick of a %s sent %s, then answers', async (method, when, params, sent) => {
-    const handler = new ReactUIHandler();
-    handlers.push(handler);
-    // The temporary signer signs in first; that screen is not what this test is about.
-    const answerDialogs = handler.request.bind(handler);
-    vi.spyOn(handler, 'request').mockImplementation((async (request: UIRequest) =>
-      request.type === 'wallet_connect'
-        ? { id: request.id, approved: true, data: { accounts: [{ address: FROM }] } }
-        : answerDialogs(request)) as typeof handler.request);
-    const { provider } = JAW.create({
-      apiKey: 'test-key',
-      defaultChainId: 84532,
-      preference: { mode: Mode.AppSpecific, showTestnets: true, uiHandler: handler },
-    });
+    const provider = createProvider(new ReactUIHandler());
     if (when === 'after connecting') await act(() => provider.request({ method: 'eth_requestAccounts' }));
     let answer: unknown;
     let failure: unknown;
@@ -300,5 +308,60 @@ describe('ReactUIHandler transaction success', () => {
     expect(failure).toBeUndefined();
     expect(answer).toMatchObject(sent);
     expect(container()).toBeNull();
+  });
+
+  // Each goes through a temporary signer of its own, and the first one's is cleaned up once its
+  // request is answered, which is when the second one's dialog opens.
+  it('answers a request made without connecting during the tick of another', async () => {
+    const provider = createProvider(new ReactUIHandler());
+    const answers: unknown[] = [];
+    const ask = () => act(async () => void provider.request(SEND_CALLS).then((answer) => answers.push(answer)));
+    await ask();
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
+    await act(() => dialog!.onConfirm());
+    expect(dialog?.isSuccess).toBe(true);
+
+    await ask();
+    await vi.waitFor(() => expect(dialog?.isSuccess).toBe(false));
+    expect(answers).toHaveLength(1);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(container()).not.toBeNull();
+
+    await act(() => dialog!.onConfirm());
+    expect(dialog?.isSuccess).toBe(true);
+    await vi.waitFor(() => expect(answers).toHaveLength(2), { timeout: 2000 });
+    expect(container()).toBeNull();
+  });
+
+  // A host with nothing behind the card, whose page the user may close as soon as they read it.
+  describe('with answerBeforeTick', () => {
+    it('answers at approval, and the temporary signer it cleans up leaves the tick', async () => {
+      const provider = createProvider(new ReactUIHandler({ answerBeforeTick: true }));
+      let answer: unknown;
+      await act(async () => void provider.request(SEND_CALLS).then((r) => (answer = r)));
+      await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
+
+      await act(() => dialog!.onConfirm());
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+
+      expect(answer).toMatchObject({ id: BATCH });
+      expect(dialog?.isSuccess).toBe(true);
+      expect(container()).not.toBeNull();
+      await vi.waitFor(() => expect(container()).toBeNull(), { timeout: 2000 });
+    });
+
+    it('keeps the tick when dismissed, and ends it when another request opens', async () => {
+      const { handler, answer } = await open(cases[0][1], undefined, { answerBeforeTick: true });
+      await act(() => dialog!.onConfirm());
+      expect(answer.value).toMatchObject({ approved: true, data: cases[0][2] });
+      const first = container();
+
+      await act(async () => handler.dismiss());
+      expect(container()).toBe(first);
+
+      await act(async () => void handler.request({ ...cases[0][1], id: 'next' } as never));
+      expect(first?.isConnected).toBe(false);
+      expect(document.querySelectorAll('[data-jaw-modal-container]')).toHaveLength(1);
+    });
   });
 });

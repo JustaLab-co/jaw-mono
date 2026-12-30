@@ -148,10 +148,18 @@ it.each([
 
   await act(async () => ready.click());
   await vi.waitFor(async () => expect(await answers(ws, frame.id)).toHaveLength(1));
+  // The owner may close the tab on reading this, and the relay socket goes with it, so the answer is
+  // sent by the time it shows.
+  expect(document.body.textContent).toContain('Permission granted');
   expect(await answers(ws, frame.id)).toMatchObject([{ success: true, data: { permissionId: '0xabc' } }]);
 
   const { expiry, spender, permissions } = frame.params[0];
   expect(vi.mocked(Account.get).mock.lastCall![0]).toMatchObject({ chainId: 84532 });
   expect(grantPermissions).toHaveBeenCalledOnce();
   expect(grantPermissions.mock.calls[0].slice(0, 3)).toEqual([expiry, spender, permissions]);
+
+  // Let the card go within the test, so nothing it schedules runs after jsdom is gone.
+  await act(() =>
+    vi.waitFor(() => expect(document.querySelector('[data-jaw-modal-container]')).toBeNull(), { timeout: 2_000 })
+  );
 });

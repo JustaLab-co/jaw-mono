@@ -341,6 +341,8 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                     if (held && !sameAccount(held, account)) releaseHeldSession();
                     const dialogs = new ReactUIHandler({
                       originLabel: 'via JAW bridge',
+                      // The owner may close the tab on reading the tick, and the socket with it.
+                      answerBeforeTick: true,
                       ...(account ? { expectedAccount: account } : {}),
                       onAccountCreated: () => reportAccountCreated({ via: 'bridge', client, appName: name }),
                       // The client names itself, so this decides only whether a button shows. What an

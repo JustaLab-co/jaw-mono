@@ -88,6 +88,9 @@ import { getSystemColorScheme, useColorScheme } from '../theme/use-color-scheme.
 // when the tick ends and the dialog is gone, so nothing of ours is on the page by then.
 const SUCCESS_TICK_MS = 850;
 
+/** The dialogs of requests still open or showing their tick, of every handler. cleanup() leaves them. */
+const openContainers = new WeakSet<Element>();
+
 // ============================================================================
 // Chain Utilities
 // ============================================================================
@@ -204,6 +207,13 @@ export interface ReactUIHandlerOptions {
    * afterwards has to note it here.
    */
   readonly onPurchaseChange?: (running: boolean) => void;
+  /**
+   * Answers a request as soon as it is approved and shows the success tick after, instead of the
+   * other way round. For a host whose page has nothing of its own behind the dialog, and which the
+   * user may close as soon as they read the tick. A dApp leaves it off: with it on, the dialog is
+   * still a modal over the page when the answer arrives.
+   */
+  readonly answerBeforeTick?: boolean;
 }
 
 /**
@@ -247,7 +257,8 @@ export class ReactUIHandler implements UIHandler {
   private onAccountCreated?: () => void;
   private onramp?: OnrampClient;
   private onPurchaseChange?: (running: boolean) => void;
-  /** Ends the success tick of each approved dialog: closes it and answers with its result. */
+  private answerBeforeTick: boolean;
+  /** Ends the success tick of each approved dialog: closes it, and answers with its result unless it has. */
   private ticking = new Set<() => void>();
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
@@ -259,6 +270,7 @@ export class ReactUIHandler implements UIHandler {
     this.onAccountCreated = options?.onAccountCreated;
     this.onramp = options?.onramp;
     this.onPurchaseChange = options?.onPurchaseChange;
+    this.answerBeforeTick = options?.answerBeforeTick ?? false;
   }
 
   /**
@@ -343,6 +355,7 @@ export class ReactUIHandler implements UIHandler {
 
         // Append to body - Radix UI Dialog will handle all positioning
         document.body.appendChild(container);
+        openContainers.add(container);
 
         // Top-layer modal: the browser makes the rest of the page inert, so a
         // host app's own modal focus trap cannot steal focus from our inputs
@@ -391,6 +404,7 @@ export class ReactUIHandler implements UIHandler {
           this.ticking.delete(cleanup);
           document.removeEventListener('visibilitychange', endTickWhenHidden);
           this.dismissers.delete(dismiss);
+          openContainers.delete(container);
 
           try {
             setPurchaseRunning(false);
@@ -428,7 +442,8 @@ export class ReactUIHandler implements UIHandler {
             cleanup();
             return;
           }
-          // Still the modal it was, so the page can't be used under it until it is answered.
+          if (this.answerBeforeTick) settle(approved);
+          // Still the modal it was, so the page can't be used under it until it is gone.
           this.ticking.add(cleanup);
           document.addEventListener('visibilitychange', endTickWhenHidden);
           tickTimer = setTimeout(cleanup, holdMs);
@@ -447,8 +462,9 @@ export class ReactUIHandler implements UIHandler {
 
         const dismiss = () => {
           if (purchaseRunning && !settled) return true;
+          if (settled) return false;
           if (approved) cleanup();
-          else if (!submissionInFlight && !settled) handleReject();
+          else if (!submissionInFlight) handleReject();
           return false;
         };
         this.dismissers.add(dismiss);
@@ -523,8 +539,8 @@ export class ReactUIHandler implements UIHandler {
   /**
    * Closes every open dialog and rejects its request, except one whose submission is in
    * flight, which reports its own outcome, and one showing its success tick, which answers
-   * with its result. An add funds screen with a purchase running also stays, until the user
-   * closes it.
+   * with its result. Already answered under `answerBeforeTick`, a tick runs to its end. An add
+   * funds screen with a purchase running also stays, until the user closes it.
    *
    * @returns whether a screen stays open for a purchase.
    */
@@ -537,14 +553,13 @@ export class ReactUIHandler implements UIHandler {
   }
 
   async cleanup(): Promise<void> {
-    // An approved request is answered with its result before its dialog goes.
-    this.endTicks();
-    // Cleanup any remaining modals
-    const containers = document.querySelectorAll('[data-jaw-modal-container]');
-    containers.forEach((container: Element) => {
-      if (container.parentNode) {
-        container.parentNode.removeChild(container);
-      }
+    // An approved request is answered with its result now. One already answered shows its tick to the
+    // end: a temporary signer cleans up as soon as its request resolves.
+    if (!this.answerBeforeTick) this.endTicks();
+    // Remove what a failed teardown left behind. A request still open keeps its dialog, without which
+    // it could never be answered: the signer cleaning up may be the one of an earlier request.
+    document.querySelectorAll('[data-jaw-modal-container]').forEach((container) => {
+      if (!openContainers.has(container)) container.remove();
     });
   }
 
