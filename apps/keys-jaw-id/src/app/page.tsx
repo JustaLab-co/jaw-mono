@@ -6,6 +6,7 @@ import { createFlowLock } from '../lib/flow-lock';
 import { buildHandshakeFailure, routeHandshake, routeOwnsScreen } from '../lib/handshake-route';
 import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-screen';
 import { RequestModals } from '../components/RequestModals';
+import { apiKeyFromChain } from '../lib/api-key';
 import { extractTransactionData } from '../lib/tx-handler';
 import type { TransactionRequestData } from '../components/TransactionModal';
 import { useAuth, useDeliveredFlow, usePasskeys } from '../hooks';
@@ -605,7 +606,7 @@ function KeysJawIdAppContent({
       debugLog('🔍 Method:', method);
       debugLog('🔍 =========================');
 
-      const apiKeyFromProvider = request.content?.chain?.rpcUrl?.split('api-key=')[1];
+      const apiKeyFromProvider = apiKeyFromChain(undefined, request.content?.chain?.rpcUrl);
       if (apiKeyFromProvider && apiKeyFromProvider !== apiKey) {
         setApiKey(apiKeyFromProvider);
       }
@@ -828,7 +829,7 @@ function KeysJawIdAppContent({
       const chain = decrypted.chain;
 
       // Extract API key from chain rpcUrl if present
-      const apiKeyFromProvider = chain?.rpcUrl?.split('api-key=')[1];
+      const apiKeyFromProvider = apiKeyFromChain(undefined, chain?.rpcUrl);
       if (apiKeyFromProvider && apiKeyFromProvider !== apiKey) {
         setApiKey(apiKeyFromProvider);
       }

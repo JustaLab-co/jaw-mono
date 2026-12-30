@@ -1,12 +1,12 @@
 'use client';
 
-import { SignatureDialog, isPasskeyCancel, useChainIconURI } from '@jaw.id/ui';
+import { SignatureDialog, isPasskeyCancel, useChainIconURI, jawRpcUrl } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useSessionAccount } from '../../hooks';
 import { useCallback, useMemo, useState } from 'react';
 import type { chain } from '../../lib/sdk-types';
 import { getChainNameFromId } from '../../lib/chain-handlers';
-import { standardErrorCodes, JAW_RPC_URL } from '@jaw.id/core';
+import { standardErrorCodes } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
 export interface SignatureModalProps {
@@ -53,7 +53,7 @@ export const SignatureModal = ({
 
   // Compute mainnet RPC URL for JustaName SDK (ENS resolution)
   const mainnetRpcUrl = useMemo(() => {
-    return effectiveApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${effectiveApiKey}` : `${JAW_RPC_URL}?chainId=1`;
+    return jawRpcUrl(1, effectiveApiKey);
   }, [effectiveApiKey]);
 
   // Get chain name and icon

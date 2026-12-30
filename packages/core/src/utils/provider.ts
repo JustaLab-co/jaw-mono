@@ -11,7 +11,7 @@ import { store } from '../store/index.js';
  * @returns The constructed URL
  */
 export function buildHandleJawRpcUrl(baseUrl: string, apiKey?: string): string {
-    return apiKey ? `${baseUrl}/handle?api-key=${apiKey}` : `${baseUrl}/handle`;
+    return apiKey ? `${baseUrl}/handle?api-key=${encodeURIComponent(apiKey)}` : `${baseUrl}/handle`;
 }
 
 /**

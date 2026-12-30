@@ -88,7 +88,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 /** Opens a grant and returns what the screen says once its reads have settled. */
-async function openGrant(tokens: string[], chainId = BASE_SEPOLIA, apiKey = `key-${Math.random()}`) {
+async function openGrant(tokens: string[], chainId = BASE_SEPOLIA, apiKey = `key-${Math.random()}`, rpcUrl = APP_RPC) {
   const request = {
     method: 'wallet_grantPermissions' as const,
     params: [
@@ -101,11 +101,7 @@ async function openGrant(tokens: string[], chainId = BASE_SEPOLIA, apiKey = `key
   };
   await act(async () => {
     root.render(
-      <PermissionModal
-        permissionRequest={request as never}
-        chain={{ id: chainId, rpcUrl: APP_RPC } as Chain}
-        apiKey={apiKey}
-      />
+      <PermissionModal permissionRequest={request as never} chain={{ id: chainId, rpcUrl } as Chain} apiKey={apiKey} />
     );
   });
   await vi.waitFor(async () => {
@@ -145,6 +141,13 @@ describe('PermissionModal token reads', () => {
     await openGrant([TOKEN], BASE_SEPOLIA, '');
 
     expect(tokenReads).toEqual([`${JAW_RPC_URL}?chainId=${BASE_SEPOLIA}&api-key=app-key`]);
+  });
+
+  it.each(['k%26chainId%3D1', 'k&chainId=1'])('reads on the network of the request with the key %s', async (key) => {
+    await openGrant([TOKEN], BASE_SEPOLIA, '', `https://rpc.app.example/?api-key=${key}`);
+
+    expect(tokenReads.length).toBeGreaterThan(0);
+    for (const url of tokenReads) expect(new URL(url).searchParams.getAll('chainId')).toEqual([String(BASE_SEPOLIA)]);
   });
 
   it('reads every token in one request', async () => {

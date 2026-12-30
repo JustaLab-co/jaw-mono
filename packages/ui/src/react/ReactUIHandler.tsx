@@ -20,7 +20,6 @@ import {
   WalletSignUIRequest,
   Account,
   SUPPORTED_CHAINS,
-  JAW_RPC_URL,
   jawPaymasterUrl,
   spenderPrefundCall,
   SubnameTextRecordCapabilityRequest,
@@ -76,7 +75,7 @@ import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
 import { isNativeToken } from '../utils/tokenBalance';
 import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
-import { getPublicClient } from '../utils/publicClient';
+import { getPublicClient, jawRpcUrl } from '../utils/publicClient';
 import { getSiweOriginWarning, getSiweOriginWarningFromMessage, isSiweMessage, hexToUtf8 } from '../utils/siwe';
 import { PortalContainerContext } from '../lib/utils';
 import type { JawTheme } from '@jaw.id/core';
@@ -860,14 +859,14 @@ export class ReactUIHandler implements UIHandler {
 function buildChainConfigFromApiKey(chainId: number, apiKey?: string, paymasterUrl?: string): Chain {
   return {
     id: chainId,
-    rpcUrl: apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`,
+    rpcUrl: jawRpcUrl(chainId, apiKey),
     ...(paymasterUrl && { paymaster: { url: paymasterUrl } }),
   };
 }
 
 // Helper to build mainnet RPC URL for JustaName SDK (ENS resolution always uses mainnet)
 function getMainnetRpcUrl(apiKey?: string): string {
-  return apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`;
+  return jawRpcUrl(1, apiKey);
 }
 
 // Helper to get Account for signing operations

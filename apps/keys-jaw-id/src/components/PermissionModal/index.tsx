@@ -38,7 +38,6 @@ import {
   jawPaymasterUrl,
   spenderPrefundCall,
   ruleCreateCalls,
-  JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
@@ -178,7 +177,7 @@ export const PermissionModal = ({
 
   // Compute mainnet RPC URL for JustaName SDK (ENS resolution)
   const mainnetRpcUrl = useMemo(() => {
-    return extractedApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${extractedApiKey}` : `${JAW_RPC_URL}?chainId=1`;
+    return jawRpcUrl(1, extractedApiKey);
   }, [extractedApiKey]);
 
   // Determine mode from request method

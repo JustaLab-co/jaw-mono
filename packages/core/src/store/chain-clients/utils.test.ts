@@ -311,6 +311,12 @@ describe('createInitialChains api-key in the rpc url', () => {
         }
     });
 
+    it('keeps the network of each chain whatever the key says', () => {
+        for (const chain of createInitialChains('k&chainId=1')) {
+            expect(new URL(chain.rpcUrl!).searchParams.getAll('chainId')).toEqual([String(chain.id)]);
+        }
+    });
+
     // Dropped rather than sent empty, which would read as a malformed key
     // instead of as no key at all.
     it('omits the parameter entirely when there is no key', () => {

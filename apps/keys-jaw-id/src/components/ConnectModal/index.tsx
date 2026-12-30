@@ -1,11 +1,11 @@
 'use client';
 
-import { ConnectDialog, useChainIconURI } from '@jaw.id/ui';
+import { ConnectDialog, useChainIconURI, jawRpcUrl } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useMemo, useState } from 'react';
 import type { chain } from '../../lib/sdk-types';
 import { getChainNameFromId } from '../../lib/chain-handlers';
-import { standardErrorCodes, JAW_RPC_URL } from '@jaw.id/core';
+import { standardErrorCodes } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
 export interface ConnectModalProps {
@@ -42,10 +42,7 @@ export const ConnectModal = ({
 
   // Mainnet, for ENS, under whatever key this request carries: the same one the
   // chain icon above resolves with, so the two cannot disagree about who is asking.
-  const mainnetRpcUrl = useMemo(
-    () => (effectiveApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${effectiveApiKey}` : `${JAW_RPC_URL}?chainId=1`),
-    [effectiveApiKey]
-  );
+  const mainnetRpcUrl = useMemo(() => jawRpcUrl(1, effectiveApiKey), [effectiveApiKey]);
 
   const handleConnect = async () => {
     try {

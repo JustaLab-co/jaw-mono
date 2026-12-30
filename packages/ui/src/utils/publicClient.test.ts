@@ -176,6 +176,12 @@ describe('getPublicClient', () => {
     expect(jawRpcUrl(8453)).not.toContain('api-key');
   });
 
+  it('keeps one network whatever the API key says', () => {
+    const { searchParams } = new URL(jawRpcUrl(8453, 'abc&chainId=1#x'));
+    expect(searchParams.getAll('chainId')).toEqual(['8453']);
+    expect(searchParams.get('api-key')).toBe('abc&chainId=1#x');
+  });
+
   // This is what lets a dialog's fee-token balance fan-out and clear-signing's
   // token resolver share one aggregate3 — and, by the same token, fail together.
   it('shares one instance with the explicit JAW RPC URL', () => {

@@ -218,7 +218,7 @@ export function getBundlerClient(chainId: number): BundlerClient | undefined {
 
 /**
  * Creates initial chains with RPC URLs for all supported chains.
- * RPC URLs are constructed as: {JAW_RPC_URL}?chainId={chainId}&api-key={apiKey},
+ * RPC URLs are constructed as: {JAW_RPC_URL}?chainId={chainId}&api-key={encoded apiKey},
  * dropping the parameter when there is no key rather than sending it empty.
  *
  * @param apiKey - API key for authentication, if the caller has one
@@ -248,7 +248,9 @@ export function createInitialChains(
     const chains = getSupportedChains(showTestnets);
     return chains.map((chain) => ({
         id: chain.id,
-        rpcUrl: apiKey ? `${JAW_RPC_URL}?chainId=${chain.id}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chain.id}`,
+        rpcUrl: apiKey
+            ? `${JAW_RPC_URL}?chainId=${chain.id}&api-key=${encodeURIComponent(apiKey)}`
+            : `${JAW_RPC_URL}?chainId=${chain.id}`,
         ...(paymasters?.[chain.id] ? { paymaster: paymasters[chain.id] } : {}),
     }));
 }

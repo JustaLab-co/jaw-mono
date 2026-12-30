@@ -12,7 +12,9 @@ export function rpcTransport(rpcUrl: string) {
 
 /** JAW RPC proxy URL for a chain, with the dApp's API key when one is available. */
 export function jawRpcUrl(chainId: number, apiKey?: string): string {
-  return apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`;
+  // Encoded, so the key stays one parameter and the url keeps one network.
+  const key = apiKey ? `&api-key=${encodeURIComponent(apiKey)}` : '';
+  return `${JAW_RPC_URL}?chainId=${chainId}${key}`;
 }
 
 // `chain` is widened to viem's base `Chain` on purpose: inferring it from the

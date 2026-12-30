@@ -32,7 +32,10 @@ vi.mock('../hooks/useGasEstimation', () => ({
 
 // Token reads answer by address: the destination is a token named WETH, anything else is not.
 const readContract = vi.fn();
-vi.mock('../utils/publicClient', () => ({ getPublicClient: () => ({ readContract }) }));
+vi.mock('../utils/publicClient', async (importActual) => ({
+  ...(await importActual<typeof import('../utils/publicClient')>()),
+  getPublicClient: () => ({ readContract }),
+}));
 
 type DialogProps = {
   onConfirm?: () => void;
