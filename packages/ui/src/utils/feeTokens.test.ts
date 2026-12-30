@@ -132,6 +132,17 @@ describe('loadFeeTokenOptions', () => {
     expect(symbols(await load())).toEqual(['USDC']);
   });
 
+  it.each([256, 2 ** 200])('leaves out a held token that reports %d decimals', async (decimals) => {
+    const ODD = '0x4e65fe4dba92790696d040ac24aa414708f5c0ab';
+    const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+    vi.mocked(handleGetAssetsRequest).mockResolvedValue({
+      '0x2105': [erc20(ODD, 'ODD', 10_000_000n, decimals), erc20(USDC, 'USDC', 5_000_000n, 6)],
+    });
+    quoteLikePaymaster({ [ODD]: 4_000_000_000n, [USDC]: 4_000_000_000n });
+
+    expect(symbols(await load())).toEqual(['USDC']);
+  });
+
   it('offers the native coin first, then the priced tokens by value, highest first', async () => {
     const SPAM = '0x0000000000000000000000000000000000000001';
     const DAI = '0x50c5725949a6f0c72e6c4a641f24049a917db0cb';
