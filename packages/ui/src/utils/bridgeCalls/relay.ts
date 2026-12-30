@@ -60,6 +60,17 @@ export function readRelaySwap(contracts: BridgeContracts, call: BridgeCall, acco
   return proxySwap(contracts, call, to, account) ?? routerSwap(contracts, call, to, account);
 }
 
+/** Whether the call goes to a Relay proxy or router of its chain, in the build or the table in use. */
+export function callsRelaySwap(contracts: BridgeContracts, { chainId, to }: BridgeCall): boolean {
+  if (!isAddress(to, { strict: false })) return false;
+  const relays = [contracts, snapshotContracts()].flatMap((table) => table.chain(chainId)?.relay ?? []);
+  const targets = relays.flatMap(({ erc20Routers, approvalProxies = [] }) => [
+    ...erc20Routers,
+    ...approvalProxies.map(({ proxy }) => proxy),
+  ]);
+  return targets.some((target) => isAddressEqual(target, to));
+}
+
 function proxySwap(contracts: BridgeContracts, call: BridgeCall, to: Address, account: Address): RelaySwap | undefined {
   const proxies = contracts.chain(call.chainId)?.relay?.approvalProxies ?? [];
   const pinned = proxies.find(({ proxy }) => isAddressEqual(proxy, to));

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { encodeFunctionData, getAddress, maxUint256, parseAbi, type Address, type Hex } from 'viem';
 import { PERMIT2_ADDRESS } from '../allowances';
+import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeBatch, readBridgeBatchWithUnread } from './batch';
 import {
   ACROSS_CALLS,
   PROD_RELAY_DEPOSIT,
+  RELAY_BRIDGE_SWAP,
+  RELAY_NATIVE_SWAP,
   RELAY_USDC_APPROVE,
   RELAY_USDC_DEPOSIT,
   RELAY_SWAP,
@@ -466,11 +469,12 @@ describe('given a batch with two or more bridge deposits', () => {
       `332d746b${word(BASE_USDC)}${word('ffffff')}`
     ),
   };
+  const orderId: Hex = `0x${'ab'.repeat(32)}`;
   const acrossStore: BridgeCall = {
     chainId: 8453,
     to: '0xC3C54DEB984E847949CB0400e0baDA8103e1F069',
     value: '0',
-    data: '0x1e04ce08' + 'ab'.repeat(32) + word(BASE_USDC) + word('4c4b40'),
+    data: '0x1e04ce08' + word(orderId) + word(BASE_USDC) + word('4c4b40'),
   };
   const permit2Approve: BridgeCall = {
     ...RELAY_USDC_APPROVE,
@@ -500,10 +504,38 @@ describe('given a batch with two or more bridge deposits', () => {
     );
   });
 
+  it('when a fee is zero, then it is not in the total', () => {
+    const zeroFeeIn = (token: string): BridgeCall => {
+      const call = lifiFeeIn(token);
+      return { ...call, data: call.data?.replace(new RegExp(`(332d746b.{256})${word('61a8')}`), `$1${word('0')}`) };
+    };
+    const zeroFees = [zeroFeeIn(BASE_USDC), zeroFeeIn(BASE_USDC)];
+    expect(readBridgeBatch(contracts, zeroFees, SIGNER)?.fees).toBeUndefined();
+    expect(readBridgeBatch(contracts, [zeroFeeIn(UNPINNED), otherFee], SIGNER)?.fees).toEqual(total('0.024964 USDC'));
+  });
+
+  it('when Across signed the terms of an order, then its fees are still unknown and there is no total', () => {
+    const order: AcrossAttestedOrder = {
+      orderId,
+      destinationChainId: 42161,
+      token: ARB_USDC,
+      recipient: SIGNER,
+      minAmount: 4_990_000n,
+      refund: null,
+      expiresAt: 2_000_000_000,
+    };
+    const batch = readBridgeBatch(contracts, [acrossStore, otherFee, otherFee], SIGNER, undefined, order);
+    // No notice about hidden terms: the order was matched to the call.
+    expect(batch?.notices).toEqual([]);
+    expect(batch?.fees).toBeUndefined();
+  });
+
   it.each([
     ['a Relay deposit with a hidden order', RELAY_USDC_DEPOSIT, SIGNER],
     // A Relay swap reads only for the account it pays, and not what its inner calls charge.
     ['a Relay swap', RELAY_SWAP, RELAY_SWAP_ACCOUNT],
+    ['a call to a Relay proxy that does not read as a swap', RELAY_BRIDGE_SWAP, SIGNER],
+    ['a call to a Relay router that does not read as a swap', RELAY_NATIVE_SWAP, SIGNER],
     ['an unverified Across order', acrossStore, SIGNER],
     ['a LI.FI swap whose fee step does not decode', undecodedFee, SIGNER],
     ['a deposit between a main and a test network', paidOn('aa36a7', SEPOLIA_USDC, ACROSS_CALLS.usdcNofee), SIGNER],
@@ -511,6 +543,18 @@ describe('given a batch with two or more bridge deposits', () => {
     const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], account);
     expect(batch?.alerts).toEqual([]);
     expect(batch?.fees).toBeUndefined();
+  });
+
+  it('when the live table lists other Relay routers, then a call to one of those or of the build leaves no total', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const live = new BridgeContracts({
+      version: 2,
+      chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay: { ...base.relay!, erc20Routers: [OTHER] } } }),
+    });
+    const fees = (call: BridgeCall) => readBridgeBatch(live, [call, otherFee, otherFee], SIGNER)?.fees;
+    expect(fees(RELAY_NATIVE_SWAP)).toBeUndefined();
+    expect(fees({ ...RELAY_NATIVE_SWAP, to: OTHER })).toBeUndefined();
+    expect(fees({ ...RELAY_NATIVE_SWAP, to: UNPINNED })).toEqual(total('0.049928 USDC'));
   });
 
   it.each([

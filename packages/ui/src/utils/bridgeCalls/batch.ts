@@ -3,7 +3,7 @@ import { readAcrossCall, readAcrossStore, type AcrossDeposit, type AcrossOrder }
 import type { AcrossAttestedOrder } from './acrossAttestation';
 import { readBridgeApprove, type BridgeApprove } from './approve';
 import { lifiCannotRead, lifiSpender, readLifiCall, type LifiBridge, type LifiSwap } from './lifi';
-import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
+import { callsRelaySwap, readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
 import { feeTotal, transferOf, type BridgeTransfer, type Detail } from './transfer';
@@ -100,6 +100,8 @@ export function readBridgeBatchWithUnread(
   );
   const transfers = deposits.map((deposit, at) => transferOf(contracts, deposit, account, orders[at], acrossOrder));
   const unreadDeposit = reads.some((read) => read?.kind === 'unreadable' && read.what !== 'approval');
+  const unreadRelaySwap = calls.some((call, at) => reads[at] === undefined && callsRelaySwap(contracts, call));
+  const feesKnown = !unreadDeposit && !unreadRelaySwap;
   const notices = transfers.flatMap((read) => read.notices);
   const approves = reads.flatMap((read, at) =>
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []
@@ -109,7 +111,7 @@ export function readBridgeBatchWithUnread(
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
-      fees: deposits.length > 1 && !unreadDeposit ? feeTotal(transfers.map(({ fees }) => fees)) : undefined,
+      fees: deposits.length > 1 && feesKnown ? feeTotal(transfers.map(({ fees }) => fees)) : undefined,
       steps,
       alerts: unreadableAlerts(reads),
       notices: [...new Set(notices)],
