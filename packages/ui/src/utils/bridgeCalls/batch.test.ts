@@ -557,6 +557,41 @@ describe('given a batch with two or more bridge deposits', () => {
     expect(fees({ ...RELAY_NATIVE_SWAP, to: UNPINNED })).toEqual(total('0.049928 USDC'));
   });
 
+  it('when the live table lists the LI.FI diamond as a Relay router, then a LI.FI swap keeps its fee in the total', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const erc20Routers = [baseUsdcWethMcp.to];
+    const live = new BridgeContracts({
+      version: 2,
+      chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay: { ...base.relay!, erc20Routers } } }),
+    });
+    const batch = readBridgeBatch(live, [lifiCall(baseUsdcWethMcp), otherFee], SIGNER);
+    expect(batch?.fees).toEqual(total('0.049964 USDC'));
+  });
+
+  it('when a table lists no Relay proxies, then a call to a proxy of the build still leaves no total', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const relay = { ...base.relay!, approvalProxies: undefined };
+    const table = new BridgeContracts({ version: 2, chains: { ...BRIDGE_CHAINS, 8453: { ...base, relay } } });
+    const fees = (call: BridgeCall) => readBridgeBatch(table, [call, otherFee, otherFee], SIGNER)?.fees;
+    expect(fees(transfer)).toEqual(total('0.049928 USDC'));
+    expect(fees(RELAY_BRIDGE_SWAP)).toBeUndefined();
+  });
+
+  it.each([
+    ['does not go to an address', { ...transfer, to: 'not-an-address' }],
+    ['is on a chain the table lacks', { ...transfer, chainId: 999_999 }],
+    ['is on a chain without Relay', { ...transfer, chainId: 11155420 }],
+  ])('when another call %s, then the total stays', (_, call) => {
+    const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], SIGNER);
+    expect(batch?.fees).toEqual(total('0.049928 USDC'));
+  });
+
+  it('when the address of a Relay router is in uppercase, then a call to it still leaves no total', () => {
+    const call = { ...RELAY_NATIVE_SWAP, to: `0x${RELAY_NATIVE_SWAP.to.slice(2).toUpperCase()}` };
+    const batch = readBridgeBatch(contracts, [call, otherFee, otherFee], SIGNER);
+    expect(batch?.fees).toBeUndefined();
+  });
+
   it.each([
     ['a deposit', cut(jawFee)],
     ['a LI.FI call', cut(lifiCall(baseArbitrumAcrossMcp))],
