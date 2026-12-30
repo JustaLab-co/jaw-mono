@@ -437,6 +437,78 @@ describe('given a bridge that a contract of the table forwards', () => {
     const forwarded = viaRelayRouter(RELAY_NATIVE_SWAP.to as Address)(call);
     expect(mixedRefusal(contracts, [forwarded], capability)).toBe(mixes('Base', 'Sepolia'));
   });
+
+  it('when a request has hundreds of Relay deposits, then its long order is read once', () => {
+    const { call, capability } = relayRequest(
+      relayOrder((order) => {
+        toSepolia(order);
+        order.output.calls = Array(5_000).fill('0x');
+      })
+    );
+    const start = performance.now();
+    expect(mixedRefusal(contracts, [...Array(400).fill(RELAY_USDC_DEPOSIT), call], capability)).toBe(
+      mixes('Base', 'Sepolia')
+    );
+    expect(performance.now() - start).toBeLessThan(1_000);
+  }, 60_000);
+
+  describe('when multicalls hold multicalls that repeat one call', () => {
+    const word = (value: number) => value.toString(16).padStart(64, '0');
+    // Every entry of the array points at the same bytes.
+    const repeated = (call: BridgeCall, times: number): BridgeCall => {
+      const data = hex(bytes(call));
+      const entries = word(times * 32).repeat(times);
+      const padding = '0'.repeat((64 - (data.length % 64)) % 64);
+      return from(
+        ACROSS_VALID.to as Address,
+        `0xac9650d8${word(32)}${word(times)}${entries}${word(data.length / 2)}${data}${padding}`
+      );
+    };
+
+    it('then a mix inside is refused', () => {
+      expect(refuse(repeated(repeated(ACROSS_TO_SEPOLIA, 10), 10))).toBe(mixes('Base', 'Sepolia'));
+    });
+
+    it('then one that adds up to too much data is not opened', () => {
+      const filler = from(ACROSS_VALID.to as Address, `0x${'00'.repeat(63 * 1024)}`);
+      expect(refuse(repeated(filler, 20), repeated(ACROSS_TO_SEPOLIA, 1))).toBe(mixes('Base', 'Sepolia'));
+      expect(refuse(repeated(repeated(ACROSS_TO_SEPOLIA, 10), 100))).toBe(mixes('Base', 'Sepolia'));
+      expect(refuse(repeated(repeated(ACROSS_TO_SEPOLIA, 2_100), 1))).toBeUndefined();
+    });
+
+    const inTime = (read: () => void) => {
+      const start = performance.now();
+      read();
+      expect(performance.now() - start).toBeLessThan(1_000);
+    };
+
+    it('then the answer does not wait for the thousands of calls they add up to', () => {
+      const valid = [1, 2, 3].reduce((call) => repeated(call, 50), ACROSS_VALID);
+      inTime(() => {
+        expect(refuse(valid)).toBeUndefined();
+        expect(refuse(valid, ACROSS_TO_SEPOLIA)).toBe(mixes('Base', 'Sepolia'));
+      });
+    }, 60_000);
+
+    it('then the answer does not wait for one with half a byte', () => {
+      const whole = bytes(repeated(from(OTHER, `0x${'11'.repeat(20_000)}`), 2_000));
+      // The decoder pads it back to `whole`. Read without the pad, the array seems to have zero entries.
+      const entry = 10 + 64 * 16;
+      const odd = `${whole.slice(0, 10)}${whole.slice(11, entry)}${word(0)}${whole.slice(entry + 64)}` as Hex;
+      inTime(() => expect(refuse(from(ACROSS_VALID.to as Address, odd))).toBeUndefined());
+    }, 60_000);
+
+    it('then the answer does not wait for one that cannot be decoded', () => {
+      const inner = bytes(repeated(from(OTHER, `0x${'11'.repeat(14_000)}`), 500));
+      // The last entry points past the end, so it fails after reading the others.
+      const last = 10 + 64 * (2 + 499);
+      const broken = from(
+        ACROSS_VALID.to as Address,
+        `${inner.slice(0, last)}${'f'.repeat(64)}${inner.slice(last + 64)}` as Hex
+      );
+      inTime(() => expect(refuse(repeated(broken, 200))).toBeUndefined());
+    }, 60_000);
+  });
 });
 
 describe('given every Across pool of the table and every network core lists', () => {
@@ -483,6 +555,15 @@ describe('given a batch with one mixed bridge', () => {
 
   it('when a second bridge is mixed too, then the reason is the one of the first', () => {
     expect(refuse(LIFI_TO_BASE, ACROSS_TO_SEPOLIA)).toBe(mixes('Base Sepolia', 'Base'));
+    const pooled = encodeFunctionData({
+      abi: parseAbi(['function multicall(bytes[] data)']),
+      args: [[ACROSS_TO_SEPOLIA.data as Hex]],
+    });
+    expect(refuse({ ...ACROSS_TO_SEPOLIA, data: pooled }, LIFI_TO_BASE)).toBe(mixes('Base', 'Sepolia'));
+  });
+
+  it('when it comes after hundreds of other calls, then the batch is refused', () => {
+    expect(refuse(...Array(400).fill(ACROSS_VALID), ACROSS_TO_SEPOLIA)).toBe(mixes('Base', 'Sepolia'));
   });
 });
 

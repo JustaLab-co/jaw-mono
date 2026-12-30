@@ -1,10 +1,19 @@
 import { MAINNET_CHAINS, TESTNET_CHAINS } from '@jaw.id/core';
-import { decodeAbiParameters, decodeFunctionData, parseAbi, parseAbiParameters, slice, type Abi, type Hex } from 'viem';
+import {
+  decodeAbiParameters,
+  decodeFunctionData,
+  parseAbi,
+  parseAbiParameters,
+  slice,
+  toFunctionSelector,
+  type Abi,
+  type Hex,
+} from 'viem';
 import { DEPOSIT_ABI, STORE_ABI } from './across';
 import type { AcrossSignedOrder } from './acrossAttestation';
 import { PROXY_ABI as LIFI_PROXY_ABI } from './lifi';
 import { DEPOSITORY_ABI, PROXY_ABI, ROUTER_ABI } from './relay';
-import { relayOrderDestination } from './relayOrder';
+import { relayOrderRoute } from './relayOrder';
 import type { BridgeContracts } from './table';
 import type { BridgeCall } from './view';
 
@@ -27,8 +36,14 @@ const LIFI_BRIDGE = parseAbiParameters([
 // The SpokePool runs its own calls from a multicall.
 const POOL_MULTICALL = parseAbi(['function multicall(bytes[] data)']);
 const RELAY_FORWARD = [...PROXY_ABI, ...ROUTER_ABI] as const;
+const PROXY_SELECTOR = toFunctionSelector(PROXY_ABI[0]);
+// What one request can open, in characters of calldata. A real one needs under a tenth of it.
+const MAX_OPENED = 4_000_000;
 
 type Route = { origin: number; destination: number; refunds: number[] };
+type Orders = { across: AcrossSignedOrder | null; relay: ReturnType<typeof relayOrderRoute> };
+/** Charges the opening of a call, before it is decoded. False when the request has no room for it. */
+type Charge = (data: string | undefined, entries: number) => boolean;
 
 /**
  * Why the request cannot be confirmed: the first bridge in it that mixes a real and a test network.
@@ -41,45 +56,71 @@ export function mixedRefusal(
   relayCapability?: unknown,
   acrossOrder: AcrossSignedOrder | null = null
 ): string | undefined {
-  for (const call of calls.flatMap((call) => withForwarded(contracts, call))) {
-    const route = routeOf(contracts, call, relayCapability, acrossOrder);
+  const orders = { across: acrossOrder, relay: relayOrderRoute(contracts, relayCapability) };
+  let left = MAX_OPENED;
+  const charge: Charge = (data, entries) => {
+    // Every entry can point at the same bytes, so each one may cost the whole call.
+    const length = String(data).length;
+    const cost = (entries + 1) * length;
+    // The decoder shifts data with half a byte, so its entries are not the ones counted.
+    if (length % 2 !== 0 || !(cost <= left)) return false;
+    left -= cost;
+    return true;
+  };
+  const refusalOf = (call: BridgeCall): string | undefined => {
+    const route = routeOf(contracts, call, orders);
     const reason = route && mixIn(contracts, route);
-    if (reason) return reason;
+    return reason ?? firstOf(forwarded(contracts, call, charge), refusalOf);
+  };
+  return firstOf(calls, refusalOf);
+}
+
+function firstOf<T>(items: readonly T[], read: (item: T) => string | undefined): string | undefined {
+  for (const item of items) {
+    const found = read(item);
+    if (found) return found;
   }
   return undefined;
 }
 
-/** The call and the ones that a bridge contract of the table runs for it. */
-function withForwarded(contracts: BridgeContracts, call: BridgeCall): BridgeCall[] {
+/** The calls that a bridge contract of the table runs for this one. */
+function forwarded(contracts: BridgeContracts, call: BridgeCall, charge: Charge): BridgeCall[] {
   const { across, relay, lifi } = contracts.chain(call.chainId) ?? {};
-  let inner: BridgeCall[] = [];
   if (lifi && isTo(call, lifi.permit2Proxy)) {
+    if (!charge(call.data, 1)) return [];
     const proxied = decode(LIFI_PROXY_ABI, call.data);
     const data = proxied?.functionName === 'callDiamondWithPermit2' ? proxied.args[0] : proxied?.args[6];
-    inner = [{ ...call, to: lifi.diamond, data }];
-  } else if (isTo(call, across?.spokePool)) {
-    inner = (decode(POOL_MULTICALL, call.data)?.args[0] ?? []).map((data) => ({ ...call, data }));
-  } else if (
+    return [{ ...call, to: lifi.diamond, data }];
+  }
+  if (isTo(call, across?.spokePool)) {
+    if (!charge(call.data, entriesAt(call.data, 0))) return [];
+    return (decode(POOL_MULTICALL, call.data)?.args[0] ?? []).map((data) => ({ ...call, data }));
+  }
+  if (
     isTo(call, ...(relay?.erc20Routers ?? []), ...(relay?.approvalProxies ?? []).flatMap((p) => [p.proxy, p.router]))
   ) {
+    const isProxy = call.data?.toLowerCase().startsWith(PROXY_SELECTOR);
+    if (!charge(call.data, entriesAt(call.data, isProxy ? 2 : 0))) return [];
     const run = decode(RELAY_FORWARD, call.data);
     const calls = run?.functionName === 'multicall' ? run.args[0] : (run?.args[2] ?? []);
-    inner = calls.map(({ target, callData }) => ({ chainId: call.chainId, to: target, data: callData }));
+    return calls.map(({ target, callData }) => ({ chainId: call.chainId, to: target, data: callData }));
   }
-  return [call, ...inner.flatMap((next) => withForwarded(contracts, next))];
+  return [];
 }
 
-function routeOf(
-  contracts: BridgeContracts,
-  call: BridgeCall,
-  relayCapability: unknown,
-  acrossOrder: AcrossSignedOrder | null
-): Route | undefined {
+/** The length that an array argument declares, or NaN when the data ends before it. */
+function entriesAt(data: string | undefined, argument: number): number {
+  const word = (byte: number) => Number(`0x${data?.slice(10 + byte * 2, 74 + byte * 2)}`);
+  return word(word(argument * 32));
+}
+
+function routeOf(contracts: BridgeContracts, call: BridgeCall, orders: Orders): Route | undefined {
   const { across, relay, lifi } = contracts.chain(call.chainId) ?? {};
   const origin = call.chainId;
   if (isTo(call, across?.prefundedStore)) {
-    if (!acrossOrder || decode(STORE_ABI, call.data)?.args[0] !== acrossOrder.orderId) return undefined;
-    return { origin, destination: acrossOrder.destinationChainId, refunds: acrossOrder.refundChainIds };
+    const order = orders.across;
+    if (!order || decode(STORE_ABI, call.data)?.args[0] !== order.orderId) return undefined;
+    return { origin, destination: order.destinationChainId, refunds: order.refundChainIds };
   }
   let destination: number | undefined;
   if (isTo(call, lifi?.diamond)) {
@@ -87,8 +128,8 @@ function routeOf(
   } else if (isTo(call, across?.spokePool, across?.periphery, across?.previousPeriphery)) {
     destination = acrossDestination(call.data);
   } else if (isTo(call, relay?.depository)) {
-    const orderId = decode(DEPOSITORY_ABI, call.data)?.args.at(-1) as Hex | undefined;
-    destination = orderId && relayOrderDestination(contracts, relayCapability, orderId);
+    const order = orders.relay;
+    if (order && decode(DEPOSITORY_ABI, call.data)?.args.at(-1) === order.id) destination = order.destination;
   }
   return destination === undefined ? undefined : { origin, destination, refunds: [] };
 }

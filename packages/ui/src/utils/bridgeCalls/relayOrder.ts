@@ -128,23 +128,21 @@ const UNKNOWN_ROUTE = unshown(
 const isAddress = (hex: Hex): hex is Address => hex.length === 42;
 const sameBytes = (a: Hex, b: Hex) => a.toLowerCase() === b.toLowerCase();
 
-/** The order whose hash is the deposit's id, before any check of its terms. */
-function orderOfDeposit(capability: unknown, orderId: Hex): Order | undefined {
+/** The order of the request and its id, which is the hash, before any check of its terms. */
+function orderOf(capability: unknown): { order: Order; id: Hex } | undefined {
   const data = (capability as { orderData?: unknown } | null | undefined)?.orderData;
   if (unreadableCapability(data)) return undefined;
   const order = orderSchema.safeParse(data).data;
-  const isOrder = order && hashStruct({ types: ORDER_TYPES, primaryType: 'Order', data: order }) === orderId;
-  return isOrder ? order : undefined;
+  return order && { order, id: hashStruct({ types: ORDER_TYPES, primaryType: 'Order', data: order }) };
 }
 
-/** Where the deposit's order pays out, even when its terms are not shown. */
-export function relayOrderDestination(
+/** Where the order of the request pays out, even when its terms are not shown. */
+export function relayOrderRoute(
   contracts: BridgeContracts,
-  capability: unknown,
-  orderId: Hex
-): number | undefined {
-  const order = orderOfDeposit(capability, orderId);
-  return order && contracts.relayByProtocolChain(order.output.chainId)?.chainId;
+  capability: unknown
+): { id: Hex; destination: number | undefined } | undefined {
+  const read = orderOf(capability);
+  return read && { id: read.id, destination: contracts.relayByProtocolChain(read.order.output.chainId)?.chainId };
 }
 
 export function readRelayOrder(
@@ -153,8 +151,9 @@ export function readRelayOrder(
   deposit: RelayDeposit
 ): RelayOrder | OrderUnshown | undefined {
   if (capability === undefined) return undefined;
-  const order = orderOfDeposit(capability, deposit.orderId);
-  if (!order) return MISMATCH;
+  const read = orderOf(capability);
+  if (read?.id !== deposit.orderId) return MISMATCH;
+  const { order } = read;
   if (order.inputs.length !== 1) return undefined;
   const { payment } = order.inputs[0];
   const origin = contracts.chain(deposit.send.chainId)?.relay?.protocolChain;
