@@ -4,12 +4,22 @@ import { erc20Abi, formatUnits, type Address } from 'viem';
 
 const JAW_HOST = new URL(JAW_PAYMASTER_URL).hostname;
 
-/** Whether the url goes to the JAW paymaster. The path has many spellings, and no other paymaster is on that host. */
-export function isJawPaymaster(url: string | undefined) {
+/**
+ * Who pays the fee of a request that names a paymaster. Another paymaster sponsors it at `url`. The JAW
+ * paymaster charges the account in `feeToken`, null when the request names none or its url cannot be read.
+ * The url is read once, as the browser reads it, and the one returned is the one to call.
+ */
+export function readPaymaster(
+  named: string | undefined,
+  context: Record<string, unknown> | undefined
+): { url?: string; feeToken?: Address | null } {
+  if (!named) return {};
   try {
-    return new URL(url ?? '').hostname.replace(/\.$/, '') === JAW_HOST;
+    const url = new URL(named, document.baseURI);
+    if (url.hostname.replace(/\.$/, '') !== JAW_HOST) return { url: url.href };
+    return { feeToken: (context?.token as Address) ?? null };
   } catch {
-    return false;
+    return { feeToken: null };
   }
 }
 

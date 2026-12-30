@@ -43,7 +43,7 @@ import {
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
-import { isJawPaymaster, loadNamedFeeToken } from '../../lib/named-fee-token';
+import { loadNamedFeeToken, readPaymaster } from '../../lib/named-fee-token';
 
 // Known function selectors mapping
 // Permission request data
@@ -198,10 +198,6 @@ export const PermissionModal = ({
     return capabilitiesPaymasterUrl || chain?.paymaster?.url;
   }, [permissionRequest, chain?.paymaster?.url]);
 
-  // The JAW paymaster charges the account in the token the request names, so it sponsors nothing.
-  const chargesNamedToken = isJawPaymaster(namedPaymasterUrl);
-  const effectivePaymasterUrl = chargesNamedToken ? undefined : namedPaymasterUrl;
-
   // Extract paymasterContext from capabilities (for ERC-20 token payments, mode flags, etc.)
   // Priority: capabilities.paymasterService.context > chain.paymaster.context
   const effectivePaymasterContext = useMemo(() => {
@@ -214,8 +210,11 @@ export const PermissionModal = ({
     return capabilitiesPaymasterContext || chain?.paymaster?.context;
   }, [permissionRequest, chain?.paymaster?.context]);
 
-  // Null when the request names none, undefined when it is not the JAW paymaster.
-  const namedFeeToken = chargesNamedToken ? ((effectivePaymasterContext?.token as Address) ?? null) : undefined;
+  const { url: effectivePaymasterUrl, feeToken: namedFeeToken } = readPaymaster(
+    namedPaymasterUrl,
+    effectivePaymasterContext
+  );
+  const chargesNamedToken = namedFeeToken !== undefined;
 
   // Get viem chain for fee token fetching
   const viemChain = useMemo(() => {

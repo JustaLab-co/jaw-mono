@@ -247,7 +247,7 @@ describe('TransactionModal sends what the owner confirms', () => {
 
     expect(dialog.sponsored).toBe(true);
     expect(dialog.showFeeTokenSelector).toBe(false);
-    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://pm.example', { policy: 'p' }]);
+    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://pm.example/', { policy: 'p' }]);
   });
 
   it("a chain's own paymaster is used when the request names none", async () => {
@@ -256,7 +256,7 @@ describe('TransactionModal sends what the owner confirms', () => {
     });
     await confirm();
 
-    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://chain-pm.example', { c: 1 }]);
+    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://chain-pm.example/', { c: 1 }]);
   });
 
   it('an ERC-20 fee token with an estimate pays through the JAW paymaster, approving its ceiling', async () => {

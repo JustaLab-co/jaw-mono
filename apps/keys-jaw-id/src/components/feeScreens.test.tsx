@@ -42,7 +42,7 @@ vi.mock('../hooks/useAuth', () => ({
 
 const { PermissionModal } = await import('./PermissionModal');
 const { TransactionModal } = await import('./TransactionModal');
-const { isJawPaymaster } = await import('../lib/named-fee-token');
+const { readPaymaster } = await import('../lib/named-fee-token');
 const { extractTransactionData } = await import('../lib/tx-handler');
 
 /** What one server says. An `Error` makes every answer of that server fail. */
@@ -400,11 +400,14 @@ const shownLimit = (text: string) => {
 };
 
 it.each([
-  'https://api.justaname.id.example/erc20-paymaster',
-  'https://app.example/api.justaname.id',
-  'not a url',
-  undefined,
-])('%s is not the JAW paymaster', (url) => expect(isJawPaymaster(url)).toBe(false));
+  ['https://api.justaname.id.example/erc20-paymaster', 'https://api.justaname.id.example/erc20-paymaster'],
+  ['HTTPS://App.example/api.justaname.id', 'https://app.example/api.justaname.id'],
+  ['//app.example/paymaster', new URL('//app.example/paymaster', document.baseURI).href],
+  ['/paymaster', new URL('/paymaster', document.baseURI).href],
+  [undefined, undefined],
+])('%s is another paymaster, called at %s', (named, url) =>
+  expect(readPaymaster(named, { token: EURC })).toEqual(url ? { url } : {})
+);
 
 describe('a request that names the JAW paymaster', () => {
   const named = { url: OURS, context: { token: EURC } };
@@ -420,6 +423,10 @@ describe('a request that names the JAW paymaster', () => {
       ['the host in capitals', OURS.replace(/\/\/[^/]+/, (host) => host.toUpperCase())],
       ['a dot after the host', OURS.replace(/\/\/[^/]+/, '$&.')],
       ['an encoded character', OURS.replace('erc20-', 'erc20%2D')],
+      ['no scheme', OURS.replace('https:', '')],
+      ['no scheme and three slashes', OURS.replace('https:/', '//')],
+      ['no scheme and backslashes', OURS.replace('https://', '\\\\')],
+      ['no scheme and a space', OURS.replace('https:', ' ')],
     ].map(([name, url]) => [`send naming it with ${name}`, send, { ...named, url }] as const),
   ])(
     '%s: shows the fee it signs',
@@ -469,6 +476,17 @@ describe('a request that names the JAW paymaster', () => {
     expect(result.text).not.toContain('Up to');
     expect(result.enabled).toBe(false);
   }, 20_000);
+
+  it.each(SCREENS)(
+    '%s: is not confirmable when the url cannot be read',
+    async (_name, screen) => {
+      jaw = { ...TRUE, native: 10n ** 21n };
+      const result = await run(screen, { url: 'https://[', context: { token: EURC } });
+      expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+      expect(result.enabled).toBe(false);
+    },
+    20_000
+  );
 
   it('send: is not confirmable when the balance does not cover the fee', async () => {
     jaw = { ...TRUE, native: 10n ** 21n, eurc: 1n };
