@@ -11,6 +11,7 @@ import {
   erc20Abi,
   multicall3Abi,
   pad,
+  toFunctionSelector,
   toHex,
   type Hex,
 } from 'viem';
@@ -39,20 +40,27 @@ vi.mock('@jaw.id/core', async (importActual) => ({
   handleGetCapabilitiesRequest: async () => ({ [toHex(BASE_SEPOLIA)]: { feeToken } }),
 }));
 
-const account = vi.hoisted(() => ({ calculateGasCost: async () => '0.0002' }));
+const account = vi.hoisted(() => ({
+  calculateGasCost: async () => '0.0002',
+  getSmartAccountFor: async () => ({}),
+  getChain: () => ({ id: 84532 }),
+}));
 vi.mock('../../hooks', () => ({
   useSessionAccount: () => ({ account, isLoading: false, walletAddress: OWNER }),
 }));
 
 const { PermissionModal } = await import('./index');
 
-type Node = { decimals: bigint; symbol: string; balance: bigint };
+type Node = { decimals: bigint; symbol: string; balance: bigint; coin?: bigint };
 const APP_NODE: Node = { decimals: 18n, symbol: 'APPNAME', balance: 9_000_000n };
 let jawNode: Node | 'down';
 /** The eth_call requests the JAW node got that read a token's name or decimals. */
 let tokenReads: string[];
 
+const GET_ETH_BALANCE = toFunctionSelector('getEthBalance(address)');
+
 function answerCall(node: Node, data: Hex): Hex {
+  if (data.startsWith(GET_ETH_BALANCE)) return pad(toHex(node.coin ?? 0n));
   const { functionName } = decodeFunctionData({ abi: erc20Abi, data });
   if (functionName === 'decimals') return pad(toHex(node.decimals));
   if (functionName === 'symbol') return encodeAbiParameters([{ type: 'string' }], [node.symbol]);
@@ -87,15 +95,24 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
 let root: Root;
 let container: HTMLDivElement;
 
+type Extra = { calls?: object[]; swapDestination?: string };
+
 /** Opens a grant and returns what the screen says once its reads have settled. */
-async function openGrant(tokens: string[], chainId = BASE_SEPOLIA, apiKey = `key-${Math.random()}`, rpcUrl = APP_RPC) {
+async function openGrant(
+  tokens: string[],
+  chainId: number | undefined = BASE_SEPOLIA,
+  apiKey = `key-${Math.random()}`,
+  rpcUrl = APP_RPC,
+  { calls = [], swapDestination }: Extra = {}
+) {
   const request = {
     method: 'wallet_grantPermissions' as const,
     params: [
       {
         expiry: 2_000_000_000,
         spender: SPENDER,
-        permissions: { spends: tokens.map((token) => ({ token, allowance: '5000000', unit: 'day' })) },
+        permissions: { spends: tokens.map((token) => ({ token, allowance: '5000000', unit: 'day' })), calls },
+        ...(swapDestination && { capabilities: { swapDestination } }),
       },
     ],
   };
@@ -198,5 +215,78 @@ describe('PermissionModal token reads', () => {
     await openGrant([TOKEN]);
 
     expect(PermissionDialog.mock.lastCall?.[0].feeTokens[0]).toMatchObject({ balanceFormatted: '7' });
+  });
+
+  it('names the target of a call that is a token', async () => {
+    await openGrant([], BASE_SEPOLIA, undefined, APP_RPC, { calls: [{ target: TOKEN, selector: '0xa9059cbb' }] });
+
+    expect(PermissionDialog.mock.lastCall?.[0].tokenMeta).toEqual({ [TOKEN]: { decimals: 6, symbol: 'JAWNAME' } });
+  });
+
+  it('names the token a swap may buy', async () => {
+    await openGrant([], BASE_SEPOLIA, undefined, APP_RPC, { swapDestination: TOKEN });
+
+    expect(PermissionDialog.mock.lastCall?.[0].tokenMeta).toEqual({ [TOKEN]: { decimals: 6, symbol: 'JAWNAME' } });
+  });
+
+  it('leaves the native coin of an unknown network unnamed', async () => {
+    await openGrant([NATIVE], UNKNOWN_CHAIN);
+
+    expect(PermissionDialog.mock.lastCall?.[0].tokenMeta).toEqual({ [NATIVE]: { decimals: null, symbol: '' } });
+  });
+
+  it.each([
+    [BASE_SEPOLIA, { amount: '0.000000000005', decimalsUnknown: false, limit: '0.000000000005 ETH' }],
+    [UNKNOWN_CHAIN, { amount: '5000000', decimalsUnknown: true, limit: '5000000 base units' }],
+  ])('guesses no decimals before the reads settle on network %d', async (chainId, coin) => {
+    PermissionDialog.mockClear();
+    await openGrant([TOKEN, NATIVE], chainId);
+
+    const [first] = PermissionDialog.mock.calls[0];
+    expect(first.isLoadingTokenInfo).toBe(true);
+    expect(first.spends[0]).toMatchObject({ token: '', amount: '5000000', decimalsUnknown: true });
+    expect(first.spends[1]).toMatchObject(coin);
+  });
+
+  it('reads the new token when the request on screen changes', async () => {
+    await openGrant([TOKEN]);
+    await openGrant([OTHER_TOKEN]);
+
+    await vi.waitFor(() => expect(PermissionDialog.mock.lastCall?.[0].spends[0]).toMatchObject({ amount: '5' }));
+  });
+});
+
+describe('PermissionModal fee token balances', () => {
+  const ETH = { uid: 'eth', symbol: 'ETH', address: '0x0000000000000000000000000000000000000000', decimals: 18 };
+  const USDC = { uid: 'usdc', symbol: 'USDC', address: FEE_TOKEN, decimals: 6 };
+  const CALLS = [{ target: OTHER_TOKEN, selector: '0xa9059cbb' }];
+
+  /** Opens a grant that can be accepted, and returns its Confirm button once the fee has settled. */
+  async function confirmButton() {
+    feeToken = { supported: true, tokens: [ETH, USDC] };
+    await openGrant([TOKEN], BASE_SEPOLIA, undefined, APP_RPC, { calls: CALLS });
+    await vi.waitFor(() =>
+      expect(PermissionDialog.mock.lastCall?.[0]).toMatchObject({ gasFeeLoading: false, estimatingTokenCosts: false })
+    );
+    return Array.from(document.querySelectorAll('button')).find((b) =>
+      /^(Grant|Insufficient Funds)$/.test(b.textContent ?? '')
+    );
+  }
+
+  it('lets the owner accept when no balance could be read', async () => {
+    jawNode = 'down';
+    const confirm = await confirmButton();
+
+    expect(confirm?.textContent).toBe('Grant');
+    expect(confirm?.disabled).toBe(false);
+    expect(document.body.textContent).not.toContain('Insufficient');
+  });
+
+  it('says the funds are missing when the balances are zero', async () => {
+    jawNode = { decimals: 6n, symbol: 'JAWNAME', balance: 0n, coin: 0n };
+    const confirm = await confirmButton();
+
+    expect(confirm?.textContent).toBe('Insufficient Funds');
+    expect(confirm?.disabled).toBe(true);
   });
 });
