@@ -19,6 +19,7 @@ describe('buildHandleJawRpcUrl', () => {
     it('keeps the network of the paymaster whatever the key says', () => {
         const { searchParams } = new URL(jawPaymasterUrl(8453, 'k&chainId=1'));
         expect(searchParams.getAll('chainId')).toEqual(['8453']);
+        expect(searchParams.getAll('api-key')).toEqual(['k&chainId=1']);
     });
 
     it('names only the network of the paymaster when there is no key', () => {
