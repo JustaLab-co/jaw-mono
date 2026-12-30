@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
 import { buildHandleJawRpcUrl, fetchRPCRequest, isBackendRefusal } from './provider.js';
-import { jawPaymasterUrl } from '../constants.js';
+import { JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
 import { setDappOrigin } from '../dappOrigin.js';
 
 describe('buildHandleJawRpcUrl', () => {
@@ -19,6 +19,10 @@ describe('buildHandleJawRpcUrl', () => {
     it('keeps the network of the paymaster whatever the key says', () => {
         const { searchParams } = new URL(jawPaymasterUrl(8453, 'k&chainId=1'));
         expect(searchParams.getAll('chainId')).toEqual(['8453']);
+    });
+
+    it('names only the network of the paymaster when there is no key', () => {
+        expect(jawPaymasterUrl(8453)).toBe(`${JAW_PAYMASTER_URL}?chainId=8453`);
     });
 
     // Sending `api-key=` empty would reach the proxy as a malformed key and be
