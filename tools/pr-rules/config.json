@@ -13,7 +13,7 @@
     "reviewers": {
       "mode": "warn",
       "owner_only": true,
-      "required": ["Ghadi8", "LeoFranklin015", "AngeloAyranji"]
+      "required": ["Ghadi8", "LeoFranklin015"]
     },
     "path_reviewers": {
       "mode": "warn",
