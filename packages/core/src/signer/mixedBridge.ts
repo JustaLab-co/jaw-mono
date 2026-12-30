@@ -28,10 +28,18 @@ const LIFI_DIAMONDS = [
     '0xB477751B76CF82d00a686A1232f5fCD772414Af3', // Robinhood Chain
     '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37', // Monad
     '0x816Fc6EeE47e3157A666827a0C06205294C81770', // Base Sepolia
+    '0xeCeC3970Ca674278DA8D9B1c484ACaF6B20181F5', // Sepolia
+    '0x2eC99F867e78445148974c36588805653F119787', // OP Sepolia
+    '0xFf70F4A1d11995621854F3692acF286d8aCd04b2', // Arc Testnet
+    '0xA4072583658Fae592A3506A42431cb6316a8d40b', // Arc
+    '0x198FC70Dfe05E755C81e54bd67Bff3F729344B9b', // Flare
 ].map((address) => address.toLowerCase());
+// startBridgeTokensViaGasZip and swapAndStartBridgeTokensViaGasZip. Gas.zip sells testnet gas for
+// real funds, so it does fill these routes.
+const LIFI_GAS_ZIP = ['0xfc5f1003', '0x606326ff'];
 
 /**
- * Refuses a request with a bridge between a real and a test network, which is never filled.
+ * Refuses a request with a bridge between a real and a test network, which only Gas.zip fills.
  * It reads only direct calls to Across and LI.FI, whose calldata says the destination.
  */
 export function refuseMixedBridge(chainId: number, calls: readonly NormalizedCall[]): void {
@@ -52,6 +60,7 @@ function destinationOf(call: NormalizedCall): number | undefined {
     const data = (call.data ?? '0x').toLowerCase() as Hex;
     try {
         if (LIFI_DIAMONDS.includes(call.to.toLowerCase())) {
+            if (LIFI_GAS_ZIP.includes(slice(data, 0, 4))) return undefined;
             return Number(decodeAbiParameters(LIFI_BRIDGE, slice(data, 4))[0].destinationChainId);
         }
         const { functionName, args } = decodeFunctionData({ abi: ACROSS_DEPOSITS, data });

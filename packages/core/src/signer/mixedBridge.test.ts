@@ -6,6 +6,7 @@ import {
     padHex,
     parseAbi,
     parseAbiParameters,
+    slice,
     type Hex,
 } from 'viem';
 
@@ -19,6 +20,7 @@ const TOKEN = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const WORD = padHex(ACCOUNT, { size: 32 });
 const [BASE, ARBITRUM, SEPOLIA, BASE_SEPOLIA, UNLISTED] = [8453, 42161, 11155111, 84532, 999_999];
 const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
+const LIFI_ON_SEPOLIA = '0xeCeC3970Ca674278DA8D9B1c484ACaF6B20181F5';
 
 const NAMES: Record<number, string> = {
     [BASE]: 'Base',
@@ -157,6 +159,8 @@ describe.each(Object.entries(MODES))('given an app connected in %s mode', (mode,
         ['0xDE1E598b81620773454588B85D6b5D4eEC32573e', 59144, 'Linea Mainnet'],
         ['0xB477751B76CF82d00a686A1232f5fCD772414Af3', 4663, 'Robinhood Chain'],
         ['0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37', 143, 'Monad'],
+        ['0xA4072583658Fae592A3506A42431cb6316a8d40b', 5042, 'Arc'],
+        ['0x198FC70Dfe05E755C81e54bd67Bff3F729344B9b', 14, 'Flare Mainnet'],
     ])('when LI.FI at %s bridges from %i to Sepolia, then it is refused', async (diamond, from, name) => {
         connect(from);
         sdkstore.setState({ chains: [{ id: from }] });
@@ -167,9 +171,27 @@ describe.each(Object.entries(MODES))('given an app connected in %s mode', (mode,
         expect(open).not.toHaveBeenCalled();
     });
 
-    it('when LI.FI on Base Sepolia bridges to Base, then it is refused', async () => {
-        const call = lifi(BASE, '0x816Fc6EeE47e3157A666827a0C06205294C81770');
-        await expectRefused(sendCalls(BASE_SEPOLIA, call), BASE_SEPOLIA, BASE);
+    it.each([
+        ['0x816Fc6EeE47e3157A666827a0C06205294C81770', BASE_SEPOLIA, 'Base Sepolia'],
+        [LIFI_ON_SEPOLIA, SEPOLIA, 'Sepolia'],
+        ['0x2eC99F867e78445148974c36588805653F119787', 11155420, 'OP Sepolia'],
+        ['0xFf70F4A1d11995621854F3692acF286d8aCd04b2', 5042002, 'Arc Testnet'],
+    ])('when LI.FI at %s bridges from %i to Base, then it is refused', async (diamond, from, name) => {
+        connect(from);
+        sdkstore.setState({ chains: [{ id: from }] });
+        await expect(signerOf(open).request(sendCalls(from, lifi(BASE, diamond)))).rejects.toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(`${name} and Base`),
+        });
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['startBridgeTokensViaGasZip', '0xfc5f1003'],
+        ['swapAndStartBridgeTokensViaGasZip', '0x606326ff'],
+    ])('when LI.FI bridges from Base to Sepolia with %s, then it goes on to the screen', async (_name, selector) => {
+        const { to, data } = lifi(SEPOLIA);
+        await expectOpened(sendCalls(BASE, { to, data: concatHex([selector as Hex, slice(data, 4)]) }));
     });
 
     describe.each(Object.entries(METHODS))('when %s asks for a bridge', (_method, request) => {
@@ -177,7 +199,7 @@ describe.each(Object.entries(MODES))('given an app connected in %s mode', (mode,
             ['Across', BASE, SEPOLIA, across(SEPOLIA)],
             ['Across', SEPOLIA, BASE, across(BASE)],
             ['LI.FI', BASE, SEPOLIA, lifi(SEPOLIA)],
-            ['LI.FI', SEPOLIA, BASE, lifi(BASE)],
+            ['LI.FI', SEPOLIA, BASE, lifi(BASE, LIFI_ON_SEPOLIA)],
         ])('then %s from %i to %i is refused and nothing opens', async (_bridge, from, to, call) => {
             await expectRefused(request(from, call), from, to);
         });
@@ -257,5 +279,29 @@ describe.each(Object.entries(MODES))('given an app connected in %s mode', (mode,
     ])('when the mixed Across deposit is a %s, then it is refused', async (functionName, args) => {
         const data = encodeFunctionData({ abi: POOL_ABI, functionName, args } as never);
         await expectRefused(sendCalls(BASE, { to: POOL, data }), BASE, SEPOLIA);
+    });
+});
+
+describe.each(Object.entries(METHODS))('given a %s in embedded mode', (_method, request) => {
+    it('when the app switches network right after it, then the screen opens on the network that was checked', async () => {
+        sdkstore.setState(
+            {
+                chains: [{ id: BASE }, { id: BASE_SEPOLIA }],
+                keys: {},
+                account: { accounts: [ACCOUNT], chain: { id: BASE_SEPOLIA }, connectedAt: Date.now() },
+                config: { version: SDK_VERSION },
+                callStatuses: {},
+            },
+            true
+        );
+        const open = vi.fn().mockRejectedValue(OPENED);
+        const signer = MODES.embedded(open);
+
+        const pending = signer.request(request(undefined, across(SEPOLIA)));
+        const switched = signer.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x2105' }] });
+
+        await expect(pending).rejects.toBe(OPENED);
+        await switched;
+        expect(open.mock.calls[0][0].data.chainId).toBe(BASE_SEPOLIA);
     });
 });

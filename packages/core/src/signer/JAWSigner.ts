@@ -141,7 +141,8 @@ export abstract class JAWSigner implements Signer {
      * never affects the signing flow.
      */
     private async dispatchSigningRequest(request: RequestArguments): Promise<unknown> {
-        const normalized = await this.validateSigningRequest(request);
+        // No await in between: a chain switch there would move the request to a chain nobody checked.
+        const normalized = this.validateSigningRequest(request);
         const result = await this.handleSigningRequest(request, normalized);
         try {
             this.reportSignature(request);
@@ -184,7 +185,7 @@ export abstract class JAWSigner implements Signer {
         }
     }
 
-    private async validateSigningRequest(request: RequestArguments): Promise<NormalizedSigningParams | undefined> {
+    private validateSigningRequest(request: RequestArguments): NormalizedSigningParams | undefined {
         switch (request.method) {
             case 'eth_signTypedData_v4':
                 assertSignableTypedData((request.params as unknown[] | undefined)?.[1]);

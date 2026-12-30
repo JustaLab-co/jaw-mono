@@ -2114,6 +2114,48 @@ describe('CrossPlatformSigner', () => {
             );
         });
 
+        it.each(['while the window loads', 'right after the request'])(
+            'should send the network the request was made on when the app switches %s',
+            async (moment) => {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: {
+                        accounts: ['0x1234567890123456789012345678901234567890'],
+                        chain: { id: 84532 },
+                        capabilities: undefined,
+                    },
+                    chains: [{ id: 8453 }, { id: 84532 }],
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                });
+                const connected = new CrossPlatformSigner({
+                    metadata: mockMetadata,
+                    communicator: mockCommunicator,
+                    callback: mockCallback,
+                });
+                const toBase = { method: 'wallet_switchEthereumChain', params: [{ chainId: '0x2105' }] };
+                if (moment === 'while the window loads') {
+                    mockCommunicator.waitForPopupLoaded.mockImplementation(async () => {
+                        await connected.request(toBase);
+                        return {} as Window;
+                    });
+                }
+
+                const pending = connected.request({
+                    method: 'wallet_sendCalls',
+                    params: [{ version: '1.0', calls: [{ to: '0x0987654321098765432109876543210987654321' }] }],
+                });
+                if (moment === 'right after the request') await connected.request(toBase);
+                await pending;
+
+                expect(await connected.request({ method: 'eth_chainId' })).toBe('0x2105');
+                expect(encryptContent).toHaveBeenCalledWith(
+                    expect.objectContaining({ chain: { id: 84532 } }),
+                    mockCryptoKey
+                );
+            }
+        );
+
         it('should allow wallet_sign when unauthenticated', async () => {
             // Arrange - Create new signer without handshake
             const unauthenticatedSigner = new CrossPlatformSigner({
