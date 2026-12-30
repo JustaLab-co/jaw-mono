@@ -260,6 +260,8 @@ export class ReactUIHandler implements UIHandler {
   private answerBeforeTick: boolean;
   /** Ends the success tick of each approved dialog: closes it, and answers with its result unless it has. */
   private ticking = new Set<() => void>();
+  /** The latest success tick, resolved when it goes. */
+  private tick = Promise.resolve();
   /** Each closes its dialog, and answers whether a purchase keeps it open instead. */
   private dismissers = new Set<() => boolean>();
 
@@ -303,6 +305,7 @@ export class ReactUIHandler implements UIHandler {
     this.endTicks();
 
     return new Promise((resolve, reject) => {
+      let teardown: () => void = () => undefined;
       try {
         const container = document.createElement('dialog');
         container.setAttribute('data-jaw-modal-container', '');
@@ -372,6 +375,7 @@ export class ReactUIHandler implements UIHandler {
 
         let torndown = false;
         let tickTimer: ReturnType<typeof setTimeout> | null = null;
+        let endTick: () => void = () => undefined;
         // The host promise must settle exactly once, and with the TRUE outcome.
         // `settled` makes first-wins explicit; `submissionInFlight` marks the window
         // where a signed transaction is racing the UI, so a render crash must not
@@ -402,6 +406,7 @@ export class ReactUIHandler implements UIHandler {
           torndown = true;
           if (tickTimer) clearTimeout(tickTimer);
           this.ticking.delete(cleanup);
+          endTick();
           document.removeEventListener('visibilitychange', endTickWhenHidden);
           this.dismissers.delete(dismiss);
           openContainers.delete(container);
@@ -445,6 +450,7 @@ export class ReactUIHandler implements UIHandler {
           if (this.answerBeforeTick) settle(approved);
           // Still the modal it was, so the page can't be used under it until it is gone.
           this.ticking.add(cleanup);
+          this.tick = new Promise((resolve) => (endTick = resolve));
           document.addEventListener('visibilitychange', endTickWhenHidden);
           tickTimer = setTimeout(cleanup, holdMs);
         };
@@ -468,6 +474,7 @@ export class ReactUIHandler implements UIHandler {
           return false;
         };
         this.dismissers.add(dismiss);
+        teardown = cleanup;
 
         // Render appropriate dialog based on request type
         const dialog = this.renderDialog(
@@ -517,6 +524,8 @@ export class ReactUIHandler implements UIHandler {
         );
       } catch (error) {
         console.error('[ReactUIHandler] Error in request:', error);
+        // The modal is up before its screen is built, and the page under it is inert.
+        teardown();
         reject(error);
       }
     });
@@ -548,16 +557,25 @@ export class ReactUIHandler implements UIHandler {
     return [...this.dismissers].map((dismiss) => dismiss()).some(Boolean);
   }
 
+  /** Resolves once no success tick is showing, for a host about to close the page. */
+  tickEnded(): Promise<void> {
+    return this.tick;
+  }
+
   private endTicks(): void {
     [...this.ticking].forEach((end) => end());
   }
 
-  async cleanup(): Promise<void> {
+  /**
+   * Ends the session's dialogs as `dismiss()` does. With `keepOpenRequests`, from a temporary signer
+   * done with its own request, the dialogs of other requests stay so they can still be answered.
+   */
+  async cleanup({ keepOpenRequests = false }: { keepOpenRequests?: boolean } = {}): Promise<void> {
+    if (!keepOpenRequests) this.dismiss();
     // An approved request is answered with its result now. One already answered shows its tick to the
     // end: a temporary signer cleans up as soon as its request resolves.
-    if (!this.answerBeforeTick) this.endTicks();
-    // Remove what a failed teardown left behind. A request still open keeps its dialog, without which
-    // it could never be answered: the signer cleaning up may be the one of an earlier request.
+    else if (!this.answerBeforeTick) this.endTicks();
+    // Remove what a failed teardown left behind.
     document.querySelectorAll('[data-jaw-modal-container]').forEach((container) => {
       if (!openContainers.has(container)) container.remove();
     });

@@ -120,6 +120,17 @@ type Grant = { spender: string; expiry: number; permissions: { calls: unknown[] 
 type Frame = { type: string; id: string; params: [Grant] };
 const frameIn = (file: string): Frame => JSON.parse(readFileSync(join(__dirname, 'fixtures', file), 'utf8')).frame;
 
+/** The Grant button, once the dialog can be confirmed. */
+const grantButton = () =>
+  vi.waitFor(
+    () => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Grant');
+      expect(button?.disabled).toBe(false);
+      return button!;
+    },
+    { timeout: 3_000 }
+  );
+
 it.each([
   ['CLI', frameIn('rpc-request-cli-grant-rule.json')],
   ['MCP server', frameIn('rpc-request-mcp-grant-rule.json')],
@@ -129,14 +140,7 @@ it.each([
   await deliver(ws, { type: 'init', chainId: 8453, apiKey: 'k' });
   await deliver(ws, frame);
 
-  const ready = await vi.waitFor(
-    () => {
-      const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Grant');
-      expect(button?.disabled).toBe(false);
-      return button!;
-    },
-    { timeout: 3_000 }
-  );
+  const ready = await grantButton();
   const text = document.querySelector('[role="dialog"]')!.textContent;
   expect(text).toMatch(
     /transfer\(address,uint256\)\s*To must be 0x0000\.\.\.1a4d\.\s*Amount at most 0\.25 USDC per call/
@@ -162,4 +166,24 @@ it.each([
   await act(() =>
     vi.waitFor(() => expect(document.querySelector('[data-jaw-modal-container]')).toBeNull(), { timeout: 2_000 })
   );
+});
+
+// The hosted server ends the session as soon as it has stored the grant.
+it('shows the success tick to its end when the server ends the session on the answer', async () => {
+  const tickAtClose = vi.fn();
+  vi.stubGlobal('close', () => tickAtClose(document.querySelector('[data-jaw-modal-container]')));
+  const frame = frameIn('rpc-request-mcp-grant-rule.json');
+  const ws = await start();
+  await deliver(ws, { type: 'init', chainId: 8453, apiKey: 'k' });
+  await deliver(ws, frame);
+  const ready = await grantButton();
+  await act(async () => ready.click());
+  await vi.waitFor(async () => expect(await answers(ws, frame.id)).toHaveLength(1));
+
+  expect(document.body.textContent).toContain('Permission granted');
+
+  await deliver(ws, { type: 'shutdown' });
+
+  await vi.waitFor(() => expect(tickAtClose).toHaveBeenCalledOnce(), { timeout: 2_000 });
+  expect(tickAtClose).toHaveBeenCalledWith(null);
 });

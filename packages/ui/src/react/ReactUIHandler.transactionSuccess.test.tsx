@@ -333,6 +333,72 @@ describe('ReactUIHandler transaction success', () => {
     expect(container()).toBeNull();
   });
 
+  // A session that has ended signs nothing more, so its open request is refused and its dialog goes.
+  it('refuses a request still unanswered when the dApp disconnects', async () => {
+    const provider = createProvider(new ReactUIHandler());
+    await act(() => provider.request({ method: 'eth_requestAccounts' }));
+    const answered = vi.fn();
+    const refused = vi.fn();
+    await act(async () => {
+      const params = [{ from: FROM, to: TO, value: '0x0' }];
+      void provider.request({ method: 'eth_sendTransaction', params }).then(answered, refused);
+    });
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
+
+    await act(() => provider.disconnect());
+
+    await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+    expect(refused.mock.calls[0][0]).toMatchObject({ code: 4001 });
+    expect(container()).toBeNull();
+    expect(answered).not.toHaveBeenCalled();
+  });
+
+  it('answers with the hash when the dApp disconnects while the transaction is being sent', async () => {
+    let sent: (hash: string) => void = () => undefined;
+    send.sendTransaction.mockReturnValue(new Promise((resolve) => (sent = resolve)));
+    const provider = createProvider(new ReactUIHandler());
+    await act(() => provider.request({ method: 'eth_requestAccounts' }));
+    const answered = vi.fn();
+    const refused = vi.fn();
+    await act(async () => {
+      const params = [{ from: FROM, to: TO, value: '0x0' }];
+      void provider.request({ method: 'eth_sendTransaction', params }).then(answered, refused);
+    });
+    await vi.waitFor(() => expect(dialog?.onConfirm).toBeDefined(), { timeout: 5000 });
+    let confirming: Promise<void> | undefined;
+    await act(async () => void (confirming = dialog!.onConfirm()));
+
+    await act(() => provider.disconnect());
+    expect(refused).not.toHaveBeenCalled();
+    await act(async () => {
+      sent(HASH);
+      await confirming;
+    });
+
+    await vi.waitFor(() => expect(answered).toHaveBeenCalledWith(HASH), { timeout: 2000 });
+    expect(refused).not.toHaveBeenCalled();
+    expect(container()).toBeNull();
+  });
+
+  // The dialog's modal is up before its screen is built, and the page under it is inert.
+  it.each([
+    ['without connecting first', false],
+    ['after connecting', true],
+  ])('leaves no dialog behind when the screen of a request sent %s cannot be built', async (_when, connect) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const provider = createProvider(new ReactUIHandler());
+    if (connect) await act(() => provider.request({ method: 'eth_requestAccounts' }));
+
+    let failure: unknown;
+    await act(async () => {
+      const params = [{ address: FROM, request: { type: '0x45' } }];
+      await provider.request({ method: 'wallet_sign', params }).catch((e) => (failure = e));
+    });
+
+    expect(failure).toBeDefined();
+    expect(container()).toBeNull();
+  });
+
   // A host with nothing behind the card, whose page the user may close as soon as they read it.
   describe('with answerBeforeTick', () => {
     it('answers at approval, and the temporary signer it cleans up leaves the tick', async () => {

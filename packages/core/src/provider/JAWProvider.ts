@@ -238,7 +238,7 @@ export class JAWProvider extends ProviderEventEmitter implements ProviderInterfa
                             // now owns the stored account, signer type and keys, and
                             // the cleanup would wipe them page-wide.
                             try {
-                                if (!this.signer) await ephemeralSigner.cleanup();
+                                if (!this.signer) await ephemeralSigner.cleanup({ keepOpenRequests: true });
                             } catch (cleanupError) {
                                 console.warn('Ephemeral signer cleanup failed:', cleanupError);
                             }

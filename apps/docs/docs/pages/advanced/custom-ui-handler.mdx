@@ -55,8 +55,10 @@ class MyCustomUIHandler implements UIHandler {
 
   /**
    * Optional: Clean up when handler is no longer needed.
+   * With `keepOpenRequests`, only one answered request is done: leave the dialogs of others open.
    */
-  async cleanup(): Promise<void> {
+  async cleanup(options?: { keepOpenRequests?: boolean }): Promise<void> {
+    if (options?.keepOpenRequests) return;
     // Close any open dialogs, release resources
   }
 }

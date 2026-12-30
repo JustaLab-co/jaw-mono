@@ -1754,7 +1754,9 @@ export enum UIErrorCode {
 // @public
 export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
-    cleanup?(): Promise<void>;
+    cleanup?(options?: {
+        keepOpenRequests?: boolean;
+    }): Promise<void>;
     init?(config: UIHandlerConfig): void;
     request<T = unknown>(request: UIRequest): Promise<UIResponse<T>>;
 }
