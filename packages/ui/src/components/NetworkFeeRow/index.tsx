@@ -129,8 +129,7 @@ export function NetworkFeeRow({
         <InlineWarning
           text="Insufficient funds"
           detail={
-            fundsShortfallDetail ??
-            `This account can't cover the network fee in ${nativeSymbol} or any supported token.`
+            fundsShortfallDetail ?? "This account can't cover the network fee in any token this request can pay with."
           }
         />
       );

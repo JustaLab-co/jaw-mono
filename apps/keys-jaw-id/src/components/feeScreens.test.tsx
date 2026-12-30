@@ -519,7 +519,16 @@ describe('a request that names the JAW paymaster', () => {
     jaw = { ...TRUE, native: 10n ** 21n, eurc: 1n };
     const result = await run(send, { url: OURS, context: { token: EURC } });
     expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+    expect(result.text).toContain('Insufficient funds');
     expect(result.enabled).toBe(false);
+
+    // The account holds ETH, which cannot pay here, so the detail must not blame it.
+    const info = document.querySelector('svg.text-destructive')!;
+    await act(async () => info.dispatchEvent(new MouseEvent('pointermove', { bubbles: true })));
+    await act(async () => new Promise((r) => setTimeout(r, 50)));
+    const detail = document.querySelector('[role="tooltip"]')?.textContent;
+    expect(detail).toContain("can't cover the network fee");
+    expect(detail).not.toContain('ETH');
   }, 20_000);
 
   it.each(

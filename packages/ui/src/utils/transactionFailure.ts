@@ -199,7 +199,8 @@ export function resolveFeeBlock({
   const payerUnread = !input.isPayingWithErc20 && !!feeTokens?.find((t) => t.isNative)?.balanceUnknown;
   let blockReason = reason;
   // Calls short of what they spend are short whatever the fee tokens hold.
-  if (reason === 'funds' && input.gasEstimationError !== SPEND_SHORT_ERROR && payerUnread) blockReason = 'balance-unread';
+  if (reason === 'funds' && input.gasEstimationError !== SPEND_SHORT_ERROR && payerUnread)
+    blockReason = 'balance-unread';
   // A fee shortfall is not final until the estimate lands.
   if (reason === 'funds' && pending) blockReason = null;
   return { blockReason, hasSelectablePaymentOption, feeEstimationFailure };
