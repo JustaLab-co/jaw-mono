@@ -80,7 +80,7 @@ jobs:
       FIX: >-
         ${{ github.event.pull_request.user.login == 'mariano-aguero' &&
         github.event.pull_request.head.repo.full_name == github.repository }}
-      REVIEWERS: Ghadi8 LeoFranklin015 AngeloAyranji
+      REVIEWERS: Ghadi8 LeoFranklin015
     steps:
       - name: Assign the owner
         if: env.FIX == 'true' && contains(fromJSON('["opened","reopened","ready_for_review"]'), github.event.action)

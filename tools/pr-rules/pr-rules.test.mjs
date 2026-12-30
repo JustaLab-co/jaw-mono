@@ -39,7 +39,7 @@ const WORKFLOW = read('../../.github/workflows/pr-rules.yml');
 
 // The rule and the auto-fix steps each keep their own copy of the team list.
 test('the reviewers rule and the auto-fix request the same team', () => {
-  const team = ['Ghadi8', 'LeoFranklin015', 'AngeloAyranji'];
+  const team = ['Ghadi8', 'LeoFranklin015'];
   assert.deepEqual(CONFIG.rules.reviewers.required, team);
   assert.deepEqual(WORKFLOW.match(/^\s*REVIEWERS: (.+)$/m)[1].split(' '), team);
 });
