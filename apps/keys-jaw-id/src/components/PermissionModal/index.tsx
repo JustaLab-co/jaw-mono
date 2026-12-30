@@ -2,6 +2,7 @@
 
 import {
   PermissionDialog,
+  FEE_TOKEN_UNREAD_ERROR,
   useGasEstimation,
   type FeeTokenOption,
   loadFeeTokenOptions,
@@ -172,6 +173,8 @@ export const PermissionModal = ({
   const [isLoadingTokenInfo, setIsLoadingTokenInfo] = useState<boolean>(true); // Start true to prevent early clicks
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState<boolean>(true);
+  // Counts the retries, so each one reads the fee token again.
+  const [tokenReads, setTokenReads] = useState(0);
 
   const extractedApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
 
@@ -386,6 +389,7 @@ export const PermissionModal = ({
 
   // The fee is known once the token the request names is read and selected.
   const namedTokenMissing = chargesNamedToken && !isPayingWithErc20;
+  const namedTokenUnread = chargesNamedToken && !feeTokensLoading && feeTokens.length === 0;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -631,6 +635,7 @@ export const PermissionModal = ({
     permissionDetails?.address,
     effectivePaymasterUrl,
     namedFeeToken,
+    tokenReads,
   ]);
 
   const swapDestination =
@@ -878,7 +883,11 @@ export const PermissionModal = ({
       isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading || (namedTokenMissing && (feeTokensLoading || estimatingTokenCosts))}
-      gasEstimationError={gasEstimationError || (namedTokenMissing ? 'Failed to estimate gas' : '')}
+      gasEstimationError={
+        namedTokenUnread
+          ? FEE_TOKEN_UNREAD_ERROR
+          : gasEstimationError || (namedTokenMissing ? 'Failed to estimate gas' : '')
+      }
       sponsored={isSponsored}
       mainnetRpcUrl={mainnetRpcUrl}
       // Fee token props for ERC-20 paymaster
@@ -887,7 +896,7 @@ export const PermissionModal = ({
       selectedFeeToken={selectedFeeToken}
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={!isSponsored && feeTokens.length > 0}
-      onRetryEstimation={retryEstimation}
+      onRetryEstimation={namedTokenUnread ? () => setTokenReads((n) => n + 1) : retryEstimation}
       estimatingTokenCosts={estimatingTokenCosts}
       isPayingWithErc20={isPayingWithErc20}
     />

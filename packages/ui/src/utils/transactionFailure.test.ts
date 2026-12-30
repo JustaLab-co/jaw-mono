@@ -3,6 +3,7 @@ import { ExecutionRevertedError, RpcRequestError, encodeErrorResult, type Hex } 
 import { getUserOperationError } from 'viem/account-abstraction';
 import {
   INSUFFICIENT_FUNDS_ERROR,
+  SPEND_SHORT_ERROR,
   classifyRevert,
   isRevert,
   resolveBlockReason,
@@ -277,6 +278,25 @@ describe('resolveFeeBlock', () => {
   it('reads a fee estimation that reverted as will-fail', () => {
     const feeTokens = [{ isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true }];
     expect(resolveFeeBlock({ ...base, feeTokens }).blockReason).toBe('will-fail');
+  });
+
+  describe('when the balances could not be read', () => {
+    const feeTokens = [{ isSelectable: true, balanceUnknown: true }];
+    const short = { ...base, feeTokens, gasEstimationError: INSUFFICIENT_FUNDS_ERROR };
+
+    it('says so in place of a fee shortfall, once the estimate lands', () => {
+      expect(resolveFeeBlock(short).blockReason).toBe('balances-unread');
+      expect(resolveFeeBlock({ ...short, pending: true }).blockReason).toBeNull();
+    });
+
+    it('does not block a fee that can be paid', () => {
+      expect(resolveFeeBlock({ ...short, gasEstimationError: '' }).blockReason).toBeNull();
+    });
+
+    it('keeps the block of calls that spend too much, or revert', () => {
+      expect(resolveFeeBlock({ ...short, gasEstimationError: SPEND_SHORT_ERROR }).blockReason).toBe('funds');
+      expect(resolveFeeBlock({ ...short, gasEstimationError: 'boom' }).blockReason).toBe('will-fail');
+    });
   });
 
   describe('while the fee is still estimating', () => {

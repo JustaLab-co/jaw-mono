@@ -57,6 +57,10 @@ interface Node {
   fail?: boolean;
   /** Methods this server refuses. */
   refuse?: string[];
+  /** The balances cannot be read here, and the rest can. */
+  noBalances?: boolean;
+  /** The bundler refuses an account with no ETH that names no paymaster. */
+  prefund?: boolean;
 }
 const TRUE: Node = {
   native: 0n,
@@ -201,12 +205,19 @@ function answer(url: string, rpc: { method: string; params: any[] }, node: Node)
   }
 }
 
+/** The selectors of `balanceOf` and of Multicall3's `getEthBalance`, alone or inside a batch. */
+const BALANCE_READS = /70a08231|4d2301cc/;
+
 const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
   if ((!url.startsWith(JAW) && !url.startsWith(APP)) || !init?.body) throw new Error(`offline: ${url.split('?')[0]}`);
   const node = url.startsWith(JAW) ? jaw : app;
   const body = JSON.parse(String(init.body));
   const one = (rpc: any) => {
+    if (node.noBalances && (rpc.method === 'eth_getBalance' || BALANCE_READS.test(rpc.params?.[0]?.data ?? '')))
+      return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'not answered here' } };
+    if (node.prefund && !node.native && rpc.method === 'eth_estimateUserOperationGas' && !rpc.params[0].paymaster)
+      return { jsonrpc: '2.0', id: rpc.id, error: { code: -32500, message: "AA21 didn't pay prefund" } };
     const result = answer(url, { method: rpc.method, params: rpc.params ?? [] }, node);
     if (node.fail || node.refuse?.includes(rpc.method) || result === undefined)
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'not answered here' } };
@@ -384,6 +395,22 @@ describe('the balances of the fee tokens', () => {
     },
     20_000
   );
+
+  it.each([
+    ['grant', grant],
+    ['send', send],
+  ])(
+    '%s: says so when they cannot be read, not that the account is short',
+    async (_name, screen) => {
+      jaw = { ...TRUE, noBalances: true, prefund: true };
+      const result = await run(screen);
+
+      expect(result.text).toContain('Balances could not be read');
+      expect(result.text).not.toMatch(/insufficient funds/i);
+      expect(result.enabled).toBe(false);
+    },
+    20_000
+  );
 });
 
 const OURS = `${JAW}proxy/v1/rpc/erc20-paymaster?chainId=8453`;
@@ -506,7 +533,28 @@ describe('a request that names the JAW paymaster', () => {
       jaw = { ...TRUE, native: 10n ** 21n };
       const result = await run(screen, { url: OURS, context });
       expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
+      expect(result.text).toContain('Fee token could not be read');
+      expect(result.text).not.toContain('Transaction will fail');
       expect(result.enabled).toBe(false);
+    },
+    20_000
+  );
+
+  it.each(SCREENS)(
+    '%s: reads the token again on Retry',
+    async (_name, screen) => {
+      jaw = { ...TRUE, noBalances: true, prefund: true };
+      const unread = await run(screen, { url: OURS, context: { token: EURC } });
+      expect(unread.text).toContain('Fee token could not be read');
+      expect(unread.text).not.toMatch(/insufficient funds/i);
+      expect(unread.enabled).toBe(false);
+
+      jaw = { ...TRUE, prefund: true };
+      const retry = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Retry');
+      await act(async () => retry!.click());
+      await act(async () => new Promise((r) => setTimeout(r, 2_500)));
+      expect(document.body.textContent).toContain('Up to');
+      expect(button()!.disabled).toBe(false);
     },
     20_000
   );

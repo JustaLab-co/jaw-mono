@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
+  FEE_TOKEN_UNREAD_ERROR,
   INSUFFICIENT_FUNDS_ERROR,
   resolveBlockReason,
   type BlockReason,
@@ -67,6 +68,11 @@ const scenarios: Array<[string, Partial<BlockReasonInput>, BlockReason]> = [
     'ETH estimation failed for another reason and USDC failed too',
     { gasEstimationError: 'Failed to estimate gas', feeEstimationFailure: 'reverted' },
     'will-fail',
+  ],
+  [
+    'the fee token the request names cannot be read',
+    { gasEstimationError: FEE_TOKEN_UNREAD_ERROR },
+    'fee-token-unread',
   ],
 ];
 
