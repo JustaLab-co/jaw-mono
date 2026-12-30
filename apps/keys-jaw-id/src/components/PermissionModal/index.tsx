@@ -6,7 +6,8 @@ import {
   type FeeTokenOption,
   loadFeeTokenOptions,
   formatSpendAmount,
-  getPublicClient,
+  getJawPublicClient,
+  jawRpcUrl,
   useFunctionSignatures,
   isNativeToken,
   isWildcard,
@@ -450,8 +451,8 @@ export const PermissionModal = ({
       // No symbol until it resolves — a placeholder here would label every token "ETH". Only a
       // native token has decimals knowable without a read.
       const tokenInfo = tokenInfoMap[tokenAddress] || {
-        decimals: isNativeToken(tokenAddress) ? (viemChain?.nativeCurrency?.decimals ?? 18) : null,
-        symbol: isNativeToken(tokenAddress) ? (viemChain?.nativeCurrency?.symbol ?? 'ETH') : '',
+        decimals: isNativeToken(tokenAddress) ? (viemChain?.nativeCurrency.decimals ?? null) : null,
+        symbol: isNativeToken(tokenAddress) ? (viemChain?.nativeCurrency.symbol ?? '') : '',
       };
 
       // allowance is a hex string from the relay, a decimal string from a grant request; BigInt
@@ -582,14 +583,11 @@ export const PermissionModal = ({
           return;
         }
 
-        // Get RPC URL for balance fetching
-        const rpcUrl = chain?.rpcUrl || viemChain?.rpcUrls?.default?.http?.[0] || `https://eth.llamarpc.com`;
-
         const tokensWithBalances = await loadFeeTokenOptions({
           capability: feeTokenCap,
           account: balanceAddress,
           chainId: chain.id,
-          rpcUrl,
+          rpcUrl: jawRpcUrl(chain.id, extractedApiKey),
           apiKey: extractedApiKey,
           showTestnets: true,
         });
@@ -624,11 +622,7 @@ export const PermissionModal = ({
 
   // Token info for spend tokens, the swap destination, and any call target that turns out to be a token.
   useEffect(() => {
-    // Bail rather than passing an empty URL down: getPublicClient attaches the chain
-    // definition, so an empty URL would resolve to the chain's public RPC instead of the
-    // proxy — and it throws, which this fire-and-forget async fn would not catch.
-    const rpcUrl = chain?.rpcUrl;
-    if (!chain || !rpcUrl || (spendsData.length === 0 && callsData.length === 0 && !swapDestination)) {
+    if (!chain || (spendsData.length === 0 && callsData.length === 0 && !swapDestination)) {
       setIsLoadingTokenInfo(false);
       return;
     }
@@ -653,7 +647,8 @@ export const PermissionModal = ({
       // Resolved in one pass rather than token-by-token: the shared client folds every
       // decimals/symbol read issued in this tick into a single Multicall3 request, so N
       // tokens cost one round-trip instead of 2N sequential ones.
-      const publicClient = getPublicClient(chain.id, rpcUrl);
+      // Read from the JAW node, as they name the token and scale the amounts the owner approves.
+      const publicClient = getJawPublicClient(chain.id, extractedApiKey);
 
       const pending: string[] = [];
       for (const tokenAddress of uniqueTokens) {
@@ -662,8 +657,8 @@ export const PermissionModal = ({
         } else if (isNativeToken(tokenAddress)) {
           // Native token: the chain's own currency, not a hardcoded ETH.
           newTokenInfoMap[tokenAddress] = {
-            decimals: viemChain?.nativeCurrency?.decimals ?? 18,
-            symbol: viemChain?.nativeCurrency?.symbol ?? 'ETH',
+            decimals: viemChain?.nativeCurrency.decimals ?? null,
+            symbol: viemChain?.nativeCurrency.symbol ?? '',
           };
         } else {
           pending.push(tokenAddress);
@@ -677,6 +672,8 @@ export const PermissionModal = ({
               publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'decimals' }),
               publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'symbol' }),
             ]);
+            // viem decodes a uint8 without checking its range.
+            if (decimals > 255) throw new Error(`decimals out of range: ${decimals}`);
             newTokenInfoMap[tokenAddress] = { decimals, symbol };
           } catch {
             // Not an ERC-20 (or unreachable) — unnamed, so the UI shows the address.
@@ -698,7 +695,7 @@ export const PermissionModal = ({
     };
     // tokenInfoMap is read for its cache but deliberately not a dep — the effect writes it,
     // so listing it would loop. Everything else the body reads is here.
-  }, [chain, spendsData, callsData, swapDestination, viemChain]);
+  }, [chain, extractedApiKey, spendsData, callsData, swapDestination, viemChain]);
 
   const handleConfirm = useCallback(async () => {
     if (submittingRef.current) return;

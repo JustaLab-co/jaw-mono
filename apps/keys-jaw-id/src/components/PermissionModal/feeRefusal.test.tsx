@@ -186,6 +186,7 @@ async function confirm() {
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   root = createRoot(document.createElement('div'));
   estimateErc20.mockReset();
   estimateErc20.mockResolvedValue([usdcEstimate]);
@@ -200,6 +201,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('PermissionModal on a fee token the paymaster refuses at send time', () => {
