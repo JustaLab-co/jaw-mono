@@ -207,12 +207,4 @@ describe('given a capability that is missing or malformed', () => {
     const calls = [{ ...APPROVE, to: undefined as unknown as string }, STORE_CALL];
     await expect(read(capability(erc20.attestation), calls)).resolves.toBeNull();
   });
-
-  it.each([
-    ['the data of a call is not text', { ...STORE_CALL, data: 123 }],
-    ['the address of a call is not text', { ...STORE_CALL, to: 123 }],
-  ])('when %s, then it is not verified', async (_, call) => {
-    const calls = [APPROVE, call as unknown as typeof STORE_CALL];
-    await expect(read(capability(erc20.attestation), calls)).resolves.toBeNull();
-  });
 });

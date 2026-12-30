@@ -11,16 +11,16 @@ import {
 import { snapshotContracts, type BridgeContracts } from './table';
 import { callValue, tokenAmount, type BridgeCall, type Inert, type TokenAmount, type Unreadable } from './view';
 
-export const DEPOSITORY_ABI = parseAbi([
+const DEPOSITORY_ABI = parseAbi([
   'function depositNative(address depositor, bytes32 id)',
   'function depositErc20(address depositor, address token, uint256 amount, bytes32 id)',
 ]);
 
-export const PROXY_ABI = parseAbi([
+const PROXY_ABI = parseAbi([
   'function transferAndMulticall(address[] tokens, uint256[] amounts, (address target, bool allowFailure, uint256 value, bytes callData)[] calls, address refundTo, address nftRecipient, bytes metadata)',
 ]);
 
-export const ROUTER_ABI = parseAbi([
+const ROUTER_ABI = parseAbi([
   'function multicall((address target, bool allowFailure, uint256 value, bytes callData)[] calls, address refundTo, address nftRecipient, bytes metadata)',
 ]);
 

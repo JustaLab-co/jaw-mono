@@ -14,7 +14,7 @@ let estimatedAssetsOut: unknown = 'never called';
 type FeeToken = { address: string; isNative: boolean };
 type DialogProps = {
   onConfirm: () => Promise<void>;
-  onCancel: (refusal?: string) => void;
+  onCancel: () => void;
   onOpenChange: (open: boolean) => void;
   onFeeTokenSelect: (token: FeeToken | null) => void;
   transactions: Array<{ to: string; data: string; value: string; chainId: number }>;
@@ -359,13 +359,6 @@ describe('TransactionModal cancel', () => {
 
     expect(onError).toHaveBeenCalledWith(new Error('User rejected the request'), 4001);
     expect(setSelectedFeeToken).toHaveBeenCalledWith(null);
-  });
-
-  it('reports invalid parameters with the reason when the screen refused the request', async () => {
-    await open(request());
-    act(() => dialog.onCancel('This bridge mixes networks.'));
-
-    expect(onError.mock.calls).toEqual([[new Error('This bridge mixes networks.'), -32602]]);
   });
 
   it('reopening the dialog reports nothing', async () => {

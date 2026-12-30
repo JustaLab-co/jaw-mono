@@ -30,7 +30,7 @@ import {
   type Unreadable,
 } from './view';
 
-export const DEPOSIT_ABI = parseAbi([
+const DEPOSIT_ABI = parseAbi([
   'function deposit(bytes32 depositor, bytes32 recipient, bytes32 inputToken, bytes32 outputToken, uint256 inputAmount, uint256 outputAmount, uint256 destinationChainId, bytes32 exclusiveRelayer, uint32 quoteTimestamp, uint32 fillDeadline, uint32 exclusivityParameter, bytes message)',
   'function depositNative(address spokePool, address depositor, bytes32 recipient, address inputToken, uint256 inputAmount, bytes32 outputToken, uint256 outputAmount, uint256 destinationChainId, bytes32 exclusiveRelayer, uint32 quoteTimestamp, uint32 fillDeadline, uint32 exclusivityParameter, bytes message)',
   'struct Fees { uint256 amount; address recipient; }',
@@ -47,7 +47,7 @@ const LIFI_ABI = parseAbi([
   'function swapTokensSingleV3ERC20ToERC20(bytes32 transactionId, string integrator, string referrer, address receiver, uint256 minAmountOut, SwapData swapData)',
 ]);
 const EMITTER_ABI = parseAbi(['function emitData(bytes data)']);
-export const STORE_ABI = parseAbi(['function store(bytes32 orderId, address token, uint256 amount)']);
+const STORE_ABI = parseAbi(['function store(bytes32 orderId, address token, uint256 amount)']);
 const ROUTER_ABI = parseAbi([
   'function execute(bytes commands, bytes[] inputs)',
   'function execute(bytes commands, bytes[] inputs, uint256 deadline)',

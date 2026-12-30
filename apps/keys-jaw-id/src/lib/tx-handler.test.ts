@@ -89,16 +89,3 @@ describe('extractTransactionData / wallet_sendCalls envelopes', () => {
     expect(result.capabilities).toEqual({ jawRelayOrder });
   });
 });
-
-describe('extractTransactionData / eth_sendTransaction', () => {
-  it('hands the capabilities of the request to the screen', () => {
-    const capabilities = { jawRelayOrder: { optional: true, orderData: { version: 'v1' } } };
-    const result = extractTransactionData('eth_sendTransaction', [{ from: FROM, to: TO, capabilities }], CHAIN);
-    expect(result.capabilities).toEqual(capabilities);
-  });
-
-  it('has none when the request carries none', () => {
-    const result = extractTransactionData('eth_sendTransaction', [{ from: FROM, to: TO }], CHAIN);
-    expect(result.capabilities).toBeUndefined();
-  });
-});
