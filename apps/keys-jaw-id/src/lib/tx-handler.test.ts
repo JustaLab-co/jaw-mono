@@ -56,6 +56,30 @@ describe('extractTransactionData / wallet_sendCalls envelopes', () => {
     expect(result.chainId).toBe(421614);
   });
 
+  it.each([['0x66eee'], ['0x66EEE'], ['0X66EEE'], ['421614'], [421614], [null]])(
+    'reads chainId %s as the network of the request',
+    (chainId) => {
+      const result = extractTransactionData('wallet_sendCalls', [{ chainId, calls: [{ to: TO }] }], CHAIN);
+      expect(result.chainId).toBe(421614);
+      expect(result.transactions[0].chainId).toBe(421614);
+    }
+  );
+
+  it.each([['0x2105'], [8453]])('refuses chainId %s, which is another network', (chainId) => {
+    expect(() => extractTransactionData('wallet_sendCalls', [{ chainId, calls: [{ to: TO }] }], CHAIN)).toThrow(
+      'wallet_sendCalls is for Base but the request is on Arbitrum Sepolia'
+    );
+  });
+
+  it.each([[''], ['0x'], ['base'], ['0x66eeezz'], [0], [-1], [421614.5], [true], [{}], [[421614]]])(
+    'refuses chainId %j, which is not a network number',
+    (chainId) => {
+      expect(() => extractTransactionData('wallet_sendCalls', [{ chainId, calls: [{ to: TO }] }], CHAIN)).toThrow(
+        'wallet_sendCalls has an invalid chainId and the request is on Arbitrum Sepolia'
+      );
+    }
+  );
+
   it('carries the paymasterService capability and permission id through', () => {
     const result = extractTransactionData(
       'wallet_sendCalls',

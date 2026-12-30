@@ -11,6 +11,13 @@ const ANSWERS: Record<string, unknown> = {
   eth_getBlockByNumber: { number: '0x1', baseFeePerGas: '0x1' },
   eth_maxPriorityFeePerGas: '0x1',
   eth_estimateUserOperationGas: { preVerificationGas: '0x1', verificationGasLimit: '0x1', callGasLimit: '0x1' },
+  pm_getPaymasterStubData: {
+    paymaster: `0x${'22'.repeat(20)}`,
+    paymasterData: '0x',
+    paymasterVerificationGasLimit: '0x1',
+    paymasterPostOpGasLimit: '0x1',
+    isFinal: true,
+  },
 };
 
 type RpcBody = { id: number; method: string };
