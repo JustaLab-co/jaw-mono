@@ -32,6 +32,9 @@ export const uiMock = {
       created.dismissed += 1;
       return created.buying;
     }
+    tickEnded() {
+      return Promise.resolve();
+    }
   },
 };
 

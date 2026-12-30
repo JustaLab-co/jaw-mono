@@ -26,6 +26,7 @@ type DialogProps = {
   isProcessing: boolean;
   estimatingTokenCosts: boolean;
   assetsOut: unknown;
+  isSuccess?: boolean;
 };
 /** Props the modal handed the dialog on the last render. */
 let dialog: DialogProps;
@@ -447,5 +448,19 @@ describe('TransactionModal shows what it was asked', () => {
     await open({ ...request(), transactions: [{ value: '0x0', chainId: 8453 }] });
 
     expect(dialog.transactions[0]).toMatchObject({ to: '', data: '0x' });
+  });
+});
+
+describe('TransactionModal success tick', () => {
+  it('shows no tick until the page says the result was delivered', async () => {
+    await open(request());
+
+    expect(dialog.isSuccess).toBeFalsy();
+  });
+
+  it('shows the tick once the page says the result was delivered', async () => {
+    await open(request(), { isSuccess: true });
+
+    expect(dialog.isSuccess).toBe(true);
   });
 });

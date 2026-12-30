@@ -367,9 +367,12 @@ export interface UIHandler {
     canHandle?(request: UIRequest): boolean;
 
     /**
-     * Optional cleanup when handler is no longer needed
+     * Optional cleanup when handler is no longer needed: the session ended, so a request still
+     * open should be refused.
+     * @param options.keepOpenRequests - Set when only the temporary signer of one answered request
+     * is done. Requests still open belong to others and should stay open.
      */
-    cleanup?(): Promise<void>;
+    cleanup?(options?: { keepOpenRequests?: boolean }): Promise<void>;
 }
 
 /**

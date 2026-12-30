@@ -146,6 +146,7 @@ describe('cli-bridge page handles what clients send', () => {
     expect(config.appLogoUrl).toBe(e!.appLogoUrl);
     expect(created.handlerOptions[0]).toEqual({
       originLabel: 'via JAW bridge',
+      answerBeforeTick: true,
       ...(e!.account ? { expectedAccount: e!.account } : {}),
       onAccountCreated: expect.any(Function),
       ...(String(e!.client).startsWith('jaw-mcp/')

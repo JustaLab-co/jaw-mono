@@ -341,6 +341,8 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                     if (held && !sameAccount(held, account)) releaseHeldSession();
                     const dialogs = new ReactUIHandler({
                       originLabel: 'via JAW bridge',
+                      // The owner may close the tab on reading the tick, and the socket with it.
+                      answerBeforeTick: true,
                       ...(account ? { expectedAccount: account } : {}),
                       onAccountCreated: () => reportAccountCreated({ via: 'bridge', client, appName: name }),
                       // The client names itself, so this decides only whether a button shows. What an
@@ -425,6 +427,9 @@ function CLIBridgeContent({ opened, country }: BridgeProps) {
                     ws?.close(1000, 'Request ended');
                     break;
                   }
+                  // The answer left as its success tick started, so the tick may still be showing.
+                  await Promise.all([...dialogsRef.current].map((dialogs) => dialogs.tickEnded()));
+                  if (cancelled) break;
                   // Direct close is intentional: /cli-bridge is never embedded
                   // (its route keeps frame-ancestors 'none' / X-Frame-Options DENY).
                   // eslint-disable-next-line no-restricted-properties

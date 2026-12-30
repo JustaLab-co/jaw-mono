@@ -55,7 +55,7 @@ describe('ReactUIHandler dismiss', () => {
     expect(answer).toMatchObject({ id: 'req-1', approved: false });
   });
 
-  it('keeps a signed dialog up until its tick ends when dismissed during the hold', async () => {
+  it('closes a signed dialog and answers with the signature when dismissed during its tick', async () => {
     vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
     vi.spyOn(Account, 'get').mockResolvedValue({
       address: SIGN.data.address,
@@ -73,17 +73,15 @@ describe('ReactUIHandler dismiss', () => {
 
     vi.useFakeTimers();
     await act(async () => signProps.onSign?.());
-    expect(answer).toMatchObject({ id: 'req-sign', approved: true, data: SIGNATURE });
+    expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
+    expect(answer).toBeUndefined();
 
     await act(async () => {
       vi.advanceTimersByTime(200);
       handler.dismiss();
     });
-    expect(document.querySelector('[data-jaw-modal-container]')).not.toBeNull();
-    expect(answer).toMatchObject({ approved: true, data: SIGNATURE });
-
-    await act(async () => vi.advanceTimersByTime(650));
     expect(document.querySelector('[data-jaw-modal-container]')).toBeNull();
+    expect(answer).toMatchObject({ id: 'req-sign', approved: true, data: SIGNATURE });
   });
 
   it('does nothing when no dialog is open', () => {

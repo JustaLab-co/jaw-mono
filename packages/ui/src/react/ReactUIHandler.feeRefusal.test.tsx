@@ -47,6 +47,8 @@ vi.mock('../components/TransactionDialog', () => ({
 }));
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
+/** Every handler a test opens, so afterEach can unmount its dialog. */
+const handlers: InstanceType<typeof ReactUIHandler>[] = [];
 
 const FROM = '0x1111111111111111111111111111111111111111';
 const TO = '0x2222222222222222222222222222222222222222';
@@ -73,6 +75,7 @@ const refusal = () =>
 /** Opens the request, presses Confirm, and says whether the request settled. */
 async function confirmWith(request: unknown) {
   const handler = new ReactUIHandler();
+  handlers.push(handler);
   (handler as unknown as { config: Record<string, unknown> }).config = {
     apiKey: 'test-key',
     defaultChainId: 84532,
@@ -103,7 +106,9 @@ beforeEach(() => {
   send.mockReset();
   markFeeRefused.mockReset();
 });
-afterEach(() => {
+afterEach(async () => {
+  // Left mounted, a token read that is still retrying updates a dialog once jsdom is gone, which fails the run.
+  await act(async () => handlers.splice(0).forEach((handler) => handler.dismiss()));
   document.body.innerHTML = '';
   vi.restoreAllMocks();
 });

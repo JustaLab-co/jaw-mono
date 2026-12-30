@@ -8,7 +8,7 @@ import { needsAccountScreen, selectScreen, type Phase } from '../lib/select-scre
 import { RequestModals } from '../components/RequestModals';
 import { extractTransactionData } from '../lib/tx-handler';
 import type { TransactionRequestData } from '../components/TransactionModal';
-import { useAuth, usePasskeys } from '../hooks';
+import { useAuth, useDeliveredFlow, usePasskeys } from '../hooks';
 import { SignInScreen, type AuthenticatedAccount } from '../components/OnboardingSection';
 import { PasskeyManager, type PasskeyAccount } from '@jaw.id/core';
 import { setDappOrigin } from '@jaw.id/core/internal';
@@ -51,13 +51,13 @@ import { standardErrorCodes } from '@jaw.id/core';
 // comfortable headroom.
 const CLOSE_DELAY_MS = 300;
 
-// After a signature is delivered, hold the "Signed ✓" confirmation on screen this
-// long before the dialog closes. This delays ONLY the close — the signature is
+// After a signature, transaction or permission grant is delivered, hold the success tick on screen this
+// long before the dialog closes. This delays ONLY the close — the response is
 // already posted to the dApp via `await onApprove(...)` before the hold — so the
 // dApp never waits on the animation. The hold rides on the cancelable close timer
 // rather than an awaited sleep, so a new request arriving mid-tick simply cancels
 // it (see finishDeliveredFlow).
-const SIGNED_TICK_MS = 850;
+const SUCCESS_TICK_MS = 850;
 
 export default function KeysJawIdApp() {
   // Single communicator instance, shared by the embedded shell (presentation
@@ -92,10 +92,22 @@ function KeysJawIdAppContent({
   const [cryptoHandler] = useState(() => new CryptoHandler());
 
   // Simple state
-  const [isSDKMode, setIsSDKMode] = useState(false);
+  // null until the first effect knows whether an SDK opened this page. The
+  // server renders that state too, so the skeleton is in the HTML and paints
+  // with it, instead of after the scripts load and run (over half a second in a
+  // fresh popup).
+  const [isSDKMode, setIsSDKMode] = useState<boolean | null>(null);
   const [phase, setPhase] = useState<Phase>('starting');
   const [config, setConfig] = useState<PopupConfig | null>(null);
-  const [pendingRequest, setPendingRequest] = useState<PendingRequest | null>(null);
+  const [pendingRequest, setPendingRequestState] = useState<PendingRequest | null>(null);
+  // Which request has the screen, written with the state rather than when it renders: a new
+  // request resets the screen in the message listener, React renders that a task later, and the
+  // previous request's answer can land in between (useDeliveredFlow).
+  const requestOnScreenRef = useRef<string | null>(null);
+  const setPendingRequest = useCallback((request: PendingRequest | null) => {
+    requestOnScreenRef.current = request?.requestId ?? null;
+    setPendingRequestState(request);
+  }, []);
   // Parent-owned so the "Signed ✓" tick appears only AFTER onApprove confirms delivery,
   // never before. Reset per request (below) so a prior tick can't bleed into the next.
   const [signDelivered, setSignDelivered] = useState(false);
@@ -160,7 +172,7 @@ function KeysJawIdAppContent({
     setPendingRequest(null);
     setError(null);
     setPhase('reading-passkeys');
-  }, []);
+  }, [setPendingRequest]);
 
   /**
    * Schedule the dialog close after a flow completes. Cancelable: starting a new
@@ -187,12 +199,17 @@ function KeysJawIdAppContent({
    * this runs — so only the tick and the (cancelable) close timer are left. Nothing
    * is awaited, so there is no continuation that could outlive the flow and write
    * over a newer request's screen; and if a new request does arrive during the hold,
-   * the listener cancels this timer and resets, which is exactly right.
+   * the listener cancels this timer and resets, which is exactly right. A request that
+   * took the screen while this one was still being sent keeps it: the tick and the
+   * close run only while the delivered request is the pending one (useDeliveredFlow).
    */
-  const finishDeliveredFlow = useCallback(() => {
-    setSignDelivered(true);
-    scheduleClose(SIGNED_TICK_MS + CLOSE_DELAY_MS);
-  }, [scheduleClose]);
+  const finishDeliveredFlow = useDeliveredFlow({
+    onScreen: requestOnScreenRef,
+    onDelivered: () => {
+      setSignDelivered(true);
+      scheduleClose(SUCCESS_TICK_MS + CLOSE_DELAY_MS);
+    },
+  });
 
   // The user walked away (dialog X, or a tap outside an inline screen — modals
   // capture their own outside clicks). The shell already closed the dialog, so
@@ -342,9 +359,9 @@ function KeysJawIdAppContent({
         // default. The hint is only a credentialId pointer — the public key
         // and display name are resolved from the backend registry, never
         // trusted from the dApp. The apply is async (backend roundtrip,
-        // bounded by a timeout), so only checkForPasskeys waits on it; the
-        // handshake ack below must not. Popup/standalone contexts have real
-        // first-party storage and take no hint.
+        // bounded by a timeout), so only checkForPasskeys waits on it (through
+        // driveAccountScreen); the handshake ack below must not. Popup/standalone
+        // contexts have real first-party storage and take no hint.
         if (communicator.isEmbedded()) {
           hintApplyRef.current = applyAccountHint(message.data.lastAccount, {
             apiKey: message.data.apiKey,
@@ -353,13 +370,14 @@ function KeysJawIdAppContent({
               setHintedCredentialId(hinted);
               debugLog('🌱 Applied backend-resolved lastAccount hint as the Continue-as default');
             }
-            // Always show account selection UI - never auto-authenticate
-            return checkForPasskeys();
           });
-        } else {
-          // Always show account selection UI - never auto-authenticate
-          checkForPasskeys();
         }
+        // No account screen here: the config arrives before the request, and
+        // putting "Welcome back" up now flashed it in front of a signature or a
+        // transaction. The skeleton stays until the request says which screen it
+        // needs; every flow that needs the account screen drives it itself (a
+        // connect or cold-start handshake, or a request with no signed-in
+        // account — see needsAccountScreen).
 
         communicator.sendPopupReady(message.requestId);
       }
@@ -937,6 +955,8 @@ function KeysJawIdAppContent({
     }
   };
 
+  if (isSDKMode === null) return <LoadingScreen />;
+
   // ==========================================
   // SDK MODE
   // ==========================================
@@ -1004,15 +1024,7 @@ function KeysJawIdAppContent({
     // a captioned spinner: a distinct "Connecting to dApp… / SDK v1.1"
     // interstitial used to flash here whenever a request beat the SDK's
     // prewarm, and it both read as a separate screen and leaked the version.
-    if (screen.kind === 'loading') {
-      return (
-        <div className="flex min-h-screen items-center justify-center p-4">
-          <div className="w-full max-w-md">
-            <OnboardingSkeleton />
-          </div>
-        </div>
-      );
-    }
+    if (screen.kind === 'loading') return <LoadingScreen />;
 
     // Show processing spinner
     if (screen.kind === 'progress') {
@@ -1034,9 +1046,9 @@ function KeysJawIdAppContent({
       );
     }
 
-    // 'done' is a terminal marker only — it renders no UI. Each completed flow
-    // closes the dialog immediately (see scheduleClose on every onSuccess),
-    // matching the connect flow; the dApp surfaces its own confirmation. Keeping
+    // 'done' is a terminal marker only — it renders no UI. A flow that ends on it
+    // closes the dialog immediately (connect, add funds, revoke); flows with a success
+    // tick stay on their modal through finishDeliveredFlow instead. Keeping
     // the phase (rather than dropping it) preserves the cross-flow reset sentinel
     // and stops selectScreen reopening the modal; returning null avoids a
     // success interstitial flashing during the brief close window.
@@ -1360,7 +1372,7 @@ function KeysJawIdAppContent({
                 // next embedded action skips the second passkey ceremony.
                 await handOffSessionToEmbedded(pendingRequest.origin);
                 // Response already delivered — hold the "Signed in" tick, then close.
-                finishDeliveredFlow();
+                finishDeliveredFlow(pendingRequest.requestId);
               } catch (err) {
                 console.error('❌ Failed to approve connection with SIWE:', err);
                 setError(err instanceof Error ? err.message : 'Failed to approve connection');
@@ -1457,4 +1469,15 @@ function KeysJawIdAppContent({
   }
 
   return null;
+}
+
+/** The shape of the card that follows, while the dialog does not know its screen yet. */
+function LoadingScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        <OnboardingSkeleton />
+      </div>
+    </div>
+  );
 }

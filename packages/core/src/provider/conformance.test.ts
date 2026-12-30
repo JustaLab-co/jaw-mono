@@ -249,7 +249,7 @@ describe('EIP-1193 conformance', () => {
 
                 await expect(provider.request({ method })).resolves.toBe('signed');
                 expect(signer.handshake).toHaveBeenCalledWith(ephemeralHandshake);
-                expect(signer.cleanup).toHaveBeenCalled();
+                expect(signer.cleanup).toHaveBeenCalledWith({ keepOpenRequests: true });
 
                 // Throwaway means throwaway: signing this way must not leave the
                 // ephemeral signer installed, or every later read would route
@@ -269,7 +269,7 @@ describe('EIP-1193 conformance', () => {
                 await expect(provider.request({ method })).rejects.toMatchObject({
                     code: standardErrorCodes.provider.userRejectedRequest,
                 });
-                expect(signer.cleanup).toHaveBeenCalled();
+                expect(signer.cleanup).toHaveBeenCalledWith({ keepOpenRequests: true });
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
             });
 
@@ -312,7 +312,7 @@ describe('EIP-1193 conformance', () => {
                     code: standardErrorCodes.provider.userRejectedRequest,
                 });
                 expect(signer.request).not.toHaveBeenCalled();
-                expect(signer.cleanup).toHaveBeenCalled();
+                expect(signer.cleanup).toHaveBeenCalledWith({ keepOpenRequests: true });
                 await expect(provider.request({ method: 'eth_accounts' })).resolves.toEqual([]);
             });
 

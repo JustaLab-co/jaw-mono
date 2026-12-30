@@ -55,7 +55,9 @@ describe('cli-bridge page app name', () => {
   it('labels the requester on the transaction screen instead of the wallet host', async () => {
     const ws = await start();
     await init(ws, { appName: 'Claude' });
-    expect(created.handlerOptions).toEqual([{ originLabel: 'via JAW bridge', onAccountCreated: expect.any(Function) }]);
+    expect(created.handlerOptions).toEqual([
+      { originLabel: 'via JAW bridge', answerBeforeTick: true, onAccountCreated: expect.any(Function) },
+    ]);
   });
 
   it('the page and the SDK carry the name the client gave, cleaned', async () => {

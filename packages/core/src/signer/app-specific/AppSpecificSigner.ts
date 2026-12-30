@@ -523,9 +523,9 @@ export class AppSpecificSigner extends JAWSigner {
         }
     }
 
-    override async cleanup(): Promise<void> {
+    override async cleanup(options?: { keepOpenRequests?: boolean }): Promise<void> {
         try {
-            await this.uiHandler.cleanup?.();
+            await this.uiHandler.cleanup?.(options);
         } finally {
             await super.cleanup();
         }

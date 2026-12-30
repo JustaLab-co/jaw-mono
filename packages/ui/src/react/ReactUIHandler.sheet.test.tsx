@@ -22,8 +22,12 @@ function stubViewport(width: number) {
   });
 }
 
+/** Every handler a test opens, so afterEach can unmount its dialog. */
+const handlers: ReactUIHandler[] = [];
+
 function open(request: unknown) {
   const handler = new ReactUIHandler();
+  handlers.push(handler);
   act(() => {
     // The promise settles only when the user acts on the dialog; the dialog
     // itself is what we assert on, so it is left pending and torn down below.
@@ -46,7 +50,8 @@ describe('ReactUIHandler — dialog presentation follows the viewport', () => {
   });
 
   afterEach(async () => {
-    await act(async () => undefined);
+    // Left mounted, a dialog's pending reads update it once jsdom is gone, which fails the run.
+    await act(async () => handlers.splice(0).forEach((handler) => handler.dismiss()));
     document.body.innerHTML = '';
     vi.unstubAllGlobals();
     localStorage.clear();

@@ -62,7 +62,8 @@ export default defineConfig({
       ignoreHTTPSErrors: HTTPS,
       reuseExistingServer: !CI,
       timeout: 300_000,
-      env: { NEXT_PUBLIC_KEYS_URL: KEYS_URL },
+      // App-specific mode refuses to start without a key. Any value does: the API is mocked.
+      env: { NEXT_PUBLIC_KEYS_URL: KEYS_URL, NEXT_PUBLIC_API_KEY: 'e2e' },
     },
   ],
 });
