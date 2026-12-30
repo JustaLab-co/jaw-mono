@@ -929,6 +929,34 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     expect(readAcrossCall(contracts, through('0x1234'))).toEqual(unreadable);
   });
 
+  it('then a swap on OP Sepolia, where neither Relay nor LI.FI is pinned, reads unless the exchange is the SpokePool', () => {
+    const { spokePool, periphery } = BRIDGE_CHAINS[11155420].across!;
+    const through = (exchange: Hex) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = exchange;
+        d.spokePool = spokePool;
+        d.minExpectedInputTokenAmount = 5_000_000n;
+        Object.assign(d.depositData, {
+          inputToken: '0x5fd84259d66Cd46123540766Be93DFE6D43130D7',
+          outputToken: word('0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d'),
+          outputAmount: 5_000_000n,
+          recipient: word(ACCOUNT),
+          destinationChainId: 421614n,
+          message: '0x',
+        });
+      }),
+      chainId: 11155420,
+      to: periphery,
+    });
+    expect(readAcrossCall(contracts, through(OTHER))).toMatchObject({
+      kind: 'deposit',
+      destinationChainId: 421614,
+      recipient: ACCOUNT,
+      receive: { kind: 'minimum', amount: { amount: 5_000_000n } },
+    });
+    expect(readAcrossCall(contracts, through(spokePool))).toEqual(unreadable);
+  });
+
   it('then a floor equal to the output reads, and one unit below is unreadable', () => {
     const floor = (amount: bigint) => withSwap(ACROSS_CALLS.ethToUsdc, set('minExpectedInputTokenAmount', amount));
     expect(readAcrossCall(contracts, floor(23_888_407n))).toMatchObject({ kind: 'deposit' });
