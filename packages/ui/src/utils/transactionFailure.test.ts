@@ -280,12 +280,12 @@ describe('resolveFeeBlock', () => {
     expect(resolveFeeBlock({ ...base, feeTokens }).blockReason).toBe('will-fail');
   });
 
-  describe('when the balances could not be read', () => {
-    const feeTokens = [{ isSelectable: true, balanceUnknown: true }];
+  describe('when the balance of the coin could not be read', () => {
+    const feeTokens = [{ isNative: true, isSelectable: true, balanceUnknown: true }];
     const short = { ...base, feeTokens, gasEstimationError: INSUFFICIENT_FUNDS_ERROR };
 
     it('says so in place of a fee shortfall, once the estimate lands', () => {
-      expect(resolveFeeBlock(short).blockReason).toBe('balances-unread');
+      expect(resolveFeeBlock(short).blockReason).toBe('balance-unread');
       expect(resolveFeeBlock({ ...short, pending: true }).blockReason).toBeNull();
     });
 
@@ -296,9 +296,17 @@ describe('resolveFeeBlock', () => {
     it.each([
       ['short', false],
       ['able to pay', true],
-    ])('keeps the shortfall when another token was read and is %s', (_name, isSelectable) => {
+    ])('says so when another token was read and is %s', (_name, isSelectable) => {
       const oneRead = [...feeTokens, { isSelectable }];
-      expect(resolveFeeBlock({ ...short, feeTokens: oneRead }).blockReason).toBe('funds');
+      expect(resolveFeeBlock({ ...short, feeTokens: oneRead }).blockReason).toBe('balance-unread');
+    });
+
+    it('keeps the shortfall of a coin that was read, whatever else was not', () => {
+      const coinRead = [
+        { isNative: true, isSelectable: true },
+        { isSelectable: true, balanceUnknown: true },
+      ];
+      expect(resolveFeeBlock({ ...short, feeTokens: coinRead }).blockReason).toBe('funds');
     });
 
     it('keeps the shortfall when no fee token is listed', () => {

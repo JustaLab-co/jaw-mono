@@ -1256,6 +1256,17 @@ describe('useGasEstimation preselects a fee token the account can pay with', () 
     expect(hook.selectedFeeToken?.symbol).toBe('USDT');
   });
 
+  it('a coin with an unread balance, picked over a USDC that can pay, is not reported as short', async () => {
+    erc20Mock.mockResolvedValue([usdcEstimate]);
+    await mount(passingEth(), [{ ...nativeEth(0n), balanceUnknown: true, isSelectable: true }, token({})]);
+    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
+    expect(blockNow()).toBeNull();
+
+    act(() => hook.setSelectedFeeToken(tokensNow.find((t) => t.isNative)!));
+
+    expect(blockNow()).toBe('balance-unread');
+  });
+
   it('neither covers: insufficient funds and no preselection', async () => {
     erc20Mock.mockResolvedValue([unaffordable]);
     await mount(passingEth(), [nativeEth(1n), token({})]);

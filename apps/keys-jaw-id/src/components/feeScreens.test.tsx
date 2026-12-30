@@ -405,7 +405,7 @@ describe('the balances of the fee tokens', () => {
       jaw = { ...TRUE, noBalances: true, prefund: true };
       const result = await run(screen);
 
-      expect(result.text).toContain('Balances could not be read');
+      expect(result.text).toContain('Balance could not be read');
       expect(result.text).not.toMatch(/insufficient funds/i);
       expect(result.enabled).toBe(false);
     },

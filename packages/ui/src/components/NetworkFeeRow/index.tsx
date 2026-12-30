@@ -135,11 +135,11 @@ export function NetworkFeeRow({
         />
       );
     }
-    if (blockReason === 'balances-unread') {
+    if (blockReason === 'balance-unread') {
       return (
         <InlineWarning
-          text="Balances could not be read"
-          detail="The balances of this account couldn't be read, so the network fee can't be paid now. Cancel and start again from the app in a moment."
+          text="Balance could not be read"
+          detail={`The ${nativeSymbol} balance of this account couldn't be read, so it can't pay the network fee now. Pick another token to pay with, or cancel and start again from the app in a moment.`}
         />
       );
     }
