@@ -141,7 +141,8 @@ export class CrossPlatformSigner extends JAWSigner {
 
         const callRulesDeployed =
             normalized?.method === 'wallet_grantPermissions' ? normalized.callRulesDeployed : undefined;
-        return this.sendRequestToPopup(processedRequest, resolvedChain, false, correlationId, callRulesDeployed);
+        // A copy, so a later change to the stored chain does not reach a request already waiting.
+        return this.sendRequestToPopup(processedRequest, { ...resolvedChain }, false, correlationId, callRulesDeployed);
     }
 
     /**

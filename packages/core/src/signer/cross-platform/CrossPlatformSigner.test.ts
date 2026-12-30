@@ -2156,6 +2156,93 @@ describe('CrossPlatformSigner', () => {
             }
         );
 
+        describe('the network a waiting request is sent on', () => {
+            const BASE_SEPOLIA = 84532;
+            const signRequest = {
+                method: 'personal_sign',
+                params: ['0x48656c6c6f', '0x1234567890123456789012345678901234567890'],
+            };
+            const sendCalls = (chainId?: string) => ({
+                method: 'wallet_sendCalls',
+                params: [{ version: '1.0', chainId, calls: [{ to: '0x0987654321098765432109876543210987654321' }] }],
+            });
+
+            function connectWith(chains: { id: number }[] | undefined) {
+                vi.spyOn(store, 'getState').mockReturnValue({
+                    account: {
+                        accounts: ['0x1234567890123456789012345678901234567890'],
+                        chain: { id: BASE_SEPOLIA },
+                    },
+                    chains,
+                    config: { metadata: mockMetadata, version: '1.0.0' },
+                    keys: {},
+                    callStatuses: {},
+                } as never);
+                return new CrossPlatformSigner({
+                    metadata: mockMetadata,
+                    communicator: mockCommunicator,
+                    callback: mockCallback,
+                });
+            }
+
+            /** The network of each request sent, read when it was sent. */
+            function recordSentChains() {
+                const sent: number[] = [];
+                (encryptContent as Mock).mockImplementation(async ({ chain }: { chain: { id: number } }) => {
+                    sent.push(chain.id);
+                    return mockEncryptedData;
+                });
+                return sent;
+            }
+
+            it.each([
+                ['names no network', undefined],
+                ['names its network', '0x14a34'],
+            ])('should not move when the stored chain changes and the request %s', async (_case, chainId) => {
+                const stored = { id: BASE_SEPOLIA };
+                const connected = connectWith([stored]);
+                const sent = recordSentChains();
+                mockCommunicator.waitForPopupLoaded.mockImplementation(async () => {
+                    stored.id = 8453;
+                    return {} as Window;
+                });
+
+                await connected.request(sendCalls(chainId));
+
+                expect(sent).toEqual([BASE_SEPOLIA]);
+            });
+
+            it('should be the connected one when no chains are stored', async () => {
+                const connected = connectWith(undefined);
+                const sent = recordSentChains();
+
+                await connected.request(signRequest);
+
+                expect(sent).toEqual([BASE_SEPOLIA]);
+            });
+
+            it('should stay the same on the retry when the app switches during the reconnect', async () => {
+                const connected = connectWith([{ id: 8453 }, { id: BASE_SEPOLIA }]);
+                const sent = recordSentChains();
+                mockCommunicator.postRequestAndWaitForResponse.mockResolvedValueOnce({
+                    id: mockMessageId,
+                    requestId: mockMessageId,
+                    correlationId: mockCorrelationId,
+                    sender: '',
+                    content: { failure: { code: 4900, message: 'reconnect', data: { reason: RECONNECT_REQUIRED } } },
+                    timestamp: new Date(),
+                } as RPCResponseMessage);
+                mockKeyManager.setPeerPublicKey.mockImplementation(async () => {
+                    await connected.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: '0x2105' }] });
+                });
+
+                await connected.request(signRequest);
+
+                expect(await connected.request({ method: 'eth_chainId' })).toBe('0x2105');
+                expect(sent).toEqual([BASE_SEPOLIA, BASE_SEPOLIA]);
+            });
+        });
+
         it('should allow wallet_sign when unauthenticated', async () => {
             // Arrange - Create new signer without handshake
             const unauthenticatedSigner = new CrossPlatformSigner({
