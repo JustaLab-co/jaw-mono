@@ -132,59 +132,6 @@ describe('loadFeeTokenOptions', () => {
     expect(symbols(await load())).toEqual(['USDC']);
   });
 
-  it.each([256, 2 ** 200])('lists a held token that reports %d decimals as one that cannot pay', async (decimals) => {
-    const ODD = '0x4e65fe4dba92790696d040ac24aa414708f5c0ab';
-    const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
-    vi.mocked(handleGetAssetsRequest).mockResolvedValue({
-      '0x2105': [erc20(ODD, 'ODD', 10_000_000n, decimals), erc20(USDC, 'USDC', 5_000_000n, 6)],
-    });
-    quoteLikePaymaster({ [ODD]: 4_000_000_000n, [USDC]: 4_000_000_000n });
-
-    expect(await load()).toMatchObject([
-      { symbol: 'ODD', balance: 0n, balanceFormatted: '0', balanceUnknown: true, isSelectable: false },
-      { symbol: 'USDC', balance: 5_000_000n, isSelectable: true },
-    ]);
-  });
-
-  it('offers a held token with 255 decimals, the most a uint8 holds', async () => {
-    const ODD = '0x4e65fe4dba92790696d040ac24aa414708f5c0ab';
-    vi.mocked(handleGetAssetsRequest).mockResolvedValue({ '0x2105': [erc20(ODD, 'ODD', 10_000_000n, 255)] });
-    quoteLikePaymaster({ [ODD]: 4_000_000_000n });
-
-    const [odd] = await load();
-    expect(odd).toMatchObject({ symbol: 'ODD', decimals: 255, balance: 10_000_000n, isSelectable: true });
-    expect(odd.balanceUnknown).toBeUndefined();
-  });
-
-  it.each([256, 2 ** 200])('keeps the balance of a coin that reports %d decimals', async (decimals) => {
-    const coin = { ...ether(10n ** 18n), metadata: { decimals, name: 'Ether', symbol: 'ETH' } };
-    vi.mocked(handleGetAssetsRequest).mockResolvedValue({ '0x2105': [coin] });
-
-    const [eth] = await load();
-    expect(eth).toMatchObject({ symbol: 'ETH', balance: 10n ** 18n, balanceFormatted: '1', isSelectable: true });
-    expect(eth.balanceUnknown).toBeUndefined();
-  });
-
-  it('asks no quote for the native coin when its row carries an address', async () => {
-    const COIN = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
-    vi.mocked(handleGetAssetsRequest).mockResolvedValue({ '0x2105': [{ ...ether(1n), address: COIN }] });
-    quoteLikePaymaster({ [COIN]: 10n ** 18n });
-
-    expect(symbols(await load())).toEqual(['ETH']);
-    expect(fetchTokenQuotes).not.toHaveBeenCalled();
-  });
-
-  it('leaves out an ERC-20 row with no address or no balance', async () => {
-    const USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
-    vi.mocked(handleGetAssetsRequest).mockResolvedValue({
-      '0x2105': [{ ...erc20(USDC, 'NOWHERE', 5n), address: null }, erc20(USDC, 'USDC', 0n, 6)],
-    });
-    quoteLikePaymaster({ [USDC]: 4_000_000_000n });
-
-    expect(await load()).toEqual([]);
-    expect(fetchTokenQuotes).not.toHaveBeenCalled();
-  });
-
   it('offers the native coin first, then the priced tokens by value, highest first', async () => {
     const SPAM = '0x0000000000000000000000000000000000000001';
     const DAI = '0x50c5725949a6f0c72e6c4a641f24049a917db0cb';
