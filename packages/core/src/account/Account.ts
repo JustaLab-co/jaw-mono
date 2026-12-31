@@ -15,7 +15,6 @@ import {
     sendTransaction as sendSmartAccountTransaction,
     sendCalls as sendSmartAccountCalls,
     sendCallsWithPermission as sendSmartAccountCallsWithPermission,
-    buildPermissionManagerCall,
     estimateUserOpGas,
     estimateUserOpGasWithPermission,
     calculateGas,
@@ -33,6 +32,8 @@ import {
 } from '../rpc/wallet_sendCalls.js';
 import type { JustanAccountImplementation } from './toJustanAccount.js';
 import { type AccountRecord, deriveAccountRecordV1, resolveAccountRecord } from './accountRecord.js';
+import { callGasFor } from '../rpc/grants.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { jawHttp } from '../utils/jawHttp.js';
 import { withoutApiKey } from '../utils/redact.js';
 import {
@@ -58,7 +59,7 @@ import {
     relayPermissionToPermission,
     relayCallToCallPermission,
     PermissionMismatchError,
-    buildGrantPermissionCall,
+    buildGrantPermissionCalls,
     buildRevokePermissionCall,
     NATIVE_TOKEN,
     type PermissionsDetail,
@@ -1020,7 +1021,7 @@ export class Account {
                 const permission = relayPermissionToPermission(
                     await getPermissionFromRelay(options.permissionId, this._apiKey)
                 );
-                const permissionCall = buildPermissionManagerCall(permission, formattedCalls);
+                const permissionCall = buildPermissionCall(permission, formattedCalls);
 
                 // The approval call must be placed at the spender level (alongside the
                 // permission manager call), not inside the permission batch — the
@@ -1238,7 +1239,7 @@ export class Account {
         const smartAccount = await this.resolveSmartAccount(address);
 
         // Build the permission call for gas estimation
-        const permissionCall = buildGrantPermissionCall(smartAccount.address, spender, expiry, permissions);
+        const permissionCalls = await buildGrantPermissionCalls(smartAccount, spender, expiry, permissions);
 
         const paymaster = this.resolveEffectivePaymaster(paymasterUrlOverride, paymasterContextOverride);
 
@@ -1267,7 +1268,7 @@ export class Account {
               })
             : null;
 
-        const calls = [...(prefundCall ? [prefundCall] : []), ...createCalls, permissionCall];
+        const calls = [...(prefundCall ? [prefundCall] : []), ...createCalls, ...permissionCalls];
 
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer and
@@ -1754,6 +1755,7 @@ export class Account {
             const userOp = await bundlerClient.prepareUserOperation({
                 account,
                 calls: callsWithApproval,
+                ...(await callGasFor(bundlerClient, account, callsWithApproval)),
                 ...(authorization ? { authorization } : {}),
             });
 

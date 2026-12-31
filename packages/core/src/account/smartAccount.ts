@@ -28,6 +28,7 @@ import {
 } from './toJustanAccount.js';
 import { isDelegatedToImplementation } from './delegation.js';
 import { type AccountRecord, accountRecordFactoryData } from './accountRecord.js';
+import { contractLineOf } from './contracts.js';
 import { waitForOperationReceipt } from './userOperationReceipt.js';
 import { createPaymasterFunctions } from './paymaster.js';
 import {
@@ -73,6 +74,7 @@ import {
 } from 'viem/chains';
 import { PERMISSIONS_MANAGER_ADDRESS, FACTORY_ADDRESS, JAW_PROXY_URL } from '../constants.js';
 import { jawHttp } from '../utils/jawHttp.js';
+import { UnsupportedAccountVersionError } from '../errors/account.js';
 import { standardErrors } from '../errors/errors.js';
 import {
     getPermissionFromRelay,
@@ -80,6 +82,8 @@ import {
     encodeExecuteBatchWithPermission,
     type Permission,
 } from '../rpc/permissions.js';
+import { callGasFor, extraCallGas } from '../rpc/grants.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { notifyReceiptReceived } from '../analytics/index.js';
 
 export type FindOwnerIndexParams = {
@@ -365,6 +369,9 @@ export async function prepareCallsForExecution(
 }
 
 /** Sends the calls in one user operation and answers with the receipt of its transaction. */
+/** The receipt of the transaction, with the operation it was asked for. That one can have failed: `success` says so, and is not there when the bundler left it out. */
+export type OperationReceipt = TransactionReceipt & { userOpHash: Hash; success?: boolean };
+
 export async function sendForReceipt(
     smartAccount: SmartAccount,
     calls: Array<{
@@ -377,7 +384,7 @@ export async function sendForReceipt(
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
     localAccount?: LocalAccount
-): Promise<TransactionReceipt> {
+): Promise<OperationReceipt> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(
@@ -390,6 +397,7 @@ export async function sendForReceipt(
     const userOpHash = await bundlerClient.sendUserOperation({
         account: smartAccount,
         calls: finalCalls,
+        ...(await callGasFor(bundlerClient, smartAccount, finalCalls)),
         ...(authorization ? { authorization } : {}),
     });
 
@@ -406,7 +414,7 @@ export async function sendForReceipt(
         apiKey,
     });
 
-    return receipt.receipt;
+    return { ...receipt.receipt, userOpHash, success: receipt.success };
 }
 
 export async function sendTransaction(...args: Parameters<typeof sendForReceipt>): Promise<Hash> {
@@ -429,6 +437,7 @@ async function submitUserOperation(
     const prepared = (await bundlerClient.prepareUserOperation({
         account: smartAccount,
         calls,
+        ...(await callGasFor(bundlerClient, smartAccount, calls)),
         ...(authorization ? { authorization } : {}),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
@@ -557,10 +566,7 @@ export async function sendCallsWithPermission(
     // re-encoding, which is also what keeps the sized userOp and the sent one identical.
     const managerCall =
         permissionCall ??
-        buildPermissionManagerCall(
-            relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)),
-            calls
-        );
+        buildPermissionCall(relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)), calls);
 
     // Build the spender-level calls: optional paymaster approval + permission manager call.
     // The approval must be at this level (not inside the permission batch) because the
@@ -620,7 +626,8 @@ export async function estimateUserOpGas(
         })),
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    const callGasLimit = gasEstimate.callGasLimit + extraCallGas(smartAccount, calls);
+    return callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
 }
 
 /**
@@ -647,7 +654,7 @@ export async function estimateUserOpGasWithPermission(
 ): Promise<bigint> {
     // Built the same way the send builds it, so what is estimated stays the shape
     // that goes out.
-    const permissionCall = buildPermissionManagerCall(
+    const permissionCall = buildPermissionCall(
         relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)),
         calls
     );
@@ -673,6 +680,8 @@ export async function createSmartAccount(
     record?: AccountRecord
 ): Promise<SmartAccount> {
     if (record) {
+        // A v2 account is built with `toJawAccount`. ENGR-1911 picks between the two here.
+        if (contractLineOf(record.version) === 'v2') throw new UnsupportedAccountVersionError(record.version);
         const ownerBytes: Hex = account.type === 'webAuthn' ? account.publicKey : pad(account.address);
         const ownerIndex = await findOwnerIndex({
             address: record.address,
