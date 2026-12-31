@@ -308,7 +308,7 @@ describe('Given a grant that asks for a fee permission', () => {
             waitForUserOperationReceipt: async () => ({ success: true, receipt: onlyFirst() }),
         } as never);
 
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         const result = await grant(fees('1000000'));
 

@@ -669,7 +669,7 @@ export function getSupportedChains(showTestnets?: boolean): readonly Chain_2[];
 // @public
 export type GrantedFeeRefill = {
     ready: boolean;
-    permission: Omit<WalletGrantPermissionsResponse, 'note' | 'feeRefill'>;
+    permission: StorePermissionApiResponse;
 };
 
 // @public

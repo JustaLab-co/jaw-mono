@@ -342,7 +342,7 @@ export type GrantedFeeRefill = {
      * sending `buildRevokePermissionCall(permission)`.
      */
     ready: boolean;
-    permission: Omit<WalletGrantPermissionsResponse, 'note' | 'feeRefill'>;
+    permission: StorePermissionApiResponse;
 };
 
 /**
@@ -835,7 +835,7 @@ function grantedDetails(
     permissionId: Hex,
     chainId: Hex,
     stored?: StorePermissionApiResponse
-): WalletGrantPermissionsResponse {
+): WalletGrantPermissionsResponse & StorePermissionApiResponse {
     const keptNote = typeof stored?.note === 'string' && stored.note !== '' ? stored.note : undefined;
     return {
         account: permission.account,
