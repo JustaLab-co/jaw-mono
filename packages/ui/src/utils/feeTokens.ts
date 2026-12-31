@@ -132,16 +132,7 @@ async function dynamicAssets(assets: Asset[], chainId: number, apiKey?: string):
   const nativeCoin = nativeRow ?? (aliasRow && { ...aliasRow, type: 'native' as const, address: null });
   const native = nativeCoin ? [nativeCoin] : [];
 
-  // Decimals over a uint8 are unknown, and a fee in unknown units can't be shown.
-  const held = assets.filter(
-    (asset) =>
-      asset.type === 'erc20' &&
-      asset.address &&
-      !isAlias(asset) &&
-      positive(asset) &&
-      asset.metadata &&
-      asset.metadata.decimals <= 255
-  );
+  const held = assets.filter((asset) => asset.type === 'erc20' && asset.address && !isAlias(asset) && positive(asset));
   if (held.length === 0) return native;
 
   const quotes = await quoteAll(
@@ -190,16 +181,13 @@ export async function loadFeeTokenOptions(params: LoadFeeTokenOptionsParams): Pr
     if (!asset.metadata) return [];
     const address = asset.type === 'native' ? zeroAddress : asset.address;
     if (!address) return [];
-    return [
-      option(
-        {
-          uid: `${params.chainId}:${address.toLowerCase()}`,
-          symbol: asset.metadata.symbol,
-          address,
-          decimals: asset.metadata.decimals,
-        },
-        BigInt(asset.balance)
-      ),
-    ];
+    const { symbol, decimals } = asset.metadata;
+    const token = { uid: `${params.chainId}:${address.toLowerCase()}`, symbol, address };
+    // Decimals over a uint8 are unknown, so the balance is too. The coin can still pay. An ERC-20
+    // can't, but it stays listed, since the screens take an empty list as nothing to check.
+    if (decimals > 255) {
+      return [{ ...option({ ...token, decimals: 0 }, 0n, asset.type === 'native'), balanceUnknown: true }];
+    }
+    return [option({ ...token, decimals }, BigInt(asset.balance))];
   });
 }
