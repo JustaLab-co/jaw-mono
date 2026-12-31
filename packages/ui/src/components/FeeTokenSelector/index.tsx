@@ -20,7 +20,7 @@ export interface FeeTokenOption {
   decimals: number;
   balance: bigint;
   balanceFormatted: string;
-  /** The balance could not be read. `balance` is then 0n and says nothing about what is held. */
+  /** The balance, or the decimals to show it with, could not be read. `balance` is then 0n and says nothing about what is held. */
   balanceUnknown?: boolean;
   isNative: boolean;
   isSelectable: boolean;
@@ -250,7 +250,9 @@ export const FeeTokenSelector = ({
               )}
             </>
           ) : !token.isSelectable ? (
-            <span className="text-destructive text-body-xs">{token.balance === 0n ? '0' : 'Insufficient'}</span>
+            <span className="text-destructive text-body-xs">
+              {token.balance === 0n && !token.balanceUnknown ? '0' : 'Insufficient'}
+            </span>
           ) : null}
         </div>
       </button>
