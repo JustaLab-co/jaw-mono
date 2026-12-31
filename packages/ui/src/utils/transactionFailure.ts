@@ -193,7 +193,7 @@ export function resolveFeeBlock({
   const hasSelectablePaymentOption = !feeTokens?.length || feeTokens.some((t) => t.isSelectable);
   const failed = feeTokens?.find((t) => t.estimationFailure);
   const feeEstimationFailure = failed?.estimationFailure;
-  const callsRevert = !!failed?.estimationReverted;
+  const callsRevert = !!feeTokens?.some((t) => t.estimationReverted);
   const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
   // The coin pays unless an ERC-20 is selected, and only the coin is listed with an unread balance.
   const payerUnread = !input.isPayingWithErc20 && !!feeTokens?.find((t) => t.isNative)?.balanceUnknown;
