@@ -18,6 +18,7 @@ import {
     relayPermissionToPermission,
     encodeExecuteBatchWithPermission,
 } from '../rpc/permissions.js';
+import { callGasFor } from '../rpc/grants.js';
 import { balancesAfterCalls, simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimulation.js';
 import { jawHttp } from '../utils/jawHttp.js';
 
@@ -463,7 +464,12 @@ export async function estimateErc20PaymasterCosts(
         const bundlerClient = getBundlerClient(chain, paymasterUrl, { token });
         return inPhase(
             'userOp',
-            () => bundlerClient.prepareUserOperation({ account: smartAccount, calls: [approvalCall, ...userCalls] }),
+            async () => {
+                const all = [approvalCall, ...userCalls];
+                // The same limit as the send, so the paymaster checks the operation that is sent.
+                const limit = await callGasFor(bundlerClient, smartAccount, all);
+                return bundlerClient.prepareUserOperation({ account: smartAccount, calls: all, ...limit });
+            },
             token
         );
     };
