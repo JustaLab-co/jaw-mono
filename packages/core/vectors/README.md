@@ -487,7 +487,8 @@ the encoder or a change in the contract. Say which, in the PR description.
 `v2-account.json`, `v2-permissions.json` and `v2-signatures.json` pin what the SDK sends to the
 v2 contracts. The contracts are in a private repo, `jaw-v2-contracts`, and are not final: every
 file names the commit its values come from, and every address moves when the contracts change.
-The addresses are from a test deployment on Base Sepolia, never to be used in the SDK itself.
+The addresses are from a test deployment on Base Sepolia. The SDK uses the same ones on the `v2`
+branch, and gets the final ones before v2 is released (ENGR-1924).
 
 The structs, copied verbatim:
 
@@ -572,7 +573,9 @@ cast calldata "execute(bytes32,bytes)" $BATCH \
 `operation.hash` is `getUserOpHash` of the EntryPoint v0.8
 (`0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108`) on Base Sepolia. `recoveryInstall` is
 `installModule` with the module type `uint256(keccak256("jaw.module.recovery"))` and
-`cast abi-encode "f((address,bytes,uint32)[],uint256)" "[]" 0`.
+`cast abi-encode "f((address,bytes,uint32)[],uint256)" "[]" 0`. `addGuardian.install` is the same with
+the one guardian and a threshold of 1, and `addGuardian.add` is
+`cast calldata "addGuardian((address,bytes,uint32))"`.
 
 ### Permissions
 
@@ -584,12 +587,33 @@ cast keccak $(cast abi-encode "f(uint64,bytes32)" $GRANT_NONCE $GRANT_HASH)     
 cast keccak $(cast abi-encode "f(uint256,address,address,bytes32)" $CHAIN_ID $MODULE $ACCOUNT $GRANT_ID) # permissionIds[].expected
 ```
 
-`calls` are `cast calldata` of the account's `installModule`, `grant` and `revoke`, and of the
-module's `executeAs`, all for the first grant.
+`calls` are `cast calldata` of the account's `installModule`, `revokeAllGrants`, `grant` and `revoke`,
+and of the module's `executeAs`, all for the first grant.
 
 ### Signatures
 
 An operation signature is `cast abi-encode "f((uint256,bytes))"` of the owner index and the
 owner's own signature, with no validator address in front. A message signature has the
-OwnerValidator's 20 bytes first. `verifySignature(owner, hash, signature)` of the deployed
-OwnerValidator returned true for each. The two private keys are test keys made for these files.
+OwnerValidator's 20 bytes first.
+
+`verifySignature(owner, hash, signature)` of the deployed OwnerValidator takes the owner's own
+signature, not `expected`, and returned true for each. So it says nothing about the wrapper, the
+owner index or the 20 bytes: those come from `cast abi-encode` alone. To get the inner signature:
+
+```bash
+cast decode-abi "f()((uint256,bytes))" $EXPECTED             # an operation
+cast decode-abi "f()((uint256,bytes))" 0x$(echo $EXPECTED | cut -c43-)  # a message, without the first 20 bytes
+```
+
+A message's `hash` is the ERC-7739 PersonalSign hash of its `appHash` under the account's domain:
+name `JawAccount`, version `2`, the vector's `chainId`, and its `account` as `verifyingContract`.
+
+```bash
+DOMAIN_TYPE=$(cast keccak "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)")
+DOMAIN=$(cast keccak $(cast abi-encode "f(bytes32,bytes32,bytes32,uint256,address)" \
+  $DOMAIN_TYPE $(cast keccak JawAccount) $(cast keccak 2) $CHAIN_ID $ACCOUNT))
+STRUCT=$(cast keccak $(cast abi-encode "f(bytes32,bytes32)" $(cast keccak "PersonalSign(bytes prefixed)") $APP_HASH))
+cast keccak $(cast concat-hex 0x1901 $DOMAIN $STRUCT)        # hash
+```
+
+The two private keys are test keys made for these files.
