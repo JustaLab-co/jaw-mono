@@ -1125,7 +1125,7 @@ async function confirmApproval(sent: TransactionReceipt, permissionId: Hex, chai
 /**
  * Convert a Permission to the format expected by the contract ABI
  */
-function permissionToContractFormat(permission: Permission) {
+export function permissionToContractFormat(permission: Permission) {
     return {
         ...permission,
         spends: permission.spends.map((spend) => {
