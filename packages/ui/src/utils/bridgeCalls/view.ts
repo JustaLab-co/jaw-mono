@@ -1,6 +1,6 @@
-import { getAddress, zeroAddress, type Address } from 'viem';
-import type { BridgeToken } from './contracts';
-import { readKey, type BridgeContracts } from './table';
+import { getAddress, isAddressEqual, zeroAddress, type Address } from 'viem';
+import type { BridgeChain, BridgeToken } from './contracts';
+import { readKey, snapshotContracts, type BridgeContracts } from './table';
 
 export type BridgeProvider = 'across' | 'relay' | 'lifi';
 
@@ -28,6 +28,30 @@ export type Received = { kind: 'minimum'; amount: TokenAmount };
 export function pinnedToken(contracts: BridgeContracts, chainId: number, address: string): BridgeToken | undefined {
   return contracts.chain(chainId)?.tokens[getAddress(address)];
 }
+
+/**
+ * Whether the address is one of the chain's bridge contracts, in the given table or in the build's own: a
+ * contract the live table replaced is still a bridge. A Relay solver is a wallet, not a contract.
+ */
+export function isBridgeContract(contracts: BridgeContracts, chainId: number, address: Address): boolean {
+  return [contracts, snapshotContracts()].some((table) =>
+    contractsOf(table.chain(chainId)).some((entry) => entry !== undefined && isAddressEqual(entry, address))
+  );
+}
+
+const contractsOf = ({ across, relay, lifi }: Partial<BridgeChain> = {}) => [
+  across?.spokePool,
+  across?.periphery,
+  across?.previousPeriphery,
+  across?.prefundedStore,
+  across?.multicallHandler,
+  across?.lifiDiamond,
+  relay?.depository,
+  ...(relay?.erc20Routers ?? []),
+  ...(relay?.approvalProxies ?? []).map(({ proxy }) => proxy),
+  lifi?.diamond,
+  lifi?.permit2Proxy,
+];
 
 // Compared as displayed: case, spaces and invisible characters do not tell two symbols apart.
 // Letters from another script that look alike still do.

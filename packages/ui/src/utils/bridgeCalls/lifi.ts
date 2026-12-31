@@ -12,7 +12,15 @@ import {
 import { PERMIT2_ADDRESS } from '../allowances';
 import { isPinnedHandler, leavesFillWindow } from './across';
 import type { BridgeContracts } from './table';
-import { callValue, tokenAmount, type BridgeCall, type Received, type TokenAmount, type Unreadable } from './view';
+import {
+  callValue,
+  isBridgeContract,
+  tokenAmount,
+  type BridgeCall,
+  type Received,
+  type TokenAmount,
+  type Unreadable,
+} from './view';
 
 // The diamond calls the MCP server builds: GenericSwapFacetV3's ERC-20 to ERC-20 swaps, and the AcrossV4 and
 // PolymerCCTP bridges after a swap. Every other call to the diamond is unreadable.
@@ -148,6 +156,8 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
   const decoded = decodeExact(LIFI_ABI, call.data);
   if (!decoded || callValue(call.value) !== 0n) return undefined;
   const { chainId } = call;
+  const callsBridge = (steps: readonly { callTo: Address }[]) =>
+    steps.some(({ callTo }) => isBridgeContract(contracts, chainId, callTo));
 
   // The last step's output is what the receiver gets, and the diamond reverts below `minAmountOut`, the
   // only amount the screen may promise. A zero floor promises nothing.
@@ -157,6 +167,7 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
   ) {
     const [, , , receiver, minAmountOut, swapData] = decoded.args;
     const steps = Array.isArray(swapData) ? swapData : [swapData];
+    if (callsBridge(steps)) return undefined;
     const input = pulledFrom(steps, decoded.functionName === 'swapTokensSingleV3ERC20ToERC20');
     const output = steps.at(-1)?.receivingAssetId;
     if (!input || !output || isAddressEqual(output, zeroAddress) || minAmountOut === 0n) return undefined;
@@ -172,6 +183,7 @@ function readDiamondCall(contracts: BridgeContracts, call: BridgeCall): LifiSwap
   // The swap ends in the bridged token and reverts below `minAmount`. With no destination call both facets
   // pay BridgeData's receiver: Across reverts unless its own receiver is that one.
   const [bridge, steps] = decoded.args;
+  if (callsBridge(steps)) return undefined;
   const input = pulledFrom(steps, false);
   const bridged = steps.at(-1)?.receivingAssetId;
   if (!input || !bridged || !isAddressEqual(bridged, bridge.sendingAssetId) || bridge.hasDestinationCall) {

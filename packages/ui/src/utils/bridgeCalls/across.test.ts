@@ -17,7 +17,9 @@ import {
 } from 'viem';
 import { readAcrossCall } from './across';
 import { ACROSS_CALLS } from './fixtures';
+import { baseArbitrumPolymer, baseUsdcWeth } from './lifi.fixtures';
 import { pinnedToken, type BridgeCall } from './view';
+import { overlay } from './overlay';
 import { BridgeContracts, snapshotContracts } from './table';
 import { BRIDGE_CHAINS, type BridgeChain } from './contracts';
 
@@ -889,7 +891,7 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     expect(readAcrossCall(contracts, withSwap(ACROSS_CALLS.ethToUsdc, poc))).toEqual(unreadable);
   });
 
-  it('then any exchange, transfer type and router calldata read the same while the floor covers the output', () => {
+  it('then any other exchange, transfer type and router calldata read the same while the floor covers the output', () => {
     const edit = (d: SwapData) => {
       d.exchange = OTHER;
       d.transferType = 1;
@@ -899,6 +901,98 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
       expect(readAcrossCall(contracts, call)).toMatchObject({ kind: 'deposit' });
       expect(changes(call, withSwap(call, edit))).toBe(false);
     }
+  });
+
+  const base = BRIDGE_CHAINS[8453];
+  it.each([
+    ['the SpokePool', base.across!.spokePool],
+    ['the periphery', base.across!.periphery],
+    ['the previous periphery', base.across!.previousPeriphery!],
+    ['the prefunded store', base.across!.prefundedStore!],
+    ['the multicall handler', base.across!.multicallHandler],
+    ["Relay's depository", base.relay!.depository],
+    ["Relay's router", base.relay!.erc20Routers[0]],
+    ["Relay's approval proxy", base.relay!.approvalProxies![0].proxy],
+    ["LI.FI's Permit2Proxy", base.lifi!.permit2Proxy!],
+  ])('then %s as the exchange is unreadable', (_, exchange) => {
+    const call = withSwap(ACROSS_CALLS.ethToUsdc, set('exchange', exchange));
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it('then a Relay contract the live table replaced is still unreadable as the exchange', () => {
+    const { depository, approvalProxies } = base.relay!;
+    const router = getAddress('0x3333333333333333333333333333333333333333');
+    const relay = { ...base.relay!, depository: ATTACKER, erc20Routers: [router] };
+    const live = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay } }) });
+    const through = (exchange: Hex) =>
+      readAcrossCall(live, withSwap(ACROSS_CALLS.ethToUsdc, set('exchange', exchange)));
+
+    expect(through(OTHER)).toMatchObject({ kind: 'deposit' });
+    for (const address of [depository, ...approvalProxies!.map((p) => p.router), ATTACKER, router]) {
+      expect(through(address)).toEqual(unreadable);
+    }
+  });
+
+  it("then LI.FI's diamond as the exchange reads only with a same-chain swap", () => {
+    const through = (data: Hex) =>
+      withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = base.lifi!.diamond;
+        d.routerCalldata = data;
+      });
+    expect(readAcrossCall(contracts, through(baseUsdcWeth.data))).toMatchObject({ kind: 'deposit' });
+    expect(readAcrossCall(contracts, through(baseArbitrumPolymer.data))).toEqual(unreadable);
+    expect(readAcrossCall(contracts, through('0x1234'))).toEqual(unreadable);
+  });
+
+  it("then LI.FI's diamond on Arc as the exchange reads only with a same-chain swap", () => {
+    const through = (data: Hex) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = '0xA4072583658Fae592A3506A42431cb6316a8d40b';
+        d.routerCalldata = data;
+        d.spokePool = BRIDGE_CHAINS[5042].across!.spokePool;
+        d.minExpectedInputTokenAmount = 5_000_000n;
+        Object.assign(d.depositData, {
+          inputToken: '0x3600000000000000000000000000000000000000',
+          outputToken: word(ARB_USDC),
+          outputAmount: 5_000_000n,
+          recipient: word(ACCOUNT),
+          destinationChainId: 42161n,
+          message: '0x',
+        });
+      }),
+      chainId: 5042,
+      to: BRIDGE_CHAINS[5042].across!.periphery,
+    });
+    expect(readAcrossCall(contracts, through(baseUsdcWeth.data))).toMatchObject({ kind: 'deposit' });
+    expect(readAcrossCall(contracts, through(baseArbitrumPolymer.data))).toEqual(unreadable);
+  });
+
+  it('then a swap on OP Sepolia, where neither Relay nor LI.FI is pinned, reads unless the exchange is the SpokePool', () => {
+    const { spokePool, periphery } = BRIDGE_CHAINS[11155420].across!;
+    const through = (exchange: Hex) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = exchange;
+        d.spokePool = spokePool;
+        d.minExpectedInputTokenAmount = 5_000_000n;
+        Object.assign(d.depositData, {
+          inputToken: '0x5fd84259d66Cd46123540766Be93DFE6D43130D7',
+          outputToken: word('0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d'),
+          outputAmount: 5_000_000n,
+          recipient: word(ACCOUNT),
+          destinationChainId: 421614n,
+          message: '0x',
+        });
+      }),
+      chainId: 11155420,
+      to: periphery,
+    });
+    expect(readAcrossCall(contracts, through(OTHER))).toMatchObject({
+      kind: 'deposit',
+      destinationChainId: 421614,
+      recipient: ACCOUNT,
+      receive: { kind: 'minimum', amount: { amount: 5_000_000n } },
+    });
+    expect(readAcrossCall(contracts, through(spokePool))).toEqual(unreadable);
   });
 
   it('then a floor equal to the output reads, and one unit below is unreadable', () => {
@@ -1294,7 +1388,26 @@ describe('given the LiFi swap of a destination program', () => {
     });
   });
 
-  it('then the exchange call and its calldata read the same whatever they are', () => {
+  it('then a swap step that calls a bridge contract of the destination is unreadable', () => {
+    const call = withLifi((a) => void (a[5].callTo = BRIDGE_CHAINS[4663].across!.spokePool));
+    expect(readAcrossCall(contracts, call)).toEqual(unreadable);
+  });
+
+  it('then a swap step that calls a destination contract the live table replaced is unreadable', () => {
+    const chain = BRIDGE_CHAINS[4663];
+    const across = { ...chain.across!, spokePool: OTHER };
+    const live = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, { 4663: { ...chain, across } }) });
+    const step = (callTo: Hex) =>
+      readAcrossCall(
+        live,
+        withLifi((a) => void (a[5].callTo = callTo))
+      );
+
+    expect(step(ATTACKER)).toMatchObject({ kind: 'deposit' });
+    expect(step(chain.across!.spokePool)).toEqual(unreadable);
+  });
+
+  it('then any other exchange call and its calldata read the same', () => {
     const call = withLifi((a) => {
       a[5].callTo = a[5].approveTo = ATTACKER;
       a[5].callData = '0x1234';

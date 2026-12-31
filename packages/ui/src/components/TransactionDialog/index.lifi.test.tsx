@@ -335,6 +335,31 @@ describe('TransactionDialog with a LI.FI Across bridge that leaves relayers too 
   });
 });
 
+describe('TransactionDialog with a LI.FI swap in which one step calls a bridge contract', () => {
+  const abi = parseAbi([
+    'struct SwapData { address callTo; address approveTo; address sendingAssetId; address receivingAssetId; uint256 fromAmount; bytes callData; bool requiresDeposit; }',
+    'function swapTokensMultipleV3ERC20ToERC20(bytes32 transactionId, string integrator, string referrer, address receiver, uint256 minAmountOut, SwapData[] swapData)',
+  ]);
+
+  it('names nothing to receive, says why and keeps Confirm disabled', async () => {
+    const f = baseUsdcWeth;
+    const [id, integrator, referrer, receiver, minimum, steps] = decodeFunctionData({ abi, data: f.data as Hex }).args;
+    const callTo = BRIDGE_CHAINS[f.chainId].across!.spokePool;
+    const data = encodeFunctionData({
+      abi,
+      functionName: 'swapTokensMultipleV3ERC20ToERC20',
+      args: [id, integrator, referrer, receiver, minimum, [steps[0], { ...steps[1], callTo }]],
+    });
+    const root = await render([approve(f), { ...swap(f), data }]);
+
+    expect(title(root)).toBe('Review Transaction');
+    expect(column(root, 'You get')).toBe('');
+    expect(visible(root)).not.toContain('≥');
+    expect(visible(root)).toContain(BLOCKED);
+    expect(confirm(root)?.disabled).toBe(true);
+  });
+});
+
 // The swap LI.FI quoted on Base, sent through LI.FI's Permit2Proxy, which pulls the USDC and forwards the swap.
 describe('TransactionDialog with a LI.FI swap sent through the Permit2Proxy', () => {
   const abi = parseAbi([

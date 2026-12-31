@@ -230,7 +230,7 @@ describe('given the pinned bridge table of the signing screen', () => {
     ]);
   });
 
-  it('then a LI.FI diamond is pinned on every chain the MCP server takes LI.FI quotes on, Base Sepolia and Robinhood Chain', () => {
+  it('then a LI.FI diamond is pinned on every chain the MCP server takes LI.FI quotes on, Arc, Base Sepolia and Robinhood Chain', () => {
     const pinned = Object.fromEntries(chains.filter((c) => c.lifi).map((c) => [c.id, c.lifi?.diamond]));
     const main = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
     const v2 = '0x864b314D4C5a0399368609581d3E8933a63b9232';
@@ -244,6 +244,7 @@ describe('given the pinned bridge table of the signing screen', () => {
       143: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
       1868: v2,
       4663: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+      5042: '0xA4072583658Fae592A3506A42431cb6316a8d40b',
       8453: main,
       42161: main,
       42220: main,
@@ -256,8 +257,9 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   // From lifinance/contracts deployments/<network>.json, each checked on chain to forward to the diamond above.
   it('then each pinned Permit2Proxy sits next to the diamond it calls', () => {
-    // LIFI_DIAMOND() of each pinned proxy, read on chain on 2026-12-04, Base Sepolia's on 2026-12-06. The proxy calls only that diamond, and its
-    // calldata does not name one, so a diamond pinned next to another proxy would be read in place of the one called.
+    // LIFI_DIAMOND() of each pinned proxy, read on chain on 2026-12-04, Base Sepolia's on 2026-12-06,
+    // Arc's on 2026-12-31. The proxy calls only that diamond, and its calldata does not name one, so a
+    // diamond pinned next to another proxy would be read in place of the one called.
     const calls: Record<number, string> = {
       1: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
       10: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
@@ -268,6 +270,7 @@ describe('given the pinned bridge table of the signing screen', () => {
       143: '0x026F252016A7C47CDEf1F05a3Fc9E20C92a49C37',
       1868: '0x864b314D4C5a0399368609581d3E8933a63b9232',
       4663: '0xB477751B76CF82d00a686A1232f5fCD772414Af3',
+      5042: '0xA4072583658Fae592A3506A42431cb6316a8d40b',
       8453: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
       42161: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
       42220: '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE',
@@ -295,6 +298,7 @@ describe('given the pinned bridge table of the signing screen', () => {
       143: v2,
       1868: v2,
       4663: '0x60f93734a7555ab6dAa272afA0C5FedFc4062fba',
+      5042: '0x9048Ab4E896aF38E2C3d001Aa1D7FB7668739e1d',
       8453: main,
       42161: main,
       42220: main,
@@ -307,6 +311,6 @@ describe('given the pinned bridge table of the signing screen', () => {
 
   it('then the table matches the reviewed digest, so any changed literal updates this test', () => {
     const digest = createHash('sha256').update(JSON.stringify({ BRIDGE_CHAINS, JAW_FEE_RECIPIENT })).digest('hex');
-    expect(digest).toBe('08b8c2657f28a9ca66c1d3698e4b0d07165bbd5670d6a06b310d86cb83d93960');
+    expect(digest).toBe('ca3dc8ca04d7e8ced093f1036f476c7245477dad0e386244e5322cfd9c320372');
   });
 });

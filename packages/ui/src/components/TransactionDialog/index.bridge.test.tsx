@@ -124,6 +124,7 @@ import { BridgeDetails } from './CallSections';
 const OTHER = '0x1111111111111111111111111111111111111111';
 const SPOKE_POOL = '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
+const LIFI_DIAMOND = '0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const RELAY_HIDDEN =
   'Relay keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.';
@@ -576,6 +577,42 @@ describe('TransactionDialog with a destination swap that pays the JAW fee', () =
     expect(column(root, 'They get')).toContain(receive);
     expect(root.textContent).not.toContain(UNREADABLE);
     expect(red(root)).toEqual([]);
+  });
+});
+
+describe('TransactionDialog with a swapAndBridge whose exchange is a bridge contract', () => {
+  const abi = parseAbi([
+    'struct Fees { uint256 amount; address recipient; }',
+    'struct BaseDepositData { address inputToken; bytes32 outputToken; uint256 outputAmount; address depositor; bytes32 recipient; uint256 destinationChainId; bytes32 exclusiveRelayer; uint32 quoteTimestamp; uint32 fillDeadline; uint32 exclusivityParameter; bytes message; }',
+    'struct SwapAndDepositData { Fees submissionFees; BaseDepositData depositData; address swapToken; address exchange; uint8 transferType; uint256 swapTokenAmount; uint256 minExpectedInputTokenAmount; bytes routerCalldata; bool enableProportionalAdjustment; address spokePool; uint256 nonce; }',
+    'function swapAndBridge(SwapAndDepositData swapAndDepositData)',
+  ]);
+  const swappingThrough = (exchange: Hex, routerCalldata: Hex): BridgeCall => {
+    const call = ACROSS_CALLS.usdcToWeth;
+    const [quoted] = decodeFunctionData({ abi, data: call.data as Hex }).args;
+    const args = [{ ...quoted, exchange, routerCalldata }] as const;
+    return { ...call, data: encodeFunctionData({ abi, functionName: 'swapAndBridge', args }) };
+  };
+  const toOptimism = nofeeWith((a) => (a[6] = 10n)).data as Hex;
+
+  it.each<[string, Hex, Hex]>([
+    ['the SpokePool', SPOKE_POOL, toOptimism],
+    ["LI.FI's diamond, with a call that is not a swap", LIFI_DIAMOND, toOptimism],
+  ])('names no network and nothing to receive when it is %s', (_, exchange, data) => {
+    const root = render([approve(PERIPHERY), swappingThrough(exchange, data)]);
+
+    expect(headings(root).filter((heading) => heading?.startsWith('You get'))).toEqual([]);
+    expect(visibleText(root)).not.toMatch(/Arbitrum|Optimism|≥/);
+    expect(headerIcons(root).map((e) => e.getAttribute('aria-label'))).toEqual([UNREADABLE]);
+    expect([...root.querySelectorAll('button')].find((b) => b.textContent === 'Confirm')?.disabled).toBe(false);
+  });
+
+  it("still shows the quote that swaps through LI.FI's diamond", () => {
+    const root = render([ACROSS_CALLS.ethToUsdc]);
+
+    expect(column(root, 'You send')).toContain('ETH');
+    expect(column(root, 'You get')).toMatch(/USDC.*≥/);
+    expect(headerIcons(root)).toHaveLength(0);
   });
 });
 

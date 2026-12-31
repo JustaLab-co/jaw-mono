@@ -243,6 +243,19 @@ describe('given a live bridge table', () => {
     expect(readLifiCall(merged, callOf(baseUsdcWethMcp))).toMatchObject({ kind: 'swap' });
   });
 
+  it('when it replaces a Relay contract, then a swap step that calls the old one is unreadable', () => {
+    const base = BRIDGE_CHAINS[8453];
+    const relay = { ...base.relay!, depository: OTHER };
+    const merged = new BridgeContracts({ version: 9, chains: overlay(BRIDGE_CHAINS, { 8453: { ...base, relay } }) });
+    const through = (callTo: Hex) => {
+      const data = route(([first, ...rest]) => ({ steps: [{ ...first, callTo }, ...rest] }));
+      return readLifiCall(merged, callOf(baseUsdcWethMcp, data));
+    };
+
+    expect(through('0x5555555555555555555555555555555555555555')).toMatchObject({ kind: 'swap' });
+    expect(through(base.relay!.depository)).toEqual(UNREADABLE);
+  });
+
   it('when it names no diamond, then the one in the build stays', () => {
     const base = { ...BRIDGE_CHAINS[8453] };
     delete base.lifi;
@@ -306,6 +319,14 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
       else expect(floor <= f.toAmountMin && floor * 1000n >= f.toAmountMin * 999n).toBe(true);
     }
   );
+
+  it('given a swap step that calls a bridge contract of the chain, then it is unreadable', () => {
+    for (const f of [baseArbitrumAcrossMcp, baseArbitrumPolymerMcp]) {
+      const callTo = BRIDGE_CHAINS[f.chainId].relay!.depository;
+      const call = rebridge(f, (a) => ({ steps: [{ ...a.steps[0], callTo }] }));
+      expect(readLifiCall(contracts, call)).toEqual(UNREADABLE);
+    }
+  });
 
   it('given an Across fill deadline one second past the relative range, an hour and ten minutes past the quote, then it shows it', () => {
     const fillDeadline = MAX_RELATIVE_TIME_SECONDS + 1;
