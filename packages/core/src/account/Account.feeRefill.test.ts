@@ -428,6 +428,8 @@ describe('Given a grant that asks for a fee permission', () => {
 
     it.each<[string, unknown]>([
         ['true', true],
+        ['false', false],
+        ['an empty string', ''],
         ['a list', ['1']],
         ['a recipient', { monthlyLimit: '1', recipient: PAYEE }],
         ['a token', { monthlyLimit: '1', token: OTHER_TOKEN }],

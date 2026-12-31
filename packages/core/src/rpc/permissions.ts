@@ -331,7 +331,10 @@ export type WalletGrantPermissionsResponse = {
     feeRefill?: GrantedFeeRefill;
 };
 
-/** The permission for network fees granted next to the one asked for. */
+/**
+ * The permission for network fees granted next to the one asked for. Each is revoked on its own:
+ * revoking the one asked for leaves this one active.
+ */
 export type GrantedFeeRefill = {
     /**
      * Whether it was approved and saved. When false it may still be active on-chain without a

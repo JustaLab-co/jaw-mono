@@ -1240,7 +1240,8 @@ export class Account {
 
         // Build the permission call for gas estimation
         const permissionCall = buildGrantPermissionCall(smartAccount.address, spender, expiry, permissions);
-        const feeRefill = options?.feeRefill && feeRefillPermissions(spender, permissions, options.feeRefill);
+        const feeRefill =
+            options?.feeRefill != null ? feeRefillPermissions(spender, permissions, options.feeRefill) : undefined;
         const approveCalls = feeRefill
             ? [permissionCall, buildGrantPermissionCall(smartAccount.address, spender, expiry, feeRefill)]
             : [permissionCall];
