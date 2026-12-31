@@ -605,6 +605,20 @@ describe('PermissionModal and the monthly network fees', () => {
     expect(grantPermissions.mock.calls[0][6]).toEqual({ feeRefill: { monthlyLimit } });
   });
 
+  it('shows the limit in the decimals of the token', async () => {
+    tokenReads = { decimals: 18, symbol: 'USDC' };
+    await render({ feeRefill: { monthlyLimit: '1500000000000000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1.5' });
+  });
+
+  it('shows the limit in base units when the decimals cannot be read', async () => {
+    tokenReads = null;
+    await render({ feeRefill: { monthlyLimit: '1000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1000000', decimalsUnknown: true });
+  });
+
   it('shows none and grants none when the request asks for none', async () => {
     await render();
     await act(async () => dialogProps.onConfirm?.());

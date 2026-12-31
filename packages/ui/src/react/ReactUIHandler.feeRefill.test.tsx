@@ -30,10 +30,15 @@ vi.mock('../hooks/useGasEstimation', () => ({
   }),
 }));
 
+let decimals: number | undefined;
 vi.mock('../utils/publicClient', async (importActual) => ({
   ...(await importActual<typeof import('../utils/publicClient')>()),
   getPublicClient: () => ({
-    readContract: async ({ functionName }: { functionName: string }) => (functionName === 'decimals' ? 6 : 'USDC'),
+    readContract: async ({ functionName }: { functionName: string }) => {
+      if (functionName !== 'decimals') return 'USDC';
+      if (decimals === undefined) throw new Error('offline');
+      return decimals;
+    },
   }),
 }));
 
@@ -91,6 +96,7 @@ beforeEach(() => {
   }));
   grantPermissions.mockReset().mockResolvedValue({ permissionId: '0xabc' });
   dialogProps = {};
+  decimals = 6;
   handler = new ReactUIHandler();
   (handler as unknown as { config: Record<string, unknown> }).config = { apiKey: 'test-key', paymasters: {} };
 });
@@ -113,6 +119,20 @@ describe('ReactUIHandler and the monthly network fees of a grant', () => {
     await act(async () => dialogProps.onConfirm?.());
     expect(grantPermissions.mock.calls[0][2]).toEqual(permissions);
     expect(grantPermissions.mock.calls[0][6]).toEqual({ feeRefill: { monthlyLimit } });
+  });
+
+  it('shows the limit in the decimals of the token', async () => {
+    decimals = 18;
+    await openGrant({ feeRefill: { monthlyLimit: '1500000000000000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1.5' });
+  });
+
+  it('shows the limit in base units when the decimals cannot be read', async () => {
+    decimals = undefined;
+    await openGrant({ feeRefill: { monthlyLimit: '1000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1000000', decimalsUnknown: true });
   });
 
   it('shows none and grants none when the request asks for none', async () => {

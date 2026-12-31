@@ -77,7 +77,8 @@ function SpendRow({
   isLoading?: boolean;
 }) {
   const isNative = isNativeToken(spend.tokenAddress);
-  const symbol = isNative ? nativeSymbol : spend.token;
+  // Beside the amount there is no room to cut a long symbol short, so the address stands in for it.
+  const symbol = isNative ? nativeSymbol : title ? cleanSymbol(spend.token) : spend.token;
   const tokenName = symbol || getDisplayAddress(undefined, spend.tokenAddress);
   const rate = spendRate(spend.duration);
 

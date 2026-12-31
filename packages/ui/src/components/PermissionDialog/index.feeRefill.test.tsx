@@ -71,6 +71,13 @@ describe('the grant screen and the monthly network fees', () => {
     expect(screen(usdc('1'), 'revoke')).toBe(screen(undefined, 'revoke'));
   });
 
+  it('names the token by its address when its symbol is too long to fit beside the limit', () => {
+    const text = screen({ ...usdc('1'), token: 'A'.repeat(17) });
+
+    expect(text).toMatch(/Network fees 1 0x036C\S+ \/month/);
+    expect(screen({ ...usdc('1'), token: 'A'.repeat(16) })).toContain(`1 ${'A'.repeat(16)} /month`);
+  });
+
   it('names the token by its address and the limit in base units when its decimals are unknown', () => {
     const text = screen({ ...usdc('1000000'), token: '', decimalsUnknown: true });
 
