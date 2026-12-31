@@ -1,11 +1,9 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { formatUnits, parseEther, type Address, type Hex } from 'viem';
+import { parseEther, type Address, type Hex } from 'viem';
 import type { Account, TokenEstimate, TransactionCall } from '@jaw.id/core';
 import { Erc20EstimationError, estimateErc20PaymasterCosts, jawPaymasterUrl } from '@jaw.id/core';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
 import { preselectFeeToken, provenErc20 } from '../utils/feePreselect';
-import { jawRpcUrl } from '../utils/publicClient';
-import { fetchTokenBalance } from '../utils/tokenBalance';
 import {
   classifyRevert,
   INSUFFICIENT_FUNDS_ERROR,
@@ -630,33 +628,11 @@ export function useGasEstimation({
     // feeTokenAddresses triggers re-estimation when tokens are added (but not when estimates update)
   }, [account, transactionCalls, chainId, apiKey, isSponsored, permissionId, address, feeTokenAddresses, ethInputsKey]);
 
-  // The inputs can change while a retry reads the balance, so it runs the latest estimate.
-  const estimateGasRef = useRef(estimateGas);
-  estimateGasRef.current = estimateGas;
-
-  /** Reads the coin balance that could not be read before. A read that fails again changes nothing. */
-  const readUnreadCoin = useCallback(async () => {
-    const coin = feeTokensRef.current.find((t) => t.balanceUnknown);
-    const owner = address ?? account?.address;
-    if (!coin || !owner) return;
-    try {
-      const balance = await fetchTokenBalance(coin.address, owner, jawRpcUrl(chainId, apiKey), chainId);
-      const read = { balance, balanceFormatted: formatUnits(balance, coin.decimals), isSelectable: balance > 0n };
-      feeTokensRef.current = feeTokensRef.current.map((t) =>
-        t === coin ? { ...t, ...read, balanceUnknown: undefined } : t
-      );
-      onFeeTokensUpdateRef.current?.(feeTokensRef.current);
-    } catch (error) {
-      console.warn(`Failed to fetch balance for ${coin.symbol}:`, error);
-    }
-  }, [account, address, apiKey, chainId]);
-
   /** Explicit refetch discards the reuse key so the ETH leg is genuinely re-measured. */
-  const forceRefetch = useCallback(async () => {
-    if (feeTokensRef.current.some((t) => t.balanceUnknown)) await readUnreadCoin();
+  const forceRefetch = useCallback(() => {
     ethEstimatedForRef.current = '';
-    return estimateGasRef.current();
-  }, [readUnreadCoin]);
+    return estimateGas();
+  }, [estimateGas]);
 
   const markFeeRefused = useCallback(
     (error: unknown) => {

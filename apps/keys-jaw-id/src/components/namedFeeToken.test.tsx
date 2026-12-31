@@ -200,19 +200,11 @@ describe.each([
     expect(dialog!.gasEstimationError).toBe('Insufficient funds');
   });
 
-  it('Retry reads the token again when it could not be read, and estimates again otherwise', async () => {
+  it('Retry estimates again', async () => {
     await render(screen(naming(EURC)));
-    for (const attempt of [0, 1]) {
-      await reads[attempt].fail();
-      await act(async () => dialog!.onRetryEstimation());
-      expect(reads).toHaveLength(attempt + 2);
-    }
-    expect(refetch).not.toHaveBeenCalled();
-
-    await reads[2].answer();
+    await reads[0].answer();
     await act(async () => dialog!.onRetryEstimation());
     expect(refetch).toHaveBeenCalledTimes(1);
-    expect(reads).toHaveLength(3);
   });
 
   it('shows the token named last, whatever the order of the answers', async () => {

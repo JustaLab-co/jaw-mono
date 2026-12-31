@@ -173,8 +173,6 @@ export const PermissionModal = ({
   const [isLoadingTokenInfo, setIsLoadingTokenInfo] = useState<boolean>(true); // Start true to prevent early clicks
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState<boolean>(true);
-  // Counts the retries, so each one reads the fee token again.
-  const [tokenReads, setTokenReads] = useState(0);
 
   const extractedApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
 
@@ -635,7 +633,6 @@ export const PermissionModal = ({
     permissionDetails?.address,
     effectivePaymasterUrl,
     namedFeeToken,
-    tokenReads,
   ]);
 
   const swapDestination =
@@ -896,7 +893,7 @@ export const PermissionModal = ({
       selectedFeeToken={selectedFeeToken}
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={!isSponsored && feeTokens.length > 0}
-      onRetryEstimation={namedTokenUnread ? () => setTokenReads((n) => n + 1) : retryEstimation}
+      onRetryEstimation={retryEstimation}
       estimatingTokenCosts={estimatingTokenCosts}
       isPayingWithErc20={isPayingWithErc20}
     />

@@ -108,8 +108,6 @@ export const TransactionModal = ({
   // Fee token state for ERC-20 paymaster
   const [feeTokens, setFeeTokens] = useState<FeeTokenOption[]>([]);
   const [feeTokensLoading, setFeeTokensLoading] = useState(false);
-  // Counts the retries, so each one reads the fee token again.
-  const [tokenReads, setTokenReads] = useState(0);
 
   // Extract API key from rpcUrl if not provided as prop
   const effectiveApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
@@ -349,15 +347,7 @@ export const TransactionModal = ({
     return () => {
       isMounted = false;
     };
-  }, [
-    chain,
-    effectiveApiKey,
-    walletAddress,
-    transactionRequest?.from,
-    effectivePaymasterUrl,
-    namedFeeToken,
-    tokenReads,
-  ]);
+  }, [chain, effectiveApiKey, walletAddress, transactionRequest?.from, effectivePaymasterUrl, namedFeeToken]);
 
   // Note: Account initialization is handled by useSessionAccount hook
   // Note: Gas estimation is handled by useGasEstimation hook
@@ -524,7 +514,7 @@ export const TransactionModal = ({
       selectedFeeToken={selectedFeeToken}
       onFeeTokenSelect={setSelectedFeeToken}
       showFeeTokenSelector={showFeeTokenSelector}
-      onRetryEstimation={namedTokenUnread ? () => setTokenReads((n) => n + 1) : retryEstimation}
+      onRetryEstimation={retryEstimation}
       estimatingTokenCosts={estimatingTokenCosts}
       isPayingWithErc20={isPayingWithErc20}
       nativeCurrencySymbol={chain?.nativeCurrency?.symbol}

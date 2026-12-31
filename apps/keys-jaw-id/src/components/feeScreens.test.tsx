@@ -543,6 +543,7 @@ describe('a request that names the JAW paymaster', () => {
       const result = await run(screen, { url: OURS, context });
       expect(result.text).not.toMatch(/Sponsored|Gas fees covered/);
       expect(result.text).toContain('Fee token could not be read');
+      expect(result.text).not.toContain('Retry');
       expect(result.text).not.toContain('Transaction will fail');
       expect(result.enabled).toBe(false);
     },
@@ -550,20 +551,13 @@ describe('a request that names the JAW paymaster', () => {
   );
 
   it.each(SCREENS)(
-    '%s: reads the token again on Retry',
+    '%s: is not confirmable when the balance of the token cannot be read',
     async (_name, screen) => {
       jaw = { ...TRUE, noBalances: true, prefund: true };
       const unread = await run(screen, { url: OURS, context: { token: EURC } });
       expect(unread.text).toContain('Fee token could not be read');
-      expect(unread.text).not.toMatch(/insufficient funds/i);
+      expect(unread.text).not.toMatch(/insufficient funds|Retry/i);
       expect(unread.enabled).toBe(false);
-
-      jaw = { ...TRUE, prefund: true };
-      const retry = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Retry');
-      await act(async () => retry!.click());
-      await act(async () => new Promise((r) => setTimeout(r, 2_500)));
-      expect(document.body.textContent).toContain('Up to');
-      expect(button()!.disabled).toBe(false);
     },
     20_000
   );
