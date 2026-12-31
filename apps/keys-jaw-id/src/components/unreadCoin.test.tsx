@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-// The real send, execute, grant and revoke screens when the ETH balance could not be read: ETH pays
-// the fee only once its fee is estimated.
+// The real send, execute, grant and revoke screens over a node that does not answer the ETH
+// balance: ETH cannot pay the fee, whatever its estimate says.
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  decodeFunctionData,
+  encodeFunctionResult,
+  multicall3Abi,
+  pad,
+  toFunctionSelector,
+  toHex,
+  type Hex,
+} from 'viem';
 import type { Chain, TokenEstimate } from '@jaw.id/core';
-import type { FeeTokenOption } from '@jaw.id/ui';
 
 const OWNER = '0x1111111111111111111111111111111111111111';
 const SPENDER = '0x2222222222222222222222222222222222222222';
@@ -14,28 +22,9 @@ const ETH = '0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE';
 const PERMISSION_ID = `0x${'ab'.repeat(32)}` as const;
 const CHAIN = { id: 84532, rpcUrl: 'https://rpc.example' } as Chain;
 
-const FEE_TOKENS: FeeTokenOption[] = [
-  {
-    uid: 'eth',
-    symbol: 'ETH',
-    address: ETH,
-    decimals: 18,
-    balance: 0n,
-    balanceFormatted: '0',
-    balanceUnknown: true,
-    isNative: true,
-    isSelectable: true,
-  },
-  {
-    uid: 'usdc',
-    symbol: 'USDC',
-    address: USDC,
-    decimals: 6,
-    balance: 10_000_000n,
-    balanceFormatted: '10',
-    isNative: false,
-    isSelectable: true,
-  },
+const TOKENS = [
+  { uid: 'eth', symbol: 'ETH', address: ETH, decimals: 18 },
+  { uid: 'usdc', symbol: 'USDC', address: USDC, decimals: 6 },
 ];
 const USDC_ESTIMATE: TokenEstimate = {
   tokenAddress: USDC,
@@ -63,12 +52,30 @@ const PERMISSION = {
   chainId: '0x14a34',
 };
 
-// The token list lands after the first estimate, as it does on a real network.
-let landTokens: (tokens: FeeTokenOption[]) => void;
+const GET_ETH_BALANCE = toFunctionSelector('getEthBalance(address)');
+let ethUnread: boolean;
+/** A node that answers every balance, but for the one of ETH while it is unread. */
+async function fakeFetch(_url: RequestInfo | URL, init?: RequestInit) {
+  const { id, method, params } = JSON.parse(String(init?.body ?? '{}'));
+  if (method !== 'eth_call') throw new Error('offline');
+  const { args } = decodeFunctionData({ abi: multicall3Abi, data: params[0].data });
+  const [calls] = args as unknown as [Array<{ callData: Hex }>];
+  const result = encodeFunctionResult({
+    abi: multicall3Abi,
+    functionName: 'aggregate3',
+    result: calls.map(({ callData }) =>
+      ethUnread && callData.startsWith(GET_ETH_BALANCE)
+        ? { success: false, returnData: '0x' as Hex }
+        : { success: true, returnData: pad(toHex(callData.startsWith(GET_ETH_BALANCE) ? 10n ** 18n : 10_000_000n)) }
+    ),
+  });
+  return Response.json({ jsonrpc: '2.0', id, result });
+}
+
+let feeTokens: typeof TOKENS;
 
 vi.mock('@jaw.id/ui', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/ui')>()),
-  loadFeeTokenOptions: () => new Promise((resolve) => (landTokens = resolve)),
   readTokenInfo: async () => ({ symbol: 'USDC', decimals: 6 }),
   useAssetPreview: () => ({ assetsOut: [], assetsIn: [], error: false, loading: false, simulated: true }),
   usePermissionExecution: ({ permissionId }: { permissionId?: string }) => ({
@@ -80,10 +87,11 @@ vi.mock('@jaw.id/ui', async (importActual) => ({
 }));
 vi.mock('@jaw.id/core', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/core')>()),
-  handleGetCapabilitiesRequest: async () => ({ '0x14a34': { feeToken: { supported: true } } }),
+  handleGetCapabilitiesRequest: async () => ({ '0x14a34': { feeToken: { supported: true, tokens: feeTokens } } }),
   estimateErc20PaymasterCosts: async () => [USDC_ESTIMATE],
 }));
 const account = vi.hoisted(() => ({
+  address: '0x1111111111111111111111111111111111111111',
   calculateGasCost: vi.fn(),
   getSmartAccountFor: async () => ({}),
   getChain: () => ({ id: 84532 }),
@@ -133,31 +141,16 @@ async function flush() {
 const confirmButton = () =>
   buttons().find((b) => /^(Confirm|Execute|Grant|Revoke|Insufficient Funds)$/.test(b.textContent?.trim() ?? ''));
 
-async function open(screen: ReactElement, tokens: FeeTokenOption[]) {
+async function open(screen: ReactElement, tokens: typeof TOKENS) {
+  feeTokens = tokens;
   await act(async () => root.render(screen));
   await flush();
-  landTokens(tokens);
-  await flush();
-}
-
-/** Opens the screen, opens the fee token list and clicks ETH. Says whether ETH could be picked. */
-async function pickEth(screen: ReactElement) {
-  await open(screen, FEE_TOKENS);
-  const picker = buttons().find((b) => /^(USDC|ETH)$/.test(b.textContent?.trim() ?? ''));
-  await act(async () => picker?.click());
-  await flush();
-  const row = ethRow();
-  expect(row?.textContent).toContain('Bal: unknown');
-  const pickable = !row?.disabled;
-  await act(async () => row?.click());
-  await flush();
-  return pickable;
 }
 
 let root: Root;
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
+  vi.stubGlobal('fetch', fakeFetch);
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -167,6 +160,7 @@ beforeEach(() => {
     }
   );
   for (const m of ['error', 'warn', 'log'] as const) vi.spyOn(console, m).mockImplementation(() => undefined);
+  ethUnread = true;
   root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -176,55 +170,62 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const FAILURES: [string, unknown][] = [
-  ['is short of the fee', new Error("AA21 didn't pay prefund")],
-  ['times out', new Error('The request took too long to respond.')],
-  ['reverts', { code: -32521, message: 'execution reverted' }],
+const retryButton = () => buttons().find((b) => b.textContent === 'Retry');
+async function retry() {
+  await act(async () => retryButton()?.click());
+  await flush();
+}
+function expectUnread() {
+  expect(document.body.textContent).toContain('Balance could not be read');
+  expect(document.body.textContent).not.toMatch(/insufficient funds/i);
+  expect(retryButton()?.disabled).toBe(false);
+  expect(confirmButton()?.disabled).toBe(true);
+}
+
+const ESTIMATES: [string, () => Promise<string>][] = [
+  ['is short of the fee', () => Promise.reject(new Error("AA21 didn't pay prefund"))],
+  ['times out', () => Promise.reject(new Error('The request took too long to respond.'))],
+  ['passes', () => Promise.resolve('0.0002')],
 ];
 
-describe.each(FAILURES)('when the ETH estimate %s', (_failure, error) => {
-  beforeEach(() => void account.calculateGasCost.mockRejectedValue(error));
+describe.each(ESTIMATES)('when the ETH balance is unread and its estimate %s', (_estimate, estimate) => {
+  beforeEach(() => void account.calculateGasCost.mockImplementation(estimate));
 
-  it.each(SCREENS)('%s: ETH cannot be picked and USDC still pays', async (_name, screen) => {
-    expect(await pickEth(screen)).toBe(false);
+  it.each(SCREENS)('%s: ETH cannot be picked and USDC pays', async (_name, screen) => {
+    await open(screen, TOKENS);
+    const picker = buttons().find((b) => /^(USDC|ETH)$/.test(b.textContent?.trim() ?? ''));
+    await act(async () => picker?.click());
+    await flush();
+
+    expect(ethRow()?.disabled).toBe(true);
+    expect(ethRow()?.textContent).toContain('Bal: unknown');
     expect(document.body.textContent).toContain('Up to 0.05 USDC');
     expect(confirmButton()?.disabled).toBe(false);
   });
 
   it.each(SCREENS)('%s: cannot be confirmed with ETH alone', async (_name, screen) => {
-    await open(screen, [FEE_TOKENS[0]]);
+    await open(screen, [TOKENS[0]]);
 
-    expect(confirmButton()?.disabled).toBe(true);
+    expectUnread();
+  });
+
+  it.each(SCREENS)('%s: Retry says so again while the balance stays unread', async (_name, screen) => {
+    await open(screen, [TOKENS[0]]);
+    await retry();
+
+    expectUnread();
   });
 });
 
-describe('when the ETH estimate passes', () => {
-  beforeEach(() => void account.calculateGasCost.mockResolvedValue('0.0002'));
-
-  it.each(SCREENS)('%s: ETH can be picked', async (_name, screen) => {
-    expect(await pickEth(screen)).toBe(true);
-  });
-
-  it.each(SCREENS)('%s: can be confirmed with ETH alone', async (_name, screen) => {
-    await open(screen, [FEE_TOKENS[0]]);
-
-    expect(document.body.textContent).toContain('0.0002 ETH');
-    expect(confirmButton()?.disabled).toBe(false);
-  });
-});
-
-it.each(SCREENS)('%s: offers a retry when the ETH estimate times out', async (_name, screen) => {
-  account.calculateGasCost.mockRejectedValue(new Error('The request took too long to respond.'));
-  await open(screen, [FEE_TOKENS[0]]);
-  expect(document.body.textContent).toContain('Fee estimation failed');
-
+it.each(SCREENS)('%s: ETH pays once Retry reads its balance', async (_name, screen) => {
   account.calculateGasCost.mockResolvedValue('0.0002');
-  await act(async () =>
-    buttons()
-      .find((b) => b.textContent === 'Retry')
-      ?.click()
-  );
-  await flush();
+  await open(screen, [TOKENS[0]]);
+  expectUnread();
 
+  ethUnread = false;
+  await retry();
+
+  expect(document.body.textContent).toContain('0.0002 ETH');
+  expect(document.body.textContent).not.toContain('could not be read');
   expect(confirmButton()?.disabled).toBe(false);
 });

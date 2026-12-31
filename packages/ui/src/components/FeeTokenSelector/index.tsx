@@ -20,7 +20,7 @@ export interface FeeTokenOption {
   decimals: number;
   balance: bigint;
   balanceFormatted: string;
-  /** The balance could not be read. `balance` is then 0n and says nothing about what is held. */
+  /** The balance could not be read. `balance` is then 0n and the token cannot be picked. */
   balanceUnknown?: boolean;
   isNative: boolean;
   isSelectable: boolean;
@@ -172,7 +172,7 @@ export const FeeTokenSelector = ({
   // For ERC-20 tokens, use the paymaster estimate when there is one
   const getGasCost = (token: FeeTokenOption): FeeCostDisplay | null => {
     // Tokens with 0 balance - no gas cost to show
-    if (token.balance === 0n && !token.balanceUnknown) {
+    if (token.balance === 0n) {
       return null;
     }
 

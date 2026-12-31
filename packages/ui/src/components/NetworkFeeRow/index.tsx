@@ -25,8 +25,8 @@ export interface NetworkFeeRowProps {
   /** Wording for the `will-fail` state; the transaction screen can explain the simulation. */
   willFailDetail?: string;
   /**
-   * Re-runs the estimation and settles when it ends. The retry link shows for `estimation-failed`
-   * and `fee-token-unread` only when this is set.
+   * Re-runs the estimation and settles when it ends. The retry link shows for `estimation-failed`,
+   * `balance-unread` and `fee-token-unread` only when this is set.
    */
   onRetryEstimation?: () => void | Promise<void>;
   /** A fee-token estimation is running, so Retry waits for it. */
@@ -136,10 +136,13 @@ export function NetworkFeeRow({
     }
     if (blockReason === 'balance-unread') {
       return (
-        <InlineWarning
-          text="Balance could not be read"
-          detail={`The ${nativeSymbol} balance of this account couldn't be read, so it can't pay the network fee now. Pick another token to pay with, or cancel and start again from the app in a moment.`}
-        />
+        <div className="flex flex-col items-start gap-1">
+          <InlineWarning
+            text="Balance could not be read"
+            detail={`The ${nativeSymbol} balance of this account couldn't be read, so it can't pay the network fee now. Try again in a moment. If it keeps failing, cancel and start again from the app.`}
+          />
+          {retryButton}
+        </div>
       );
     }
     if (blockReason === 'fee-token-unread') {

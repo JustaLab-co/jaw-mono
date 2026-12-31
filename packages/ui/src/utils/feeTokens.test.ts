@@ -348,22 +348,17 @@ describe('loadFeeTokenOptions', () => {
         return 2_000_000n;
       });
 
-    it('offers the coin with its balance unknown', async () => {
-      failFor([ETH]);
-
-      const [coin, usdc] = await loadConfigured();
-
-      expect(coin).toMatchObject({ symbol: 'ETH', balanceUnknown: true, isSelectable: true });
-      expect(usdc).toMatchObject({ symbol: 'USDC', balance: 2_000_000n, isSelectable: true });
-    });
-
-    it('leaves an ERC-20 out', async () => {
-      failFor([USDC]);
+    it.each([
+      ['the coin', ETH, [false, true]],
+      ['an ERC-20', USDC, [true, false]],
+    ])('lists %s as unable to pay', async (_name, unread, selectable) => {
+      failFor([unread]);
 
       const options = await loadConfigured();
 
-      expect(symbols(options)).toEqual(['ETH']);
-      expect(options[0].balanceUnknown).toBeUndefined();
+      expect(symbols(options)).toEqual(['ETH', 'USDC']);
+      expect(options.map((token) => token.isSelectable)).toEqual(selectable);
+      expect(options.map((token) => !!token.balanceUnknown)).toEqual([unread === ETH, false]);
     });
   });
 });

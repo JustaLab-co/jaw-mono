@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { parseEther, type Address, type Hex } from 'viem';
+import { formatUnits, parseEther, type Address, type Hex } from 'viem';
 import type { Account, TokenEstimate, TransactionCall } from '@jaw.id/core';
 import { Erc20EstimationError, estimateErc20PaymasterCosts, jawPaymasterUrl } from '@jaw.id/core';
 import type { FeeTokenOption } from '../components/FeeTokenSelector';
 import { preselectFeeToken, provenErc20 } from '../utils/feePreselect';
+import { jawRpcUrl } from '../utils/publicClient';
+import { fetchTokenBalance } from '../utils/tokenBalance';
 import {
   classifyRevert,
   INSUFFICIENT_FUNDS_ERROR,
@@ -190,28 +192,6 @@ function unpriced(token: FeeTokenOption): FeeTokenOption {
 /** Shown for a call revert in place of its reason, which the reverting contract wrote. */
 const REVERTED_FAILURE = "The bundler's estimate of this transaction reverted.";
 
-/** Why an estimate failed, and whether the calls reverted. A balance shortfall records neither. */
-function failureOf(error: unknown): Pick<FeeTokenOption, 'estimationFailure' | 'estimationReverted'> {
-  if (classifyRevert(error) === 'balance') return { estimationFailure: undefined, estimationReverted: false };
-  // A round that throws before estimating has no Erc20EstimationError to read.
-  const estimationReverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
-  return { estimationFailure: estimationReverted ? REVERTED_FAILURE : describeFailure(error), estimationReverted };
-}
-
-/**
- * A coin whose balance could not be read is on offer only with an estimate behind it. Any other
- * token is left as it is.
- */
-function offerUnreadCoin(tokens: FeeTokenOption[], estimate: PromiseSettledResult<string>): FeeTokenOption[] {
-  const failure =
-    estimate.status === 'rejected' && !isPrefundError(estimate.reason)
-      ? failureOf(estimate.reason)
-      : { estimationFailure: undefined, estimationReverted: undefined };
-  return tokens.map((token) =>
-    token.balanceUnknown ? { ...token, ...failure, isSelectable: estimate.status === 'fulfilled' } : token
-  );
-}
-
 /**
  * Every funded ERC-20 marked as failed to estimate. The reason is recorded unless the error reads
  * as a balance shortfall, which keeps reading as one, along with whether the calls reverted. A
@@ -219,15 +199,20 @@ function offerUnreadCoin(tokens: FeeTokenOption[], estimate: PromiseSettledResul
  * paymaster failing to take the fee token, is the fee token's.
  */
 function markEstimationFailed(tokens: FeeTokenOption[], error: unknown): FeeTokenOption[] {
-  const failure = failureOf(error);
+  const balance = classifyRevert(error) === 'balance';
+  // A round that throws before estimating has no Erc20EstimationError to read.
+  const reverted = error instanceof Erc20EstimationError ? error.reason === 'call-reverted' : isRevert(error);
+  const estimationReverted = !balance && reverted;
   const balanceReverted = spendsMoreThanHeld(error);
+  const estimationFailure = balance ? undefined : estimationReverted ? REVERTED_FAILURE : describeFailure(error);
   return tokens.map((token) => {
     if (token.isNative) return token;
     if (token.balance === 0n) return unpriced(token);
     return {
       ...unpriced(token),
       gasCostFormatted: 'Estimation failed',
-      ...failure,
+      estimationFailure,
+      estimationReverted,
       balanceReverted,
     };
   });
@@ -535,10 +520,8 @@ export function useGasEstimation({
         return;
       }
 
-      const offeredTokens = offerUnreadCoin(currentFeeTokens, ethResult);
-
       // Process ERC-20 results first (so we have updated feeTokens for decision making)
-      let updatedFeeTokens = [...offeredTokens];
+      let updatedFeeTokens = [...currentFeeTokens];
       let erc20Estimates: TokenEstimate[] = [];
 
       if (erc20Result.status === 'fulfilled') {
@@ -546,7 +529,7 @@ export function useGasEstimation({
         setTokenEstimates(erc20Estimates);
 
         // Update feeTokens with the estimated costs and selectability
-        updatedFeeTokens = withRefusals(offeredTokens, refused).map((token) => {
+        updatedFeeTokens = withRefusals(currentFeeTokens, refused).map((token) => {
           if (token.isNative || refused.has(token.address.toLowerCase())) return token;
 
           const estimate = erc20Estimates.find((e) => e.tokenAddress.toLowerCase() === token.address.toLowerCase());
@@ -581,7 +564,7 @@ export function useGasEstimation({
         if (isInsufficientBalance) {
           // This is an expected case - user doesn't have enough ERC-20 tokens
           // Don't log as error, just mark tokens as insufficient
-          const marked = offeredTokens.map((token) => {
+          const marked = currentFeeTokens.map((token) => {
             if (token.isNative) return token;
 
             if (token.balance === 0n) return unpriced(token);
@@ -600,7 +583,7 @@ export function useGasEstimation({
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
-          updatedFeeTokens = withRefusals(markEstimationFailed(offeredTokens, erc20Result.reason), refused);
+          updatedFeeTokens = withRefusals(markEstimationFailed(currentFeeTokens, erc20Result.reason), refused);
         }
         onFeeTokensUpdateRef.current?.(updatedFeeTokens);
       }
@@ -634,8 +617,7 @@ export function useGasEstimation({
       }
       ethEstimatedForRef.current = '';
       // Nothing was estimated, so no earlier quote or failure still holds.
-      const offeredTokens = offerUnreadCoin(feeTokensRef.current, { status: 'rejected', reason: error });
-      onFeeTokensUpdateRef.current?.(withRefusals(markEstimationFailed(offeredTokens, error), refused));
+      onFeeTokensUpdateRef.current?.(withRefusals(markEstimationFailed(feeTokensRef.current, error), refused));
       handleEstimationError(error);
     } finally {
       // Only update loading states if this is still the current estimation
@@ -648,11 +630,33 @@ export function useGasEstimation({
     // feeTokenAddresses triggers re-estimation when tokens are added (but not when estimates update)
   }, [account, transactionCalls, chainId, apiKey, isSponsored, permissionId, address, feeTokenAddresses, ethInputsKey]);
 
+  // The inputs can change while a retry reads the balance, so it runs the latest estimate.
+  const estimateGasRef = useRef(estimateGas);
+  estimateGasRef.current = estimateGas;
+
+  /** Reads the coin balance that could not be read before. A read that fails again changes nothing. */
+  const readUnreadCoin = useCallback(async () => {
+    const coin = feeTokensRef.current.find((t) => t.balanceUnknown);
+    const owner = address ?? account?.address;
+    if (!coin || !owner) return;
+    try {
+      const balance = await fetchTokenBalance(coin.address, owner, jawRpcUrl(chainId, apiKey), chainId);
+      const read = { balance, balanceFormatted: formatUnits(balance, coin.decimals), isSelectable: balance > 0n };
+      feeTokensRef.current = feeTokensRef.current.map((t) =>
+        t.balanceUnknown ? { ...t, ...read, balanceUnknown: undefined } : t
+      );
+      onFeeTokensUpdateRef.current?.(feeTokensRef.current);
+    } catch (error) {
+      console.warn(`Failed to fetch balance for ${coin.symbol}:`, error);
+    }
+  }, [account, address, apiKey, chainId]);
+
   /** Explicit refetch discards the reuse key so the ETH leg is genuinely re-measured. */
-  const forceRefetch = useCallback(() => {
+  const forceRefetch = useCallback(async () => {
+    if (feeTokensRef.current.some((t) => t.balanceUnknown)) await readUnreadCoin();
     ethEstimatedForRef.current = '';
-    return estimateGas();
-  }, [estimateGas]);
+    return estimateGasRef.current();
+  }, [readUnreadCoin]);
 
   const markFeeRefused = useCallback(
     (error: unknown) => {

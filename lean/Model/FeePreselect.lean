@@ -9,8 +9,6 @@ Follows jaw-mono packages/ui:
 Assumptions:
 - A token is reduced to the facts the choice reads: whether it is the coin, its balance in
   its smallest unit, `isSelectable`, and whether its ceiling (`gasCostMaxFormatted`) is set.
-- Every balance was read. Production returns a coin whose balance could not be read
-  (`balanceUnknown`) where the model returns `none`.
 - `need` is the coin fee in wei plus the value the calls send, as `handleEthSuccess` gets it.
   `parseEther` of the fee string is taken as exact, since the string comes from `formatUnits`.
 - React state updates are applied in order; the owner's pick is a ref read inside the updater.

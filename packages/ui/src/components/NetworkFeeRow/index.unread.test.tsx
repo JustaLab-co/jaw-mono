@@ -48,10 +48,10 @@ async function detail() {
   return document.querySelector('[role="tooltip"]')?.textContent;
 }
 
-it('names the coin whose balance could not be read', async () => {
+it('names the coin whose balance could not be read, and offers Retry', async () => {
   mount('balance-unread');
   expect(document.body.textContent).toContain('Balance could not be read');
-  expect(hasRetry()).toBe(false);
+  expect(hasRetry()).toBe(true);
   expect(await detail()).toContain("The CELO balance of this account couldn't be read");
 });
 

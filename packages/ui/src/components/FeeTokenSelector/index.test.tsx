@@ -137,14 +137,11 @@ function rows() {
 }
 
 describe('FeeTokenSelector balances', () => {
-  it('shows a coin whose balance could not be read as unknown, with its fee', () => {
-    const unread = { ...eth, balance: 0n, balanceFormatted: '0', balanceUnknown: true };
-    openPicker([unread, usdc], { estimatedGasEth: '0.001' });
+  it('shows a coin whose balance could not be read as unknown', () => {
+    openPicker([{ ...eth, balance: 0n, balanceFormatted: '0', balanceUnknown: true, isSelectable: false }, usdc]);
 
-    const [row] = rows();
-    expect(row.balance).toBe('Bal: unknown');
-    expect(row.fee).toContain('$3.0000');
-    expect(row.button.disabled).toBe(false);
+    expect(rows()[0].balance).toBe('Bal: unknown');
+    expect(rows()[0].button.disabled).toBe(true);
   });
 
   it('shows ERC-20 balances in the token, and the native balance in dollars', () => {

@@ -535,88 +535,6 @@ describe('useGasEstimation fee-token selection', () => {
   });
 });
 
-describe('useGasEstimation with a coin balance that could not be read', () => {
-  const unreadEth = { ...nativeEth(0n), isSelectable: true, balanceUnknown: true };
-  const short = () => Promise.reject(new Error("AA21 didn't pay prefund"));
-  const coinNow = () => tokensNow.find((t) => t.isNative);
-
-  it.each([
-    ['another token can pay', () => erc20Mock.mockResolvedValue([usdcEstimate] as never), 'USDC', null],
-    [
-      'no other token can pay',
-      () => erc20Mock.mockRejectedValue(new Error('quote down')),
-      undefined,
-      'estimation-failed',
-    ],
-  ])('stops offering the coin the bundler finds short when %s', async (_name, setUp, selected, block) => {
-    setUp();
-    await mount(makeAccount(short), [unreadEth, token({})]);
-
-    expect(coinNow()?.isSelectable).toBe(false);
-    expect(hook.selectedFeeToken?.symbol).toBe(selected);
-    expect(blockNow()).toBe(block);
-  });
-
-  it.each([
-    ['times out', () => Promise.reject(new Error('The request took too long to respond.')), 'estimation-failed'],
-    ['reverts', () => Promise.reject({ code: -32521, message: 'execution reverted' }), 'will-fail'],
-    ['is short of the fee', short, 'balance-unread'],
-  ])('blocks the coin as the only fee token when its estimate %s', async (_name, cost, block) => {
-    await mount(makeAccount(cost), [unreadEth]);
-
-    expect(coinNow()?.isSelectable).toBe(false);
-    expect(blockNow()).toBe(block);
-  });
-
-  it('says the transaction will fail when the coin times out and the calls revert in another token', async () => {
-    erc20Mock.mockRejectedValue(new Erc20EstimationError('userOp', bundlerError(-32521, 'execution reverted')));
-    await mount(
-      makeAccount(() => Promise.reject(new Error('The request took too long to respond.'))),
-      [unreadEth, token({})]
-    );
-
-    expect(blockNow()).toBe('will-fail');
-  });
-
-  it('stops offering the coin when the round fails before the estimate', async () => {
-    const account = makeAccount(async () => '0.0002');
-    account.getSmartAccountFor = () => Promise.reject(new Error('fetch failed'));
-    await mount(account, [unreadEth]);
-
-    expect(coinNow()?.isSelectable).toBe(false);
-    expect(blockNow()).toBe('estimation-failed');
-  });
-
-  it.each([
-    ['is short of the fee', short],
-    ['times out', () => Promise.reject(new Error('The request took too long to respond.'))],
-  ])('offers the coin again once an estimate that %s passes', async (_name, fail) => {
-    erc20Mock.mockResolvedValue([usdcEstimate] as never);
-    const cost = vi.fn(fail);
-    await mount(makeAccount(cost), [unreadEth, token({})]);
-    expect(coinNow()?.isSelectable).toBe(false);
-
-    cost.mockResolvedValue('0.0002' as never);
-    await act(async () => hook.refetch());
-    await settle();
-
-    expect(coinNow()?.isSelectable).toBe(true);
-    expect(coinNow()?.estimationFailure).toBeUndefined();
-  });
-
-  it('keeps the coin on offer when the bundler accepts it', async () => {
-    erc20Mock.mockResolvedValue([]);
-    await mount(
-      makeAccount(async () => '0.0002'),
-      [unreadEth]
-    );
-
-    expect(coinNow()?.isSelectable).toBe(true);
-    expect(hook.selectedFeeToken?.symbol).toBe('ETH');
-    expect(blockNow()).toBeNull();
-  });
-});
-
 // What each fee token says after a round, for every way the ERC-20 leg can end. The dialog
 // derives its block reason from these fields, so a stale or misplaced one changes the banner.
 describe('useGasEstimation fee-token outcome per ERC-20 result', () => {
@@ -1336,17 +1254,6 @@ describe('useGasEstimation preselects a fee token the account can pay with', () 
     await mount(passingEth(), [nativeEth(1n), token({}), token({ symbol: 'USDT', address: USDT })]);
 
     expect(hook.selectedFeeToken?.symbol).toBe('USDT');
-  });
-
-  it('a coin with an unread balance, picked over a USDC that can pay, is not reported as short', async () => {
-    erc20Mock.mockResolvedValue([usdcEstimate]);
-    await mount(passingEth(), [{ ...nativeEth(0n), balanceUnknown: true, isSelectable: true }, token({})]);
-    expect(hook.selectedFeeToken?.symbol).toBe('USDC');
-    expect(blockNow()).toBeNull();
-
-    act(() => hook.setSelectedFeeToken(tokensNow.find((t) => t.isNative)!));
-
-    expect(blockNow()).toBe('balance-unread');
   });
 
   it('neither covers: insufficient funds and no preselection', async () => {

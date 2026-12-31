@@ -281,7 +281,7 @@ describe('resolveFeeBlock', () => {
   });
 
   describe('when the balance of the coin could not be read', () => {
-    const feeTokens = [{ isNative: true, isSelectable: true, balanceUnknown: true }];
+    const feeTokens = [{ isNative: true, isSelectable: false, balanceUnknown: true }];
     const short = { ...base, feeTokens, gasEstimationError: INSUFFICIENT_FUNDS_ERROR };
 
     it('says so in place of a fee shortfall, once the estimate lands', () => {
@@ -289,8 +289,8 @@ describe('resolveFeeBlock', () => {
       expect(resolveFeeBlock({ ...short, pending: true }).blockReason).toBeNull();
     });
 
-    it('does not block a fee that can be paid', () => {
-      expect(resolveFeeBlock({ ...short, gasEstimationError: '' }).blockReason).toBeNull();
+    it.each(['', 'boom'])('says so when the estimate error is "%s"', (gasEstimationError) => {
+      expect(resolveFeeBlock({ ...short, gasEstimationError }).blockReason).toBe('balance-unread');
     });
 
     it.each([
@@ -313,9 +313,8 @@ describe('resolveFeeBlock', () => {
       expect(resolveFeeBlock({ ...short, feeTokens: [] }).blockReason).toBe('funds');
     });
 
-    it('keeps the block of calls that spend too much, or revert', () => {
+    it('keeps the block of calls that spend too much', () => {
       expect(resolveFeeBlock({ ...short, gasEstimationError: SPEND_SHORT_ERROR }).blockReason).toBe('funds');
-      expect(resolveFeeBlock({ ...short, gasEstimationError: 'boom' }).blockReason).toBe('will-fail');
     });
   });
 
