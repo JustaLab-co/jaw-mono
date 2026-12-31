@@ -15,7 +15,6 @@ import {
     sendTransaction as sendSmartAccountTransaction,
     sendCalls as sendSmartAccountCalls,
     sendCallsWithPermission as sendSmartAccountCallsWithPermission,
-    buildPermissionManagerCall,
     estimateUserOpGas,
     estimateUserOpGasWithPermission,
     calculateGas,
@@ -34,6 +33,7 @@ import {
 import type { JustanAccountImplementation } from './toJustanAccount.js';
 import { type AccountRecord, deriveAccountRecordV1, resolveAccountRecord } from './accountRecord.js';
 import { callGasFor } from '../rpc/grants.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { jawHttp } from '../utils/jawHttp.js';
 import { withoutApiKey } from '../utils/redact.js';
 import {
@@ -1021,7 +1021,7 @@ export class Account {
                 const permission = relayPermissionToPermission(
                     await getPermissionFromRelay(options.permissionId, this._apiKey)
                 );
-                const permissionCall = buildPermissionManagerCall(permission, formattedCalls);
+                const permissionCall = buildPermissionCall(permission, formattedCalls);
 
                 // The approval call must be placed at the spender level (alongside the
                 // permission manager call), not inside the permission batch — the

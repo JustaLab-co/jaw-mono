@@ -83,6 +83,7 @@ import {
     type Permission,
 } from '../rpc/permissions.js';
 import { callGasFor, extraCallGas } from '../rpc/grants.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { notifyReceiptReceived } from '../analytics/index.js';
 
 export type FindOwnerIndexParams = {
@@ -565,10 +566,7 @@ export async function sendCallsWithPermission(
     // re-encoding, which is also what keeps the sized userOp and the sent one identical.
     const managerCall =
         permissionCall ??
-        buildPermissionManagerCall(
-            relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)),
-            calls
-        );
+        buildPermissionCall(relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)), calls);
 
     // Build the spender-level calls: optional paymaster approval + permission manager call.
     // The approval must be at this level (not inside the permission batch) because the
@@ -656,7 +654,7 @@ export async function estimateUserOpGasWithPermission(
 ): Promise<bigint> {
     // Built the same way the send builds it, so what is estimated stays the shape
     // that goes out.
-    const permissionCall = buildPermissionManagerCall(
+    const permissionCall = buildPermissionCall(
         relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey)),
         calls
     );
