@@ -51,6 +51,7 @@ export const PermissionDialog = ({
   calls = [],
   prefund,
   prefundLoading = false,
+  feeRefill,
   swapDestination,
   tokenMeta,
   expiryDate,
@@ -349,6 +350,7 @@ export const PermissionDialog = ({
             {spends.length > 0 && (
               <SpendLimits
                 spends={spends}
+                feeRefill={isGrant ? feeRefill : undefined}
                 chainId={chainId}
                 nativeSymbol={nativeSymbol}
                 isLoading={isLoadingTokenInfo}

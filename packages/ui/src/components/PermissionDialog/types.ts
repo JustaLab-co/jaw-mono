@@ -80,6 +80,11 @@ export interface PermissionDialogProps {
   prefund?: SpenderPrefundDisplay | null;
   /** Grant only: the prefund is still being sized, so Confirm waits for it. */
   prefundLoading?: boolean;
+  /**
+   * Grant only: the second permission of the same grant, which can only send the spender up to
+   * this much a month for its network fees. From `feeRefillPermissions` of core.
+   */
+  feeRefill?: SpendPermission;
   /** Grant only: the one token the requester says swaps under this permission may buy. */
   swapDestination?: string;
 

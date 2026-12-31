@@ -57,20 +57,28 @@ function SectionHeading({ label, count }: { label: string; count: number }) {
   );
 }
 
-/** One spend limit: token identity on the left, allowance and its rate on one line at the right. */
+/**
+ * One spend limit: token identity on the left, allowance and its rate on one line at the right.
+ * A `title` takes the token's place on the left, and the token's name moves next to the amount.
+ */
 function SpendRow({
   spend,
+  title,
+  details = [],
   chainId,
   nativeSymbol,
   isLoading,
 }: {
   spend: SpendPermission;
+  title?: string;
+  details?: string[];
   chainId?: number;
   nativeSymbol: string;
   isLoading?: boolean;
 }) {
   const isNative = isNativeToken(spend.tokenAddress);
   const symbol = isNative ? nativeSymbol : spend.token;
+  const tokenName = symbol || getDisplayAddress(undefined, spend.tokenAddress);
   const rate = spendRate(spend.duration);
 
   // A raw base-units allowance runs to tens of digits (a max-uint cap is 78), which no dialog width
@@ -100,10 +108,8 @@ function SpendRow({
       ) : (
         <span className="flex min-w-0 flex-1 flex-col items-start">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="text-foreground text-value truncate font-semibold">
-              {symbol || getDisplayAddress(undefined, spend.tokenAddress)}
-            </span>
-            {!isNative && <CopyButton value={spend.tokenAddress} size={11} label="Copy token address" />}
+            <span className="text-foreground text-value truncate font-semibold">{title ?? tokenName}</span>
+            {!title && !isNative && <CopyButton value={spend.tokenAddress} size={11} label="Copy token address" />}
           </span>
           {spend.decimalsUnknown && <span className="text-code text-warning mt-1 font-mono">decimals unknown</span>}
         </span>
@@ -122,6 +128,7 @@ function SpendRow({
             {spend.amount}
           </span>
           {spend.decimalsUnknown && <span className="text-muted-foreground text-code font-mono">base units</span>}
+          {title && <span className="text-muted-foreground text-code font-mono">{tokenName}</span>}
           {rate && <span className="text-muted-foreground text-code font-mono">{rate}</span>}
           {/* A fiat figure derived from an unknown denomination would be wrong by the same factor. */}
           {spend.amountUsd && !spend.decimalsUnknown && (
@@ -129,6 +136,11 @@ function SpendRow({
           )}
         </span>
       )}
+      {details.map((detail) => (
+        <p key={detail} className="text-muted-foreground text-body-sm basis-full">
+          {detail}
+        </p>
+      ))}
     </div>
   );
 }
@@ -239,11 +251,13 @@ export function SwapDestinationNotice({
 
 export function SpendLimits({
   spends,
+  feeRefill,
   chainId,
   nativeSymbol,
   isLoading,
 }: {
   spends: SpendPermission[];
+  feeRefill?: SpendPermission;
   chainId?: number;
   nativeSymbol: string;
   isLoading?: boolean;
@@ -255,6 +269,19 @@ export function SpendLimits({
         {spends.map((spend, i) => (
           <SpendRow key={i} spend={spend} chainId={chainId} nativeSymbol={nativeSymbol} isLoading={isLoading} />
         ))}
+        {feeRefill && (
+          <SpendRow
+            spend={feeRefill}
+            title="Network fees"
+            details={[
+              'Separate limit, only to this app, until the same end date.',
+              'Stays active if you revoke the permission above.',
+            ]}
+            chainId={chainId}
+            nativeSymbol={nativeSymbol}
+            isLoading={isLoading}
+          />
+        )}
       </div>
     </div>
   );

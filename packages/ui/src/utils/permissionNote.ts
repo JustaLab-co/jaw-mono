@@ -1,4 +1,9 @@
-import { normalizePermissionNote, type GrantPermissionsOptions, type SpenderPrefund } from '@jaw.id/core';
+import {
+  normalizePermissionNote,
+  type FeeRefillCapability,
+  type GrantPermissionsOptions,
+  type SpenderPrefund,
+} from '@jaw.id/core';
 
 /**
  * The note to show on a revoke screen, from the permission as the relay stored it: trimmed, or
@@ -13,11 +18,12 @@ export function storedPermissionNote(note: unknown): string | undefined {
   }
 }
 
-/** The options a grant screen hands `Account.grantPermissions`: the prefund it showed and the note. */
+/** The options a grant screen hands `Account.grantPermissions`: the prefund, the note and the fee limit it showed. */
 export function grantOptions(
   prefund: SpenderPrefund | null | undefined,
-  note: string | undefined
+  note: string | undefined,
+  feeRefill?: FeeRefillCapability
 ): GrantPermissionsOptions | undefined {
-  if (!prefund && !note) return undefined;
-  return { ...(prefund ? { prefund } : {}), ...(note ? { note } : {}) };
+  if (!prefund && !note && !feeRefill) return undefined;
+  return { ...(prefund ? { prefund } : {}), ...(note ? { note } : {}), ...(feeRefill ? { feeRefill } : {}) };
 }

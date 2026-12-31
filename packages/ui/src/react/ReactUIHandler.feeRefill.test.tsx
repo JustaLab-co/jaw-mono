@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+// A grant may ask for a second permission, for the spender's monthly network fees. The bridge
+// opens the grant screen through this handler: it shows the limit and grants what it showed.
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { act } from 'react';
+
+const grantPermissions = vi.fn();
+
+vi.mock('@jaw.id/core', async (importActual) => {
+  const actual = await importActual<typeof import('@jaw.id/core')>();
+  return {
+    ...actual,
+    Account: { get: async () => ({ grantPermissions, quoteSpenderPrefund: vi.fn() }) },
+    handleGetCapabilitiesRequest: async () => ({}),
+  };
+});
+
+vi.mock('../hooks/useGasEstimation', () => ({
+  useGasEstimation: () => ({
+    gasFee: '',
+    gasFeeLoading: false,
+    gasEstimationError: '',
+    tokenEstimates: [],
+    estimatingTokenCosts: false,
+    selectedFeeToken: null,
+    setSelectedFeeToken: () => undefined,
+    isPayingWithErc20: false,
+    refetch: () => undefined,
+    markFeeRefused: () => false,
+  }),
+}));
+
+vi.mock('../utils/publicClient', async (importActual) => ({
+  ...(await importActual<typeof import('../utils/publicClient')>()),
+  getPublicClient: () => ({
+    readContract: async ({ functionName }: { functionName: string }) => (functionName === 'decimals' ? 6 : 'USDC'),
+  }),
+}));
+
+type DialogProps = { onConfirm?: () => void; spends?: object[]; feeRefill?: object };
+let dialogProps: DialogProps = {};
+vi.mock('../components/PermissionDialog', async (importActual) => ({
+  ...(await importActual<typeof import('../components/PermissionDialog')>()),
+  PermissionDialog: (props: DialogProps) => {
+    dialogProps = props;
+    return null;
+  },
+}));
+
+const { ReactUIHandler } = await import('./ReactUIHandler');
+
+const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+const permissions = {
+  calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)' }],
+  spends: [{ token: USDC, allowance: '500000000', unit: 'day' }],
+};
+
+let handler: InstanceType<typeof ReactUIHandler>;
+
+/** Opens the grant screen. The answer is wrapped, so awaiting this does not wait for it. */
+async function openGrant(capabilities?: Record<string, unknown>) {
+  const request = {
+    id: 'req-fees',
+    type: 'wallet_grantPermissions' as const,
+    timestamp: 0,
+    data: {
+      address: '0x1111111111111111111111111111111111111111',
+      chainId: 84532,
+      expiry: 1_900_000_000,
+      spender: '0x2222222222222222222222222222222222222222',
+      permissions,
+      capabilities,
+    },
+  };
+  let response: Promise<unknown> = Promise.resolve();
+  await act(async () => {
+    response = handler.request(request as Parameters<ReactUIHandler['request']>[0]);
+    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the test awaits the response later
+    response.catch(() => undefined);
+  });
+  return { response };
+}
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+  }));
+  grantPermissions.mockReset().mockResolvedValue({ permissionId: '0xabc' });
+  dialogProps = {};
+  handler = new ReactUIHandler();
+  (handler as unknown as { config: Record<string, unknown> }).config = { apiKey: 'test-key', paymasters: {} };
+});
+afterEach(async () => {
+  await act(async () => handler.dismiss());
+  document.body.innerHTML = '';
+  vi.unstubAllGlobals();
+});
+
+describe('ReactUIHandler and the monthly network fees of a grant', () => {
+  it.each([
+    ['1000000', '1'],
+    ['1234567', '1.234567'],
+  ])('shows a limit of %s as %s USDC a month, and grants it', async (monthlyLimit, amount) => {
+    await openGrant({ feeRefill: { monthlyLimit } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount, token: 'USDC', tokenAddress: USDC, duration: '1 month' });
+    expect(dialogProps.spends).toMatchObject([{ amount: '500', duration: '1 day' }]);
+
+    await act(async () => dialogProps.onConfirm?.());
+    expect(grantPermissions.mock.calls[0][2]).toEqual(permissions);
+    expect(grantPermissions.mock.calls[0][6]).toEqual({ feeRefill: { monthlyLimit } });
+  });
+
+  it('shows none and grants none when the request asks for none', async () => {
+    await openGrant();
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(dialogProps.spends).toHaveLength(1);
+    expect(dialogProps.feeRefill).toBeUndefined();
+    expect(grantPermissions.mock.calls[0][6]).toBeUndefined();
+  });
+
+  it('refuses a limit that is not a whole number with -32602, before it shows anything', async () => {
+    const { response } = await openGrant({ feeRefill: { monthlyLimit: '1.5' } });
+
+    await expect(response).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
+    expect(dialogProps.onConfirm).toBeUndefined();
+  });
+});

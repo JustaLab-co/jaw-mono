@@ -52,6 +52,7 @@ import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
 import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
 import { useGrantNote } from '../hooks/useGrantNote';
+import { useGrantFeeRefill } from '../hooks/useGrantFeeRefill';
 import { useRefuseOnce } from '../hooks/useRefuseOnce';
 import { swapDestinationOf } from '../utils/swapDestination';
 import { ConnectDialog } from '../components/ConnectDialog';
@@ -2608,6 +2609,13 @@ function PermissionDialogWrapper({
     onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
   );
 
+  const feeRefill = useGrantFeeRefill(
+    request.data.spender,
+    request.data.permissions,
+    request.data.capabilities?.feeRefill,
+    (reason) => onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
+  );
+
   // The token swaps under the grant may buy, shown only. One that is not an address is refused on
   // open, as the keys popup does.
   const swapDestination = swapDestinationOf(request.data.capabilities?.swapDestination);
@@ -2912,37 +2920,36 @@ function PermissionDialogWrapper({
   // Note: Gas estimation is now handled by useGasEstimation hook
 
   // Convert to SpendPermission array format expected by PermissionDialog
-  const spends = useMemo(
-    () =>
-      spendsData.map((spend) => {
-        const tokenInfo =
-          tokenInfoMap[spend.token] ||
-          (isNativeToken(spend.token)
-            ? {
-                decimals: viemChain?.nativeCurrency?.decimals ?? 18,
-                symbol: nativeSymbol,
-              }
-            : { decimals: null, symbol: '' });
+  const [spends, feeRefillSpend] = useMemo(() => {
+    const format = (spend: (typeof spendsData)[number]) => {
+      const tokenInfo =
+        tokenInfoMap[spend.token] ||
+        (isNativeToken(spend.token)
+          ? {
+              decimals: viemChain?.nativeCurrency?.decimals ?? 18,
+              symbol: nativeSymbol,
+            }
+          : { decimals: null, symbol: '' });
 
-        const allowance = BigInt(spend.allowance);
-        const { amount, decimalsUnknown } = formatSpendAmount(allowance, tokenInfo.decimals);
-        const limit = decimalsUnknown ? `${amount} base units` : `${amount} ${tokenInfo.symbol}`;
+      const allowance = BigInt(spend.allowance);
+      const { amount, decimalsUnknown } = formatSpendAmount(allowance, tokenInfo.decimals);
+      const limit = decimalsUnknown ? `${amount} base units` : `${amount} ${tokenInfo.symbol}`;
 
-        // Format duration with multiplier (defaults to 1 if not provided)
-        const multiplier = spend.multiplier ?? 1;
-        const duration = `${multiplier} ${spend.unit}${multiplier > 1 ? 's' : ''}`;
+      // Format duration with multiplier (defaults to 1 if not provided)
+      const multiplier = spend.multiplier ?? 1;
+      const duration = `${multiplier} ${spend.unit}${multiplier > 1 ? 's' : ''}`;
 
-        return {
-          amount,
-          decimalsUnknown,
-          token: isNativeToken(spend.token) ? `Native (${nativeSymbol})` : tokenInfo.symbol,
-          tokenAddress: spend.token,
-          duration,
-          limit,
-        };
-      }),
-    [spendsData, tokenInfoMap, viemChain, nativeSymbol]
-  );
+      return {
+        amount,
+        decimalsUnknown,
+        token: isNativeToken(spend.token) ? `Native (${nativeSymbol})` : tokenInfo.symbol,
+        tokenAddress: spend.token,
+        duration,
+        limit,
+      };
+    };
+    return [spendsData.map(format), feeRefill.spend && format(feeRefill.spend)];
+  }, [spendsData, feeRefill.spend, tokenInfoMap, viemChain, nativeSymbol]);
 
   // Format call permissions. Signatures resolve asynchronously — a selector with no signature yet
   // renders as its raw hex and upgrades in place.
@@ -2988,7 +2995,7 @@ function PermissionDialogWrapper({
         computedPaymasterUrl,
         computedPaymasterContext,
         request.data.address,
-        grantOptions(prefund, grantNote.note)
+        grantOptions(prefund, grantNote.note, request.data.capabilities?.feeRefill)
       );
 
       setStatus('Permissions granted successfully!');
@@ -3027,7 +3034,7 @@ function PermissionDialogWrapper({
   };
 
   // Refused on open above; nothing to show.
-  if (grantNote.refusal !== undefined || swapDestination === null) return null;
+  if (grantNote.refusal !== undefined || feeRefill.refusal !== undefined || swapDestination === null) return null;
 
   if (needsPasskey) {
     return (
@@ -3052,6 +3059,7 @@ function PermissionDialogWrapper({
       }}
       mode="grant"
       note={grantNote.note}
+      feeRefill={feeRefillSpend}
       swapDestination={swapDestination}
       spenderAddress={request.data.spender}
       accountAddress={request.data.address}
