@@ -75,7 +75,7 @@ async function loadStaticOptions({
         return option(token, balance, native ? balance > 0n : Number(formatUnits(balance, token.decimals)) >= 0.5);
       } catch (error) {
         console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-        return option(token, 0n);
+        return { ...option(token, 0n), ...(isNativeToken(token.address) && { balanceUnknown: true }) };
       }
     })
   );

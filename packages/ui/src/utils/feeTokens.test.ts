@@ -358,6 +358,7 @@ describe('loadFeeTokenOptions', () => {
 
       expect(symbols(options)).toEqual(['ETH', 'USDC']);
       expect(options.map((token) => token.isSelectable)).toEqual(selectable);
+      expect(options.map((token) => !!token.balanceUnknown)).toEqual([unread === ETH, false]);
     });
   });
 });

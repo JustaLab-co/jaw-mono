@@ -20,6 +20,9 @@ export const INSUFFICIENT_FUNDS_ERROR = 'Insufficient funds';
 /** The `gasEstimationError` value for calls that spend more of an asset than the account holds. */
 export const SPEND_SHORT_ERROR = 'Insufficient funds for the calls';
 
+/** The `gasEstimationError` value for a request whose fee token could not be read. */
+export const FEE_TOKEN_UNREAD_ERROR = 'Fee token could not be read';
+
 /** Revert messages meaning "not enough of the asset", across common token implementations. */
 const BALANCE_REVERT_PATTERNS = [
   'exceeds balance', // OZ v4: "ERC20: transfer amount exceeds balance"
@@ -119,6 +122,10 @@ export type BlockReason =
   | 'will-fail'
   /** The account holds a fee token, but the paymaster estimation for it failed for another reason. */
   | 'estimation-failed'
+  /** The token the request names for the fee could not be read. */
+  | 'fee-token-unread'
+  /** The coin pays the fee and looks short, but its balance could not be read. */
+  | 'balance-unread'
   | null;
 
 export interface BlockReasonInput {
@@ -148,6 +155,7 @@ export function resolveBlockReason({
 }: BlockReasonInput): BlockReason {
   const gasError = !!gasEstimationError && !sponsored && !isPayingWithErc20;
   if (hasSelectablePaymentOption && !gasError) return null;
+  if (gasEstimationError === FEE_TOKEN_UNREAD_ERROR) return 'fee-token-unread';
 
   // No option can pay, or the ETH leg fell short of the prefund (dust ETH stays selectable).
   const feeShort =
@@ -161,6 +169,8 @@ export function resolveBlockReason({
 /** The fee-token facts the block reason depends on. */
 interface FeeTokenFacts {
   isSelectable: boolean;
+  isNative?: boolean;
+  balanceUnknown?: boolean;
   estimationFailure?: string;
   /** The estimation failed because the calls revert, so a retry can't change the outcome. */
   estimationReverted?: boolean;
@@ -185,7 +195,13 @@ export function resolveFeeBlock({
   const feeEstimationFailure = failed?.estimationFailure;
   const callsRevert = !!failed?.estimationReverted;
   const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
+  // The coin pays unless an ERC-20 is selected, and only the coin is listed with an unread balance.
+  const payerUnread = !input.isPayingWithErc20 && !!feeTokens?.find((t) => t.isNative)?.balanceUnknown;
+  let blockReason = reason;
+  // Calls short of what they spend are short whatever the fee tokens hold.
+  if (reason === 'funds' && input.gasEstimationError !== SPEND_SHORT_ERROR && payerUnread)
+    blockReason = 'balance-unread';
   // A fee shortfall is not final until the estimate lands.
-  const blockReason = pending && reason === 'funds' ? null : reason;
+  if (reason === 'funds' && pending) blockReason = null;
   return { blockReason, hasSelectablePaymentOption, feeEstimationFailure };
 }

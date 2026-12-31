@@ -3,6 +3,7 @@ import { ExecutionRevertedError, RpcRequestError, encodeErrorResult, type Hex } 
 import { getUserOperationError } from 'viem/account-abstraction';
 import {
   INSUFFICIENT_FUNDS_ERROR,
+  SPEND_SHORT_ERROR,
   classifyRevert,
   isRevert,
   resolveBlockReason,
@@ -277,6 +278,49 @@ describe('resolveFeeBlock', () => {
   it('reads a fee estimation that reverted as will-fail', () => {
     const feeTokens = [{ isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true }];
     expect(resolveFeeBlock({ ...base, feeTokens }).blockReason).toBe('will-fail');
+  });
+
+  describe('when the balance of the coin could not be read', () => {
+    const feeTokens = [{ isNative: true, isSelectable: false, balanceUnknown: true }];
+    const short = { ...base, feeTokens, gasEstimationError: INSUFFICIENT_FUNDS_ERROR };
+
+    it('says so in place of a fee shortfall, once the estimate lands', () => {
+      expect(resolveFeeBlock(short).blockReason).toBe('balance-unread');
+      expect(resolveFeeBlock({ ...short, pending: true }).blockReason).toBeNull();
+    });
+
+    it.each(['', 'boom'])('says so when the estimate error is "%s"', (gasEstimationError) => {
+      expect(resolveFeeBlock({ ...short, gasEstimationError }).blockReason).toBe('balance-unread');
+    });
+
+    it.each([
+      ['short', false],
+      ['able to pay', true],
+    ])('says so when another token was read and is %s', (_name, isSelectable) => {
+      const oneRead = [...feeTokens, { isSelectable }];
+      expect(resolveFeeBlock({ ...short, feeTokens: oneRead }).blockReason).toBe('balance-unread');
+    });
+
+    it('keeps the shortfall of a coin that was read, whatever else was not', () => {
+      const coinRead = [
+        { isNative: true, isSelectable: true },
+        { isSelectable: true, balanceUnknown: true },
+      ];
+      expect(resolveFeeBlock({ ...short, feeTokens: coinRead }).blockReason).toBe('funds');
+    });
+
+    it('keeps the shortfall when no fee token is listed', () => {
+      expect(resolveFeeBlock({ ...short, feeTokens: [] }).blockReason).toBe('funds');
+    });
+
+    it('keeps the block of calls that spend too much', () => {
+      expect(resolveFeeBlock({ ...short, gasEstimationError: SPEND_SHORT_ERROR }).blockReason).toBe('funds');
+    });
+
+    it('keeps a fee estimation that reverted', () => {
+      const reverted = { isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true };
+      expect(resolveFeeBlock({ ...short, feeTokens: [...feeTokens, reverted] }).blockReason).toBe('will-fail');
+    });
   });
 
   describe('while the fee is still estimating', () => {

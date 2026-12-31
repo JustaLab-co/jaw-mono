@@ -129,9 +129,24 @@ export function NetworkFeeRow({
         <InlineWarning
           text="Insufficient funds"
           detail={
-            fundsShortfallDetail ??
-            `This account can't cover the network fee in ${nativeSymbol} or any supported token.`
+            fundsShortfallDetail ?? "This account can't cover the network fee in any token this request can pay with."
           }
+        />
+      );
+    }
+    if (blockReason === 'balance-unread') {
+      return (
+        <InlineWarning
+          text="Balance could not be read"
+          detail={`The ${nativeSymbol} balance of this account couldn't be read, so it can't pay the network fee now. Cancel and start again from the app.`}
+        />
+      );
+    }
+    if (blockReason === 'fee-token-unread') {
+      return (
+        <InlineWarning
+          text="Fee token could not be read"
+          detail="The token this request names for the network fee couldn't be read, so the fee can't be shown. Cancel and start again from the app."
         />
       );
     }

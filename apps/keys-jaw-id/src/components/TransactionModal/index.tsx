@@ -5,6 +5,7 @@ import {
   TransactionData,
   FeeTokenOption,
   loadFeeTokenOptions,
+  FEE_TOKEN_UNREAD_ERROR,
   useGasEstimation,
   useAssetPreview,
   usePermissionExecution,
@@ -25,6 +26,7 @@ import {
   jawPaymasterUrl,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { loadNamedFeeToken, readPaymaster } from '../../lib/named-fee-token';
 
 // Transaction execution result
 export interface TransactionResult {
@@ -87,17 +89,6 @@ export const TransactionModal = ({
   onError,
   isSuccess = false,
 }: TransactionModalProps) => {
-  // Single hook handles session lookup + account restoration
-  const {
-    account,
-    isLoading: isAccountLoading,
-    walletAddress,
-  } = useSessionAccount({
-    origin,
-    chain,
-    apiKey,
-  });
-
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds.
@@ -109,14 +100,6 @@ export const TransactionModal = ({
 
   // Extract API key from rpcUrl if not provided as prop
   const effectiveApiKey = useMemo(() => apiKeyFromChain(apiKey, chain?.rpcUrl), [apiKey, chain?.rpcUrl]);
-
-  // Determine if sponsored based on transactionRequest or prop
-  const isSponsored = useMemo(() => {
-    if (transactionRequest) {
-      return !!transactionRequest.paymasterUrl;
-    }
-    return sponsored;
-  }, [transactionRequest, sponsored]);
 
   // Normalize transaction data - prioritize transactionRequest, then fallback to legacy transactions prop
   const normalizedTransactions = useMemo((): TransactionData[] => {
@@ -160,12 +143,7 @@ export const TransactionModal = ({
 
   // Extract paymasterUrl from capabilities (EIP-5792 paymasterService capability)
   // Priority: capabilities.paymasterService.url > chain.paymaster.url
-  const effectivePaymasterUrl = useMemo(() => {
-    if (transactionRequest?.paymasterUrl) {
-      return transactionRequest.paymasterUrl;
-    }
-    return chain?.paymaster?.url;
-  }, [transactionRequest?.paymasterUrl, chain?.paymaster?.url]);
+  const namedPaymasterUrl = transactionRequest?.paymasterUrl || chain?.paymaster?.url;
 
   // Extract paymasterContext from capabilities (EIP-5792 paymasterService.context)
   // Priority: capabilities.paymasterService.context > chain.paymaster.context
@@ -175,6 +153,33 @@ export const TransactionModal = ({
     }
     return chain?.paymaster?.context;
   }, [transactionRequest?.paymasterContext, chain?.paymaster?.context]);
+
+  const { url: effectivePaymasterUrl, feeToken: namedFeeToken } = readPaymaster(
+    namedPaymasterUrl,
+    effectivePaymasterContext
+  );
+  const chargesNamedToken = namedFeeToken !== undefined;
+
+  // The account pays with the named token through the fee token selection, so its own estimate of the
+  // coin fee leaves out the paymaster of the chain, which would refuse it with no approve.
+  const accountChain = useMemo(
+    () => (chargesNamedToken && chain ? { ...chain, paymaster: undefined } : chain),
+    [chargesNamedToken, chain]
+  );
+
+  // Single hook handles session lookup + account restoration
+  const {
+    account,
+    isLoading: isAccountLoading,
+    walletAddress,
+  } = useSessionAccount({
+    origin,
+    chain: accountChain,
+    apiKey,
+  });
+
+  // Determine if sponsored based on transactionRequest or prop
+  const isSponsored = !chargesNamedToken && (transactionRequest ? !!transactionRequest.paymasterUrl : sponsored);
 
   // Convert normalized transactions to TransactionCall format for gas estimation
   const transactionCalls = useMemo((): TransactionCall[] => {
@@ -246,6 +251,10 @@ export const TransactionModal = ({
     onFeeTokensUpdate: setFeeTokens,
   });
 
+  // The fee is known once the token the request names is read and selected.
+  const namedTokenMissing = chargesNamedToken && !isPayingWithErc20;
+  const namedTokenUnread = chargesNamedToken && !feeTokensLoading && feeTokens.length === 0;
+
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
     // If already sponsored via capabilities or config, use that
@@ -299,6 +308,12 @@ export const TransactionModal = ({
     const fetchFeeTokensData = async () => {
       setFeeTokensLoading(true);
       try {
+        if (namedFeeToken !== undefined) {
+          const named = await loadNamedFeeToken(namedFeeToken, balanceAddress, chain.id, effectiveApiKey);
+          if (isMounted) setFeeTokens(named);
+          return;
+        }
+
         // Fetch capabilities from JAW RPC
         const capabilities = await handleGetCapabilitiesRequest(
           { method: 'wallet_getCapabilities', params: [] },
@@ -314,14 +329,11 @@ export const TransactionModal = ({
           return;
         }
 
-        // Get RPC URL for balance fetching
-        const rpcUrl = chain.rpcUrl || `https://eth.llamarpc.com`;
-
         const tokensWithBalances = await loadFeeTokenOptions({
           capability: feeTokenCap,
           account: balanceAddress,
           chainId: chain.id,
-          rpcUrl,
+          rpcUrl: jawRpcUrl(chain.id, effectiveApiKey),
           apiKey: effectiveApiKey,
           showTestnets: true,
         });
@@ -342,7 +354,7 @@ export const TransactionModal = ({
     return () => {
       isMounted = false;
     };
-  }, [chain, effectiveApiKey, walletAddress, transactionRequest?.from, effectivePaymasterUrl]);
+  }, [chain, effectiveApiKey, walletAddress, transactionRequest?.from, effectivePaymasterUrl, namedFeeToken]);
 
   // Note: Account initialization is handled by useSessionAccount hook
   // Note: Gas estimation is handled by useGasEstimation hook
@@ -477,8 +489,14 @@ export const TransactionModal = ({
       capabilities={transactionRequest?.capabilities}
       walletAddress={signerAddress ?? ''}
       gasFee={gasFee}
-      gasFeeLoading={gasFeeLoading || isAccountLoading}
-      gasEstimationError={gasEstimationError}
+      gasFeeLoading={
+        gasFeeLoading || isAccountLoading || (namedTokenMissing && (feeTokensLoading || estimatingTokenCosts))
+      }
+      gasEstimationError={
+        namedTokenUnread
+          ? FEE_TOKEN_UNREAD_ERROR
+          : gasEstimationError || (namedTokenMissing ? 'Failed to estimate gas' : '')
+      }
       sponsored={isSponsored}
       assetsOut={assetsOut}
       assetsIn={assetsIn}

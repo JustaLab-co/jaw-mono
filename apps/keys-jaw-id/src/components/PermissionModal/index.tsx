@@ -2,6 +2,7 @@
 
 import {
   PermissionDialog,
+  FEE_TOKEN_UNREAD_ERROR,
   useGasEstimation,
   type FeeTokenOption,
   loadFeeTokenOptions,
@@ -43,6 +44,7 @@ import {
   handleGetCapabilitiesRequest,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
+import { loadNamedFeeToken, readPaymaster } from '../../lib/named-fee-token';
 
 // Known function selectors mapping
 // Permission request data
@@ -151,17 +153,6 @@ export const PermissionModal = ({
   onError,
   isSuccess = false,
 }: PermissionModalProps) => {
-  // Single hook handles session lookup + account restoration
-  const {
-    account,
-    isLoading: isAccountLoading,
-    walletAddress,
-  } = useSessionAccount({
-    origin,
-    chain,
-    apiKey,
-  });
-
   const [status, setStatus] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
@@ -189,7 +180,7 @@ export const PermissionModal = ({
 
   // Extract paymasterUrl from capabilities (EIP-5792 paymasterService capability)
   // Priority: capabilities.paymasterService.url > chain.paymaster.url
-  const effectivePaymasterUrl = useMemo(() => {
+  const namedPaymasterUrl = useMemo(() => {
     if (!permissionRequest) return chain?.paymaster?.url;
 
     const params = permissionRequest.params[0];
@@ -208,6 +199,30 @@ export const PermissionModal = ({
     )?.context;
     return capabilitiesPaymasterContext || chain?.paymaster?.context;
   }, [permissionRequest, chain?.paymaster?.context]);
+
+  const { url: effectivePaymasterUrl, feeToken: namedFeeToken } = readPaymaster(
+    namedPaymasterUrl,
+    effectivePaymasterContext
+  );
+  const chargesNamedToken = namedFeeToken !== undefined;
+
+  // The account pays with the named token through the fee token selection, so its own estimate of the
+  // coin fee leaves out the paymaster of the chain, which would refuse it with no approve.
+  const accountChain = useMemo(
+    () => (chargesNamedToken && chain ? { ...chain, paymaster: undefined } : chain),
+    [chargesNamedToken, chain]
+  );
+
+  // Single hook handles session lookup + account restoration
+  const {
+    account,
+    isLoading: isAccountLoading,
+    walletAddress,
+  } = useSessionAccount({
+    origin,
+    chain: accountChain,
+    apiKey,
+  });
 
   // Get viem chain for fee token fetching
   const viemChain = useMemo(() => {
@@ -376,6 +391,10 @@ export const PermissionModal = ({
     address: permissionDetails?.address as Address | undefined,
     onFeeTokensUpdate: setFeeTokens,
   });
+
+  // The fee is known once the token the request names is read and selected.
+  const namedTokenMissing = chargesNamedToken && !isPayingWithErc20;
+  const namedTokenUnread = chargesNamedToken && !feeTokensLoading && feeTokens.length === 0;
 
   // Compute paymaster URL based on fee token selection (for ERC-20 paymaster)
   const computedPaymasterUrl = useMemo(() => {
@@ -568,6 +587,12 @@ export const PermissionModal = ({
       try {
         setFeeTokensLoading(true);
 
+        if (namedFeeToken !== undefined) {
+          const named = await loadNamedFeeToken(namedFeeToken, balanceAddress, chain.id, extractedApiKey);
+          if (isMounted) setFeeTokens(named);
+          return;
+        }
+
         // Fetch capabilities from JAW RPC
         const capabilities = await handleGetCapabilitiesRequest(
           { method: 'wallet_getCapabilities', params: [] },
@@ -607,7 +632,15 @@ export const PermissionModal = ({
     return () => {
       isMounted = false;
     };
-  }, [chain, extractedApiKey, viemChain, walletAddress, permissionDetails?.address, effectivePaymasterUrl]);
+  }, [
+    chain,
+    extractedApiKey,
+    viemChain,
+    walletAddress,
+    permissionDetails?.address,
+    effectivePaymasterUrl,
+    namedFeeToken,
+  ]);
 
   const swapDestination =
     permissionDetails && 'swapDestination' in permissionDetails ? permissionDetails.swapDestination : undefined;
@@ -853,8 +886,12 @@ export const PermissionModal = ({
       status={status}
       isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
       gasFee={gasFee}
-      gasFeeLoading={gasFeeLoading}
-      gasEstimationError={gasEstimationError}
+      gasFeeLoading={gasFeeLoading || (namedTokenMissing && (feeTokensLoading || estimatingTokenCosts))}
+      gasEstimationError={
+        namedTokenUnread
+          ? FEE_TOKEN_UNREAD_ERROR
+          : gasEstimationError || (namedTokenMissing ? 'Failed to estimate gas' : '')
+      }
       sponsored={isSponsored}
       mainnetRpcUrl={mainnetRpcUrl}
       // Fee token props for ERC-20 paymaster

@@ -298,8 +298,9 @@ describe('PermissionModal fee token balances', () => {
     jawNode = 'down';
     const confirm = await confirmButton();
 
-    expect(confirm?.textContent).toBe('Insufficient Funds');
+    expect(confirm?.textContent).toBe('Grant');
     expect(confirm?.disabled).toBe(true);
+    expect(document.body.textContent).toContain('Balance could not be read');
   });
 
   it('says the funds are missing when the balances are zero', async () => {

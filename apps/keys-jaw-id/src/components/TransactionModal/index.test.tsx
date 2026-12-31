@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import type { Chain } from '@jaw.id/core';
+import { JAW_RPC_URL, type Chain } from '@jaw.id/core';
 import type { TransactionRequestData } from './index';
 import { refusingAccount } from '../../testing/refusing-account';
 
@@ -247,7 +247,7 @@ describe('TransactionModal sends what the owner confirms', () => {
 
     expect(dialog.sponsored).toBe(true);
     expect(dialog.showFeeTokenSelector).toBe(false);
-    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://pm.example', { policy: 'p' }]);
+    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://pm.example/', { policy: 'p' }]);
   });
 
   it("a chain's own paymaster is used when the request names none", async () => {
@@ -256,7 +256,7 @@ describe('TransactionModal sends what the owner confirms', () => {
     });
     await confirm();
 
-    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://chain-pm.example', { c: 1 }]);
+    expect(sendCalls.mock.calls[0].slice(2)).toEqual(['https://chain-pm.example/', { c: 1 }]);
   });
 
   it('an ERC-20 fee token with an estimate pays through the JAW paymaster, approving its ceiling', async () => {
@@ -386,16 +386,23 @@ describe('TransactionModal fee tokens', () => {
     await open(request());
 
     expect(loadFeeTokenOptions).toHaveBeenCalledWith(
-      expect.objectContaining({ account: FROM, chainId: 8453, rpcUrl: 'https://rpc.example', apiKey: 'test-key' })
+      expect.objectContaining({
+        account: FROM,
+        chainId: 8453,
+        rpcUrl: `${JAW_RPC_URL}?chainId=8453&api-key=test-key`,
+        apiKey: 'test-key',
+      })
     );
     expect(dialog.showFeeTokenSelector).toBe(true);
   });
 
-  it('a chain with no RPC url reads balances from the public endpoint', async () => {
+  it('a chain with no RPC url reads balances from the JAW node', async () => {
     feeTokenCapability = { supported: true };
     await open(request(), { chain: { id: 8453 } as Chain });
 
-    expect(loadFeeTokenOptions).toHaveBeenCalledWith(expect.objectContaining({ rpcUrl: 'https://eth.llamarpc.com' }));
+    expect(loadFeeTokenOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ rpcUrl: `${JAW_RPC_URL}?chainId=8453&api-key=test-key` })
+    );
   });
 
   it('a chain that takes no fee token offers none', async () => {

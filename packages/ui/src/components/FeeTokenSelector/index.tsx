@@ -20,6 +20,8 @@ export interface FeeTokenOption {
   decimals: number;
   balance: bigint;
   balanceFormatted: string;
+  /** The balance could not be read. `balance` is then 0n and the token cannot be picked. */
+  balanceUnknown?: boolean;
   isNative: boolean;
   isSelectable: boolean;
   // Optional: USD values for display
@@ -201,7 +203,7 @@ export const FeeTokenSelector = ({
 
   // Token row component
   const TokenRow = ({ token, showGasCost = true }: { token: FeeTokenOption; showGasCost?: boolean }) => {
-    const balanceInUsd = nativeBalanceUsd(token);
+    const balanceShown = token.balanceUnknown ? 'unknown' : nativeBalanceUsd(token);
     const gasCost = showGasCost ? getGasCost(token) : null;
     const isSelected = selectedToken?.address === token.address;
     const inactive = !token.isSelectable || disabled;
@@ -228,7 +230,7 @@ export const FeeTokenSelector = ({
           <div className="text-muted-foreground text-body-xs truncate">
             Bal:{' '}
             <SubText>
-              {balanceInUsd ||
+              {balanceShown ||
                 `${(token.isNative ? formatBalance : formatErc20Balance)(token.balanceFormatted, token.symbol)} ${token.symbol}`}
             </SubText>
           </div>
@@ -247,7 +249,7 @@ export const FeeTokenSelector = ({
                 </div>
               )}
             </>
-          ) : !token.isSelectable ? (
+          ) : !token.isSelectable && !token.balanceUnknown ? (
             <span className="text-destructive text-body-xs">{token.balance === 0n ? '0' : 'Insufficient'}</span>
           ) : null}
         </div>

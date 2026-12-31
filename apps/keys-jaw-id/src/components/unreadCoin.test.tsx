@@ -53,7 +53,8 @@ const PERMISSION = {
 };
 
 const GET_ETH_BALANCE = toFunctionSelector('getEthBalance(address)');
-/** A node that answers every balance but the one of ETH. */
+let usdcUnread: boolean;
+/** A node that never answers the ETH balance, nor the USDC one while it is unread. */
 async function fakeFetch(_url: RequestInfo | URL, init?: RequestInit) {
   const { id, method, params } = JSON.parse(String(init?.body ?? '{}'));
   if (method !== 'eth_call') throw new Error('offline');
@@ -63,7 +64,7 @@ async function fakeFetch(_url: RequestInfo | URL, init?: RequestInit) {
     abi: multicall3Abi,
     functionName: 'aggregate3',
     result: calls.map(({ callData }) =>
-      callData.startsWith(GET_ETH_BALANCE)
+      usdcUnread || callData.startsWith(GET_ETH_BALANCE)
         ? { success: false, returnData: '0x' as Hex }
         : { success: true, returnData: pad(toHex(10_000_000n)) }
     ),
@@ -90,6 +91,7 @@ vi.mock('@jaw.id/core', async (importActual) => ({
   estimateErc20PaymasterCosts: async () => [USDC_ESTIMATE],
 }));
 const account = vi.hoisted(() => ({
+  address: '0x1111111111111111111111111111111111111111',
   calculateGasCost: vi.fn(),
   getSmartAccountFor: async () => ({}),
   getChain: () => ({ id: 84532 }),
@@ -158,6 +160,7 @@ beforeEach(() => {
     }
   );
   for (const m of ['error', 'warn', 'log'] as const) vi.spyOn(console, m).mockImplementation(() => undefined);
+  usdcUnread = false;
   root = createRoot(document.body.appendChild(document.createElement('div')));
 });
 afterEach(() => {
@@ -166,6 +169,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+function expectUnread() {
+  expect(document.body.textContent).toContain('Balance could not be read');
+  expect(document.body.textContent).not.toMatch(/insufficient funds/i);
+  expect(buttons().map((b) => b.textContent)).not.toContain('Retry');
+  expect(confirmButton()?.disabled).toBe(true);
+}
 
 const ESTIMATES: [string, () => Promise<string>][] = [
   ['is short of the fee', () => Promise.reject(new Error("AA21 didn't pay prefund"))],
@@ -183,6 +193,7 @@ describe.each(ESTIMATES)('when the ETH balance is unread and its estimate %s', (
     await flush();
 
     expect(ethRow()?.disabled).toBe(true);
+    expect(ethRow()?.textContent).toContain('Bal: unknown');
     expect(document.body.textContent).toContain('Up to 0.05 USDC');
     expect(confirmButton()?.disabled).toBe(false);
   });
@@ -190,7 +201,13 @@ describe.each(ESTIMATES)('when the ETH balance is unread and its estimate %s', (
   it.each(SCREENS)('%s: cannot be confirmed with ETH alone', async (_name, screen) => {
     await open(screen, [TOKENS[0]]);
 
-    expect(confirmButton()?.textContent).toBe('Insufficient Funds');
-    expect(confirmButton()?.disabled).toBe(true);
+    expectUnread();
+  });
+
+  it.each(SCREENS)('%s: says so when the USDC balance is unread too', async (_name, screen) => {
+    usdcUnread = true;
+    await open(screen, TOKENS);
+
+    expectUnread();
   });
 });
