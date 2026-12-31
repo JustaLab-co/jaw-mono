@@ -4,6 +4,7 @@ import {
     encodeAbiParameters,
     encodeErrorResult,
     encodeEventTopics,
+    encodeFunctionData,
     getAbiItem,
     http,
     slice,
@@ -20,6 +21,8 @@ import { jawAccountAbi } from '../account/abi/jawAccount.js';
 import { permissionModuleAbi } from '../account/abi/permissionModule.js';
 import {
     buildGrantCall,
+    buildRevokeCall,
+    extraCallGas,
     checkAccountGrant,
     encodeGrant,
     findGrantId,
@@ -29,6 +32,7 @@ import {
     staleInstallOfError,
     permissionIdV2,
     toAccountGrant,
+    wasRevoked,
     type Grant,
 } from './grants.js';
 
@@ -260,5 +264,62 @@ describe('staleInstallOfError', () => {
             expect(error.message).toContain(slice(refused, 0, 4).slice(2));
             expect(staleInstallOfError(error)).toBeUndefined();
         }
+    });
+});
+
+describe('revoke', () => {
+    const { module, calls, permissionIds: ids } = permissionVectors;
+    const permission = { account: ACCOUNT, module, grantId: ids[0].grantId };
+    const revoke = buildRevokeCall(permission);
+
+    it('is one call of the account to itself', () => {
+        expect(revoke).toEqual({ to: ACCOUNT, data: calls.revoke });
+    });
+
+    const logged = (args: { module: Address; grantId: Hex }, address = ACCOUNT) =>
+        wasRevoked(
+            {
+                logs: [
+                    {
+                        address,
+                        topics: encodeEventTopics({ abi: jawAccountAbi, eventName: 'GrantRevoked', args }),
+                        data: '0x',
+                    },
+                ],
+            } as unknown as TransactionReceipt,
+            permission
+        );
+
+    it('counts only when the account logged this permission', () => {
+        expect(logged(permission)).toBe(true);
+        expect(logged({ ...permission, grantId: grants[1].ids[0].grantId })).toBe(false);
+        expect(logged({ ...permission, module: ACCOUNT })).toBe(false);
+        expect(logged(permission, module)).toBe(false);
+        expect(wasRevoked({ logs: [] } as unknown as TransactionReceipt, permission)).toBe(false);
+        expect(wasRevoked({} as TransactionReceipt, permission)).toBe(false);
+        expect(wasRevoked({ logs: [{ address: ACCOUNT }] } as never, permission)).toBe(false);
+    });
+
+    describe('extraCallGas', () => {
+        const v2 = { address: ACCOUNT, contractLine: 'v2' } as never;
+        const uninstall = {
+            to: ACCOUNT,
+            data: encodeFunctionData({ abi: jawAccountAbi, functionName: 'uninstallModule', args: [1n, module, '0x'] }),
+        };
+
+        it('adds 160,000 for each revoke and uninstall', () => {
+            expect(extraCallGas(v2, [revoke])).toBe(160_000n);
+            expect(extraCallGas(v2, [{ to: module, value: 1n }, revoke, revoke, uninstall])).toBe(480_000n);
+        });
+
+        it('adds nothing for other calls, or for the same call to another contract', () => {
+            expect(extraCallGas(v2, [])).toBe(0n);
+            expect(extraCallGas(v2, [{ to: ACCOUNT, data: calls.grant }, { to: ACCOUNT }])).toBe(0n);
+            expect(extraCallGas(v2, [{ ...revoke, to: module }])).toBe(0n);
+        });
+
+        it('adds nothing for a v1 account', () => {
+            expect(extraCallGas({ address: ACCOUNT } as never, [revoke])).toBe(0n);
+        });
     });
 });

@@ -82,6 +82,7 @@ import {
     encodeExecuteBatchWithPermission,
     type Permission,
 } from '../rpc/permissions.js';
+import { callGasFor, extraCallGas } from '../rpc/grants.js';
 import { notifyReceiptReceived } from '../analytics/index.js';
 
 export type FindOwnerIndexParams = {
@@ -395,6 +396,7 @@ export async function sendForReceipt(
     const userOpHash = await bundlerClient.sendUserOperation({
         account: smartAccount,
         calls: finalCalls,
+        ...(await callGasFor(bundlerClient, smartAccount, finalCalls)),
         ...(authorization ? { authorization } : {}),
     });
 
@@ -434,6 +436,7 @@ async function submitUserOperation(
     const prepared = (await bundlerClient.prepareUserOperation({
         account: smartAccount,
         calls,
+        ...(await callGasFor(bundlerClient, smartAccount, calls)),
         ...(authorization ? { authorization } : {}),
     })) as UserOperation;
     const userOperation = { ...prepared, signature: await smartAccount.signUserOperation(prepared) };
@@ -625,7 +628,8 @@ export async function estimateUserOpGas(
         })),
     });
 
-    return gasEstimate.callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
+    const callGasLimit = gasEstimate.callGasLimit + extraCallGas(smartAccount, calls);
+    return callGasLimit + gasEstimate.preVerificationGas + gasEstimate.verificationGasLimit;
 }
 
 /**

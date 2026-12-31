@@ -33,7 +33,14 @@ import { toJawAccount } from '../account/toJawAccount.js';
 import type { Chain } from '../store/index.js';
 import { restCall } from '../api/index.js';
 import { grantIdOf } from './grants.js';
-import { buildGrantPermissionCall, buildGrantPermissionCalls, grantOnModule, grantPermissions } from './permissions.js';
+import {
+    buildGrantPermissionCall,
+    buildGrantPermissionCalls,
+    grantOnModule,
+    grantPermissions,
+    revokeOnModule,
+    revokePermission,
+} from './permissions.js';
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 vi.mock('../account/smartAccount.js', () => ({ sendForReceipt: vi.fn(), getBundlerClient: vi.fn() }));
@@ -62,7 +69,8 @@ const client = createClient({
             if (method === 'eth_getCode') return chain.deployed ? '0x01' : '0x';
             const [{ to, data }] = params;
             if (to === module) return encodeAbiParameters([{ type: 'uint64' }], [chain.grantNonce]);
-            const { args } = decodeFunctionData({ abi: jawAccountAbi, data });
+            const { functionName, args } = decodeFunctionData({ abi: jawAccountAbi, data });
+            if (functionName === 'isGrantActive') return bool(true);
             return bool(args[0] === 1n ? chain.validator : chain.executor);
         },
     }),
@@ -470,10 +478,112 @@ describe('grantOnModule', () => {
     });
 });
 
+describe('revokeOnModule', () => {
+    const { grantId } = permissionIds[0];
+    const revoke = { to: ACCOUNT, data: expected.revoke };
+    const revoked = {
+        transactionHash: TX,
+        userOpHash: OP,
+        success: true,
+        logs: [
+            {
+                address: ACCOUNT,
+                topics: encodeEventTopics({ abi: jawAccountAbi, eventName: 'GrantRevoked', args: { module, grantId } }),
+                data: '0x',
+            },
+            endOf(OP),
+        ],
+    } as unknown as OperationReceipt;
+
+    it('sends the revoke after the calls it is given', async () => {
+        vi.mocked(sendForReceipt).mockResolvedValue(revoked);
+        const approval = { to: grant.calls[0].target, data: '0xabcd' as Hex };
+        const result = await revokeOnModule(account, { module, grantId }, CHAIN, { prepend: [approval] });
+        expect(result).toEqual({ transactionHash: TX });
+        expect(sent()).toEqual([approval, revoke]);
+    });
+
+    it('reads the receipt again from the node when the bundler left the logs out', async () => {
+        vi.mocked(sendForReceipt).mockResolvedValue(EMPTY);
+        vi.mocked(getTransactionReceipt).mockResolvedValue(revoked as never);
+        await expect(revokeOnModule(account, { module, grantId }, CHAIN)).resolves.toEqual({ transactionHash: TX });
+    });
+
+    describe('when no receipt has the log', () => {
+        beforeEach(() => {
+            vi.mocked(sendForReceipt).mockResolvedValue(EMPTY);
+            vi.mocked(getTransactionReceipt).mockRejectedValue(new Error('node down'));
+        });
+        const revoking = () => settled(() => revokeOnModule(account, { module, grantId }, CHAIN));
+
+        it('asks the account, and is done when the permission is off', async () => {
+            atGrant = () => bool(false);
+            await expect(revoking()).resolves.toEqual({ transactionHash: TX });
+        });
+
+        // With too little gas the operation is on chain and the permission is still active.
+        it('throws when the account says it is still active', async () => {
+            await expect(revoking()).rejects.toThrow('did not revoke');
+        });
+
+        // Either node can be the one that is behind, so this is no proof that it is off.
+        it.each([[[true, false]], [[true, true, false]]])(
+            'says it does not know when nodes answer %s',
+            async (said) => {
+                const answers = [...said];
+                atGrant = () => bool(answers.shift() ?? false);
+                await expect(revoking()).rejects.toThrow('could not be read');
+            }
+        );
+
+        it('says it does not know when the account cannot be asked', async () => {
+            atGrant = () => {
+                throw new Error('node down');
+            };
+            await expect(revoking()).rejects.toThrow('could not be read');
+        });
+
+        describe('and the operation failed', () => {
+            const failed = { ...EMPTY, success: false };
+
+            it.each([
+                ['the account cannot be asked', failed],
+                ['the block is unknown', { ...failed, blockNumber: null }],
+            ])('says it did not revoke when %s', async (_, receipt) => {
+                atGrant = () => {
+                    throw new Error('node down');
+                };
+                vi.mocked(sendForReceipt).mockResolvedValue(receipt as never);
+                await expect(revoking()).rejects.toThrow('the operation failed, so it did not revoke');
+            });
+
+            it('is done when the permission was already off', async () => {
+                atGrant = () => bool(false);
+                vi.mocked(sendForReceipt).mockResolvedValue(failed as never);
+                await expect(revoking()).resolves.toEqual({ transactionHash: TX });
+            });
+        });
+
+        // The latest block of a node that is behind can be from before the revoke, or before the grant.
+        it.each([true, false])('does not know when the block is unknown and a node says active: %s', async (active) => {
+            atGrant = () => bool(active);
+            vi.mocked(sendForReceipt).mockResolvedValue({ ...EMPTY, blockNumber: null } as never);
+            await expect(revoking()).rejects.toThrow('could not be read');
+        });
+    });
+});
+
 describe('until the relay can keep v2 permissions', () => {
     it('grantPermissions refuses a v2 account, with nothing sent or stored', async () => {
         const granting = grantPermissions(account, grant.end, spender, permissions, CHAIN, 'key');
         await expect(granting).rejects.toThrow('cannot grant permissions yet');
+        expect(sendForReceipt).not.toHaveBeenCalled();
+        expect(restCall).not.toHaveBeenCalled();
+    });
+
+    it('revokePermission refuses a v2 account, with no record read or deleted', async () => {
+        const revoking = revokePermission(account, permissionIds[0].expected, CHAIN, 'key');
+        await expect(revoking).rejects.toThrow('cannot revoke permissions yet');
         expect(sendForReceipt).not.toHaveBeenCalled();
         expect(restCall).not.toHaveBeenCalled();
     });

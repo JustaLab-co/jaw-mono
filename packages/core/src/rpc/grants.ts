@@ -16,8 +16,9 @@ import {
     type Hex,
     type TransactionReceipt,
 } from 'viem';
-import { entryPoint08Abi, entryPoint08Address } from 'viem/account-abstraction';
+import { entryPoint08Abi, entryPoint08Address, type BundlerClient, type SmartAccount } from 'viem/account-abstraction';
 import { jawAccountAbi } from '../account/abi/jawAccount.js';
+import { isV2Account } from '../account/contracts.js';
 import { permissionModuleAbi } from '../account/abi/permissionModule.js';
 import { standardErrors } from '../errors/errors.js';
 import { permissionToContractFormat, type Permission } from './permissions.js';
@@ -197,4 +198,66 @@ export function staleInstallOfReceipt(receipt: TransactionReceipt, account: Addr
         ({ address, args }) => isAddressEqual(address, entryPoint08Address) && isAddressEqual(args.sender, account)
     );
     return staleInstallIn(reverted.map(({ args }) => args.revertReason).join());
+}
+
+export function buildRevokeCall(p: { account: Address; module: Address; grantId: Hex }): Call {
+    return {
+        to: p.account,
+        data: encodeFunctionData({ abi: jawAccountAbi, functionName: 'revoke', args: [p.module, p.grantId] }),
+    };
+}
+
+/** Whether the account logged the revoke. An operation can be on chain and still have failed. */
+export function wasRevoked(
+    receipt: TransactionReceipt,
+    p: { account: Address; module: Address; grantId: Hex }
+): boolean {
+    return parseEventLogs({ abi: jawAccountAbi, eventName: 'GrantRevoked', logs: readableLogs(receipt) }).some(
+        ({ address, args }) =>
+            isAddressEqual(address, p.account) &&
+            isAddressEqual(args.module, p.module) &&
+            args.grantId === p.grantId.toLowerCase()
+    );
+}
+
+/**
+ * What a revoke or an uninstall gets on top of the estimate. The account tells the module, and
+ * reverts with less than 111,587 gas left at that point. An estimate can come out under it: the
+ * operation is then on chain, and the permission still active.
+ */
+const CALLBACK_GAS = 160_000n;
+const CALLBACK_SELECTORS = ['revoke(address,bytes32)', 'uninstallModule(uint256,address,bytes)'].map((signature) =>
+    toFunctionSelector(signature)
+);
+
+type SizedCall = { to: Address; value?: bigint; data?: Hex };
+
+/** Gas to add to an estimate of `calls`. Zero for a v1 account, whose permission manager has no callback. */
+export function extraCallGas(account: SmartAccount, calls: readonly SizedCall[]): bigint {
+    if (!isV2Account(account)) return 0n;
+    const callbacks = calls.filter(
+        ({ to, data = '0x' }) =>
+            isAddressEqual(to, account.address) && CALLBACK_SELECTORS.includes(data.slice(0, 10).toLowerCase() as Hex)
+    );
+    return BigInt(callbacks.length) * CALLBACK_GAS;
+}
+
+/** The `callGasLimit` to send `calls` with, or nothing when the bundler's own estimate will do. */
+export async function callGasFor(
+    bundlerClient: BundlerClient,
+    account: SmartAccount,
+    calls: readonly SizedCall[]
+): Promise<{ callGasLimit?: bigint }> {
+    const extra = extraCallGas(account, calls);
+    if (extra === 0n) return {};
+    // With the paymaster's stub only. viem would also ask for its final data, here with a gas limit of
+    // 0, and a paymaster that runs the calls refuses that. As `getPaymasterData` alone, viem asks once.
+    const { paymaster } = bundlerClient;
+    const stub = typeof paymaster === 'object' ? paymaster.getPaymasterStubData : undefined;
+    const { callGasLimit } = await bundlerClient.estimateUserOperationGas({
+        account,
+        calls,
+        ...(stub ? { paymaster: { getPaymasterData: stub } } : {}),
+    });
+    return { callGasLimit: callGasLimit + extra };
 }

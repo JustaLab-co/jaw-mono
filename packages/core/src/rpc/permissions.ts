@@ -18,6 +18,7 @@ import { getTransactionReceipt, readContract } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
 import { ACCOUNT_RECIPE_V3, isV2Account, type JawSmartAccount } from '../account/contracts.js';
+import { jawAccountAbi } from '../account/abi/jawAccount.js';
 import { permissionModuleAbi } from '../account/abi/permissionModule.js';
 import {
     isModuleInstalled,
@@ -29,6 +30,7 @@ import {
 import { getBundlerClient, sendForReceipt, sendTransaction, type OperationReceipt } from '../account/smartAccount.js';
 import {
     buildGrantCall,
+    buildRevokeCall,
     checkAccountGrant,
     findGrantId,
     findGrantNonce,
@@ -39,6 +41,7 @@ import {
     staleInstallOfReceipt,
     type StaleInstall,
     toAccountGrant,
+    wasRevoked,
     type Grant,
 } from './grants.js';
 import { SmartAccount } from 'viem/account-abstraction';
@@ -795,6 +798,11 @@ export async function revokePermission(
     paymasterContextOverride?: Record<string, unknown>,
     erc20ApprovalCall?: { to: Address; value?: bigint; data: Hex }
 ): Promise<RevokePermissionApiResponse> {
+    // As in grantPermissions: there is no relay record of a v2 permission yet.
+    if (isV2Account(smartAccount)) {
+        throw standardErrors.provider.unsupportedMethod('This account cannot revoke permissions yet.');
+    }
+
     const relayPermission = await getPermissionFromRelay(permissionId, apiKey);
 
     const permission = relayPermissionToPermission(relayPermission);
@@ -1322,6 +1330,76 @@ export async function grantOnModule(
     }
 
     return { permissionId, account: account.address, module, grantId, grantNonce, grant, transactionHash, endedOthers };
+}
+
+/** After an operation in `blockNumber`, or undefined when that cannot be told. A node can be behind, so without the block no answer counts. */
+async function isGrantActive(
+    account: JawSmartAccount,
+    { module, grantId }: { module: Address; grantId: Hex },
+    blockNumber?: bigint | null
+): Promise<boolean | undefined> {
+    if (!blockNumber) return undefined;
+    const read = () =>
+        readContract(account.client, {
+            address: account.address,
+            abi: jawAccountAbi,
+            functionName: 'isGrantActive',
+            args: [module, grantId],
+            blockNumber,
+        });
+    try {
+        return await readAtBlock(read, false);
+    } catch (error) {
+        console.warn(`Grant ${grantId} of ${account.address} could not be read:`, withoutApiKey(error));
+        return undefined;
+    }
+}
+
+/**
+ * Revokes on a v2 account, and throws when the account did not. On chain only, like
+ * `grantOnModule`: the caller keeps its record of the permission when this throws.
+ */
+export async function revokeOnModule(
+    account: JawSmartAccount,
+    permission: { module: Address; grantId: Hex },
+    chain: Chain,
+    options: {
+        apiKey?: string;
+        paymasterUrl?: string;
+        paymasterContext?: Record<string, unknown>;
+        prepend?: Array<{ to: Address; value?: bigint; data?: Hex }>;
+    } = {}
+): Promise<{ transactionHash: Hex }> {
+    const wanted = { ...permission, account: account.address };
+    const receipt = await sendForReceipt(
+        account,
+        [...(options.prepend ?? []), buildRevokeCall(wanted)],
+        chain,
+        options.paymasterUrl,
+        options.paymasterContext,
+        options.apiKey
+    );
+    const { transactionHash } = receipt;
+    if (await findInReceipt(receipt, chain, (read) => wasRevoked(read, wanted) || undefined))
+        return { transactionHash };
+
+    // The logs can be missing or unreadable. The account itself knows.
+    const active = await isGrantActive(account, wanted, receipt.blockNumber);
+    if (active === false) return { transactionHash };
+    if (receipt.success === false) {
+        throw standardErrors.rpc.internal(
+            `Transaction ${transactionHash} is on chain, but the operation failed, so it did not revoke the permission. Try again.`
+        );
+    }
+    if (active) {
+        throw standardErrors.rpc.internal(
+            `Transaction ${transactionHash} did not revoke the permission. It is still active, so try again.`
+        );
+    }
+    throw standardErrors.rpc.internal(
+        `Transaction ${transactionHash} was sent, but whether it revoked the permission could not be read. ` +
+            'Check the transaction before revoking again.'
+    );
 }
 
 /** As `confirmApproval`, in the logs of this operation only: looks in the receipt of the send first, then in the node's. */

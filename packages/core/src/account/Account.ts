@@ -33,6 +33,7 @@ import {
 } from '../rpc/wallet_sendCalls.js';
 import type { JustanAccountImplementation } from './toJustanAccount.js';
 import { type AccountRecord, deriveAccountRecordV1, resolveAccountRecord } from './accountRecord.js';
+import { callGasFor } from '../rpc/grants.js';
 import { jawHttp } from '../utils/jawHttp.js';
 import { withoutApiKey } from '../utils/redact.js';
 import {
@@ -1754,6 +1755,7 @@ export class Account {
             const userOp = await bundlerClient.prepareUserOperation({
                 account,
                 calls: callsWithApproval,
+                ...(await callGasFor(bundlerClient, account, callsWithApproval)),
                 ...(authorization ? { authorization } : {}),
             });
 
