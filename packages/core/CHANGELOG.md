@@ -1,3 +1,13 @@
+## 1.23.1 (2026-12-31)
+
+### 🩹 Fixes
+
+- **core:** refuse a bridge mixing real and test networks ([#808](https://github.com/JustaLab-co/jaw-mono/pull/808))
+
+### ❤️ Thank You
+
+- Mariano Aguero @mariano-aguero
+
 ## 1.23.0 (2026-12-30)
 
 ### 🚀 Features
