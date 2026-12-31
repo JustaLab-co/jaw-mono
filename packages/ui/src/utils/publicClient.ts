@@ -50,9 +50,9 @@ const clientCache = new Map<string, ReturnType<typeof createClient>>();
  * request itself* (node error, proxy 5xx) rejects every caller in the group
  * together, where unbatched only the failing call would have been lost. Viem's
  * batch scheduler rejects wholesale and its retries do not change that. For the
- * fee token list the visible effect is soft: `loadFeeTokenOptions` keeps the
- * coin with its balance unknown and leaves the ERC-20s out. So it is worth one
- * shared request, but it is a real coupling, not a free one.
+ * fee token list the visible effect is soft — the per-token catch in
+ * `ReactUIHandler` renders every token at zero and unselectable — so it is
+ * worth one shared request, but it is a real coupling, not a free one.
  *
  * That coupling crosses features, because the key below is (chainId, rpcUrl)
  * and `getJawPublicClient` resolves to the same URL the fee-token fan-out

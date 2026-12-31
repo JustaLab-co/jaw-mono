@@ -183,7 +183,7 @@ export function resolveFeeBlock({
   const hasSelectablePaymentOption = !feeTokens?.length || feeTokens.some((t) => t.isSelectable);
   const failed = feeTokens?.find((t) => t.estimationFailure);
   const feeEstimationFailure = failed?.estimationFailure;
-  const callsRevert = !!feeTokens?.some((t) => t.estimationReverted);
+  const callsRevert = !!failed?.estimationReverted;
   const reason = resolveBlockReason({ ...input, callsRevert, hasSelectablePaymentOption, feeEstimationFailure });
   // A fee shortfall is not final until the estimate lands.
   const blockReason = pending && reason === 'funds' ? null : reason;

@@ -67,21 +67,18 @@ async function loadStaticOptions({
   rpcUrl,
 }: LoadFeeTokenOptionsParams): Promise<FeeTokenOption[]> {
   const tokens = (capability.tokens ?? []).filter((token) => !isNativeCoinErc20(chainId, token.address));
-  const options = await Promise.all(
+  return Promise.all(
     tokens.map(async (token) => {
       try {
         const balance = await fetchTokenBalance(token.address, account, rpcUrl, chainId);
         const native = isNativeToken(token.address);
-        return [option(token, balance, native ? balance > 0n : Number(formatUnits(balance, token.decimals)) >= 0.5)];
+        return option(token, balance, native ? balance > 0n : Number(formatUnits(balance, token.decimals)) >= 0.5);
       } catch (error) {
         console.warn(`Failed to fetch balance for ${token.symbol}:`, error);
-        // The coin stays listed, and pays once its fee is estimated. An ERC-20 needs its balance to be
-        // priced, so it is left out rather than shown as empty.
-        return isNativeToken(token.address) ? [{ ...option(token, 0n, true), balanceUnknown: true }] : [];
+        return option(token, 0n);
       }
     })
   );
-  return options.flat();
 }
 
 /**
