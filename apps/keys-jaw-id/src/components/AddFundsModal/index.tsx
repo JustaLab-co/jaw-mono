@@ -1,12 +1,11 @@
 'use client';
 
-import { AddFundsDialog } from '@jaw.id/ui';
+import { AddFundsDialog, jawRpcUrl } from '@jaw.id/ui';
 import { useEffect, useMemo, useRef } from 'react';
 import { isAddress } from 'viem';
 import {
   type Chain,
   type NormalizedAddFundsParams,
-  JAW_RPC_URL,
   MAINNET_CHAINS,
   SUPPORTED_CHAINS,
   ensureIntNumber,
@@ -79,7 +78,7 @@ export const AddFundsModal = ({
     [origin, onrampPreference, prodApiKey]
   );
 
-  const mainnetRpcUrl = prodApiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${prodApiKey}` : `${JAW_RPC_URL}?chainId=1`;
+  const mainnetRpcUrl = jawRpcUrl(1, prodApiKey);
 
   // Checked against the chains we actually carry, not just parsed, and checked
   // once on the resolved value rather than per input. `normalizeAddFundsParams`

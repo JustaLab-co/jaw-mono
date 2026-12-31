@@ -2226,6 +2226,12 @@ describe('Account, building one without a key', () => {
 
         expect(chain.rpcUrl).toContain('api-key=test');
     });
+
+    it('keeps the network whatever the key says', async () => {
+        const chain = await chainFor('k&chainId=8453');
+
+        expect(new URL(chain.rpcUrl!).searchParams.getAll('chainId')).toEqual(['1']);
+    });
 });
 
 describe('Account — prefunding the spender in the grant', () => {

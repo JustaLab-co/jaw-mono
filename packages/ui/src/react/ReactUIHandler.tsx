@@ -20,7 +20,6 @@ import {
   WalletSignUIRequest,
   Account,
   SUPPORTED_CHAINS,
-  JAW_RPC_URL,
   jawPaymasterUrl,
   spenderPrefundCall,
   SubnameTextRecordCapabilityRequest,
@@ -35,7 +34,6 @@ import {
   ensureIntNumber,
   standardErrorCodes,
 } from '@jaw.id/core';
-import { erc20Abi } from 'viem';
 import { formatSpendAmount } from '../utils/displayFormat';
 import type { Address, Hex } from 'viem';
 import { createSiweMessage } from 'viem/siwe';
@@ -74,9 +72,10 @@ import { usePermissionExecution } from '../hooks/usePermissionExecution';
 import { usePermissionRevocation } from '../hooks/usePermissionRevocation';
 import { useFunctionSignatures } from '../hooks/useFunctionSignatures';
 import { isNativeToken } from '../utils/tokenBalance';
+import { readTokenInfo } from '../utils/readTokenInfo';
 import { loadFeeTokenOptions } from '../utils/feeTokens';
 import { resolvePaymaster } from '../utils/resolvePaymaster';
-import { getPublicClient } from '../utils/publicClient';
+import { getPublicClient, jawRpcUrl } from '../utils/publicClient';
 import { getSiweOriginWarning, getSiweOriginWarningFromMessage, isSiweMessage, hexToUtf8 } from '../utils/siwe';
 import { PortalContainerContext } from '../lib/utils';
 import type { JawTheme } from '@jaw.id/core';
@@ -860,14 +859,14 @@ export class ReactUIHandler implements UIHandler {
 function buildChainConfigFromApiKey(chainId: number, apiKey?: string, paymasterUrl?: string): Chain {
   return {
     id: chainId,
-    rpcUrl: apiKey ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=${chainId}`,
+    rpcUrl: jawRpcUrl(chainId, apiKey),
     ...(paymasterUrl && { paymaster: { url: paymasterUrl } }),
   };
 }
 
 // Helper to build mainnet RPC URL for JustaName SDK (ENS resolution always uses mainnet)
 function getMainnetRpcUrl(apiKey?: string): string {
-  return apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`;
+  return jawRpcUrl(1, apiKey);
 }
 
 // Helper to get Account for signing operations
@@ -2815,17 +2814,7 @@ function PermissionDialogWrapper({
 
       await Promise.all(
         pending.map(async (tokenAddress) => {
-          try {
-            const [decimals, symbol] = await Promise.all([
-              publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'decimals' }),
-              publicClient.readContract({ address: tokenAddress as Address, abi: erc20Abi, functionName: 'symbol' }),
-            ]);
-            newTokenInfoMap[tokenAddress] = { decimals, symbol };
-          } catch {
-            // Not an ERC-20 (or unreachable): unnamed, and decimals unknown, so the UI shows the
-            // address and the raw allowance rather than a figure scaled by a guessed 18.
-            newTokenInfoMap[tokenAddress] = { decimals: null, symbol: '' };
-          }
+          newTokenInfoMap[tokenAddress] = await readTokenInfo(publicClient, tokenAddress as Address);
         })
       );
 
@@ -3493,26 +3482,9 @@ function RevokePermissionDialogWrapper({
 
           await Promise.all(
             pending.map(async (tokenAddress) => {
-              try {
-                if (!publicClient) throw new Error(`No RPC URL configured for chain ${chainId}`);
-                const [decimals, symbol] = await Promise.all([
-                  publicClient.readContract({
-                    address: tokenAddress as Address,
-                    abi: erc20Abi,
-                    functionName: 'decimals',
-                  }),
-                  publicClient.readContract({
-                    address: tokenAddress as Address,
-                    abi: erc20Abi,
-                    functionName: 'symbol',
-                  }),
-                ]);
-                newTokenInfoMap[tokenAddress] = { decimals, symbol };
-              } catch {
-                // Not an ERC-20 (or unreachable): unnamed, and decimals unknown, so the UI shows
-                // the address and the raw allowance rather than a figure scaled by a guessed 18.
-                newTokenInfoMap[tokenAddress] = { decimals: null, symbol: '' };
-              }
+              newTokenInfoMap[tokenAddress] = publicClient
+                ? await readTokenInfo(publicClient, tokenAddress as Address)
+                : { decimals: null, symbol: '' };
             })
           );
           setTokenInfoMap(newTokenInfoMap);

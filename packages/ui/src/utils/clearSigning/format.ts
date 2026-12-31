@@ -449,7 +449,9 @@ export function createTokenResolver(chainId: number, apiKey?: string) {
           functionName: 'symbol',
         }),
       ]);
-      const info: TokenInfo = { address, decimals: Number(decimals), symbol: String(symbol) };
+      // viem decodes a uint8 without checking its range.
+      const info: TokenInfo | null =
+        decimals <= 255 ? { address, decimals: Number(decimals), symbol: String(symbol) } : null;
       tokenCache.set(key, info);
       return info;
     } catch (err) {

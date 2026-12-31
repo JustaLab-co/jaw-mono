@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
 import { buildHandleJawRpcUrl, fetchRPCRequest, isBackendRefusal } from './provider.js';
+import { JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
 import { setDappOrigin } from '../dappOrigin.js';
 
 describe('buildHandleJawRpcUrl', () => {
@@ -8,6 +9,21 @@ describe('buildHandleJawRpcUrl', () => {
         expect(buildHandleJawRpcUrl('https://rpc.example', 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6')).toBe(
             'https://rpc.example/handle?api-key=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6'
         );
+    });
+
+    it('sends the whole key as one parameter', () => {
+        const { searchParams } = new URL(buildHandleJawRpcUrl('https://rpc.example', 'k&chainId=1'));
+        expect([...searchParams]).toEqual([['api-key', 'k&chainId=1']]);
+    });
+
+    it('keeps the network of the paymaster whatever the key says', () => {
+        const { searchParams } = new URL(jawPaymasterUrl(8453, 'k&chainId=1'));
+        expect(searchParams.getAll('chainId')).toEqual(['8453']);
+        expect(searchParams.getAll('api-key')).toEqual(['k&chainId=1']);
+    });
+
+    it('names only the network of the paymaster when there is no key', () => {
+        expect(jawPaymasterUrl(8453)).toBe(`${JAW_PAYMASTER_URL}?chainId=8453`);
     });
 
     // Sending `api-key=` empty would reach the proxy as a malformed key and be

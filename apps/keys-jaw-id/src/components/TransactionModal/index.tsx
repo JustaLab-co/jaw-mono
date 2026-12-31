@@ -9,6 +9,7 @@ import {
   useAssetPreview,
   usePermissionExecution,
   isPasskeyCancel,
+  jawRpcUrl,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -22,7 +23,6 @@ import {
   handleGetCapabilitiesRequest,
   buildErc20PaymasterContext,
   jawPaymasterUrl,
-  JAW_RPC_URL,
 } from '@jaw.id/core';
 import { apiKeyFromChain } from '../../lib/api-key';
 
@@ -463,9 +463,7 @@ export const TransactionModal = ({
   }, [isProcessing, onError, setSelectedFeeToken]);
 
   // Compute mainnet RPC URL for ENS resolution
-  const mainnetRpcUrl = effectiveApiKey
-    ? `${JAW_RPC_URL}?chainId=1&api-key=${effectiveApiKey}`
-    : `${JAW_RPC_URL}?chainId=1`;
+  const mainnetRpcUrl = jawRpcUrl(1, effectiveApiKey);
 
   return (
     <TransactionDialog

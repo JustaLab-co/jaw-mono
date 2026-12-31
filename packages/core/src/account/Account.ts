@@ -1568,7 +1568,7 @@ export class Account {
         paymasterContext?: Record<string, unknown>
     ): Chain {
         const rpcUrl = apiKey
-            ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${apiKey}`
+            ? `${JAW_RPC_URL}?chainId=${chainId}&api-key=${encodeURIComponent(apiKey)}`
             : `${JAW_RPC_URL}?chainId=${chainId}`;
 
         const chain: Chain = {

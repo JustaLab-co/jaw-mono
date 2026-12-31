@@ -19,3 +19,14 @@ export function apiKeyFromChain(apiKey: string | undefined, rpcUrl: string | und
     return undefined;
   }
 }
+
+/**
+ * The api key of a request, read off its rpc url. The SDK also sends the key as it is in its config
+ * message, and older versions put it in the url without encoding it, so when the url carries that
+ * same key, written either way, the config one is the exact text.
+ */
+export function apiKeyFromRequest(configKey: string | undefined, rpcUrl: string | undefined): string | undefined {
+  const sent = rpcUrl?.split('api-key=')[1];
+  if (configKey && (sent === configKey || sent === encodeURIComponent(configKey))) return configKey;
+  return apiKeyFromChain(undefined, rpcUrl);
+}

@@ -21,7 +21,7 @@ export const JAW_PAYMASTER_URL = `${JAW_RPC_URL}/erc20-paymaster`;
  * transaction with no approval on it, which fails later as something else.
  */
 export function jawPaymasterUrl(chainId: number, apiKey?: string): string {
-    return `${JAW_PAYMASTER_URL}?chainId=${chainId}${apiKey ? `&api-key=${apiKey}` : ''}`;
+    return `${JAW_PAYMASTER_URL}?chainId=${chainId}${apiKey ? `&api-key=${encodeURIComponent(apiKey)}` : ''}`;
 }
 export const JAW_PASSKEYS_URL = `${JAW_BASE_URL}/wallet/v2/passkeys`;
 

@@ -27,7 +27,8 @@ vi.mock('../hooks/useGasEstimation', () => ({
     refetch: () => undefined,
   }),
 }));
-vi.mock('../utils/publicClient', () => ({
+vi.mock('../utils/publicClient', async (importActual) => ({
+  ...(await importActual<typeof import('../utils/publicClient')>()),
   getPublicClient: () => ({ readContract: vi.fn().mockRejectedValue(new Error('offline')) }),
 }));
 vi.mock('../components/ShellDialog', () => ({

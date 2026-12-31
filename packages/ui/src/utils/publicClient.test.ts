@@ -8,6 +8,7 @@ import {
   type Hex,
 } from 'viem';
 
+import { JAW_RPC_URL } from '@jaw.id/core';
 import { setDappOrigin } from '@jaw.id/core/internal';
 
 import { getJawPublicClient, getPublicClient, jawRpcUrl } from './publicClient';
@@ -172,8 +173,13 @@ describe('getPublicClient', () => {
 
   it('builds the JAW RPC URL with and without an API key', () => {
     expect(jawRpcUrl(8453, 'abc')).toContain('chainId=8453&api-key=abc');
-    expect(jawRpcUrl(8453)).toContain('chainId=8453');
-    expect(jawRpcUrl(8453)).not.toContain('api-key');
+    expect(jawRpcUrl(8453)).toBe(`${JAW_RPC_URL}?chainId=8453`);
+  });
+
+  it('keeps one network whatever the API key says', () => {
+    const { searchParams } = new URL(jawRpcUrl(8453, 'abc&chainId=1#x'));
+    expect(searchParams.getAll('chainId')).toEqual(['8453']);
+    expect(searchParams.get('api-key')).toBe('abc&chainId=1#x');
   });
 
   // This is what lets a dialog's fee-token balance fan-out and clear-signing's

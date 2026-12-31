@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { bytesToHex } from 'viem';
-import { DeriveKeyDialog, isPasskeyCancel } from '@jaw.id/ui';
-import { standardErrorCodes, JAW_RPC_URL } from '@jaw.id/core';
+import { DeriveKeyDialog, isPasskeyCancel, jawRpcUrl } from '@jaw.id/ui';
+import { standardErrorCodes } from '@jaw.id/core';
 import { normalizeDerivePrivacyKeysParams, PrfUnavailableError } from '@jaw.id/core/internal';
 import { useAuth } from '../../hooks';
 import { PasskeyService } from '../../lib/passkey-service';
@@ -86,10 +86,7 @@ export const DerivePrivacyKeysModal = ({
   // screen stays open with the reason until the user closes it.
   const [unsupported, setUnsupported] = useState(false);
 
-  const mainnetRpcUrl = useMemo(
-    () => (apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`),
-    [apiKey]
-  );
+  const mainnetRpcUrl = useMemo(() => jawRpcUrl(1, apiKey), [apiKey]);
 
   const approve = useCallback(async () => {
     if (!credentialId || !request.ok) return;

@@ -303,4 +303,61 @@ describe('loadFeeTokenOptions', () => {
       expect.objectContaining({ balance: 2_000_000n, logoURI: 'https://example.com/usdc.png' })
     );
   });
+
+  it.each([
+    ['the coin with 1 wei', zeroAddress, 18, 1n, true],
+    ['the coin with nothing', zeroAddress, 18, 0n, false],
+    ['an ERC-20 with exactly half a token', PAYMASTER, 6, 500_000n, true],
+    ['an ERC-20 just under half a token', PAYMASTER, 6, 499_999n, false],
+  ])('says whether a configured token can pay: %s', async (_name, address, decimals, balance, isSelectable) => {
+    vi.mocked(fetchTokenBalance).mockResolvedValue(balance);
+
+    const options = await loadFeeTokenOptions({
+      capability: {
+        supported: true,
+        tokens: [{ uid: 'token', symbol: 'TOKEN', address, decimals, interop: false, feeToken: true }],
+      },
+      account: ACCOUNT,
+      chainId: 84532,
+      rpcUrl: 'https://rpc.example',
+    });
+
+    expect(options).toMatchObject([{ balance, isSelectable }]);
+  });
+
+  describe('with a balance that cannot be read', () => {
+    const ETH = '0x0000000000000000000000000000000000000000';
+    const USDC = '0x2222222222222222222222222222222222222222';
+    const configured = { interop: false, feeToken: true };
+    const loadConfigured = () =>
+      loadFeeTokenOptions({
+        capability: {
+          supported: true,
+          tokens: [
+            { ...configured, uid: 'eth', symbol: 'ETH', address: ETH, decimals: 18 },
+            { ...configured, uid: 'usdc', symbol: 'USDC', address: USDC, decimals: 6 },
+          ],
+        },
+        account: ACCOUNT,
+        chainId: 84532,
+        rpcUrl: 'https://rpc.example',
+      });
+    const failFor = (unread: string[]) =>
+      vi.mocked(fetchTokenBalance).mockImplementation(async (address) => {
+        if (unread.includes(address)) throw new Error('unavailable');
+        return 2_000_000n;
+      });
+
+    it.each([
+      ['the coin', ETH, [false, true]],
+      ['an ERC-20', USDC, [true, false]],
+    ])('lists %s as unable to pay', async (_name, unread, selectable) => {
+      failFor([unread]);
+
+      const options = await loadConfigured();
+
+      expect(symbols(options)).toEqual(['ETH', 'USDC']);
+      expect(options.map((token) => token.isSelectable)).toEqual(selectable);
+    });
+  });
 });

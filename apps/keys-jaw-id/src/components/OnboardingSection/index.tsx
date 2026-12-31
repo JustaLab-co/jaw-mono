@@ -6,11 +6,12 @@ import {
   type CreatedAccountData,
   toLocalStorageAccount,
   getLastAuthenticatedCredentialId,
+  jawRpcUrl,
 } from '@jaw.id/ui';
 import { debugLog } from '../../lib/debug-log';
 import { useLogin, usePasskeyLogin, usePasskeys, useCreatePasskey, useAuth } from '../../hooks';
 import { useState, useMemo } from 'react';
-import { SUPPORTED_CHAINS, Chain, SubnameTextRecordCapabilityRequest, JAW_RPC_URL } from '@jaw.id/core';
+import { SUPPORTED_CHAINS, Chain, SubnameTextRecordCapabilityRequest } from '@jaw.id/core';
 import { ChainId } from '../../utils/types';
 
 // Authenticated account data returned after successful login
@@ -66,7 +67,7 @@ export function SignInScreen({
 
   // Compute mainnet RPC URL for JustaName SDK (ENS resolution)
   const mainnetRpcUrl = useMemo(() => {
-    return apiKey ? `${JAW_RPC_URL}?chainId=1&api-key=${apiKey}` : `${JAW_RPC_URL}?chainId=1`;
+    return jawRpcUrl(1, apiKey);
   }, [apiKey]);
 
   // The dApp's connected account (hint) outranks this partition's own

@@ -6,6 +6,7 @@ import type { AddFundsDialog } from '@jaw.id/ui';
 
 let shown: ComponentProps<typeof AddFundsDialog> | null = null;
 vi.mock('@jaw.id/ui', () => ({
+  jawRpcUrl: () => 'https://rpc.test',
   AddFundsDialog: (props: ComponentProps<typeof AddFundsDialog>) => {
     shown = props;
     return null;
