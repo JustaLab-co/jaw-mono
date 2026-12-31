@@ -481,3 +481,115 @@ all. The fourth vector pins index 300, which the old declaration threw on.
 Do not regenerate one because a test went red. A red vector means the bytes we
 send no longer match the bytes the contract decodes, which is either a bug in
 the encoder or a change in the contract. Say which, in the PR description.
+
+## v2 accounts
+
+`v2-account.json`, `v2-permissions.json` and `v2-signatures.json` pin what the SDK sends to the
+v2 contracts. The contracts are in a private repo, `jaw-v2-contracts`, and are not final: every
+file names the commit its values come from, and every address moves when the contracts change.
+The addresses are from a test deployment on Base Sepolia, never to be used in the SDK itself.
+
+The structs, copied verbatim:
+
+```solidity
+struct Execution {
+    address target;
+    uint256 value;
+    bytes callData;
+}
+
+struct Guardian {
+    address verifier;
+    bytes signer;
+    uint32 delay;
+}
+
+enum PeriodUnit { Minute, Hour, Day, Week, Month, Forever }
+
+struct CallPermission {
+    address target;
+    bytes4 selector;
+    address checker;
+}
+
+struct SpendLimit {
+    address token;
+    uint160 allowance;
+    PeriodUnit unit;
+    uint16 multiplier;
+}
+
+struct PaymentLimit {
+    address token;
+    uint160 cap;
+    uint16 count;
+    PeriodUnit unit;
+    uint16 multiplier;
+    PaymentStandard standard;
+}
+
+struct Grant {
+    address verifier;
+    bytes grantee;
+    uint48 start;
+    uint48 end;
+    CallPermission[] calls;
+    SpendLimit[] spends;
+    address[] feePaymasters;
+    PaymentLimit[] payments;
+}
+```
+
+### Accounts
+
+Addresses, `initCodeHash` and the nonce are read from the deployed contracts, and the calldata is
+`cast calldata`. The first account:
+
+```bash
+RPC=https://sepolia.base.org
+FACTORY=0x12102c3B973f1513183bE2EC360a5B9024875fE1
+OWNER=0x89222a38a3eec23d8578038bef27829b5d5bdecde9001236a2b39799657315e823b37ecd21a69898712b91b25fdd17aa5c073542cc3edb13bb7aba9e4314a40e
+ZERO=0x0000000000000000000000000000000000000000
+
+cast call $FACTORY "initCodeHash()(bytes32)" --rpc-url $RPC
+cast call $FACTORY "getAddress(bytes[],uint256)(address)" "[$OWNER]" 0 --rpc-url $RPC
+cast calldata "createAccount(bytes[],uint256,address,bytes)" "[$OWNER]" 0 $ZERO 0x
+```
+
+An `execute` with one call packs it. Two or more are an array of `Execution`, with a mode that
+starts with `01`:
+
+```bash
+ONE=0x$(printf '11%.0s' {1..20}); TWO=0x$(printf '22%.0s' {1..20})
+SINGLE=0x$(printf '00%.0s' {1..32}); BATCH=0x01$(printf '00%.0s' {1..31})
+
+cast calldata "execute(bytes32,bytes)" $SINGLE \
+  $(cast abi-encode --packed "f(address,uint256,bytes)" $ONE 1 0xdeadbeef)
+cast calldata "execute(bytes32,bytes)" $BATCH \
+  $(cast abi-encode "f((address,uint256,bytes)[])" "[($ONE,1,0xdeadbeef),($TWO,0,0x)]")
+```
+
+`operation.hash` is `getUserOpHash` of the EntryPoint v0.8
+(`0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108`) on Base Sepolia. `recoveryInstall` is
+`installModule` with the module type `uint256(keccak256("jaw.module.recovery"))` and
+`cast abi-encode "f((address,bytes,uint32)[],uint256)" "[]" 0`.
+
+### Permissions
+
+A grant's `hash` is `hashGrant` of the deployed permission module, and equals the keccak256 of
+`encoded`. The ids:
+
+```bash
+cast keccak $(cast abi-encode "f(uint64,bytes32)" $GRANT_NONCE $GRANT_HASH)                       # ids[].grantId
+cast keccak $(cast abi-encode "f(uint256,address,address,bytes32)" $CHAIN_ID $MODULE $ACCOUNT $GRANT_ID) # permissionIds[].expected
+```
+
+`calls` are `cast calldata` of the account's `installModule`, `grant` and `revoke`, and of the
+module's `executeAs`, all for the first grant.
+
+### Signatures
+
+An operation signature is `cast abi-encode "f((uint256,bytes))"` of the owner index and the
+owner's own signature, with no validator address in front. A message signature has the
+OwnerValidator's 20 bytes first. `verifySignature(owner, hash, signature)` of the deployed
+OwnerValidator returned true for each. The two private keys are test keys made for these files.
