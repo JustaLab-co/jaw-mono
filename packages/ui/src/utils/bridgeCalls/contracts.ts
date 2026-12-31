@@ -576,6 +576,7 @@ export const BRIDGE_CHAINS: Readonly<Record<number, BridgeChain>> = {
   5042: {
     name: 'Arc',
     nativeSymbol: 'USDC',
+    lifi: { diamond: '0xA4072583658Fae592A3506A42431cb6316a8d40b' },
     across: {
       spokePool: '0x9b4A302A548c7e313c2b74C461db7b84d3074A84',
       periphery: ACROSS_PERIPHERY,

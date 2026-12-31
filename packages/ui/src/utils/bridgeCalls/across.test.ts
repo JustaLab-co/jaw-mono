@@ -944,6 +944,29 @@ describe('given a periphery swapAndBridge, which swaps on the origin before it d
     expect(readAcrossCall(contracts, through('0x1234'))).toEqual(unreadable);
   });
 
+  it("then LI.FI's diamond on Arc as the exchange reads only with a same-chain swap", () => {
+    const through = (data: Hex) => ({
+      ...withSwap(ACROSS_CALLS.usdcToWeth, (d) => {
+        d.exchange = '0xA4072583658Fae592A3506A42431cb6316a8d40b';
+        d.routerCalldata = data;
+        d.spokePool = BRIDGE_CHAINS[5042].across!.spokePool;
+        d.minExpectedInputTokenAmount = 5_000_000n;
+        Object.assign(d.depositData, {
+          inputToken: '0x3600000000000000000000000000000000000000',
+          outputToken: word(ARB_USDC),
+          outputAmount: 5_000_000n,
+          recipient: word(ACCOUNT),
+          destinationChainId: 42161n,
+          message: '0x',
+        });
+      }),
+      chainId: 5042,
+      to: BRIDGE_CHAINS[5042].across!.periphery,
+    });
+    expect(readAcrossCall(contracts, through(baseUsdcWeth.data))).toMatchObject({ kind: 'deposit' });
+    expect(readAcrossCall(contracts, through(baseArbitrumPolymer.data))).toEqual(unreadable);
+  });
+
   it('then a swap on OP Sepolia, where neither Relay nor LI.FI is pinned, reads unless the exchange is the SpokePool', () => {
     const { spokePool, periphery } = BRIDGE_CHAINS[11155420].across!;
     const through = (exchange: Hex) => ({
