@@ -149,9 +149,8 @@ export interface GrantPermissionsOptions {
      * permission and the account's balance before anything is sent, and the
      * grant fails rather than send something other than this.
      *
-     * The paymaster `gas` passed with it has to be sized over a batch that
-     * includes `spenderPrefundCall(prefund)`: the transfer is part of what the
-     * transaction costs.
+     * The paymaster `gas` passed with it has to be sized over `buildGrantCalls`
+     * with this prefund: the transfer is part of what the transaction costs.
      */
     prefund?: SpenderPrefund;
     /**
@@ -161,8 +160,8 @@ export interface GrantPermissionsOptions {
     note?: string;
     /**
      * The request's `capabilities.feeRefill`: also grants the spender a permission for its network
-     * fees, in the same transaction. The paymaster `gas` passed with it has to be sized over a batch
-     * that includes that permission's rule create and approval. See `feeRefillPermissions`.
+     * fees, in the same transaction. The paymaster `gas` passed with it has to be sized over
+     * `buildGrantCalls` with this option. See `feeRefillPermissions`.
      */
     feeRefill?: FeeRefillCapability;
 }

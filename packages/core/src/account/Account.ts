@@ -58,7 +58,6 @@ import {
     relayPermissionToPermission,
     relayCallToCallPermission,
     PermissionMismatchError,
-    buildGrantPermissionCall,
     buildRevokePermissionCall,
     feeRefillPermissions,
     NATIVE_TOKEN,
@@ -68,8 +67,9 @@ import {
     type CallPermissionDetail,
     type SpendPermissionDetail,
 } from '../rpc/permissions.js';
-import { assertCallRulesDeployed, ruleCreateCalls } from '../callRules/grant.js';
-import { JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
+import { assertCallRulesDeployed } from '../callRules/grant.js';
+import { buildGrantCalls } from './grantCalls.js';
+import { CALL_RULES_ADDRESS, JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
 
@@ -1238,22 +1238,17 @@ export class Account {
     ): Promise<WalletGrantPermissionsResponse> {
         const smartAccount = await this.resolveSmartAccount(address);
 
-        // Build the permission call for gas estimation
-        const permissionCall = buildGrantPermissionCall(smartAccount.address, spender, expiry, permissions);
+        const calls = buildGrantCalls(smartAccount.address, spender, expiry, permissions, options);
         const feeRefill =
             options?.feeRefill != null ? feeRefillPermissions(spender, permissions, options.feeRefill) : undefined;
-        const approveCalls = feeRefill
-            ? [permissionCall, buildGrantPermissionCall(smartAccount.address, spender, expiry, feeRefill)]
-            : [permissionCall];
+        // The grant adds the approvals itself, with the salt and start it saves.
+        const aheadOfApprovals = calls.slice(0, feeRefill ? -2 : -1);
 
         const paymaster = this.resolveEffectivePaymaster(paymasterUrlOverride, paymasterContextOverride);
 
         // The checker for each call's rule is made in this same batch, ahead of the approval that
         // names it, so the user still signs once. Checked here, before the prefund's reads.
-        const createCalls = ruleCreateCalls({
-            calls: [...(permissions.calls ?? []), ...(feeRefill?.calls ?? [])],
-        });
-        if (createCalls.length > 0) {
+        if (aheadOfApprovals.some((call) => call.to === CALL_RULES_ADDRESS)) {
             const publicClient = createPublicClient({
                 chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
                 transport: jawHttp(this._chain.rpcUrl),
@@ -1264,18 +1259,16 @@ export class Account {
         // Ahead of the approval sizing, so the ceiling covers the transfer too.
         // Checked rather than priced: the amount is the one the screen showed,
         // and a grant that cannot send exactly that fails here, before signing.
-        const prefundCall = options?.prefund
-            ? await checkSpenderPrefund({
-                  prefund: options.prefund,
-                  account: smartAccount.address,
-                  spender,
-                  permissions,
-                  paymasterContext: paymaster.context,
-                  read: this.prefundReader(),
-              })
-            : null;
-
-        const calls = [...(prefundCall ? [prefundCall] : []), ...createCalls, ...approveCalls];
+        if (options?.prefund) {
+            await checkSpenderPrefund({
+                prefund: options.prefund,
+                account: smartAccount.address,
+                spender,
+                permissions,
+                paymasterContext: paymaster.context,
+                read: this.prefundReader(),
+            });
+        }
 
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer and
@@ -1297,7 +1290,7 @@ export class Account {
                 this._apiKey,
                 paymaster.url,
                 paymaster.context,
-                [...[approvalCall, prefundCall].filter((call) => call !== null), ...createCalls],
+                [...(approvalCall ? [approvalCall] : []), ...aheadOfApprovals],
                 { note: options?.note, ...(feeRefill && { feeRefill }) }
             );
         } catch (error) {
@@ -1309,8 +1302,8 @@ export class Account {
      * The transfer that would leave the spender able to pay for its own first
      * userOp, sized for the grant screen to show before the user confirms. Pass
      * a `transfer` result to `grantPermissions` as `options.prefund`, and
-     * include `spenderPrefundCall(quote)` in the batch the fee is estimated
-     * over. See `spenderPrefund.ts` for the rules.
+     * to `buildGrantCalls`, whose batch the fee is estimated over. See
+     * `spenderPrefund.ts` for the rules.
      *
      * @returns The transfer, the reason there cannot be one the user could act
      * on, or null when none is needed or it could not be priced.
