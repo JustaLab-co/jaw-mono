@@ -1799,6 +1799,13 @@ export interface UIResponse<T = unknown> {
 }
 
 // @public
+export class UnsupportedAccountVersionError extends Error {
+    constructor(version: number);
+    // (undocumented)
+    readonly version: number;
+}
+
+// @public
 export interface UserOpGasFields {
     // (undocumented)
     callGasLimit: bigint;
