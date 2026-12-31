@@ -153,17 +153,6 @@ export const PermissionModal = ({
   onError,
   isSuccess = false,
 }: PermissionModalProps) => {
-  // Single hook handles session lookup + account restoration
-  const {
-    account,
-    isLoading: isAccountLoading,
-    walletAddress,
-  } = useSessionAccount({
-    origin,
-    chain,
-    apiKey,
-  });
-
   const [status, setStatus] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   // Synchronous re-entry guard: isProcessing disables the buttons only after a
@@ -216,6 +205,24 @@ export const PermissionModal = ({
     effectivePaymasterContext
   );
   const chargesNamedToken = namedFeeToken !== undefined;
+
+  // The account pays with the named token through the fee token selection, so its own estimate of the
+  // coin fee leaves out the paymaster of the chain, which would refuse it with no approve.
+  const accountChain = useMemo(
+    () => (chargesNamedToken && chain ? { ...chain, paymaster: undefined } : chain),
+    [chargesNamedToken, chain]
+  );
+
+  // Single hook handles session lookup + account restoration
+  const {
+    account,
+    isLoading: isAccountLoading,
+    walletAddress,
+  } = useSessionAccount({
+    origin,
+    chain: accountChain,
+    apiKey,
+  });
 
   // Get viem chain for fee token fetching
   const viemChain = useMemo(() => {

@@ -61,6 +61,8 @@ interface Node {
   noBalances?: boolean;
   /** The bundler refuses an account with no ETH that names no paymaster. */
   prefund?: boolean;
+  /** The bundler refuses an operation that names a paymaster and approves it no token. */
+  needsApprove?: boolean;
 }
 const TRUE: Node = {
   native: 0n,
@@ -207,6 +209,8 @@ function answer(url: string, rpc: { method: string; params: any[] }, node: Node)
 
 /** The selectors of `balanceOf` and of Multicall3's `getEthBalance`, alone or inside a batch. */
 const BALANCE_READS = /70a08231|4d2301cc/;
+/** The selector of `approve`. */
+const APPROVE = '095ea7b3';
 
 const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
@@ -218,6 +222,13 @@ const fakeFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'not answered here' } };
     if (node.prefund && !node.native && rpc.method === 'eth_estimateUserOperationGas' && !rpc.params[0].paymaster)
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32500, message: "AA21 didn't pay prefund" } };
+    if (
+      node.needsApprove &&
+      rpc.method === 'eth_estimateUserOperationGas' &&
+      rpc.params[0].paymaster &&
+      !rpc.params[0].callData.includes(APPROVE)
+    )
+      return { jsonrpc: '2.0', id: rpc.id, error: { code: -32521, message: 'ERC20: transfer amount exceeds balance' } };
     const result = answer(url, { method: rpc.method, params: rpc.params ?? [] }, node);
     if (node.fail || node.refuse?.includes(rpc.method) || result === undefined)
       return { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'not answered here' } };
@@ -411,6 +422,22 @@ describe('the balances of the fee tokens', () => {
     },
     20_000
   );
+
+  it.each([
+    ['grant', grant],
+    ['send', send],
+  ])(
+    '%s: let ETH pay when it covers the fee',
+    async (_name, screen) => {
+      jaw = { ...TRUE, native: 10n ** 21n };
+      const result = await run(screen);
+
+      expect(result.text).toMatch(/0\.\d+ ETH/);
+      expect(result.text).not.toContain('could not be read');
+      expect(result.signed).toContain('paymaster none');
+    },
+    20_000
+  );
 });
 
 const OURS = `${JAW}proxy/v1/rpc/erc20-paymaster?chainId=8453`;
@@ -478,6 +505,19 @@ describe('a request that names the JAW paymaster', () => {
       const unpriced = await run(screen, { url: OURS, context: { token: EURC } });
       expect(unpriced.text).not.toMatch(/Sponsored|Gas fees covered/);
       expect(unpriced.enabled).toBe(false);
+    },
+    20_000
+  );
+
+  it.each(SCREENS)(
+    '%s: pays with the token when the paymaster refuses an operation that approves none',
+    async (_name, screen) => {
+      jaw = { ...TRUE, prefund: true, needsApprove: true };
+      const result = await run(screen, named);
+      expect(result.text).not.toMatch(/insufficient funds/i);
+      expect(result.text).toContain('Up to');
+      expect(result.signed).toContainEqual(expect.stringMatching(/^EURC\.approve/));
+      expect(result.signed).toContain(`paymaster ${JAW_PM}`);
     },
     20_000
   );

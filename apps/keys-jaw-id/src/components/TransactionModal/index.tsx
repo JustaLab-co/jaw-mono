@@ -89,17 +89,6 @@ export const TransactionModal = ({
   onError,
   isSuccess = false,
 }: TransactionModalProps) => {
-  // Single hook handles session lookup + account restoration
-  const {
-    account,
-    isLoading: isAccountLoading,
-    walletAddress,
-  } = useSessionAccount({
-    origin,
-    chain,
-    apiKey,
-  });
-
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   // Synchronous re-entry guard: isProcessing disables the button only after a
   // re-render, which is too soft a gate for a call that moves funds.
@@ -170,6 +159,24 @@ export const TransactionModal = ({
     effectivePaymasterContext
   );
   const chargesNamedToken = namedFeeToken !== undefined;
+
+  // The account pays with the named token through the fee token selection, so its own estimate of the
+  // coin fee leaves out the paymaster of the chain, which would refuse it with no approve.
+  const accountChain = useMemo(
+    () => (chargesNamedToken && chain ? { ...chain, paymaster: undefined } : chain),
+    [chargesNamedToken, chain]
+  );
+
+  // Single hook handles session lookup + account restoration
+  const {
+    account,
+    isLoading: isAccountLoading,
+    walletAddress,
+  } = useSessionAccount({
+    origin,
+    chain: accountChain,
+    apiKey,
+  });
 
   // Determine if sponsored based on transactionRequest or prop
   const isSponsored = !chargesNamedToken && (transactionRequest ? !!transactionRequest.paymasterUrl : sponsored);
