@@ -22,11 +22,9 @@ import {
   SUPPORTED_CHAINS,
   JAW_RPC_URL,
   jawPaymasterUrl,
-  spenderPrefundCall,
   SubnameTextRecordCapabilityRequest,
   handleGetCapabilitiesRequest,
-  buildGrantPermissionCall,
-  ruleCreateCalls,
+  buildGrantCalls,
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   type Chain,
@@ -2675,32 +2673,31 @@ function PermissionDialogWrapper({
     [prefundQuote]
   );
 
-  // Build the actual permission grant call for gas estimation
-  // This uses the real approve() call data to PERMISSIONS_MANAGER_ADDRESS
   const transactionCalls = useMemo(() => {
     // Need account address to build the call - will be empty until account is initialized
     if (!request.data.address) return [];
 
     try {
-      const permissionCall = buildGrantPermissionCall(
+      // The fee is estimated over the batch the grant sends.
+      return buildGrantCalls(
         request.data.address as Address,
         request.data.spender as Address,
         request.data.expiry,
-        request.data.permissions
+        request.data.permissions,
+        { prefund: prefund ?? undefined, feeRefill: request.data.capabilities?.feeRefill }
       );
-      // The transfer and the CallRules.create of each rule are part of what this transaction
-      // costs, so the fee is estimated over the batch the grant sends, in its order. Without the
-      // creates, the approve names a checker with no code yet and the estimate fails.
-      return [
-        ...(prefund ? [spenderPrefundCall(prefund)] : []),
-        ...ruleCreateCalls(request.data.permissions),
-        permissionCall,
-      ];
     } catch (error) {
       console.warn('[PermissionDialogWrapper] Failed to build permission grant call:', error);
       return [];
     }
-  }, [request.data.address, request.data.spender, request.data.expiry, request.data.permissions, prefund]);
+  }, [
+    request.data.address,
+    request.data.spender,
+    request.data.expiry,
+    request.data.permissions,
+    request.data.capabilities?.feeRefill,
+    prefund,
+  ]);
 
   // Use the gas estimation hook for both ETH and ERC-20 cost estimation
   const {

@@ -31,13 +31,11 @@ import {
   type WalletGrantPermissionsResponse,
   type RevokePermissionApiResponse,
   type SpendPeriod,
-  buildGrantPermissionCall,
+  buildGrantCalls,
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   standardErrorCodes,
   jawPaymasterUrl,
-  spenderPrefundCall,
-  ruleCreateCalls,
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
@@ -332,20 +330,14 @@ export const PermissionModal = ({
       if (!targetAddress || !permissionRequest) return [];
 
       try {
-        const permissionCall = buildGrantPermissionCall(
+        // The fee is estimated over the batch the grant sends.
+        return buildGrantCalls(
           targetAddress as Address,
           grantParams!.spender as Address,
           grantParams!.expiry,
-          grantParams!.permissions
+          grantParams!.permissions,
+          { prefund: prefund ?? undefined, feeRefill: grantParams!.capabilities?.feeRefill }
         );
-        // The fee is estimated over the batch Account.grantPermissions sends: the prefund transfer,
-        // a CallRules.create(rule) per rule, then the approve. Without the creates, an approve that
-        // names a checker not made yet reverts in estimation (CheckerHasNoCode), and Confirm waits.
-        return [
-          ...(prefund ? [spenderPrefundCall(prefund)] : []),
-          ...ruleCreateCalls(grantParams!.permissions),
-          permissionCall,
-        ];
       } catch (error) {
         console.warn('[PermissionModal] Failed to build permission grant call:', error);
         return [];
