@@ -316,6 +316,11 @@ describe('resolveFeeBlock', () => {
     it('keeps the block of calls that spend too much', () => {
       expect(resolveFeeBlock({ ...short, gasEstimationError: SPEND_SHORT_ERROR }).blockReason).toBe('funds');
     });
+
+    it('keeps a fee estimation that reverted', () => {
+      const reverted = { isSelectable: false, estimationFailure: 'execution reverted', estimationReverted: true };
+      expect(resolveFeeBlock({ ...short, feeTokens: [...feeTokens, reverted] }).blockReason).toBe('will-fail');
+    });
   });
 
   describe('while the fee is still estimating', () => {

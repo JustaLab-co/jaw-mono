@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The real grant and send screens on the real account, with only the network, the session lookup
 // and the passkey prompt replaced: the fee on screen is the one the signed operation pays.
-import { act } from 'react';
+import { act, useEffect, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -330,21 +330,21 @@ const permission = (chain: any, capabilities: object) => (
   />
 );
 const grant = (chain: any) => permission(chain, { prefundSpender: true });
-const send = (chain: any) => (
+const transaction = (chain: any, method: string, params: any[]) => (
   <TransactionModal
-    transactionRequest={
-      extractTransactionData(
-        'wallet_sendCalls',
-        [{ version: '1.0', chainId: '0x2105', from: ACCOUNT, calls: [{ to: TO, value: '0x0', data: '0x' }] }],
-        chain
-      ) as any
-    }
+    transactionRequest={extractTransactionData(method, params, chain ?? { id: 8453 }) as any}
     chain={chain}
     origin="https://dapp.test"
     onSuccess={() => undefined}
     onError={onError}
   />
 );
+const send = (chain: any) =>
+  transaction(chain, 'wallet_sendCalls', [
+    { version: '1.0', chainId: '0x2105', from: ACCOUNT, calls: [{ to: TO, value: '0x0', data: '0x' }] },
+  ]);
+const ethSend = (chain: any) =>
+  transaction(chain, 'eth_sendTransaction', [{ from: ACCOUNT, to: TO, value: '0x0', data: '0x' }]);
 
 beforeEach(() => {
   jaw = { ...TRUE };
@@ -612,4 +612,31 @@ describe('a request that names the JAW paymaster', () => {
     },
     20_000
   );
+
+  it('eth_sendTransaction: lets an account with no ETH confirm when the chain of the app has its own paymaster', async () => {
+    jaw = { ...TRUE, prefund: true };
+    const result = await run(ethSend, { url: `${APP}paymaster` });
+    expect(result.text).not.toMatch(/insufficient funds/i);
+    expect(result.signed).toContain(`paymaster ${APP_PM}`);
+  }, 20_000);
 });
+
+/** The screen opens before the chain of the request is known. */
+function ChainArrives({ chain, screen }: { chain: any; screen: (chain: any) => React.ReactElement }) {
+  const [current, setCurrent] = useState<any>();
+  useEffect(() => setCurrent(chain), [chain]);
+  return screen(current);
+}
+
+it.each([
+  ['grant', grant],
+  ['send', send],
+])(
+  '%s: can be confirmed when the chain arrives after the screen opens',
+  async (_name, screen) => {
+    jaw = { ...TRUE, native: 10n ** 21n };
+    const result = await run((chain) => <ChainArrives chain={chain} screen={screen} />);
+    expect(result.signed).toContain('paymaster none');
+  },
+  20_000
+);
