@@ -19,3 +19,5 @@ export {
 } from './utils.js';
 
 export { serializeError } from './serializeError.js';
+
+export { UnsupportedAccountVersionError } from './account.js';
