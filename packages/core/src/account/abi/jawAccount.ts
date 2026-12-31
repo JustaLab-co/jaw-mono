@@ -2,7 +2,12 @@ import { parseAbi, parseAbiParameters, zeroHash, type Hex } from 'viem';
 
 export const jawAccountAbi = parseAbi([
     'function execute(bytes32 mode, bytes executionCalldata) payable',
+    'function installModule(uint256 moduleTypeId, address module, bytes initData) payable',
+    'function isModuleInstalled(uint256 moduleTypeId, address module, bytes additionalContext) view returns (bool)',
+    'function grant(address module, bytes grantData) returns (bytes32 grantId)',
+    'function revokeAllGrants()',
     'error JawAccount_ExecuteError(uint256 index, bytes returnData)',
+    'error JawAccount_RecoveryModuleAlreadyInstalled(address current)',
     'error JawAccount_ModuleAlreadyInstalled(uint256 moduleTypeId, address module)',
     'error JawAccount_InsufficientGasForCallback()',
     'error JawAccount_Denied(address target)',

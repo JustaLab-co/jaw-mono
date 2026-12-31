@@ -573,7 +573,9 @@ cast calldata "execute(bytes32,bytes)" $BATCH \
 `operation.hash` is `getUserOpHash` of the EntryPoint v0.8
 (`0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108`) on Base Sepolia. `recoveryInstall` is
 `installModule` with the module type `uint256(keccak256("jaw.module.recovery"))` and
-`cast abi-encode "f((address,bytes,uint32)[],uint256)" "[]" 0`.
+`cast abi-encode "f((address,bytes,uint32)[],uint256)" "[]" 0`. `addGuardian.install` is the same with
+the one guardian and a threshold of 1, and `addGuardian.add` is
+`cast calldata "addGuardian((address,bytes,uint32))"`.
 
 ### Permissions
 
@@ -585,8 +587,8 @@ cast keccak $(cast abi-encode "f(uint64,bytes32)" $GRANT_NONCE $GRANT_HASH)     
 cast keccak $(cast abi-encode "f(uint256,address,address,bytes32)" $CHAIN_ID $MODULE $ACCOUNT $GRANT_ID) # permissionIds[].expected
 ```
 
-`calls` are `cast calldata` of the account's `installModule`, `grant` and `revoke`, and of the
-module's `executeAs`, all for the first grant.
+`calls` are `cast calldata` of the account's `installModule`, `revokeAllGrants`, `grant` and `revoke`,
+and of the module's `executeAs`, all for the first grant.
 
 ### Signatures
 
