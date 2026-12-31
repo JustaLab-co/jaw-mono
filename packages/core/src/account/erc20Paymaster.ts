@@ -7,17 +7,13 @@ import {
     encodeFunctionData,
     erc20Abi,
     formatUnits,
-    getAddress,
 } from 'viem';
 import { SmartAccount, UserOperationExecutionError, entryPoint08Address } from 'viem/account-abstraction';
 import { getBundlerClient } from './smartAccount.js';
 import { Chain, getClient, store } from '../store/index.js';
-import { ERC20_PAYMASTER_ADDRESS, JAW_PROXY_URL, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
-import {
-    getPermissionFromRelay,
-    relayPermissionToPermission,
-    encodeExecuteBatchWithPermission,
-} from '../rpc/permissions.js';
+import { ERC20_PAYMASTER_ADDRESS, JAW_PROXY_URL } from '../constants.js';
+import { getPermissionFromRelay, relayPermissionToPermission } from '../rpc/permissions.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { balancesAfterCalls, simulateUserOpGasUsage, type MeasuredUserOpGas } from './userOpGasSimulation.js';
 import { jawHttp } from '../utils/jawHttp.js';
 
@@ -558,18 +554,7 @@ async function callsAsSent(
     const permission = await inPhase('permission', async () =>
         relayPermissionToPermission(await getPermissionFromRelay(permissionId, apiKey))
     );
-    const formattedCalls = calls.map((call) => ({
-        target: getAddress(call.to),
-        value: call.value ?? 0n,
-        data: call.data ?? ('0x' as Hex),
-    }));
-    return [
-        {
-            to: getAddress(PERMISSIONS_MANAGER_ADDRESS),
-            value: 0n,
-            data: encodeExecuteBatchWithPermission(permission, formattedCalls),
-        },
-    ];
+    return [buildPermissionCall(permission, calls)];
 }
 
 function balanceAfter(balances: ReadonlyMap<Address, bigint> | undefined, token: Address): bigint | undefined {
