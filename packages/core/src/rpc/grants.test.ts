@@ -1,8 +1,36 @@
 /** v2 permission encoding and ids, against `cast` and the deployed module's `hashGrant` (vectors/README.md). */
-import type { Hex } from 'viem';
+import {
+    concat,
+    encodeAbiParameters,
+    encodeErrorResult,
+    encodeEventTopics,
+    getAbiItem,
+    http,
+    slice,
+    zeroAddress,
+    type Address,
+    type Hex,
+    type TransactionReceipt,
+} from 'viem';
+import { createBundlerClient, entryPoint08Address } from 'viem/account-abstraction';
+import { baseSepolia } from 'viem/chains';
 import { describe, expect, it } from 'vitest';
 import { accountVectors, permissionVectors, toGrant, toPermission } from '../../testing/v2Vectors.js';
-import { encodeGrant, findGrantNonce, grantIdOf, hashGrant, permissionIdV2, toAccountGrant } from './grants.js';
+import { jawAccountAbi } from '../account/abi/jawAccount.js';
+import { permissionModuleAbi } from '../account/abi/permissionModule.js';
+import {
+    buildGrantCall,
+    checkAccountGrant,
+    encodeGrant,
+    findGrantId,
+    findGrantNonce,
+    grantIdOf,
+    hashGrant,
+    staleInstallOfError,
+    permissionIdV2,
+    toAccountGrant,
+    type Grant,
+} from './grants.js';
 
 const ACCOUNT = accountVectors.accounts[0].address;
 const { grants, permissionIds } = permissionVectors;
@@ -60,5 +88,177 @@ describe('findGrantNonce', () => {
         expect(findGrantNonce(grantIdOf(4n, hash), hash, 5n)).toBeUndefined();
         expect(findGrantNonce(grantIdOf(69n, hash), hash, 5n)).toBeUndefined();
         expect(findGrantNonce(grantIdOf(5n, grants[1].hash), hash, 5n)).toBeUndefined();
+    });
+});
+
+describe('buildGrantCall', () => {
+    it('is the one call of the account to itself', () => {
+        const { module, calls } = permissionVectors;
+        const grant = toGrant(grants[0].grant);
+        expect(buildGrantCall({ account: ACCOUNT, module, grant })).toEqual({ to: ACCOUNT, data: calls.grant });
+    });
+});
+
+describe('checkAccountGrant', () => {
+    const { module } = permissionVectors;
+    const good = toGrant(grants[1].grant);
+    const [call] = good.calls;
+    const [spend] = good.spends;
+    const ZERO: Address = `0x${'0'.repeat(40)}`;
+    const check = (changes: Partial<Grant>) => () =>
+        checkAccountGrant({ ...good, ...changes }, ACCOUNT, module, good.start);
+
+    it.each(grants)('takes a grant of $description', ({ grant }) => {
+        expect(() => checkAccountGrant(toGrant(grant), ACCOUNT, module, grant.start)).not.toThrow();
+    });
+
+    it.each<[string, Partial<Grant>, string]>([
+        ['a zero spender', { grantee: `0x${'0'.repeat(64)}` }, 'spender must not be the zero address'],
+        ['an end at the start', { end: good.start }, 'expiry must be in the future'],
+        ['no calls', { calls: [] }, 'at least one call'],
+        ['a zero target', { calls: [{ ...call, target: ZERO }] }, 'calls[0].target must not be the zero'],
+        ['a zero selector', { calls: [call, { ...call, selector: '0x00000000' }] }, 'calls[1].selector'],
+        ['the account as target', { calls: [{ ...call, target: ACCOUNT }] }, 'calls[0].target must not be the account'],
+        ['the module as target', { calls: [{ ...call, target: module }] }, 'calls[0].target must not be the account'],
+        ['the EntryPoint as target', { calls: [{ ...call, target: entryPoint08Address }] }, 'or the EntryPoint'],
+        ['the account as checker', { calls: [{ ...call, checker: ACCOUNT }] }, 'calls[0].checker must not be'],
+        ['a zero token', { spends: [{ ...spend, token: ZERO }] }, 'spends[0].token'],
+        ['a zero allowance', { spends: [{ ...spend, allowance: 0n }] }, 'spends[0].allowance'],
+        ['an allowance over uint160', { spends: [{ ...spend, allowance: 1n << 160n }] }, 'spends[0].allowance'],
+        ['a zero multiplier', { spends: [{ ...spend, multiplier: 0 }] }, 'spends[0].multiplier'],
+        ['a multiplier over uint16', { spends: [{ ...spend, multiplier: 65_536 }] }, 'spends[0].multiplier'],
+        [
+            'the same spend twice, in another case',
+            { spends: [spend, { ...spend, token: spend.token.toLowerCase() as Address }] },
+            'spends[1] is the same',
+        ],
+    ])('refuses %s', (_, changes, reason) => {
+        expect(check(changes)).toThrow(reason);
+    });
+
+    it('refuses an end that has passed', () => {
+        expect(() => checkAccountGrant(good, ACCOUNT, module, good.end)).toThrow('expiry must be in the future');
+    });
+
+    it('takes two limits on one token that differ', () => {
+        expect(check({ spends: [spend, { ...spend, allowance: spend.allowance + 1n }] })).not.toThrow();
+    });
+});
+
+describe('findGrantId', () => {
+    const { module } = permissionVectors;
+    const [{ grant, hash, ids }, other] = grants;
+    const [{ grantId }, { grantId: secondId }] = ids;
+    const { inputs } = getAbiItem({ abi: permissionModuleAbi, name: 'hashGrant' });
+
+    const stored = (id: Hex, by = ACCOUNT, address = module, of = grant) => ({
+        address,
+        topics: encodeEventTopics({
+            abi: permissionModuleAbi,
+            eventName: 'GrantStored',
+            args: { account: by, grantId: id },
+        }),
+        data: encodeAbiParameters(inputs, [toGrant(of)]),
+    });
+    const created = (id: Hex, address = ACCOUNT) => ({
+        address,
+        topics: encodeEventTopics({
+            abi: jawAccountAbi,
+            eventName: 'GrantCreated',
+            args: { module, grantId: id },
+        }),
+        data: encodeAbiParameters([{ type: 'uint256' }], [0n]),
+    });
+    const find = (...logs: object[]) =>
+        findGrantId({ logs } as unknown as TransactionReceipt, { account: ACCOUNT, module, grantHash: hash });
+
+    it('reads the id both contracts logged', () => {
+        expect(find(stored(secondId), created(secondId))).toBe(secondId);
+    });
+
+    // A bundle holds the operations of other accounts too.
+    it('skips the grants of others in the same transaction', () => {
+        const elsewhere = module;
+        const logs = [stored(grantId, elsewhere), created(grantId, elsewhere)];
+        expect(find(...logs)).toBeUndefined();
+        expect(find(...logs, stored(secondId), created(secondId))).toBe(secondId);
+    });
+
+    it.each([
+        ['nothing', []],
+        ['only the module', [stored(grantId)]],
+        ['only the account', [created(grantId)]],
+        ['another contract posing as the module', [stored(grantId, ACCOUNT, ACCOUNT), created(grantId)]],
+        ['another grant', [stored(grantId, ACCOUNT, module, other.grant), created(grantId)]],
+    ])('finds none when %s logged it', (_, logs) => {
+        expect(find(...logs)).toBeUndefined();
+    });
+
+    it('reads what a bundler gives when it leaves out logs or topics', () => {
+        const grant = { account: ACCOUNT, module, grantHash: hash };
+        expect(findGrantId({} as TransactionReceipt, grant)).toBeUndefined();
+        expect(find({ address: ACCOUNT, data: '0x' }, stored(grantId), created(grantId))).toBe(grantId);
+    });
+});
+
+describe('staleInstallOfError', () => {
+    const refused = encodeErrorResult({
+        abi: jawAccountAbi,
+        errorName: 'JawAccount_ModuleAlreadyInstalled',
+        args: [1n, permissionVectors.module],
+    });
+    /** What viem throws for one estimate of a grant whose spender is `spender`. */
+    const errorOf = async (request: () => Promise<Response>, spender: Address) => {
+        const client = createBundlerClient({
+            chain: baseSepolia,
+            transport: http('https://bundler.test', { retryCount: 0, fetchFn: request }),
+        });
+        return client
+            .estimateUserOperationGas({
+                sender: ACCOUNT,
+                nonce: 0n,
+                callData: concat(['0x12345678', spender]),
+                signature: '0x',
+                maxFeePerGas: 1n,
+                maxPriorityFeePerGas: 1n,
+                entryPointAddress: entryPoint08Address,
+            } as never)
+            .catch((error: Error) => error);
+    };
+    const answer = (error: object) => async () =>
+        new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error }), {
+            headers: { 'Content-Type': 'application/json' },
+        });
+
+    it.each([
+        [
+            'in the message',
+            'installed',
+            { code: -32521, message: `UserOperation reverted during simulation with reason: ${refused}` },
+        ],
+        ['in the data', 'installed', { code: -32521, message: 'execution reverted', data: { revertData: refused } }],
+        [
+            'because the account is deployed now',
+            'deployed',
+            { code: -32500, message: 'AA10 sender already constructed' },
+        ],
+    ])('reads it from what the bundler answered, %s', async (_, reason, error) => {
+        expect(staleInstallOfError(await errorOf(answer(error), zeroAddress))).toBe(reason);
+    });
+
+    // A spender made of these bytes is in the request, which viem repeats in its message.
+    it('is not fooled by bytes an app chose', async () => {
+        const spender = concat([slice(refused, 0, 4), `0x${'11'.repeat(16)}`]);
+        for (const request of [
+            answer({ code: -32500, message: 'AA21 did not pay prefund' }),
+            async () => Promise.reject(new Error('network down')),
+            answer({ code: -32603 }),
+            answer({ code: -32500, message: `AA31 paymaster 0x${'AA10'.repeat(10)} deposit too low` }),
+            async () => new Response('busy', { status: 503 }),
+        ]) {
+            const error = (await errorOf(request, spender)) as Error;
+            expect(error.message).toContain(slice(refused, 0, 4).slice(2));
+            expect(staleInstallOfError(error)).toBeUndefined();
+        }
     });
 });

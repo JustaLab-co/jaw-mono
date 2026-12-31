@@ -367,6 +367,9 @@ export async function prepareCallsForExecution(
 }
 
 /** Sends the calls in one user operation and answers with the receipt of its transaction. */
+/** The receipt of the transaction, with the operation it was asked for. That one can have failed: `success` says so, and is not there when the bundler left it out. */
+export type OperationReceipt = TransactionReceipt & { userOpHash: Hash; success?: boolean };
+
 export async function sendForReceipt(
     smartAccount: SmartAccount,
     calls: Array<{
@@ -379,7 +382,7 @@ export async function sendForReceipt(
     paymasterContextOverride?: Record<string, unknown>,
     apiKey?: string,
     localAccount?: LocalAccount
-): Promise<TransactionReceipt> {
+): Promise<OperationReceipt> {
     const bundlerClient = getBundlerClient(chain, paymasterUrlOverride, paymasterContextOverride);
 
     const { calls: finalCalls, authorization } = await prepareCallsForExecution(
@@ -408,7 +411,7 @@ export async function sendForReceipt(
         apiKey,
     });
 
-    return receipt.receipt;
+    return { ...receipt.receipt, userOpHash, success: receipt.success };
 }
 
 export async function sendTransaction(...args: Parameters<typeof sendForReceipt>): Promise<Hash> {

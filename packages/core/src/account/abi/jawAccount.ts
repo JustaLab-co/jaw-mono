@@ -6,9 +6,12 @@ export const jawAccountAbi = parseAbi([
     'function isModuleInstalled(uint256 moduleTypeId, address module, bytes additionalContext) view returns (bool)',
     'function grant(address module, bytes grantData) returns (bytes32 grantId)',
     'function revokeAllGrants()',
+    'function isGrantActive(address module, bytes32 grantId) view returns (bool)',
+    'event GrantCreated(address indexed module, bytes32 indexed grantId, uint256 epoch)',
     'error JawAccount_ExecuteError(uint256 index, bytes returnData)',
     'error JawAccount_RecoveryModuleAlreadyInstalled(address current)',
     'error JawAccount_ModuleAlreadyInstalled(uint256 moduleTypeId, address module)',
+    'error JawAccount_NotSessionValidator(address module)',
     'error JawAccount_InsufficientGasForCallback()',
     'error JawAccount_Denied(address target)',
 ]);

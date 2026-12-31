@@ -7,6 +7,8 @@ export const permissionModuleAbi = parseAbi([
     'struct PaymentLimit { address token; uint160 cap; uint16 count; uint8 unit; uint16 multiplier; uint8 standard; }',
     'struct Grant { address verifier; bytes grantee; uint48 start; uint48 end; CallPermission[] calls; SpendLimit[] spends; address[] feePaymasters; PaymentLimit[] payments; }',
     'function hashGrant(Grant grant) pure returns (bytes32)',
+    'function grantNonceOf(address account) view returns (uint64)',
+    'event GrantStored(address indexed account, bytes32 indexed grantId, Grant grant)',
     // Granting
     'error JawPermissionModule_NotInstalled(address account)',
     'error JawPermissionModule_InvalidGrantee()',

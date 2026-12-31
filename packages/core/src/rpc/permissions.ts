@@ -14,10 +14,33 @@ import {
     withTimeout,
     zeroAddress as ZERO_ADDRESS,
 } from 'viem';
-import { getTransactionReceipt } from 'viem/actions';
+import { getTransactionReceipt, readContract } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
-import { getBundlerClient, sendForReceipt, sendTransaction } from '../account/smartAccount.js';
+import { ACCOUNT_RECIPE_V3, isV2Account, type JawSmartAccount } from '../account/contracts.js';
+import { permissionModuleAbi } from '../account/abi/permissionModule.js';
+import {
+    isModuleInstalled,
+    MODULE_TYPE_EXECUTOR,
+    permissionInstalls,
+    REVOKE_ALL,
+    type ModuleCall,
+} from '../account/modules.js';
+import { getBundlerClient, sendForReceipt, sendTransaction, type OperationReceipt } from '../account/smartAccount.js';
+import {
+    buildGrantCall,
+    checkAccountGrant,
+    findGrantId,
+    findGrantNonce,
+    hashGrant,
+    operationReceipt,
+    permissionIdV2,
+    staleInstallOfError,
+    staleInstallOfReceipt,
+    type StaleInstall,
+    toAccountGrant,
+    type Grant,
+} from './grants.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -680,6 +703,11 @@ export async function grantPermissions(
     // Checked again here, so keys.jaw.id refuses a note from an SDK without the signer's check.
     const storedNote = normalizePermissionNote(options.note);
 
+    // The relay cannot keep a v2 permission yet (ENGR-1918), and one it does not keep can be neither used nor revoked.
+    if (isV2Account(smartAccount)) {
+        throw standardErrors.provider.unsupportedMethod('This account cannot grant permissions yet.');
+    }
+
     // Derive address and chainId from smart account and chain
     const account = smartAccount.address;
     const chainId = `0x${chain.id.toString(16)}` as Hex;
@@ -1122,6 +1150,200 @@ async function confirmApproval(sent: TransactionReceipt, permissionId: Hex, chai
     );
 }
 
+/** What a v2 account needs to grant `permission`, checked against the contracts' rules. */
+async function prepareModuleGrant(account: JawSmartAccount, permission: Permission) {
+    const { client, address } = account;
+    const module = ACCOUNT_RECIPE_V3.permissionModule;
+    const grant = toAccountGrant(permission);
+    checkAccountGrant(grant, address, module, permission.start);
+    const [installs, nonce] = await Promise.all([
+        permissionInstalls(client, address, module),
+        readContract(client, {
+            address: module,
+            abi: permissionModuleAbi,
+            functionName: 'grantNonceOf',
+            args: [address],
+        }),
+    ]);
+    return { module, grant, nonce, installs, call: buildGrantCall({ account: address, module, grant }) };
+}
+
+/**
+ * The installs to send a refused grant with, or undefined when the owner has to be asked again. The
+ * owner approved the refused ones, so a retry never has more: that would turn permissions back on
+ * right after the owner turned them off. So there is no retry when the module is `gone`, and after
+ * `installed` only one with no installs. Reads again while the answer is another, or an error,
+ * because the node can be a few blocks behind the refusal.
+ */
+async function installsAfter(why: StaleInstall, refused: ModuleCall[], account: JawSmartAccount, module: Address) {
+    if (why === 'gone') return undefined;
+    const read = async () => {
+        try {
+            return await permissionInstalls(account.client, account.address, module);
+        } catch (error) {
+            console.warn(`The modules of ${account.address} could not be read:`, withoutApiKey(error));
+            return undefined;
+        }
+    };
+    let installs = await read();
+    for (let i = 0; i < RETRY.retryCount && installs?.length !== 0; i++) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY.delay));
+        installs = await read();
+    }
+    const isSame = installs?.map(({ data }) => data).join() === refused.map(({ data }) => data).join();
+    return installs?.length === 0 || (why === 'deployed' && isSame) ? installs : undefined;
+}
+
+/**
+ * Reads again on an error, and on the answer that would mean something went wrong, because a node
+ * that is behind can give that too. It can give the other one as well, so mixed answers throw.
+ */
+async function readAtBlock(read: () => Promise<boolean>, expected: boolean): Promise<boolean> {
+    const answer = await withRetry(() => inTime(read), RETRY);
+    for (let i = 0; i < RETRY.retryCount && answer !== expected; i++) {
+        await new Promise((resolve) => setTimeout(resolve, RETRY.delay));
+        const again = await inTime(read).catch(() => answer); // An answer beats a read that failed.
+        if (again !== answer) throw new Error('The nodes do not agree');
+    }
+    return answer;
+}
+
+/** Asked at the block of the grant, because the executor can go again after it. */
+async function lacksExecutor(account: JawSmartAccount, module: Address, blockNumber?: bigint | null): Promise<boolean> {
+    if (typeof blockNumber !== 'bigint') return false; // The bundler left it out, and the latest block can be too old.
+    const read = () => isModuleInstalled(account.client, account.address, MODULE_TYPE_EXECUTOR, module, blockNumber);
+    try {
+        return !(await readAtBlock(read, true));
+    } catch (error) {
+        console.warn(`The permission module of ${account.address} could not be checked:`, withoutApiKey(error));
+        return false;
+    }
+}
+
+/** A permission granted on a v2 account. */
+export type ModuleGrant = {
+    permissionId: Hex;
+    account: Address;
+    module: Address;
+    grantId: Hex;
+    grantNonce: bigint;
+    grant: Grant;
+    transactionHash: Hex;
+    /** Whether it also ended every other permission of the account (`permissionInstalls`). Their records are out of date then. */
+    endedOthers: boolean;
+};
+
+/**
+ * Grants on a v2 account and reads the id from the receipt. The operation also installs the
+ * permission module when the account does not have it: approving a grant approves that, also when
+ * the owner had uninstalled it, and no screen mentions it. On chain only: `grantPermissions` uses it
+ * once the relay can keep the record (ENGR-1918).
+ */
+export async function grantOnModule(
+    account: JawSmartAccount,
+    expiry: number,
+    spender: Address,
+    permissions: PermissionsDetail,
+    chain: Chain,
+    options: {
+        apiKey?: string;
+        paymasterUrl?: string;
+        paymasterContext?: Record<string, unknown>;
+        prepend?: Array<{ to: Address; value?: bigint; data?: Hex }>;
+    } = {}
+): Promise<ModuleGrant> {
+    const permission = apiPermissionsToPermission(account.address, spender, expiry, permissions);
+    const { module, grant, nonce, installs, call } = await prepareModuleGrant(account, permission);
+    const grantHash = hashGrant(grant);
+    const wanted = { account: account.address, module, grantHash };
+
+    /** A `StaleInstall` when another operation changed the account first. Ours is undone as a whole, so sending it again is safe. */
+    const send = async (first: typeof installs) => {
+        let receipt: OperationReceipt;
+        try {
+            receipt = await sendForReceipt(
+                account,
+                [...(options.prepend ?? []), ...first, call],
+                chain,
+                options.paymasterUrl,
+                options.paymasterContext,
+                options.apiKey
+            );
+        } catch (error) {
+            const stale = staleInstallOfError(error);
+            if (stale) return stale;
+            throw error;
+        }
+        const stale = (read: TransactionReceipt) => staleInstallOfReceipt(read, account.address);
+        const found = await findInReceipt(receipt, chain, (read) => {
+            const grantId = findGrantId(read, wanted);
+            return grantId ? { grantId } : stale(read);
+        });
+        return typeof found === 'string' ? found : { receipt, grantId: found?.grantId, first };
+    };
+
+    let sent = await send(installs);
+    if (typeof sent === 'string') {
+        const again = await installsAfter(sent, installs, account, module);
+        if (again) sent = await send(again);
+    }
+    if (typeof sent === 'string') {
+        throw standardErrors.rpc.internal(
+            'The permission was not granted, because another operation was changing the account at the same time. Try again.'
+        );
+    }
+
+    const { receipt, grantId, first } = sent;
+    const { transactionHash } = receipt;
+    const endedOthers = first.some(({ data }) => data === REVOKE_ALL);
+    const grantNonce = grantId && findGrantNonce(grantId, grantHash, nonce);
+    // A failed operation is undone as a whole, also when it would have ended other permissions.
+    if (!grantId && receipt.success === false) {
+        throw standardErrors.rpc.internal(
+            `Transaction ${transactionHash} is on chain, but the operation failed, so nothing was granted.`
+        );
+    }
+    if (grantNonce === undefined || !grantId) {
+        throw standardErrors.rpc.internal(
+            `Transaction ${transactionHash} was sent, but its receipt has no grant of this permission. ` +
+                'The permission may be active, so check the transaction before granting again.' +
+                (endedOthers ? ' If it worked, it also ended the other permissions of the account.' : '')
+        );
+    }
+
+    const permissionId = permissionIdV2({ chainId: chain.id, module, account: account.address, grantId });
+    // The account takes a grant without the executor, and the spender could then never use it.
+    if (await lacksExecutor(account, module, receipt.blockNumber)) {
+        throw standardErrors.rpc.internal(
+            `Transaction ${transactionHash} granted permission ${permissionId} (grant ${grantId}), but permissions were ` +
+                'turned off on the account at the same time, so it cannot be used. Grant it again.' +
+                (endedOthers ? ' It also ended the other permissions of the account.' : '')
+        );
+    }
+
+    return { permissionId, account: account.address, module, grantId, grantNonce, grant, transactionHash, endedOthers };
+}
+
+/** As `confirmApproval`, in the logs of this operation only: looks in the receipt of the send first, then in the node's. */
+async function findInReceipt<T>(
+    sent: OperationReceipt,
+    chain: Chain,
+    find: (receipt: TransactionReceipt) => T | undefined
+): Promise<T | undefined> {
+    const { userOpHash } = sent;
+    const found = find(operationReceipt(sent, userOpHash));
+    if (found !== undefined) return found;
+
+    const hash = sent.transactionHash;
+    const readReceipt = () => getTransactionReceipt(getBundlerClient(chain), { hash });
+    try {
+        return find(operationReceipt(await withRetry(() => inTime(readReceipt), RETRY), userOpHash));
+    } catch (error) {
+        console.warn(`The receipt of ${hash} could not be read:`, withoutApiKey(error));
+        return undefined;
+    }
+}
+
 /**
  * Convert a Permission to the format expected by the contract ABI
  */
@@ -1242,6 +1464,21 @@ export function buildGrantPermissionCall(
         to: PERMISSIONS_MANAGER_ADDRESS as Address,
         data: approveCallData,
     };
+}
+
+/** The calls of a grant on either version, for sizing its fee. On v2 they include the installs the grant needs. */
+export async function buildGrantPermissionCalls(
+    smartAccount: SmartAccount,
+    spender: Address,
+    expiry: number,
+    permissions: PermissionsDetail
+): Promise<Array<{ to: Address; data: Hex }>> {
+    if (!isV2Account(smartAccount)) {
+        return [buildGrantPermissionCall(smartAccount.address, spender, expiry, permissions)];
+    }
+    const permission = apiPermissionsToPermission(smartAccount.address, spender, expiry, permissions);
+    const { installs, call } = await prepareModuleGrant(smartAccount, permission);
+    return [...installs, call];
 }
 
 /**
