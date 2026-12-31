@@ -1,6 +1,7 @@
 import type { Address, Hex } from 'viem';
 import type { ViemRPCReturnType, ViemRPCParams, RequestCapabilities, PermissionsCapability } from '@jaw.id/core';
 import type { TransactionRequestData } from '../components/TransactionModal';
+import { getChainNameFromId } from './chain-handlers';
 
 // ==========================================
 // Transaction Type Definitions
@@ -29,6 +30,21 @@ export interface NormalizedTransaction {
 // Transaction Extraction Utility
 // ==========================================
 
+/** The account signs on the network of the request, so the calls have to name that one or none. */
+function assertSameNetwork(chainId: unknown, requestChainId: number) {
+  // The SDK reads null as no chainId too.
+  if (chainId === undefined || chainId === null) return;
+
+  const id = typeof chainId === 'string' ? Number(chainId) : chainId;
+  const requestNetwork = getChainNameFromId(requestChainId);
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+    throw new Error(`wallet_sendCalls has an invalid chainId and the request is on ${requestNetwork}`);
+  }
+  if (id !== requestChainId) {
+    throw new Error(`wallet_sendCalls is for ${getChainNameFromId(id)} but the request is on ${requestNetwork}`);
+  }
+}
+
 /**
  * Extracts and normalizes transaction data from both wallet_sendCalls and eth_sendTransaction
  * with full type safety using Viem's RPC types
@@ -36,7 +52,7 @@ export interface NormalizedTransaction {
  * Returns TransactionRequestData with all metadata preserved:
  * - method: 'wallet_sendCalls' or 'eth_sendTransaction'
  * - transactions: Array of normalized transactions
- * - chainId: Target chain ID (from params or currently connected chain)
+ * - chainId: Chain ID of the request, which a wallet_sendCalls chainId has to match
  * - paymasterUrl: Optional paymaster for sponsored transactions
  * - atomicRequired: (wallet_sendCalls only) Whether batch must be atomic
  * - callsId: (wallet_sendCalls only) ID for tracking the call batch
@@ -57,12 +73,7 @@ export function extractTransactionData(
       throw new Error('Invalid wallet_sendCalls parameters: calls array required');
     }
 
-    // Extract chain ID from params (can be hex or number), fallback to connected chain
-    let paramsChainId = chain.id;
-    if (sendCallsParams.chainId !== undefined) {
-      paramsChainId =
-        typeof sendCallsParams.chainId === 'number' ? sendCallsParams.chainId : parseInt(sendCallsParams.chainId, 16);
-    }
+    assertSameNetwork(sendCallsParams.chainId, chain.id);
 
     // Extract capabilities from sendCallsParams (EIP-5792 paymasterService capability)
     const capabilities = (sendCallsParams as unknown as { capabilities?: RequestCapabilities }).capabilities;
@@ -83,7 +94,7 @@ export function extractTransactionData(
       to: call.to,
       data: call.data || '0x',
       value: call.value?.toString() || '0',
-      chainId: paramsChainId,
+      chainId: chain.id,
     }));
 
     return {
@@ -94,7 +105,7 @@ export function extractTransactionData(
         value: tx.value,
         chainId: tx.chainId,
       })),
-      chainId: paramsChainId,
+      chainId: chain.id,
       paymasterUrl: effectivePaymasterUrl,
       paymasterContext: effectivePaymasterContext,
       atomicRequired: sendCallsParams.atomicRequired,
