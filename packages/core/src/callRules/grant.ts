@@ -89,7 +89,8 @@ export async function assertCallRulesDeployed(
  * whole grant with it.
  *
  * Hosts estimate the grant's fee over `[prefund?, ...ruleCreateCalls(permissions), approve]`,
- * the batch that is sent: an `approve` that names a checker with no code yet fails estimation.
+ * the batch that is sent: an `approve` that names a checker with no code yet fails estimation. With
+ * `feeRefill` that is `ruleCreateCalls` over the calls of both permissions, then both approvals.
  *
  * @throws -32602 for a call whose rule is not hex bytes, is refused by CallRules, or makes a checker other than the one the call names.
  */

@@ -335,7 +335,8 @@ export type WalletGrantPermissionsResponse = {
 export type GrantedFeeRefill = {
     /**
      * Whether it was approved and saved. When false it may still be active on-chain without a
-     * record in the relay: do not use it, and revoke it with the details below.
+     * record in the relay, where a revoke by id does not find it. Do not use it, and revoke it by
+     * sending `buildRevokePermissionCall(permission)`.
      */
     ready: boolean;
     permission: Omit<WalletGrantPermissionsResponse, 'note' | 'feeRefill'>;
@@ -651,8 +652,9 @@ export function feeRefillPermissions(
 
     const spends = Array.isArray(permissions?.spends) ? permissions.spends : [];
     const token = spends
-        .map((spend) => spend?.token?.trim() || NATIVE_TOKEN)
-        .find((each) => each.toLowerCase() !== NATIVE_TOKEN.toLowerCase());
+        .map((spend) => spend?.token)
+        .map((each) => (typeof each === 'string' ? each.trim() : each))
+        .find((each) => each && String(each).toLowerCase() !== NATIVE_TOKEN.toLowerCase());
     if (!token) throw refuse(`${field} needs an ERC-20 in permissions.spends to pay the fees in`);
 
     const recipient = requireHexAddress(spender, GRANT_METHOD, 'spender').toLowerCase() as Address;
@@ -810,6 +812,9 @@ export async function grantPermissions(
         throw standardErrors.rpc.internal(
             `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`
         );
+    }
+    if (fees.status === 'rejected') {
+        console.warn('The permission for network fees is not ready:', withoutApiKey(fees.reason));
     }
     return {
         ...grantedDetails(permission, permissionId, chainId, asked.value),

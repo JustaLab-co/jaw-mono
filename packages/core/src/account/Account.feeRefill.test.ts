@@ -11,7 +11,13 @@ import { createBundlerClient } from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
 import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
-import { NATIVE_TOKEN, SPEND_PERMISSIONS_MANAGER_ABI, type PermissionsDetail } from '../rpc/permissions.js';
+import {
+    NATIVE_TOKEN,
+    SPEND_PERMISSIONS_MANAGER_ABI,
+    buildRevokePermissionCall,
+    checkGrantPermissionsParams,
+    type PermissionsDetail,
+} from '../rpc/permissions.js';
 import { Account } from './Account.js';
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
@@ -287,6 +293,11 @@ describe('Given a grant that asks for a fee permission', () => {
         expect(result.permissionId).toBe(first.id);
         expect(result.feeRefill).toMatchObject({ ready: false, permission: { permissionId: second.id } });
         expect([...relay.keys()]).toEqual([first.id]);
+
+        const revoke = buildRevokePermissionCall(result.feeRefill!.permission);
+        const { functionName, args } = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: revoke.data });
+        expect(functionName).toBe('revoke');
+        expect(args![0]).toEqual(second.permission);
     });
 
     it('When the receipt has only the first approval, Then the second is not ready and is not saved', async () => {
@@ -297,11 +308,14 @@ describe('Given a grant that asks for a fee permission', () => {
             waitForUserOperationReceipt: async () => ({ success: true, receipt: onlyFirst() }),
         } as never);
 
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
         const result = await grant(fees('1000000'));
 
         const [first, second] = approvals();
         expect(result.feeRefill).toMatchObject({ ready: false, permission: { permissionId: second.id } });
         expect([...relay.keys()]).toEqual([first.id]);
+        expect(warn.mock.calls.flat().map(String).join(' ')).toContain(`no approval of permission ${second.id}`);
     });
 
     it.each<[string, () => void]>([
@@ -436,6 +450,17 @@ describe('Given a grant that asks for a fee permission', () => {
             message: expect.stringContaining('ERC-20'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When the token of the spends is not a string, Then the request is refused before a screen opens', () => {
+        const spends = [{ token: 123, allowance: '1', unit: 'day' }];
+        const request = { spender: SPENDER, permissions: { spends }, capabilities: fees('1') };
+        expect(() => checkGrantPermissionsParams([request])).toThrow(
+            expect.objectContaining({
+                code: -32602,
+                message: expect.stringContaining('the token of permissions.spends'),
+            })
+        );
     });
 
     it.each<[string, () => Promise<Hex | undefined>, number]>([
