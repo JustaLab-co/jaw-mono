@@ -16,12 +16,12 @@ export function buildGrantCalls(
     spender: Address,
     expiry: number,
     permissions: PermissionsDetail,
-    options: Pick<GrantPermissionsOptions, 'prefund' | 'feeRefill'> = {}
+    options?: Pick<GrantPermissionsOptions, 'prefund' | 'feeRefill'>
 ): Array<{ to: Address; value?: bigint; data: Hex }> {
     const granted = [permissions];
-    if (options.feeRefill != null) granted.push(feeRefillPermissions(spender, permissions, options.feeRefill));
+    if (options?.feeRefill != null) granted.push(feeRefillPermissions(spender, permissions, options.feeRefill));
 
     const approvals = granted.map((each) => buildGrantPermissionCall(account, spender, expiry, each));
     const creates = ruleCreateCalls({ calls: granted.flatMap((each) => each.calls ?? []) });
-    return [...(options.prefund ? [spenderPrefundCall(options.prefund)] : []), ...creates, ...approvals];
+    return [...(options?.prefund ? [spenderPrefundCall(options.prefund)] : []), ...creates, ...approvals];
 }
