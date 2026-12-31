@@ -29,6 +29,7 @@ import {
   ACROSS_QUOTES_LIVE_AT,
   ACROSS_QUOTE_DEPOSITOR,
 } from '../../utils/bridgeCalls/acrossAttestation.fixtures';
+import { JAW_FEE_RECIPIENT } from '../../utils/bridgeCalls/contracts';
 import type { BridgeCall } from '../../utils/bridgeCalls/view';
 import type { AssetDelta } from '../../utils/assetPreview';
 import { Accordion } from '../ui/accordion';
@@ -125,6 +126,7 @@ const OTHER = '0x1111111111111111111111111111111111111111';
 const SPOKE_POOL = '0x09aea4b2242abC8bb4BB78D537A67a245A7bEC64';
 const PERIPHERY = '0x97CCDBea4632140639aD5eA9b944aa034eb15fD4';
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
+const ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
 const RELAY_HIDDEN =
   'Relay keeps the destination chain and the recipient in an order outside this transaction. This screen cannot show them. Confirm only if you started this transfer yourself.';
 const RAW = 'Check the raw details before you confirm.';
@@ -576,6 +578,41 @@ describe('TransactionDialog with a destination swap that pays the JAW fee', () =
     expect(column(root, 'They get')).toContain(receive);
     expect(root.textContent).not.toContain(UNREADABLE);
     expect(red(root)).toEqual([]);
+  });
+});
+
+describe('TransactionDialog with two bridge deposits', () => {
+  const feeTo = (payee: string): BridgeCall => ({
+    ...ACROSS_CALLS.prod,
+    data: ACROSS_CALLS.prod.data.toLowerCase().replaceAll(JAW_FEE_RECIPIENT.slice(2).toLowerCase(), payee.slice(2)),
+  });
+  const detailsButton = (root: HTMLElement) =>
+    [...root.querySelectorAll('button')].find((button) => button.textContent === 'Details');
+
+  it('gives the total of the fees in one line under Details', async () => {
+    const root = await renderLive([approve(SPOKE_POOL), ACROSS_CALLS.prod, feeTo(OTHER)]);
+    await act(async () => detailsButton(root)?.click());
+    expect([...root.querySelectorAll('dt')].map((e) => e.textContent)).toEqual(['Bridge fees']);
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual(['0.049928 USDC']);
+    expect(root.querySelector('[aria-label="Copy bridge fees"]')).toBeNull();
+    expect(yellow(root)).toEqual([]);
+  });
+
+  it('does not add a fee whose token only calls itself USDC', async () => {
+    const token = '0x3333333333333333333333333333333333333333';
+    chain.tokens = { [token]: { symbol: 'USDC', decimals: 6n } };
+    const deposit = feeTo(OTHER);
+    const unpinned = { ...deposit, data: deposit.data?.replaceAll(ARB_USDC.slice(2).toLowerCase(), token.slice(2)) };
+    const root = await renderLive([unpinned, deposit]);
+    await act(async () => detailsButton(root)?.click());
+    expect([...root.querySelectorAll('dd')].map((e) => e.textContent)).toEqual([
+      '0.024964 USDC + fees that could not be added',
+    ]);
+    expect(yellow(root)).toEqual([]);
+  });
+
+  it('has no Details when the fees of one deposit are unknown', () => {
+    expect(detailsButton(render([RELAY_USDC_DEPOSIT, ACROSS_CALLS.prod]))).toBeUndefined();
   });
 });
 

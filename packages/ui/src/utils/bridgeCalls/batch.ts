@@ -6,7 +6,7 @@ import { lifiCannotRead, lifiSpender, readLifiCall, type LifiBridge, type LifiSw
 import { readRelayCall, readRelaySwap, type RelayDeposit, type RelaySwap } from './relay';
 import { readRelayOrder } from './relayOrder';
 import type { BridgeContracts } from './table';
-import { transferOf, type BridgeTransfer } from './transfer';
+import { feeTotal, transferOf, type BridgeTransfer, type Detail } from './transfer';
 import {
   pinnedToken,
   unreadRefs,
@@ -23,7 +23,14 @@ const CHECK_RAW = 'Check the raw details before you confirm.';
 export type BridgeStep = { unreadable: true } | null;
 
 /** `alerts` are red: a bridge call this screen cannot read. `notices` are yellow: worth a look, maybe intended. */
-export type BridgeBatch = { transfer?: BridgeTransfer; steps: BridgeStep[]; alerts: string[]; notices: string[] };
+export type BridgeBatch = {
+  transfer?: BridgeTransfer;
+  /** With several deposits there is no `transfer`: the total of the fees they pay, if all are known. */
+  fees?: Detail;
+  steps: BridgeStep[];
+  alerts: string[];
+  notices: string[];
+};
 
 type Deposit = AcrossDeposit | AcrossOrder | RelayDeposit | RelaySwap | LifiSwap | LifiBridge;
 export type BridgeRead = Deposit | BridgeApprove | Inert | Unreadable | undefined;
@@ -92,6 +99,8 @@ export function readBridgeBatchWithUnread(
       : undefined
   );
   const transfers = deposits.map((deposit, at) => transferOf(contracts, deposit, account, orders[at], acrossOrder));
+  // A step this screen does not recognize may charge a fee too. An approval charges none, even one it cannot read.
+  const feesKnown = reads.every((read) => read && (read.kind !== 'unreadable' || read.what === 'approval'));
   const notices = transfers.flatMap((read) => read.notices);
   const approves = reads.flatMap((read, at) =>
     read?.kind === 'approve' ? [{ chainId: calls[at].chainId, read }] : []
@@ -101,6 +110,7 @@ export function readBridgeBatchWithUnread(
   return {
     batch: {
       transfer: deposits.length === 1 ? transfers[0].transfer : undefined,
+      fees: deposits.length > 1 && feesKnown ? feeTotal(transfers.map(({ fees }) => fees)) : undefined,
       steps,
       alerts: unreadableAlerts(reads),
       notices: [...new Set(notices)],

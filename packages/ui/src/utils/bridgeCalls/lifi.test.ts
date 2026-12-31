@@ -9,13 +9,15 @@ import {
   type Hex,
 } from 'viem';
 import { MAX_RELATIVE_TIME_SECONDS } from './across';
-import { BRIDGE_CHAINS } from './contracts';
+import { BRIDGE_CHAINS, JAW_FEE_RECIPIENT } from './contracts';
 import { PERMIT2_ADDRESS } from '../allowances';
 import { lifiBlocks, lifiSpender, readLifiCall } from './lifi';
 import {
   baseArbitrumAcrossMcp,
   baseArbitrumPolymerMcp,
+  baseProxyEip2612Multiple,
   baseProxyEip2612Single,
+  baseProxyPermit2Multiple,
   baseProxyPermit2Single,
   baseUsdcWethMcp,
   LIFI_BRIDGE_QUOTES,
@@ -95,9 +97,48 @@ describe('readLifiCall, on calls LI.FI returned for a swap', () => {
         send: amount(fixture.fromToken, fixture.fromAmount),
         receive: { kind: 'minimum', amount: amount(fixture.toToken, fixture.toAmountMin) },
         receiver: getAddress(fixture.receiver),
+        // Every quote pays 0.25% of what it pulls, in its forwardERC20Fees step.
+        fees: [amount(fixture.fromToken, fixture.fromAmount / 400n)],
       });
     }
   );
+
+  describe('given a fee step', () => {
+    const FOO = '0x3333333333333333333333333333333333333333';
+    const PAYEE = '0x1111111111111111111111111111111111111111';
+    const OTHER_PAYEE = '0x2222222222222222222222222222222222222222';
+    const feeStep = (distributions: { recipient: Hex; amount: bigint }[]) =>
+      encodeFunctionData({
+        abi: parseAbi([
+          'struct FeeDistribution { address recipient; uint256 amount; }',
+          'function forwardERC20Fees(address token, FeeDistribution[] distributions)',
+        ]),
+        args: [FOO, distributions],
+      });
+    const feesWith = (callData: Hex) => {
+      const data = route(([first, ...rest]) => ({ steps: [{ ...first, callData }, ...rest] }));
+      const read = readLifiCall(contracts, callOf(baseUsdcWethMcp, data));
+      return read?.kind === 'swap' ? read.fees : 'not a swap';
+    };
+    const fee = (amount: bigint) => ({ chainId: 8453, amount, token: { address: FOO, known: false } });
+
+    it('when it pays several, then it reads each one, the one to JAW too', () => {
+      const callData = feeStep([
+        { recipient: PAYEE, amount: 7n },
+        { recipient: JAW_FEE_RECIPIENT, amount: 8n },
+        { recipient: OTHER_PAYEE, amount: 9n },
+      ]);
+      expect(feesWith(callData)).toEqual([fee(7n), fee(8n), fee(9n)]);
+    });
+
+    it('when bytes follow its arguments, then the fee still reads', () => {
+      expect(feesWith(`${feeStep([{ recipient: PAYEE, amount: 7n }])}00`)).toEqual([fee(7n)]);
+    });
+
+    it('when its arguments do not decode, then the swap reads and its fees are unknown', () => {
+      expect(feesWith('0x332d746b')).toBeUndefined();
+    });
+  });
 
   it('given the single swap, then it reads the step it pulls even though the step is not marked', () => {
     const read = readLifiCall(contracts, callOf(baseUsdcWethMcp, single('swapTokensSingleV3ERC20ToERC20')));
@@ -299,6 +340,12 @@ describe('readLifiCall, on bridge calls LI.FI returned', () => {
         recipient: getAddress(f.receiver),
         refundTo: getAddress(f.receiver),
         receive: { kind: 'minimum', amount: { chainId: f.toChainId, token: { address: getAddress(f.toToken) } } },
+        // Both Polymer quotes send 100 USDC and carry the same two fees of the bridge.
+        fees: [f.fromAmount / 400n, ...(f.tool === 'polymer' ? [9_975n, 13_098n] : [])].map((amount) => ({
+          chainId: f.chainId,
+          amount,
+          token: { address: getAddress(f.fromToken) },
+        })),
       });
       const floor = read?.kind === 'deposit' ? read.receive.amount.amount : 0n;
       // Across pays LI.FI's own minimum to the unit; Polymer's quote nets an estimated CCTP fee, the call the most.
@@ -615,9 +662,17 @@ describe('readLifiCall, on calls sent through the Permit2Proxy on Base', () => {
     }
   );
 
-  it.each(LIFI_PROXY_SWAPS.map((f) => [f.source, f] as const))(
+  // What the forwardERC20Fees step of each transaction pays. The single swaps have no such step.
+  const PROXY_FEES = new Map<LifiQuoteFixture, bigint[]>([
+    [baseProxyEip2612Single, []],
+    [baseProxyEip2612Multiple, [27_000n]],
+    [baseProxyPermit2Single, []],
+    [baseProxyPermit2Multiple, [12_550n]],
+  ]);
+
+  it.each([...PROXY_FEES].map(([f, fees]) => [f.source, f, fees] as const))(
     'given %s without the builder code, then it reads what left the sender, the floor and the receiver',
-    (_, fixture) => {
+    (_, fixture, fees) => {
       const amount = (token: string, value: bigint) => ({
         chainId: fixture.chainId,
         amount: value,
@@ -630,6 +685,7 @@ describe('readLifiCall, on calls sent through the Permit2Proxy on Base', () => {
         send: amount(fixture.fromToken, fixture.fromAmount),
         receive: { kind: 'minimum', amount: amount(fixture.toToken, fixture.toAmountMin) },
         receiver: getAddress(fixture.receiver),
+        fees: fees.map((value) => amount(fixture.fromToken, value)),
       });
     }
   );
