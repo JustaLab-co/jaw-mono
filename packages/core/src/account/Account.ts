@@ -60,6 +60,7 @@ import {
     PermissionMismatchError,
     buildGrantPermissionCall,
     buildRevokePermissionCall,
+    feeRefillPermissions,
     NATIVE_TOKEN,
     type PermissionsDetail,
     type WalletGrantPermissionsResponse,
@@ -1239,12 +1240,18 @@ export class Account {
 
         // Build the permission call for gas estimation
         const permissionCall = buildGrantPermissionCall(smartAccount.address, spender, expiry, permissions);
+        const feeRefill = options?.feeRefill && feeRefillPermissions(spender, permissions, options.feeRefill);
+        const approveCalls = feeRefill
+            ? [permissionCall, buildGrantPermissionCall(smartAccount.address, spender, expiry, feeRefill)]
+            : [permissionCall];
 
         const paymaster = this.resolveEffectivePaymaster(paymasterUrlOverride, paymasterContextOverride);
 
         // The checker for each call's rule is made in this same batch, ahead of the approval that
         // names it, so the user still signs once. Checked here, before the prefund's reads.
-        const createCalls = ruleCreateCalls(permissions);
+        const createCalls = ruleCreateCalls({
+            calls: [...(permissions.calls ?? []), ...(feeRefill?.calls ?? [])],
+        });
         if (createCalls.length > 0) {
             const publicClient = createPublicClient({
                 chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
@@ -1267,7 +1274,7 @@ export class Account {
               })
             : null;
 
-        const calls = [...(prefundCall ? [prefundCall] : []), ...createCalls, permissionCall];
+        const calls = [...(prefundCall ? [prefundCall] : []), ...createCalls, ...approveCalls];
 
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer and
@@ -1290,7 +1297,7 @@ export class Account {
                 paymaster.url,
                 paymaster.context,
                 [...[approvalCall, prefundCall].filter((call) => call !== null), ...createCalls],
-                { note: options?.note }
+                { note: options?.note, ...(feeRefill && { feeRefill }) }
             );
         } catch (error) {
             throw await Account.typedFeeRefusal(error, paymaster.context);

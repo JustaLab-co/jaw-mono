@@ -44,6 +44,8 @@ export {
     type PermissionsDetail,
     type PaymasterServiceCapability,
     type RequestCapabilities,
+    type FeeRefillCapability,
+    type GrantedFeeRefill,
     type WalletGrantPermissionsRequest,
     type WalletGrantPermissionsResponse,
     type WalletGetPermissionsResponse,
@@ -54,6 +56,8 @@ export {
     getPermissionFromRelay,
     // The note a grant carries, as a host shows and stores it
     normalizePermissionNote,
+    // The permission for network fees a grant can carry, as a host shows and estimates it
+    feeRefillPermissions,
     // Permission call builders (for gas estimation)
     buildGrantPermissionCall,
     buildRevokePermissionCall,

@@ -1675,6 +1675,31 @@ describe('Account — ERC-20 paymaster approval', () => {
         expect(estimated.findIndex((c) => c.data?.startsWith('0x4afa25af'))).toBeGreaterThan(createAt);
     });
 
+    it('sizes the approval over both permissions when the grant asks for a fee permission', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+        vi.mocked(createPublicClient).mockReturnValue({
+            readContract: vi.fn().mockResolvedValue(0n),
+            getCode: vi.fn().mockResolvedValue('0x6080604052'),
+        } as never);
+        const account = await makeAccount(84532);
+
+        await account.grantPermissions(
+            9999999999,
+            '0x2222222222222222222222222222222222222222',
+            { spends: [{ token: USDC, allowance: '10000000', unit: 'day' }] },
+            undefined,
+            undefined,
+            undefined,
+            { feeRefill: { monthlyLimit: '1000000' } }
+        );
+
+        const estimated = prepareUserOperation.mock.calls[0][0].calls as Array<{ to: string; data?: string }>;
+        const approves = estimated.filter((c) => c.data?.startsWith('0x4afa25af'));
+        expect(approves).toHaveLength(2);
+        expect(estimated.slice(-3).map((c) => c.to)).toEqual([CALL_RULES_ADDRESS, approves[0].to, approves[1].to]);
+    });
+
     it('sizes a permission send over the permission-manager call, not the raw calls', async () => {
         const account = await makeAccount();
 

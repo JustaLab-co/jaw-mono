@@ -1597,6 +1597,44 @@ describe('AppSpecificSigner', () => {
             expect(mockUIHandler.request).not.toHaveBeenCalled();
         });
 
+        describe('Given a grant that asks for a fee permission', () => {
+            const TOKEN = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+            const REQUEST = {
+                expiry: 2_000_000_000,
+                spender: '0x2222222222222222222222222222222222222222',
+                permissions: { spends: [{ token: TOKEN, allowance: '5', unit: 'month' }] },
+                capabilities: { feeRefill: { monthlyLimit: '1000000' } },
+            };
+            const ask = (changes: object) =>
+                signer.request({ method: 'wallet_grantPermissions', params: [{ ...REQUEST, ...changes }] } as never);
+
+            it('When it is valid, Then the dialog gets the request as it was sent', async () => {
+                onBaseSepolia();
+                vi.mocked(mockUIHandler.request).mockResolvedValueOnce({ approved: true, data: {} } as never);
+
+                await ask({ chainId: '0x14a34' });
+
+                expect(vi.mocked(mockUIHandler.request).mock.calls[0][0]).toMatchObject({
+                    data: { chainId: 84532, permissions: REQUEST.permissions, capabilities: REQUEST.capabilities },
+                });
+            });
+
+            it.each<[string, object, string]>([
+                ['the limit is zero', { capabilities: { feeRefill: { monthlyLimit: '0' } } }, 'monthlyLimit'],
+                ['no ERC-20 is spent', { permissions: { calls: [RULE_CALL] } }, 'ERC-20'],
+                ['the spender is not an address', { spender: '0x22' }, 'spender'],
+                ['the chain has no call rules', { chainId: '0x1' }, 'not available on chain 1'],
+            ])('When %s, Then it is refused with -32602 and no dialog opens', async (_, changes, message) => {
+                onBaseSepolia();
+
+                await expect(ask({ chainId: '0x14a34', ...changes })).rejects.toMatchObject({
+                    code: -32602,
+                    message: expect.stringContaining(message),
+                });
+                expect(mockUIHandler.request).not.toHaveBeenCalled();
+            });
+        });
+
         // The grant screen names a call by its functionSignature, but the selector is what gets
         // signed. A pair that disagrees would show the user one function and grant another.
         it.each<[string, unknown, unknown]>([
