@@ -184,6 +184,13 @@ export function buildErc20PaymasterContext(estimate: TokenEstimate): {
 };
 
 // @public
+export function buildGrantCalls(account: Address_2, spender: Address_2, expiry: number, permissions: PermissionsDetail, options?: Pick<GrantPermissionsOptions, 'prefund' | 'feeRefill'>): Array<{
+    to: Address_2;
+    value?: bigint;
+    data: Hex;
+}>;
+
+// @public
 export function buildGrantPermissionCall(account: Address_2, spender: Address_2, expiry: number, permissions: PermissionsDetail): {
     to: Address_2;
     data: Hex;
