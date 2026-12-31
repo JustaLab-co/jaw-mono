@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// The real send, execute, grant and revoke screens when the ETH balance could not be read and the
-// bundler answers that it does not cover the fee: ETH is listed and cannot be picked.
+// The real send, execute, grant and revoke screens when the ETH balance could not be read: ETH pays
+// the fee only once its fee is estimated.
 import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chain, TokenEstimate } from '@jaw.id/core';
 import type { FeeTokenOption } from '@jaw.id/ui';
 
@@ -64,11 +64,12 @@ const PERMISSION = {
 };
 
 // The token list lands after the first estimate, as it does on a real network.
-let landTokens: () => void;
+let landTokens: (tokens: FeeTokenOption[]) => void;
 
 vi.mock('@jaw.id/ui', async (importActual) => ({
   ...(await importActual<typeof import('@jaw.id/ui')>()),
-  loadFeeTokenOptions: () => new Promise((resolve) => (landTokens = () => resolve(FEE_TOKENS))),
+  loadFeeTokenOptions: () => new Promise((resolve) => (landTokens = resolve)),
+  readTokenInfo: async () => ({ symbol: 'USDC', decimals: 6 }),
   useAssetPreview: () => ({ assetsOut: [], assetsIn: [], error: false, loading: false, simulated: true }),
   usePermissionExecution: ({ permissionId }: { permissionId?: string }) => ({
     onBehalfOf: permissionId ? OWNER : undefined,
@@ -129,12 +130,19 @@ async function flush() {
   for (let i = 0; i < 10; i++) await act(() => new Promise((r) => setTimeout(r, 0)));
 }
 
-/** Opens the screen, opens the fee token list and clicks ETH. Says whether ETH could be picked. */
-async function pickEth(screen: ReactElement) {
+const confirmButton = () =>
+  buttons().find((b) => /^(Confirm|Execute|Grant|Revoke|Insufficient Funds)$/.test(b.textContent?.trim() ?? ''));
+
+async function open(screen: ReactElement, tokens: FeeTokenOption[]) {
   await act(async () => root.render(screen));
   await flush();
-  landTokens();
+  landTokens(tokens);
   await flush();
+}
+
+/** Opens the screen, opens the fee token list and clicks ETH. Says whether ETH could be picked. */
+async function pickEth(screen: ReactElement) {
+  await open(screen, FEE_TOKENS);
   const picker = buttons().find((b) => /^(USDC|ETH)$/.test(b.textContent?.trim() ?? ''));
   await act(async () => picker?.click());
   await flush();
@@ -168,15 +176,55 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each(SCREENS)('%s: does not let the owner pick ETH that does not cover the fee', async (_name, screen) => {
-  account.calculateGasCost.mockRejectedValue(new Error("AA21 didn't pay prefund"));
+const FAILURES: [string, unknown][] = [
+  ['is short of the fee', new Error("AA21 didn't pay prefund")],
+  ['times out', new Error('The request took too long to respond.')],
+  ['reverts', { code: -32521, message: 'execution reverted' }],
+];
 
-  expect(await pickEth(screen)).toBe(false);
-  expect(document.body.textContent).toContain('Up to 0.05 USDC');
+describe.each(FAILURES)('when the ETH estimate %s', (_failure, error) => {
+  beforeEach(() => void account.calculateGasCost.mockRejectedValue(error));
+
+  it.each(SCREENS)('%s: ETH cannot be picked and USDC still pays', async (_name, screen) => {
+    expect(await pickEth(screen)).toBe(false);
+    expect(document.body.textContent).toContain('Up to 0.05 USDC');
+    expect(confirmButton()?.disabled).toBe(false);
+  });
+
+  it.each(SCREENS)('%s: cannot be confirmed with ETH alone', async (_name, screen) => {
+    await open(screen, [FEE_TOKENS[0]]);
+
+    expect(confirmButton()?.disabled).toBe(true);
+  });
 });
 
-it.each(SCREENS)('%s: keeps ETH on offer when the bundler accepts it', async (_name, screen) => {
-  account.calculateGasCost.mockResolvedValue('0.0002');
+describe('when the ETH estimate passes', () => {
+  beforeEach(() => void account.calculateGasCost.mockResolvedValue('0.0002'));
 
-  expect(await pickEth(screen)).toBe(true);
+  it.each(SCREENS)('%s: ETH can be picked', async (_name, screen) => {
+    expect(await pickEth(screen)).toBe(true);
+  });
+
+  it.each(SCREENS)('%s: can be confirmed with ETH alone', async (_name, screen) => {
+    await open(screen, [FEE_TOKENS[0]]);
+
+    expect(document.body.textContent).toContain('0.0002 ETH');
+    expect(confirmButton()?.disabled).toBe(false);
+  });
+});
+
+it.each(SCREENS)('%s: offers a retry when the ETH estimate times out', async (_name, screen) => {
+  account.calculateGasCost.mockRejectedValue(new Error('The request took too long to respond.'));
+  await open(screen, [FEE_TOKENS[0]]);
+  expect(document.body.textContent).toContain('Fee estimation failed');
+
+  account.calculateGasCost.mockResolvedValue('0.0002');
+  await act(async () =>
+    buttons()
+      .find((b) => b.textContent === 'Retry')
+      ?.click()
+  );
+  await flush();
+
+  expect(confirmButton()?.disabled).toBe(false);
 });

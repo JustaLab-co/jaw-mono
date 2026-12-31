@@ -557,9 +557,32 @@ describe('useGasEstimation with a coin balance that could not be read', () => {
     expect(blockNow()).toBe(block);
   });
 
-  it('offers the coin again once the bundler accepts it', async () => {
+  it.each([
+    ['times out', () => Promise.reject(new Error('The request took too long to respond.')), 'estimation-failed'],
+    ['reverts', () => Promise.reject({ code: -32521, message: 'execution reverted' }), 'will-fail'],
+    ['is short of the fee', short, 'funds'],
+  ])('blocks the coin as the only fee token when its estimate %s', async (_name, cost, block) => {
+    await mount(makeAccount(cost), [unreadEth]);
+
+    expect(coinNow()?.isSelectable).toBe(false);
+    expect(blockNow()).toBe(block);
+  });
+
+  it('stops offering the coin when the round fails before the estimate', async () => {
+    const account = makeAccount(async () => '0.0002');
+    account.getSmartAccountFor = () => Promise.reject(new Error('fetch failed'));
+    await mount(account, [unreadEth]);
+
+    expect(coinNow()?.isSelectable).toBe(false);
+    expect(blockNow()).toBe('estimation-failed');
+  });
+
+  it.each([
+    ['is short of the fee', short],
+    ['times out', () => Promise.reject(new Error('The request took too long to respond.'))],
+  ])('offers the coin again once an estimate that %s passes', async (_name, fail) => {
     erc20Mock.mockResolvedValue([usdcEstimate] as never);
-    const cost = vi.fn(short);
+    const cost = vi.fn(fail);
     await mount(makeAccount(cost), [unreadEth, token({})]);
     expect(coinNow()?.isSelectable).toBe(false);
 
@@ -568,6 +591,7 @@ describe('useGasEstimation with a coin balance that could not be read', () => {
     await settle();
 
     expect(coinNow()?.isSelectable).toBe(true);
+    expect(coinNow()?.estimationFailure).toBeUndefined();
   });
 
   it('keeps the coin on offer when the bundler accepts it', async () => {
