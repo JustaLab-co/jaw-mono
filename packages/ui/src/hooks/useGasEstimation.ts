@@ -643,7 +643,7 @@ export function useGasEstimation({
       const balance = await fetchTokenBalance(coin.address, owner, jawRpcUrl(chainId, apiKey), chainId);
       const read = { balance, balanceFormatted: formatUnits(balance, coin.decimals), isSelectable: balance > 0n };
       feeTokensRef.current = feeTokensRef.current.map((t) =>
-        t.balanceUnknown ? { ...t, ...read, balanceUnknown: undefined } : t
+        t === coin ? { ...t, ...read, balanceUnknown: undefined } : t
       );
       onFeeTokensUpdateRef.current?.(feeTokensRef.current);
     } catch (error) {
