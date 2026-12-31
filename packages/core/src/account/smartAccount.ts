@@ -28,6 +28,7 @@ import {
 } from './toJustanAccount.js';
 import { isDelegatedToImplementation } from './delegation.js';
 import { type AccountRecord, accountRecordFactoryData } from './accountRecord.js';
+import { contractLineOf } from './contracts.js';
 import { waitForOperationReceipt } from './userOperationReceipt.js';
 import { createPaymasterFunctions } from './paymaster.js';
 import {
@@ -73,6 +74,7 @@ import {
 } from 'viem/chains';
 import { PERMISSIONS_MANAGER_ADDRESS, FACTORY_ADDRESS, JAW_PROXY_URL } from '../constants.js';
 import { jawHttp } from '../utils/jawHttp.js';
+import { UnsupportedAccountVersionError } from '../errors/account.js';
 import { standardErrors } from '../errors/errors.js';
 import {
     getPermissionFromRelay,
@@ -673,6 +675,8 @@ export async function createSmartAccount(
     record?: AccountRecord
 ): Promise<SmartAccount> {
     if (record) {
+        // A v2 account is built with `toJawAccount`. ENGR-1911 picks between the two here.
+        if (contractLineOf(record.version) === 'v2') throw new UnsupportedAccountVersionError(record.version);
         const ownerBytes: Hex = account.type === 'webAuthn' ? account.publicKey : pad(account.address);
         const ownerIndex = await findOwnerIndex({
             address: record.address,
