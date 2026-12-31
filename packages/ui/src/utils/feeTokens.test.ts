@@ -156,11 +156,13 @@ describe('loadFeeTokenOptions', () => {
     expect(odd.balanceUnknown).toBeUndefined();
   });
 
-  it('keeps the coin on offer when its decimals are unknown', async () => {
-    const coin = { ...ether(1n), metadata: { decimals: 256, name: 'Ether', symbol: 'ETH' } };
+  it.each([256, 2 ** 200])('keeps the balance of a coin that reports %d decimals', async (decimals) => {
+    const coin = { ...ether(10n ** 18n), metadata: { decimals, name: 'Ether', symbol: 'ETH' } };
     vi.mocked(handleGetAssetsRequest).mockResolvedValue({ '0x2105': [coin] });
 
-    expect(await load()).toMatchObject([{ symbol: 'ETH', isNative: true, balanceUnknown: true, isSelectable: true }]);
+    const [eth] = await load();
+    expect(eth).toMatchObject({ symbol: 'ETH', balance: 10n ** 18n, balanceFormatted: '1', isSelectable: true });
+    expect(eth.balanceUnknown).toBeUndefined();
   });
 
   it('asks no quote for the native coin when its row carries an address', async () => {

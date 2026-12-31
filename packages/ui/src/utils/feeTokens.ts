@@ -181,13 +181,16 @@ export async function loadFeeTokenOptions(params: LoadFeeTokenOptionsParams): Pr
     if (!asset.metadata) return [];
     const address = asset.type === 'native' ? zeroAddress : asset.address;
     if (!address) return [];
-    const { symbol, decimals } = asset.metadata;
+    const { symbol } = asset.metadata;
     const token = { uid: `${params.chainId}:${address.toLowerCase()}`, symbol, address };
-    // Decimals over a uint8 are unknown, so the balance is too. The coin can still pay. An ERC-20
-    // can't, but it stays listed, since the screens take an empty list as nothing to check.
-    if (decimals > 255) {
-      return [{ ...option({ ...token, decimals: 0 }, 0n, asset.type === 'native'), balanceUnknown: true }];
+    // Decimals over a uint8 are unknown. The coin's fee is in wei, so it reads
+    // with 18. An ERC-20 can't pay, but it stays listed, since the screens take
+    // an empty list as nothing to check.
+    const known = asset.metadata.decimals <= 255;
+    if (!known && asset.type !== 'native') {
+      return [{ ...option({ ...token, decimals: 0 }, 0n), balanceUnknown: true }];
     }
+    const decimals = known ? asset.metadata.decimals : 18;
     return [option({ ...token, decimals }, BigInt(asset.balance))];
   });
 }
