@@ -1,9 +1,12 @@
 import {
     BaseError,
     RpcRequestError,
+    decodeFunctionData,
     encodeAbiParameters,
     encodeFunctionData,
+    erc20Abi,
     getAbiItem,
+    getAddress,
     hexToBigInt,
     isAddressEqual,
     keccak256,
@@ -17,11 +20,11 @@ import {
     type TransactionReceipt,
 } from 'viem';
 import { entryPoint08Abi, entryPoint08Address, type BundlerClient, type SmartAccount } from 'viem/account-abstraction';
-import { jawAccountAbi } from '../account/abi/jawAccount.js';
+import { jawAccountAbi, MODE_BATCH } from '../account/abi/jawAccount.js';
 import { isV2Account } from '../account/contracts.js';
 import { permissionModuleAbi } from '../account/abi/permissionModule.js';
 import { standardErrors } from '../errors/errors.js';
-import { permissionToContractFormat, type Permission } from './permissions.js';
+import { ANY_FN_SEL, ANY_TARGET, permissionToContractFormat, type Permission } from './permissions.js';
 
 /** The v2 permission struct, as the contract takes it. */
 export type Grant = ContractFunctionArgs<typeof permissionModuleAbi, 'pure', 'hashGrant'>[0];
@@ -260,4 +263,60 @@ export async function callGasFor(
         ...(stub ? { paymaster: { getPaymasterData: stub } } : {}),
     });
     return { callGasLimit: callGasLimit + extra };
+}
+
+/** A v2 permission as it is spent: the module checks `grant` against the hash the account stored under `grantId`. */
+export type StoredGrant = { account: Address; module: Address; grantId: Hex; grant: Grant };
+
+/** The one call a spender's account makes to run `calls` as the account that granted. */
+export function buildExecuteAsCall(
+    { account, module, grantId, grant }: StoredGrant,
+    calls: readonly SizedCall[]
+): { to: Address; value: bigint; data: Hex } {
+    const batch: SizedCall[] = [...calls, ...clearingCalls(grant, calls)];
+    const executions = batch.map(({ to, value = 0n, data = '0x' }) => ({
+        target: getAddress(to),
+        value,
+        callData: data,
+    }));
+    return {
+        to: getAddress(module),
+        value: 0n,
+        data: encodeFunctionData({
+            abi: permissionModuleAbi,
+            functionName: 'executeAs',
+            // The module takes batch mode only, also for one call.
+            args: [account, grantId, grant, MODE_BATCH, executions],
+        }),
+    };
+}
+
+const APPROVE = toFunctionSelector('approve(address,uint256)');
+
+/**
+ * `approve(spender, 0)` for each approval the batch leaves standing. The v1 manager resets them
+ * itself. The v2 module does not, and what is left would stay spendable after the permission ends.
+ */
+function clearingCalls(grant: Grant, calls: readonly SizedCall[]): Call[] {
+    const standing = new Map<string, Call>();
+    for (const { to, data = '0x' } of calls) {
+        if (data.slice(0, 10).toLowerCase() !== APPROVE) continue;
+        const [spender, amount] = decodeFunctionData({ abi: erc20Abi, data }).args as [Address, bigint];
+        const key = `${to}:${spender}`.toLowerCase();
+        standing.delete(key);
+        if (amount === 0n) continue;
+        const args = [spender, 0n] as const;
+        standing.set(key, { to, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args }) });
+    }
+    return [...standing.values()].filter(({ to }) => {
+        const checked = grant.calls.some(
+            ({ target, selector, checker }) =>
+                (isAddressEqual(target, to) || isAddressEqual(target, ANY_TARGET)) &&
+                [APPROVE, ANY_FN_SEL].includes(selector.toLowerCase() as Hex) &&
+                !isAddressEqual(checker, zeroAddress)
+        );
+        // A checker may refuse a zero amount, and one refused call reverts the batch.
+        if (checked) console.warn(`The approval on ${to} stays after this batch: its permission has a checker.`);
+        return !checked;
+    });
 }

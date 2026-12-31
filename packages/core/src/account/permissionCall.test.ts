@@ -9,10 +9,12 @@ import { createBundlerClient, entryPoint08Abi, entryPoint08Address, type SmartAc
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { contractId } from '../../testing/permissionId.js';
+import { permissionVectors, toGrant } from '../../testing/v2Vectors.js';
 import { restCall } from '../api/index.js';
 import { PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import { Account } from './Account.js';
 import { estimateErc20PaymasterCosts } from './erc20Paymaster.js';
+import { buildPermissionCall } from './permissionCall.js';
 import { createSmartAccount, estimateUserOpGasWithPermission, sendCallsWithPermission } from './smartAccount.js';
 
 vi.mock('../api/index.js', async (importOriginal) => ({
@@ -124,5 +126,15 @@ describe('the call that spends through a permission', () => {
         await expect(run()).rejects.toThrow();
         // The ERC-20 estimate puts the approval of the fee in front.
         expect((built[0] as unknown[]).at(-1)).toEqual(expected);
+    });
+});
+
+describe('buildPermissionCall', () => {
+    it('picks the contract by the permission', () => {
+        const { module, permissionIds, grants, calls: v2 } = permissionVectors;
+        const { account, calls: given, expected: data } = v2.executeAs;
+        const permission = { account, module, grantId: permissionIds[0].grantId, grant: toGrant(grants[0].grant) };
+        const batch = given.map((call) => ({ ...call, value: BigInt(call.value) }));
+        expect(buildPermissionCall(permission, batch)).toEqual({ to: module, value: 0n, data });
     });
 });

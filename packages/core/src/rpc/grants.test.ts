@@ -1,11 +1,15 @@
 /** v2 permission encoding and ids, against `cast` and the deployed module's `hashGrant` (vectors/README.md). */
 import {
     concat,
+    decodeErrorResult,
+    decodeFunctionData,
     encodeAbiParameters,
     encodeErrorResult,
+    erc20Abi,
     encodeEventTopics,
     encodeFunctionData,
     getAbiItem,
+    getAddress,
     http,
     slice,
     zeroAddress,
@@ -15,11 +19,12 @@ import {
 } from 'viem';
 import { createBundlerClient, entryPoint08Address } from 'viem/account-abstraction';
 import { baseSepolia } from 'viem/chains';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountVectors, permissionVectors, toGrant, toPermission } from '../../testing/v2Vectors.js';
 import { jawAccountAbi } from '../account/abi/jawAccount.js';
 import { permissionModuleAbi } from '../account/abi/permissionModule.js';
 import {
+    buildExecuteAsCall,
     buildGrantCall,
     buildRevokeCall,
     extraCallGas,
@@ -321,5 +326,101 @@ describe('revoke', () => {
         it('adds nothing for a v1 account', () => {
             expect(extraCallGas({ address: ACCOUNT } as never, [revoke])).toBe(0n);
         });
+    });
+});
+
+describe('buildExecuteAsCall', () => {
+    const { module, calls, permissionIds: ids } = permissionVectors;
+    const { account, calls: given, expected } = calls.executeAs;
+    const stored = { account, module, grantId: ids[0].grantId, grant: toGrant(grants[0].grant) };
+    const TOKEN = grants[0].grant.calls[0].target;
+    const [A, B]: Address[] = [`0x${'aa'.repeat(20)}`, `0x${'bb'.repeat(20)}`];
+
+    const approve = (spender: Address, amount: bigint, to = TOKEN) => ({
+        to,
+        data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] }),
+    });
+    /** What the module is asked to run, for a permission with these call rules. */
+    const run = (batch: Array<{ to: Address; data?: Hex }>, rules: Partial<Grant['calls'][number]>[] = [{}]) => {
+        const grant = {
+            ...stored.grant,
+            calls: rules.map((rule) => ({ ...stored.grant.calls[0], selector: '0x095ea7b3' as Hex, ...rule })),
+        };
+        const { args } = decodeFunctionData({
+            abi: permissionModuleAbi,
+            data: buildExecuteAsCall({ ...stored, grant }, batch).data,
+        });
+        return (args as unknown as [unknown, unknown, unknown, Hex, { target: Address; callData: Hex }[]])[4].map(
+            ({ target, callData }) => ({ to: target, data: callData })
+        );
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it('gives the executeAs calldata, to the module', () => {
+        const batch = given.map((call) => ({ ...call, value: BigInt(call.value) }));
+        expect(buildExecuteAsCall(stored, batch)).toEqual({ to: module, value: 0n, data: expected });
+    });
+
+    it('uses batch mode for one call too', () => {
+        const { args } = decodeFunctionData({
+            abi: permissionModuleAbi,
+            data: buildExecuteAsCall(stored, [{ to: A }]).data,
+        });
+        expect(args![3]).toBe(`0x01${'00'.repeat(31)}`);
+    });
+
+    it('clears an approval at the end of the batch', () => {
+        const use = { to: B, data: '0x12345678' as Hex };
+        expect(run([approve(A, 100n), use])).toEqual([approve(A, 100n), use, approve(A, 0n)].map(checksummed));
+    });
+
+    it('clears each token and spender once, and none the batch cleared itself', () => {
+        const batch = [approve(A, 1n), approve(A, 2n), approve(B, 3n), approve(B, 0n), approve(A, 4n, module)];
+        const added = run(batch).slice(batch.length);
+        expect(added).toEqual([approve(A, 0n), approve(A, 0n, module)].map(checksummed));
+    });
+
+    it('clears an approval made again after it was cleared', () => {
+        expect(run([approve(A, 1n), approve(A, 0n), approve(A, 5n)])).toHaveLength(4);
+    });
+
+    it.each([
+        ['on approve', { checker: B }],
+        ['on every function of the token', { checker: B, selector: '0x32323232' as Hex }],
+        ['on every contract', { checker: B, target: `0x${'32'.repeat(20)}` as Address }],
+    ])('leaves the approval, and warns, when there is a checker %s', (_, rule) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        expect(run([approve(A, 1n)], [{}, rule])).toHaveLength(1);
+        expect(warn).toHaveBeenCalledOnce();
+    });
+
+    it('clears it when the checker is on another function or contract', () => {
+        const rules = [{}, { checker: B, selector: '0xa9059cbb' as Hex }, { checker: B, target: A }];
+        expect(run([approve(A, 1n)], rules)).toHaveLength(2);
+    });
+
+    const checksummed = ({ to, data }: { to: Address; data: Hex }) => ({ to: getAddress(to), data });
+});
+
+describe('the errors of a refused spend', () => {
+    // Name and selector from `cast sig` against the contract source.
+    it.each([
+        ['JawPermissionModule_CallNotAllowed', '0x845c3ea9'],
+        ['JawPermissionModule_SpendNotAllowed', '0x82d0e730'],
+        ['JawPermissionModule_BalanceNotReadable', '0xe2bd01d4'],
+        ['JawPermissionModule_OutsideGrantWindow', '0x2ca71c2d'],
+        ['JawPermissionModule_GrantNotActive', '0xbcbe7332'],
+        ['JawPermissionModule_GrantNotStored', '0x46cd2de7'],
+        ['JawPermissionModule_NotGrantee', '0x53b1c847'],
+        ['JawPermissionModule_NoCalls', '0xa1aad385'],
+    ] as const)('reads %s', (errorName, selector) => {
+        const abi = permissionModuleAbi.filter((item) => item.type === 'error' && item.name === errorName);
+        const [{ inputs }] = abi as unknown as [{ inputs: { type: string }[] }];
+        const args = inputs.map(({ type }) =>
+            type === 'uint256' ? 1n : type === 'address' ? ACCOUNT : permissionVectors.grants[0].hash
+        );
+        const data = encodeErrorResult({ abi: permissionModuleAbi, errorName, args } as never);
+        expect(data.slice(0, 10)).toBe(selector);
+        expect(decodeErrorResult({ abi: permissionModuleAbi, data }).errorName).toBe(errorName);
     });
 });
