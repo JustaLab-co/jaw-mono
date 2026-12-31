@@ -19,3 +19,14 @@ export const accountVectors = read('v2-account') as {
 };
 
 export const RECIPE: AccountRecipeV3 = { ...accountVectors.recipe, version: 3, nonce: 0n };
+
+export const signatureVectors = read('v2-signatures') as {
+  testKeys: { passkey: Hex; address: Hex };
+  operations: Array<{
+    description: string;
+    owner: 'passkey' | 'address';
+    ownerIndex: number;
+    hash: Hex;
+    expected: Hex;
+  }>;
+};

@@ -1,4 +1,5 @@
 import type { Address, Hex } from 'viem';
+import type { SmartAccount } from 'viem/account-abstraction';
 import { UnsupportedAccountVersionError } from '../errors/account.js';
 
 /** The contracts an account is on. Not the version of its record: a v2 account has record version 3. */
@@ -35,4 +36,12 @@ export function contractLineOf(version: number): ContractLine {
     if (version === 1) return 'v1';
     if (version === 3) return 'v2';
     throw new UnsupportedAccountVersionError(version);
+}
+
+/** What `toJawAccount` returns. */
+export type JawSmartAccount = SmartAccount & { contractLine: 'v2' };
+
+/** An account with no `contractLine` is v1, so one built with `toJustanAccount` keeps working. */
+export function isV2Account(account: SmartAccount): account is JawSmartAccount {
+    return (account as Partial<JawSmartAccount>).contractLine === 'v2';
 }
