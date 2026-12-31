@@ -535,6 +535,54 @@ describe('useGasEstimation fee-token selection', () => {
   });
 });
 
+describe('useGasEstimation with a coin balance that could not be read', () => {
+  const unreadEth = { ...nativeEth(0n), isSelectable: true, balanceUnknown: true };
+  const short = () => Promise.reject(new Error("AA21 didn't pay prefund"));
+  const coinNow = () => tokensNow.find((t) => t.isNative);
+
+  it.each([
+    ['another token can pay', () => erc20Mock.mockResolvedValue([usdcEstimate] as never), 'USDC', null],
+    [
+      'no other token can pay',
+      () => erc20Mock.mockRejectedValue(new Error('quote down')),
+      undefined,
+      'estimation-failed',
+    ],
+  ])('stops offering the coin the bundler finds short when %s', async (_name, setUp, selected, block) => {
+    setUp();
+    await mount(makeAccount(short), [unreadEth, token({})]);
+
+    expect(coinNow()?.isSelectable).toBe(false);
+    expect(hook.selectedFeeToken?.symbol).toBe(selected);
+    expect(blockNow()).toBe(block);
+  });
+
+  it('offers the coin again once the bundler accepts it', async () => {
+    erc20Mock.mockResolvedValue([usdcEstimate] as never);
+    const cost = vi.fn(short);
+    await mount(makeAccount(cost), [unreadEth, token({})]);
+    expect(coinNow()?.isSelectable).toBe(false);
+
+    cost.mockResolvedValue('0.0002' as never);
+    await act(async () => hook.refetch());
+    await settle();
+
+    expect(coinNow()?.isSelectable).toBe(true);
+  });
+
+  it('keeps the coin on offer when the bundler accepts it', async () => {
+    erc20Mock.mockResolvedValue([]);
+    await mount(
+      makeAccount(async () => '0.0002'),
+      [unreadEth]
+    );
+
+    expect(coinNow()?.isSelectable).toBe(true);
+    expect(hook.selectedFeeToken?.symbol).toBe('ETH');
+    expect(blockNow()).toBeNull();
+  });
+});
+
 // What each fee token says after a round, for every way the ERC-20 leg can end. The dialog
 // derives its block reason from these fields, so a stale or misplaced one changes the banner.
 describe('useGasEstimation fee-token outcome per ERC-20 result', () => {

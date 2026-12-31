@@ -518,8 +518,14 @@ export function useGasEstimation({
         return;
       }
 
+      const ethInsufficientFunds = ethResult.status === 'rejected' && isPrefundError(ethResult.reason);
+      // With no balance to read, the bundler's answer says whether the coin can pay.
+      const offeredTokens = currentFeeTokens.map((token) =>
+        token.balanceUnknown ? { ...token, isSelectable: !ethInsufficientFunds } : token
+      );
+
       // Process ERC-20 results first (so we have updated feeTokens for decision making)
-      let updatedFeeTokens = [...currentFeeTokens];
+      let updatedFeeTokens = [...offeredTokens];
       let erc20Estimates: TokenEstimate[] = [];
 
       if (erc20Result.status === 'fulfilled') {
@@ -527,7 +533,7 @@ export function useGasEstimation({
         setTokenEstimates(erc20Estimates);
 
         // Update feeTokens with the estimated costs and selectability
-        updatedFeeTokens = withRefusals(currentFeeTokens, refused).map((token) => {
+        updatedFeeTokens = withRefusals(offeredTokens, refused).map((token) => {
           if (token.isNative || refused.has(token.address.toLowerCase())) return token;
 
           const estimate = erc20Estimates.find((e) => e.tokenAddress.toLowerCase() === token.address.toLowerCase());
@@ -562,7 +568,7 @@ export function useGasEstimation({
         if (isInsufficientBalance) {
           // This is an expected case - user doesn't have enough ERC-20 tokens
           // Don't log as error, just mark tokens as insufficient
-          const marked = currentFeeTokens.map((token) => {
+          const marked = offeredTokens.map((token) => {
             if (token.isNative) return token;
 
             if (token.balance === 0n) return unpriced(token);
@@ -581,14 +587,13 @@ export function useGasEstimation({
         } else {
           // Unexpected error - log it and show estimation failed
           console.error('[useGasEstimation] ERC-20 estimation failed:', erc20Result.reason);
-          updatedFeeTokens = withRefusals(markEstimationFailed(currentFeeTokens, erc20Result.reason), refused);
+          updatedFeeTokens = withRefusals(markEstimationFailed(offeredTokens, erc20Result.reason), refused);
         }
         onFeeTokensUpdateRef.current?.(updatedFeeTokens);
       }
 
       // Process ETH result
       const ethSuccess = ethResult.status === 'fulfilled';
-      const ethInsufficientFunds = ethResult.status === 'rejected' && isPrefundError(ethResult.reason);
 
       if (ethSuccess) {
         ethEstimatedForRef.current = ethInputsKey;
