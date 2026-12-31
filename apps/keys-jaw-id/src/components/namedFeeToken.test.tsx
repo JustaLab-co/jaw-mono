@@ -16,9 +16,16 @@ type DialogProps = {
   feeTokens: { address: string }[];
   gasFeeLoading: boolean;
   gasEstimationError: string;
+  onRetryEstimation: () => void;
 };
 let dialog: DialogProps | undefined;
-let estimate: { gasFeeLoading: boolean; estimatingTokenCosts: boolean; isPayingWithErc20: boolean };
+let estimate: {
+  gasFeeLoading: boolean;
+  estimatingTokenCosts: boolean;
+  isPayingWithErc20: boolean;
+  gasEstimationError: string;
+};
+const refetch = vi.fn();
 let accountLoading: boolean;
 /** The reads of a named token, in order, each settled by the test. */
 let reads: { token: string; account: string; answer: () => Promise<void>; fail: () => Promise<void> }[];
@@ -36,11 +43,10 @@ vi.mock('@jaw.id/ui', async (importActual) => {
     usePermissionExecution: () => ({}),
     useGasEstimation: () => ({
       gasFee: '',
-      gasEstimationError: '',
       tokenEstimates: [],
       selectedFeeToken: null,
       setSelectedFeeToken: () => undefined,
-      refetch: () => undefined,
+      refetch,
       markFeeRefused: () => false,
       ...estimate,
     }),
@@ -113,7 +119,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', () => Promise.reject(new Error('offline')));
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   dialog = undefined;
-  estimate = { gasFeeLoading: false, estimatingTokenCosts: false, isPayingWithErc20: false };
+  estimate = { gasFeeLoading: false, estimatingTokenCosts: false, isPayingWithErc20: false, gasEstimationError: '' };
+  refetch.mockClear();
   accountLoading = false;
   reads = [];
   root = createRoot(document.createElement('div'));
@@ -165,6 +172,47 @@ describe.each([
 
     await reads[0].fail();
     expect(dialog).toMatchObject({ gasFeeLoading: false, gasEstimationError: FEE_TOKEN_UNREAD_ERROR });
+  });
+
+  it('says the estimate failed when the token was read and does not pay', async () => {
+    await render(screen(naming(EURC)));
+    await reads[0].answer();
+    expect(dialog!.gasEstimationError).toBe('Failed to estimate gas');
+
+    estimate.isPayingWithErc20 = true;
+    await render(screen(naming(EURC)));
+    expect(dialog!.gasEstimationError).toBe('');
+  });
+
+  it('shows the error of the estimate, and none of its own, when no token is named', async () => {
+    await render(screen(PLAIN));
+    expect(dialog).toMatchObject({ feeTokens: [], gasEstimationError: '' });
+
+    estimate.gasEstimationError = 'Insufficient funds';
+    await render(screen(PLAIN));
+    expect(dialog!.gasEstimationError).toBe('Insufficient funds');
+  });
+
+  it('keeps the error of the estimate when the named token was read', async () => {
+    estimate.gasEstimationError = 'Insufficient funds';
+    await render(screen(naming(EURC)));
+    await reads[0].answer();
+    expect(dialog!.gasEstimationError).toBe('Insufficient funds');
+  });
+
+  it('Retry reads the token again when it could not be read, and estimates again otherwise', async () => {
+    await render(screen(naming(EURC)));
+    for (const attempt of [0, 1]) {
+      await reads[attempt].fail();
+      await act(async () => dialog!.onRetryEstimation());
+      expect(reads).toHaveLength(attempt + 2);
+    }
+    expect(refetch).not.toHaveBeenCalled();
+
+    await reads[2].answer();
+    await act(async () => dialog!.onRetryEstimation());
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(reads).toHaveLength(3);
   });
 
   it('shows the token named last, whatever the order of the answers', async () => {
