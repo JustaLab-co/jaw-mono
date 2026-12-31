@@ -5,9 +5,13 @@ import {
     encodeFunctionData,
     getAddress,
     getContractAddress,
+    hexToBigInt,
     keccak256,
     pad,
+    zeroAddress,
 } from 'viem';
+import { jawAccountFactoryAbi } from './abi/jawAccount.js';
+import { ACCOUNT_RECIPE_V3, type AccountRecipeV3, contractLineOf } from './contracts.js';
 import { factoryAbi } from './toJustanAccount.js';
 
 /**
@@ -65,6 +69,32 @@ export function deriveAccountRecordV1(publicKey: Hex): AccountRecord {
     return { address, version, factory, owners, nonce: nonce.toString() };
 }
 
+/** Whether the owner validator can check a signature of it: a 64-byte public key or a padded address. */
+export const isOwnerBytes = (bytes: Hex): boolean =>
+    /^0x([0-9a-f]{128}|0{24}[0-9a-f]{40})$/i.test(bytes) && hexToBigInt(bytes) > 0n;
+
+/**
+ * The record of a v2 account. Its only owner is `ownerBytes`: a passkey's 64-byte public key, or an
+ * address padded to 32 bytes. Unlike v1, the permission manager is not an owner.
+ */
+export function deriveAccountRecordV3(ownerBytes: Hex, recipe: AccountRecipeV3 = ACCOUNT_RECIPE_V3): AccountRecord {
+    // The factory refuses 32 bytes that are not an address, but its getAddress still answers for them.
+    if (!isOwnerBytes(ownerBytes)) {
+        throw new Error('The owner of a v2 account must be a 64-byte public key or an address padded to 32 bytes');
+    }
+    const { version, factory, initCodeHash, nonce } = recipe;
+    const owners: Hex[] = [ownerBytes.toLowerCase() as Hex];
+    const salt = keccak256(encodeAbiParameters([{ type: 'bytes[]' }, { type: 'uint256' }], [owners, nonce]));
+    const address = getContractAddress({ opcode: 'CREATE2', from: factory, salt, bytecodeHash: initCodeHash });
+
+    return { address, version, factory, owners, nonce: nonce.toString() };
+}
+
+/** The record `ownerBytes` creates with the recipe of `version`. Throws for a version this SDK has no recipe for. */
+export function deriveAccountRecord(version: number, ownerBytes: Hex): AccountRecord {
+    return contractLineOf(version) === 'v2' ? deriveAccountRecordV3(ownerBytes) : deriveAccountRecordV1(ownerBytes);
+}
+
 /**
  * Whether `record` is exactly the v1 record of `publicKey`. Recomputing the
  * address from the record's own owners is not enough: owners
@@ -117,6 +147,14 @@ export function resolveAccountRecord(stored: AccountRecord | undefined, publicKe
 
 /** The `createAccount` calldata that deploys the account `record` describes. */
 export function accountRecordFactoryData(record: AccountRecord): Hex {
+    if (contractLineOf(record.version) === 'v2') {
+        // The last two upgrade the account as it is created. The SDK never does.
+        return encodeFunctionData({
+            abi: jawAccountFactoryAbi,
+            functionName: 'createAccount',
+            args: [record.owners, BigInt(record.nonce), zeroAddress, '0x'],
+        });
+    }
     return encodeFunctionData({
         abi: factoryAbi,
         functionName: 'createAccount',
