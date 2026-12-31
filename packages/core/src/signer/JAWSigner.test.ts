@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Address } from 'viem';
 
-import { JAWSigner } from './JAWSigner.js';
+import { JAWSigner, type NormalizedSigningParams } from './JAWSigner.js';
 import { sdkstore } from '../store/index.js';
 import { SDK_VERSION } from '../sdk-info.js';
 import { logSignature } from '../analytics/index.js';
@@ -450,5 +450,29 @@ describe('JAWSigner typed-data validation dispatch', () => {
         await expect(signer.request({ method: 'personal_sign', params: ['0xdeadbeef', ACCOUNT] })).resolves.toBe(
             '0xsignature'
         );
+    });
+});
+
+describe('JAWSigner checked params', () => {
+    class CheckedTestSigner extends TestSigner {
+        protected override async handleSigningRequest(
+            _request: RequestArguments,
+            normalized?: NormalizedSigningParams
+        ): Promise<unknown> {
+            return normalized;
+        }
+    }
+
+    it.each([
+        ['wallet_sendCalls', { version: '1.0', calls: [{ to: ACCOUNT, value: '10' }] }, { calls: [{ value: '0xa' }] }],
+        ['eth_sendTransaction', { to: ACCOUNT, value: '10' }, { value: '0xa' }],
+    ])('hands the signing path the checked params of a %s under its method', async (method, params, checked) => {
+        seedSession({ accounts: [ACCOUNT], connectedAt: Date.now() });
+        const signer = new CheckedTestSigner({
+            metadata: { name: 'test', defaultChainId: 1 } as never,
+            callback: null,
+        });
+
+        await expect(signer.request({ method, params: [params] })).resolves.toMatchObject({ method, params: checked });
     });
 });

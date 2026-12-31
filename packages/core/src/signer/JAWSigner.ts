@@ -43,6 +43,7 @@ import {
 } from '../rpc/index.js';
 import { fetchRPCRequest, ensureIntNumber, hexStringFromNumber } from '../utils/index.js';
 import { withoutApiKey } from '../utils/redact.js';
+import { refuseMixedBridge } from './mixedBridge.js';
 import { clearSignerType } from './signerStorage.js';
 
 type ConstructorOptions = {
@@ -140,7 +141,8 @@ export abstract class JAWSigner implements Signer {
      * never affects the signing flow.
      */
     private async dispatchSigningRequest(request: RequestArguments): Promise<unknown> {
-        const normalized = await this.validateSigningRequest(request);
+        // No await in between: a chain switch there would move the request to a chain nobody checked.
+        const normalized = this.validateSigningRequest(request);
         const result = await this.handleSigningRequest(request, normalized);
         try {
             this.reportSignature(request);
@@ -183,7 +185,7 @@ export abstract class JAWSigner implements Signer {
         }
     }
 
-    private async validateSigningRequest(request: RequestArguments): Promise<NormalizedSigningParams | undefined> {
+    private validateSigningRequest(request: RequestArguments): NormalizedSigningParams | undefined {
         switch (request.method) {
             case 'eth_signTypedData_v4':
                 assertSignableTypedData((request.params as unknown[] | undefined)?.[1]);
@@ -199,11 +201,17 @@ export abstract class JAWSigner implements Signer {
                 return undefined;
             }
 
-            case 'wallet_sendCalls':
-                return { method: 'wallet_sendCalls', params: normalizeSendCallsParams(request.params) };
+            case 'wallet_sendCalls': {
+                const params = normalizeSendCallsParams(request.params);
+                refuseMixedBridge(this.chainToSend(params.chainId).id, params.calls);
+                return { method: 'wallet_sendCalls', params };
+            }
 
-            case 'eth_sendTransaction':
-                return { method: 'eth_sendTransaction', params: normalizeSendTransactionParams(request.params) };
+            case 'eth_sendTransaction': {
+                const params = normalizeSendTransactionParams(request.params);
+                refuseMixedBridge(this.chainToSend(params.chainId).id, [params]);
+                return { method: 'eth_sendTransaction', params };
+            }
 
             // A call checker is part of the permission the user signs, and the screen names a call by
             // its functionSignature while the selector is what gets signed. So a malformed checker, or
@@ -710,6 +718,11 @@ export abstract class JAWSigner implements Signer {
 
         // If nothing found, return current chain object (may be incomplete)
         return this.chain;
+    }
+
+    /** The chain a request goes out on. */
+    protected chainToSend(chainIdHex?: string): SDKChain {
+        return this.resolveChain(chainIdHex);
     }
 
     /**

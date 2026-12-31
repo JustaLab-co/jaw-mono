@@ -100,7 +100,7 @@ export class CrossPlatformSigner extends JAWSigner {
         request: RequestArguments,
         normalized?: NormalizedSigningParams
     ): Promise<unknown> {
-        let resolvedChain: SDKChain | undefined;
+        let resolvedChain: SDKChain;
 
         // The transforms below return a new request object, so read the
         // correlation id (keyed on object identity) from the original.
@@ -134,13 +134,15 @@ export class CrossPlatformSigner extends JAWSigner {
                 );
             }
         } else {
-            // For other methods, resolve chain from request params if present
-            resolvedChain = this.resolveChainFromRequest(processedRequest);
+            // Resolved before the wait for the window, so a chain switch meanwhile does not move
+            // the request to another network.
+            resolvedChain = this.resolveChainFromRequest(processedRequest) ?? this.chainToSend();
         }
 
         const callRulesDeployed =
             normalized?.method === 'wallet_grantPermissions' ? normalized.callRulesDeployed : undefined;
-        return this.sendRequestToPopup(processedRequest, resolvedChain, false, correlationId, callRulesDeployed);
+        // A copy, so a later change to the stored chain does not reach a request already waiting.
+        return this.sendRequestToPopup(processedRequest, { ...resolvedChain }, false, correlationId, callRulesDeployed);
     }
 
     /**
@@ -184,6 +186,12 @@ export class CrossPlatformSigner extends JAWSigner {
         return undefined;
     }
 
+    /** The popup is sent the connected chain even when it is not configured. */
+    protected override chainToSend(chainIdHex?: string): SDKChain {
+        if (chainIdHex) return this.resolveChain(chainIdHex);
+        return store.getState().chains?.find((c) => c.id === this.chain.id) ?? this.chain;
+    }
+
     override async cleanup(): Promise<void> {
         await this.keyManager.clear();
         await super.cleanup();
@@ -191,7 +199,7 @@ export class CrossPlatformSigner extends JAWSigner {
 
     private async sendRequestToPopup(
         request: RequestArguments,
-        overrideChain?: SDKChain,
+        chain: SDKChain,
         isReconnectRetry = false,
         /**
          * Correlation id of the caller's original request. Passed explicitly
@@ -225,7 +233,7 @@ export class CrossPlatformSigner extends JAWSigner {
         }
 
         try {
-            const response = await this.sendEncryptedRequest(request, overrideChain, correlationId);
+            const response = await this.sendEncryptedRequest(request, chain, correlationId);
             const decrypted = await this.decryptResponseMessage(response);
 
             return this.handleResponse(request, decrypted);
@@ -241,7 +249,7 @@ export class CrossPlatformSigner extends JAWSigner {
                 // second caller doesn't fire its own (its forced-iframe flag
                 // would already be consumed and route the handshake to a popup).
                 await this.ensureReconnected();
-                return this.sendRequestToPopup(request, overrideChain, true, correlationId);
+                return this.sendRequestToPopup(request, chain, true, correlationId);
             }
             throw error;
         }
@@ -305,7 +313,7 @@ export class CrossPlatformSigner extends JAWSigner {
 
     private async sendEncryptedRequest(
         request: RequestArguments,
-        overrideChain?: SDKChain,
+        chain: SDKChain,
         /** Falls back to the request's own id when the caller didn't thread one. */
         callerCorrelationId?: string
     ): Promise<RPCResponseMessage> {
@@ -314,19 +322,10 @@ export class CrossPlatformSigner extends JAWSigner {
             throw standardErrors.provider.unauthorized('No shared secret found when encrypting request');
         }
 
-        // Use override chain if provided, otherwise use current chain
-        let chain: SDKChain;
-        if (overrideChain) {
-            chain = overrideChain;
-        } else {
-            const chains = store.getState().chains;
-            chain = chains?.find((c) => c.id === this.chain.id) ?? this.chain;
-        }
-
         const encrypted = await encryptContent(
             {
                 action: request,
-                chain: chain,
+                chain,
             },
             sharedSecret
         );
