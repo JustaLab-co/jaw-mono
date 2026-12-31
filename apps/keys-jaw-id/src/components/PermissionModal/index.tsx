@@ -17,6 +17,7 @@ import {
   storedPermissionNote,
   useGrantNote,
   grantOptions,
+  useGrantFeeRefill,
   isPasskeyCancel,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -249,6 +250,7 @@ export const PermissionModal = ({
         // permission does not bring it back.
         prefundSpender: grantParams.capabilities?.prefundSpender === true,
         swapDestination: swapDestinationOf(grantParams.capabilities?.swapDestination),
+        feeRefill: grantParams.capabilities?.feeRefill,
       };
     } else {
       const params = permissionRequest.params as WalletRevokePermissionsRequest['params'];
@@ -291,6 +293,15 @@ export const PermissionModal = ({
         : undefined,
     [permissionDetails]
   );
+  const feeRefillRequest =
+    permissionDetails && 'feeRefill' in permissionDetails ? permissionDetails.feeRefill : undefined;
+  const feeRefill = useGrantFeeRefill(
+    permissionDetails && 'spender' in permissionDetails ? permissionDetails.spender : undefined,
+    grantPermissionsDetail,
+    feeRefillRequest,
+    (reason) => onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams)
+  );
+
   const { quote: prefundQuote, loading: prefundLoading } = useSpenderPrefund({
     account,
     enabled:
@@ -444,8 +455,8 @@ export const PermissionModal = ({
   }, [mode, fetchedPermissionData, permissionDetails]);
 
   // Format spend permissions with token info
-  const formattedSpends = useMemo(() => {
-    return spendsData.map((spend: any) => {
+  const [formattedSpends, formattedFeeRefill] = useMemo(() => {
+    const format = (spend: any) => {
       const tokenAddress = spend.token;
       // No symbol until it resolves — a placeholder here would label every token "ETH". Only a
       // native token has decimals knowable without a read.
@@ -475,8 +486,9 @@ export const PermissionModal = ({
         duration,
         limit,
       };
-    });
-  }, [spendsData, tokenInfoMap, mode]);
+    };
+    return [spendsData.map(format), feeRefill.spend && format(feeRefill.spend)];
+  }, [spendsData, feeRefill.spend, tokenInfoMap, mode]);
 
   // Format call permissions
   // Signatures resolve asynchronously — an unresolved selector renders as raw hex, then upgrades.
@@ -747,7 +759,7 @@ export const PermissionModal = ({
           computedPaymasterUrl,
           computedPaymasterContext,
           permissionDetails.address,
-          grantOptions(prefund, grantNote.note)
+          grantOptions(prefund, grantNote.note, permissionDetails.feeRefill)
         );
 
         console.log('Permissions granted:', result);
@@ -825,7 +837,7 @@ export const PermissionModal = ({
   }, [isProcessing, onError, setSelectedFeeToken]);
 
   // Refused on open above; nothing to show.
-  if (grantNote.refusal !== undefined) return null;
+  if (grantNote.refusal !== undefined || feeRefill.refusal !== undefined) return null;
 
   // Don't render if no permission details
   if (!permissionDetails || swapDestination === null) {
@@ -853,6 +865,7 @@ export const PermissionModal = ({
       spends={formattedSpends}
       prefund={mode === 'grant' ? prefundDisplay : undefined}
       prefundLoading={mode === 'grant' && prefundLoading}
+      feeRefill={formattedFeeRefill}
       swapDestination={swapDestination ?? undefined}
       tokenMeta={tokenInfoMap}
       calls={formattedCalls}

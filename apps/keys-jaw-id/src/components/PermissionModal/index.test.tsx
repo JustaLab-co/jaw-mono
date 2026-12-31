@@ -17,6 +17,8 @@ type DialogProps = {
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
+  spends?: object[];
+  feeRefill?: object;
   spenderAddress?: string;
   isSuccess?: boolean;
 };
@@ -24,10 +26,18 @@ let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
 /** The calls the screen last estimated the fee over. */
 let estimatedCalls: Array<{ to: string; data?: string }> = [];
+/** What a token contract answers, or null when it can't be read. */
+let tokenReads: Record<string, unknown> | null = null;
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
   return {
     ...actual,
+    getPublicClient: () => ({
+      readContract: async ({ functionName }: { functionName: string }) => {
+        if (!tokenReads) throw new Error('offline');
+        return tokenReads[functionName];
+      },
+    }),
     PermissionDialog: (props: DialogProps) => {
       dialogProps = props;
       return null;
@@ -114,6 +124,7 @@ beforeEach(() => {
   account = { revokePermission, grantPermissions };
   dialogProps = {};
   storedPermission = null;
+  tokenReads = null;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -550,6 +561,69 @@ describe('PermissionModal and the note of a permission', () => {
 
     expect(dialogProps.note).toBe('Daily DCA into ETH');
   });
+});
+
+describe('PermissionModal and the monthly network fees', () => {
+  const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const SPENDER = '0x2222222222222222222222222222222222222222';
+  const permissions = {
+    calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)' }],
+    spends: [{ token: USDC, allowance: '500000000', unit: 'day' }],
+  };
+  const render = async (capabilities?: Record<string, unknown>, onError = vi.fn()) => {
+    const params = [{ expiry: 1_900_000_000, spender: SPENDER, permissions, capabilities }];
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={{ method: 'wallet_grantPermissions', params } as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={onError}
+        />
+      );
+    });
+    return onError;
+  };
+
+  beforeEach(() => {
+    tokenReads = { decimals: 6, symbol: 'USDC' };
+  });
+
+  it.each([
+    ['1000000', '1'],
+    ['1234567', '1.234567'],
+    ['0xf4240', '1'],
+  ])('shows a limit of %s as %s USDC a month, and grants it', async (monthlyLimit, amount) => {
+    await render({ feeRefill: { monthlyLimit } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount, token: 'USDC', tokenAddress: USDC, duration: '1 Month' });
+    expect(dialogProps.spends).toMatchObject([{ amount: '500', duration: '1 Day' }]);
+
+    await act(async () => dialogProps.onConfirm?.());
+    expect(grantPermissions.mock.calls[0][2]).toEqual(permissions);
+    expect(grantPermissions.mock.calls[0][6]).toEqual({ feeRefill: { monthlyLimit } });
+  });
+
+  it('shows none and grants none when the request asks for none', async () => {
+    await render();
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(dialogProps.spends).toHaveLength(1);
+    expect(dialogProps.feeRefill).toBeUndefined();
+    expect(grantPermissions.mock.calls[0][6]).toBeUndefined();
+  });
+
+  it.each([[{ monthlyLimit: '1.5' }], [{ monthlyLimit: '0' }], [false]])(
+    'refuses %j with -32602 before it shows anything',
+    async (feeRefill) => {
+      const onError = await render({ feeRefill });
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+      expect(dialogProps.onConfirm).toBeUndefined();
+    }
+  );
 });
 
 describe('PermissionModal success tick', () => {
