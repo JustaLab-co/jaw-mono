@@ -249,7 +249,7 @@ export const FeeTokenSelector = ({
                 </div>
               )}
             </>
-          ) : !token.isSelectable ? (
+          ) : !token.isSelectable && !token.balanceUnknown ? (
             <span className="text-destructive text-body-xs">{token.balance === 0n ? '0' : 'Insufficient'}</span>
           ) : null}
         </div>

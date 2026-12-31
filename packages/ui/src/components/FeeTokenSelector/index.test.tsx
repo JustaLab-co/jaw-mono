@@ -141,6 +141,7 @@ describe('FeeTokenSelector balances', () => {
     openPicker([{ ...eth, balance: 0n, balanceFormatted: '0', balanceUnknown: true, isSelectable: false }, usdc]);
 
     expect(rows()[0].balance).toBe('Bal: unknown');
+    expect(rows()[0].fee).toBe('');
     expect(rows()[0].button.disabled).toBe(true);
   });
 
