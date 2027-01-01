@@ -336,7 +336,8 @@ export type WalletGrantPermissionsResponse = {
 
 /**
  * The permission for network fees granted next to the one asked for. Each is revoked on its own:
- * revoking the one asked for leaves this one active.
+ * revoking the one asked for leaves this one active. When the one asked for fails, the error carries
+ * this in `data.feeRefill`.
  */
 export type GrantedFeeRefill = {
     /**
@@ -817,18 +818,20 @@ export async function grantPermissions(
         confirmApproval(receipt, permissionId, chain).then(() => save(permissionId, permission, storedNote)),
         confirmApproval(receipt, refillId, chain).then(() => save(refillId, refill)),
     ]);
+    const feeRefill: GrantedFeeRefill = {
+        ready: fees.status === 'fulfilled',
+        permission: grantedDetails(refill, refillId, chainId),
+    };
     if (asked.status === 'rejected') {
-        throw standardErrors.rpc.internal(
-            `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`
-        );
+        throw standardErrors.rpc.internal({
+            message: `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`,
+            data: { feeRefill },
+        });
     }
     if (fees.status === 'rejected') {
         console.warn('The permission for network fees is not ready:', withoutApiKey(fees.reason));
     }
-    return {
-        ...grantedDetails(permission, permissionId, chainId, asked.value),
-        feeRefill: { ready: fees.status === 'fulfilled', permission: grantedDetails(refill, refillId, chainId) },
-    };
+    return { ...grantedDetails(permission, permissionId, chainId, asked.value), feeRefill };
 }
 
 /**

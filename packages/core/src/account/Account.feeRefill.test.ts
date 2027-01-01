@@ -11,6 +11,7 @@ import { createBundlerClient } from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
 import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS, jawPaymasterUrl } from '../constants.js';
+import { serializeError } from '../errors/index.js';
 import {
     ANY_TARGET,
     NATIVE_TOKEN,
@@ -344,11 +345,11 @@ describe('Given a grant that asks for a fee permission', () => {
         expect(warned).toContain(`no approval of permission ${second.id}`);
     });
 
-    it.each<[string, () => void]>([
-        ['the first is not saved', () => (refused = ['asked'])],
-        ['neither is saved', () => (refused = ['asked', 'fees'])],
-        ['the receipt has no approval', () => (withoutApproval = true)],
-    ])('When %s, Then the grant fails and names both ids', async (_, arrange) => {
+    it.each<[string, boolean, () => void]>([
+        ['the first is not saved', true, () => (refused = ['asked'])],
+        ['neither is saved', false, () => (refused = ['asked', 'fees'])],
+        ['the receipt has no approval', false, () => (withoutApproval = true)],
+    ])('When %s, Then the grant fails with what it takes to revoke the second', async (_, ready, arrange) => {
         arrange();
 
         const error = await grant(fees('1000000'));
@@ -356,6 +357,14 @@ describe('Given a grant that asks for a fee permission', () => {
         const [first, second] = approvals();
         expect(error).toMatchObject({ code: -32603, message: expect.stringContaining(first.id) });
         expect(error).toMatchObject({ message: expect.stringContaining(second.id) });
+
+        // Read after JSON, in the form the provider hands to an app.
+        const { data } = JSON.parse(JSON.stringify(serializeError(error)));
+        expect(data.feeRefill).toMatchObject({ ready, permission: { permissionId: second.id } });
+        const revoke = buildRevokePermissionCall(data.feeRefill.permission);
+        const { functionName, args } = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: revoke.data });
+        expect(functionName).toBe('revoke');
+        expect(args![0]).toEqual(second.permission);
     });
 
     it('When the asked call has the same rule, Then the rule is made once', async () => {
