@@ -23,6 +23,16 @@ const CHAIN_LOOKUP_BLOCKS = 100n;
 
 const userOperationEvent = getAbiItem({ abi: entryPoint08Abi, name: 'UserOperationEvent' });
 
+/** The operation was sent and has no receipt yet, so it can still get on chain. */
+export class OperationPendingError extends Error {}
+
+const isBundlerTimeout = (error: unknown) =>
+    error instanceof Error && error.name === 'WaitForUserOperationReceiptTimeoutError';
+
+/** Whether a send failed only in waiting for the receipt. */
+export const isOperationPending = (error: unknown): error is Error =>
+    error instanceof OperationPendingError || isBundlerTimeout(error);
+
 /**
  * Waits for a user operation's receipt, reading the chain when the bundler fails
  * to return it. Some bundlers fail the lookup for an operation they did bundle:
@@ -39,7 +49,7 @@ export async function waitForOperationReceipt(
     try {
         return await bundlerClient.waitForUserOperationReceipt({ hash });
     } catch (error) {
-        if (error instanceof Error && error.name === 'WaitForUserOperationReceiptTimeoutError') throw error;
+        if (isBundlerTimeout(error)) throw error;
         console.warn(`The bundler returned no receipt for ${hash}, reading it from the chain:`, withoutApiKey(error));
     }
 

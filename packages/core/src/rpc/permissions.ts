@@ -18,6 +18,7 @@ import { getTransactionReceipt } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
 import { getBundlerClient, sendForReceipt, sendTransaction } from '../account/smartAccount.js';
+import { isOperationPending } from '../account/userOperationReceipt.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -336,8 +337,8 @@ export type WalletGrantPermissionsResponse = {
 
 /**
  * The permission for network fees granted next to the one asked for. Each is revoked on its own:
- * revoking the one asked for leaves this one active. When the one asked for fails, the error carries
- * this in `data.feeRefill`.
+ * revoking the one asked for leaves this one active. When the grant fails after it was sent
+ * and this one may be active, the error carries it in `data.feeRefill`.
  */
 export type GrantedFeeRefill = {
     /**
@@ -801,7 +802,13 @@ export async function grantPermissions(
         paymasterUrlOverride,
         paymasterContextOverride,
         apiKey
-    );
+    ).catch((error: unknown) => {
+        if (!refill || !refillId || !isOperationPending(error)) throw error;
+        throw standardErrors.rpc.internal({
+            message: `Permissions ${permissionId} and ${refillId} may still become active. ${error.message}`,
+            data: { feeRefill: { ready: false, permission: grantedDetails(refill, refillId, chainId) } },
+        });
+    });
 
     const save = (id: Hex, granted: Permission, note?: string) =>
         savePermission(receipt.transactionHash, id, apiKey, () =>

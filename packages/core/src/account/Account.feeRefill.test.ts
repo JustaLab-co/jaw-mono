@@ -7,7 +7,7 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPublicClient, decodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
-import { createBundlerClient } from 'viem/account-abstraction';
+import { createBundlerClient, WaitForUserOperationReceiptTimeoutError } from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
 import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS, jawPaymasterUrl } from '../constants.js';
@@ -151,6 +151,12 @@ async function grant(options?: Options, permissions = ASKED, spender: Address = 
     await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
     return (await Promise.race([settled, 'still waiting'])) as Awaited<ReturnType<Account['grantPermissions']>>;
 }
+
+const receiptFails = (error: Error) =>
+    vi.mocked(createBundlerClient).mockReturnValue({
+        sendUserOperation: send,
+        waitForUserOperationReceipt: () => Promise.reject(error),
+    } as never);
 
 const fees = (monthlyLimit: unknown) => ({ feeRefill: { monthlyLimit } }) as never as Options;
 
@@ -349,6 +355,12 @@ describe('Given a grant that asks for a fee permission', () => {
         ['the first is not saved', true, () => (refused = ['asked'])],
         ['neither is saved', false, () => (refused = ['asked', 'fees'])],
         ['the receipt has no approval', false, () => (withoutApproval = true)],
+        [
+            'the wait for the receipt times out',
+            false,
+            () => receiptFails(new WaitForUserOperationReceiptTimeoutError({ hash: TX })),
+        ],
+        ['neither the bundler nor the chain has the receipt', false, () => receiptFails(new Error('no receipt'))],
     ])('When %s, Then the grant fails with what it takes to revoke the second', async (_, ready, arrange) => {
         arrange();
 
@@ -365,6 +377,13 @@ describe('Given a grant that asks for a fee permission', () => {
         const { functionName, args } = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: revoke.data });
         expect(functionName).toBe('revoke');
         expect(args![0]).toEqual(second.permission);
+    });
+
+    it('When the send is refused, Then the error is the one of the send', async () => {
+        const refusal = new Error('refused by the bundler');
+        send.mockRejectedValue(refusal);
+
+        expect(await grant(fees('1000000'))).toBe(refusal);
     });
 
     it('When the asked call has the same rule, Then the rule is made once', async () => {

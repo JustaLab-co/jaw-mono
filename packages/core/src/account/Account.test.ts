@@ -110,7 +110,8 @@ vi.mock('viem', async () => {
     };
 });
 
-vi.mock('viem/account-abstraction', () => ({
+vi.mock('viem/account-abstraction', async (original) => ({
+    ...(await original<typeof import('viem/account-abstraction')>()),
     toWebAuthnAccount: vi.fn().mockReturnValue({
         type: 'webAuthn',
         publicKey: '0x04abc123',
