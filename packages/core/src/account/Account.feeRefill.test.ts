@@ -218,6 +218,12 @@ describe('Given a grant without a fee permission', () => {
             `"{"account":"0x1111111111111111111111111111111111111111","spender":"0x2222222222222222222222222222222222222222","start":1700000000,"end":1800000000,"salt":"0xaaabbbbbbccccccddddddeeeeeeffffff0000000111111222222333333444444","calls":[{"target":"0x3333333333333333333333333333333333333333","selector":"0xa9059cbb","checker":"0x0000000000000000000000000000000000000000"}],"spends":[{"token":"0x3333333333333333333333333333333333333333","allowance":"0x1dcd6500","unit":"month","multiplier":1}],"permissionId":"0x659ed7c8514e3f0249b2df68cbf7412b9e6fe205fd8923ba35e445b0298cd628","chainId":"0x14a34","note":"rent"}"`
         );
     });
+
+    it('When a host builds the calls with no options, Then there is only the approval asked for', () => {
+        expect(buildGrantCalls(ACCOUNT, SPENDER, END, ASKED).map(({ to }) => to)).toEqual([
+            PERMISSIONS_MANAGER_ADDRESS,
+        ]);
+    });
 });
 
 describe('Given a grant that asks for a fee permission', () => {
@@ -450,6 +456,10 @@ describe('Given a grant that asks for a fee permission', () => {
 
     it('When the limit is refused, Then the error names what it got', () => {
         expect(() => feeRefillPermissions(SPENDER, ASKED, { monthlyLimit: '1.5' })).toThrow(/got .*1\.5/);
+    });
+
+    it('When the refused limit is very long, Then the error shows only its first 80 characters', () => {
+        expect(() => feeRefillPermissions(SPENDER, ASKED, { monthlyLimit: 'x'.repeat(500) })).toThrow(/got "x{79}$/);
     });
 
     it('When the limit is as long as a uint256 in hex, in capitals, Then it is granted', async () => {
