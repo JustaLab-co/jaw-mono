@@ -12,10 +12,12 @@ import { approvalLog, contractId, type Granted } from '../../testing/permissionI
 import { restCall } from '../api/index.js';
 import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
 import {
+    ANY_TARGET,
     NATIVE_TOKEN,
     SPEND_PERMISSIONS_MANAGER_ABI,
     buildRevokePermissionCall,
     checkGrantPermissionsParams,
+    feeRefillPermissions,
     type PermissionsDetail,
 } from '../rpc/permissions.js';
 import { Account } from './Account.js';
@@ -418,12 +420,18 @@ describe('Given a grant that asks for a fee permission', () => {
         ['a number', 1_000_000],
         ['left out', undefined],
         ['one over the maximum', (MAX_UINT160 + 1n).toString()],
+        ['longer than a uint256, though worth 1', '1'.padStart(67, '0')],
     ])('When the limit is %s, Then it is refused before anything is sent', async (_, limit) => {
         expect(await grant(fees(limit))).toMatchObject({
             code: -32602,
             message: expect.stringContaining('capabilities.feeRefill.monthlyLimit'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When the limit is as long as a uint256 in hex, in capitals, Then it is granted', async () => {
+        await grant(fees(`0x${'F4240'.padStart(64, '0')}`));
+        expect(send).toHaveBeenCalledTimes(1);
     });
 
     it.each<[string, unknown]>([
@@ -446,12 +454,24 @@ describe('Given a grant that asks for a fee permission', () => {
         ['none', undefined],
         ['an empty list', []],
         ['only the native coin', [{ token: NATIVE_TOKEN, allowance: '1', unit: 'day' }]],
+        ['only the value for any contract', [{ token: ANY_TARGET, allowance: '1', unit: 'day' }]],
+        ['not a list', { token: OTHER_TOKEN } as never],
     ])('When the spends are %s, Then it is refused before anything is sent', async (_, spends) => {
         expect(await grant(fees('1'), { ...ASKED, spends })).toMatchObject({
             code: -32602,
             message: expect.stringContaining('ERC-20'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When an ERC-20 comes after the value for any contract, Then the fees are paid in it', () => {
+        const spends = ([ANY_TARGET, OTHER_TOKEN] as Address[]).map((token) => ({
+            token,
+            allowance: '1',
+            unit: 'day' as const,
+        }));
+        const { calls } = feeRefillPermissions(SPENDER, { ...ASKED, spends }, { monthlyLimit: '1' });
+        expect(calls).toMatchObject([{ target: OTHER_TOKEN }]);
     });
 
     it('When the token of the spends is not a string, Then the request is refused before a screen opens', () => {

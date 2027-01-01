@@ -218,7 +218,9 @@ export type RequestCapabilities = {
     /**
      * On `wallet_grantPermissions`, also grant the spender a second permission in the same
      * transaction, which can only send it up to this much a month for its network fees. The token,
-     * the recipient and the end come from the permission asked for. See `feeRefillPermissions`.
+     * the recipient and the end come from the permission asked for. See `feeRefillPermissions`. An
+     * answer without `feeRefill` comes from a wallet that does not know this and granted only the
+     * permission asked for.
      */
     feeRefill?: FeeRefillCapability;
     /** Additional capabilities can be added here */
@@ -625,6 +627,7 @@ function assertRuleForSelector(rule: Hex | undefined, selector: Hex, index: numb
 
 const TRANSFER = 'transfer(address,uint256)';
 const MAX_ALLOWANCE = 2n ** 160n - 1n;
+const NOT_TOKENS: string[] = [NATIVE_TOKEN.toLowerCase(), ANY_TARGET];
 
 /**
  * The permission for network fees that goes with the one asked for: up to `monthlyLimit` a month of
@@ -646,10 +649,12 @@ export function feeRefillPermissions(
         throw refuse(`${field} takes only monthlyLimit`);
     }
     const { monthlyLimit } = feeRefill;
-    const isWhole = typeof monthlyLimit === 'string' && /^(\d+|0x[\da-f]+)$/i.test(monthlyLimit);
+    // No longer than a uint256 in hex, so a huge string is refused before it is parsed.
+    const isShort = typeof monthlyLimit === 'string' && monthlyLimit.length <= 66;
+    const isWhole = isShort && /^(\d+|0x[\da-f]+)$/i.test(monthlyLimit);
     if (!isWhole || BigInt(monthlyLimit) === 0n || BigInt(monthlyLimit) > MAX_ALLOWANCE) {
         throw refuse(
-            `${field}.monthlyLimit must be a whole number from 1 to ${MAX_ALLOWANCE}, as a decimal or hex string, got ${describeValue(monthlyLimit)}`
+            `${field}.monthlyLimit must be a whole number from 1 to ${MAX_ALLOWANCE}, as a decimal or hex string of at most 66 characters, got ${describeValue(monthlyLimit).slice(0, 80)}`
         );
     }
 
@@ -657,7 +662,7 @@ export function feeRefillPermissions(
     const token = spends
         .map((spend) => spend?.token)
         .map((each) => (typeof each === 'string' ? each.trim() : each))
-        .find((each) => each && String(each).toLowerCase() !== NATIVE_TOKEN.toLowerCase());
+        .find((each) => each && !NOT_TOKENS.includes(String(each).toLowerCase()));
     if (!token) throw refuse(`${field} needs an ERC-20 in permissions.spends to pay the fees in`);
 
     const recipient = requireHexAddress(spender, GRANT_METHOD, 'spender').toLowerCase() as Address;
