@@ -70,6 +70,7 @@ import {
 import { assertCallRulesDeployed } from '../callRules/grant.js';
 import { buildGrantCalls } from './grantCalls.js';
 import { JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
+import { standardErrors } from '../errors/errors.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
 
@@ -1258,6 +1259,7 @@ export class Account {
             });
             await assertCallRulesDeployed(this._chain.id, (address) => publicClient.getCode({ address }));
         }
+        for (const { token } of feeRefill?.spends ?? []) await this.assertPaysFees(token as Address);
 
         // Ahead of the approval sizing, so the ceiling covers the transfer too.
         // Checked rather than priced: the amount is the one the screen showed,
@@ -1327,6 +1329,34 @@ export class Account {
         });
     }
 
+    /** The JAW paymaster's quote for `token`, or undefined when it does not take it. */
+    private async jawQuote(token: Address) {
+        const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
+        const quotes = await fetchTokenQuotes(jawPaymasterUrl(this._chain.id, this._apiKey), this._chain.id, [token]);
+        return quotes.find((q) => q.tokenAddress?.toLowerCase() === token.toLowerCase());
+    }
+
+    /**
+     * Refuses a fee permission in a token the spender could not pay a fee with.
+     *
+     * @throws -32602 when the JAW paymaster does not quote the token; -32603 when it cannot be asked.
+     */
+    private async assertPaysFees(token: Address): Promise<void> {
+        let quote: Awaited<ReturnType<Account['jawQuote']>>;
+        try {
+            quote = await this.jawQuote(token);
+        } catch (error) {
+            throw standardErrors.rpc.internal(
+                `wallet_grantPermissions: could not check that the paymaster takes ${token} for network fees: ${withoutApiKey(error)}`
+            );
+        }
+        if (!quote) {
+            throw standardErrors.rpc.invalidParams(
+                `wallet_grantPermissions: capabilities.feeRefill pays the fees in the first ERC-20 of permissions.spends, and the paymaster does not take ${token}`
+            );
+        }
+    }
+
     /**
      * The reads that size a prefund, all of them from JAW. They decide how much
      * leaves the account, to a spender the requester chose. `chain.rpcUrl` is
@@ -1367,11 +1397,8 @@ export class Account {
                 }
             },
             paymasterQuote: async (token: Address) => {
-                const url = jawPaymasterUrl(this._chain.id, this._apiKey);
                 try {
-                    const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
-                    const quotes = await fetchTokenQuotes(url, this._chain.id, [token]);
-                    const quote = quotes.find((q) => q.tokenAddress?.toLowerCase() === token.toLowerCase());
+                    const quote = await this.jawQuote(token);
                     // A paymaster that answers but does not take this token.
                     // Said out loud: otherwise it is a grant screen with no
                     // prefund on it and a session that cannot pay, with nothing

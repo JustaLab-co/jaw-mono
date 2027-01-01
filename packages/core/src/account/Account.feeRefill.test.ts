@@ -10,7 +10,7 @@ import { getTransactionReceipt } from 'viem/actions';
 import { createBundlerClient } from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
-import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
+import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS, jawPaymasterUrl } from '../constants.js';
 import {
     ANY_TARGET,
     NATIVE_TOKEN,
@@ -49,6 +49,7 @@ const ACCOUNT = '0x1111111111111111111111111111111111111111';
 const SPENDER = '0x2222222222222222222222222222222222222222';
 const TOKEN = '0x3333333333333333333333333333333333333333';
 const OTHER_TOKEN = '0x4444444444444444444444444444444444444444';
+const UNQUOTED = '0x6666666666666666666666666666666666666666';
 const PAYEE = '0x5555555555555555555555555555555555555555';
 const ZERO = '0x0000000000000000000000000000000000000000';
 const TX: Hex = `0x${'fe'.repeat(32)}`;
@@ -70,6 +71,14 @@ const relay = new Map<string, Record<string, unknown>>();
 /** Which saves the relay refuses, by their place in the batch. */
 let refused: ('asked' | 'fees')[];
 let withoutApproval: boolean;
+/** The paymaster's answer to a request for quotes. */
+const paymaster = vi.fn<typeof fetch>();
+const quotesFor = (tokens: Address[]) =>
+    Response.json({
+        result: {
+            quotes: tokens.map((token) => ({ token, postOpGas: '0x1', exchangeRate: '0x1', paymaster: PAYEE })),
+        },
+    });
 
 type Sent = { to: Address; data: Hex }[];
 const UNITS = ['minute', 'hour', 'day', 'week', 'month', 'forever'] as const;
@@ -154,6 +163,8 @@ beforeEach(() => {
     relay.clear();
     refused = [];
     withoutApproval = false;
+    vi.stubGlobal('fetch', paymaster);
+    paymaster.mockImplementation(async () => quotesFor([TOKEN, OTHER_TOKEN]));
     vi.mocked(restCall).mockImplementation(answer as never);
     vi.mocked(createPublicClient).mockReturnValue({ getCode: vi.fn(async () => '0x6080') } as never);
     send.mockResolvedValue(`0x${'0b'.repeat(32)}`);
@@ -170,12 +181,14 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('Given a grant without a fee permission', () => {
     it('When granted, Then the batch, the saved record and the answer stay as they were', async () => {
         const result = await grant({ note: 'rent' });
 
+        expect(paymaster).not.toHaveBeenCalled();
         expect(sentCalls()).toMatchInlineSnapshot(`
           [
             {
@@ -536,5 +549,46 @@ describe('Given a grant that asks for a fee permission', () => {
 
         expect(await grant(fees('1'))).toMatchObject({ code });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    const spending = (...tokens: Address[]): PermissionsDetail => ({
+        ...ASKED,
+        spends: tokens.map((token) => ({ token, allowance: '7', unit: 'day' })),
+    });
+
+    it('When the paymaster does not quote the first ERC-20, Then it is refused before anything is sent', async () => {
+        expect(await grant(fees('1000000'), spending(UNQUOTED, TOKEN))).toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(UNQUOTED),
+        });
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When only a later ERC-20 has no quote, Then the fees are paid in the first', async () => {
+        const result = await grant(fees('1000000'), spending(TOKEN, UNQUOTED));
+
+        expect(result.feeRefill).toMatchObject({ ready: true, permission: { spends: [{ token: TOKEN }] } });
+    });
+
+    it('When the quotes cannot be read, Then it is refused without showing the api key', async () => {
+        paymaster.mockRejectedValue(new Error('down: https://paymaster.test/?chainId=1&api-key=test'));
+
+        const error = await grant(fees('1000000'));
+
+        expect(error).toMatchObject({ code: -32603, message: expect.stringContaining('down') });
+        expect(error).toMatchObject({ message: expect.not.stringContaining('api-key=test') });
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When the request names its own paymaster, Then the quote still comes from JAW', async () => {
+        const account = await Account.fromLocalAccount(
+            { chainId: 84532, apiKey: 'test', paymasterUrl: 'https://paymaster.test' } as never,
+            { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
+        );
+        const settled = account.grantPermissions(END, SPENDER, ASKED, undefined, undefined, undefined, fees('1'));
+        await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+        await settled;
+
+        expect(paymaster.mock.calls.map(([url]) => String(url))).toEqual([jawPaymasterUrl(84532, 'test')]);
     });
 });

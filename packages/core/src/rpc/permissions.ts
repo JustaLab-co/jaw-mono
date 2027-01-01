@@ -218,7 +218,8 @@ export type RequestCapabilities = {
     /**
      * On `wallet_grantPermissions`, also grant the spender a second permission in the same
      * transaction, which can only send it up to this much a month for its network fees. The token,
-     * the recipient and the end come from the permission asked for. See `feeRefillPermissions`. An
+     * the recipient and the end come from the permission asked for, and the grant is refused when the
+     * paymaster does not take that token. See `feeRefillPermissions`. An
      * answer without `feeRefill` comes from a wallet that does not know this and granted only the
      * permission asked for.
      */
