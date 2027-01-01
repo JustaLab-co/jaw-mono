@@ -582,8 +582,9 @@ describe('PermissionModal and the monthly network fees', () => {
     calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)' }],
     spends: [{ token: USDC, allowance: '500000000', unit: 'day' }],
   };
-  const render = async (capabilities?: Record<string, unknown>, onError = vi.fn()) => {
-    const params = [{ expiry: 1_900_000_000, spender: SPENDER, permissions, capabilities }];
+  const render = async (capabilities?: Record<string, unknown>, note?: string) => {
+    const onError = vi.fn();
+    const params = [{ expiry: 1_900_000_000, spender: SPENDER, permissions, capabilities, note }];
     await act(async () => {
       root.render(
         <PermissionModal
@@ -650,6 +651,13 @@ describe('PermissionModal and the monthly network fees', () => {
       expect(dialogProps.onConfirm).toBeUndefined();
     }
   );
+
+  it('answers once when the note, the limit and the swap token are all refused', async () => {
+    const onError = await render({ feeRefill: { monthlyLimit: '0' }, swapDestination: 'nope' }, 'x'.repeat(10_000));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+  });
 });
 
 describe('The answer the app gets to a grant with monthly network fees', () => {

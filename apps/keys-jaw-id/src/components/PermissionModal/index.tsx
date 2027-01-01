@@ -216,14 +216,21 @@ export const PermissionModal = ({
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
 
+  // The request gets one answer, however many of its fields are refused.
+  const refusedRef = useRef(false);
+  const refuse = useCallback(
+    (reason: string) => {
+      if (refusedRef.current) return;
+      refusedRef.current = true;
+      onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams);
+    },
+    [onError]
+  );
+
   // Grant only: the note as the grant will store it; a note that breaks the rule is refused on
   // open, since an SDK from before notes does not check it first.
   const requestedNote = (permissionRequest?.params as WalletGrantPermissionsRequest['params'] | undefined)?.[0]?.note;
-  const grantNote = useGrantNote(
-    requestedNote,
-    (reason) => onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams),
-    mode === 'grant' && !!permissionRequest
-  );
+  const grantNote = useGrantNote(requestedNote, refuse, mode === 'grant' && !!permissionRequest);
 
   // Extract permission details from request (needed before gas estimation for address override)
   const permissionDetails = useMemo(() => {
@@ -297,7 +304,7 @@ export const PermissionModal = ({
     permissionDetails && 'spender' in permissionDetails ? permissionDetails.spender : undefined,
     grantPermissionsDetail,
     feeRefillRequest,
-    (reason) => onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams)
+    refuse
   );
 
   const { quote: prefundQuote, loading: prefundLoading } = useSpenderPrefund({
@@ -618,13 +625,9 @@ export const PermissionModal = ({
   const swapDestination =
     permissionDetails && 'swapDestination' in permissionDetails ? permissionDetails.swapDestination : undefined;
 
-  // RequestModals passes onError inline, so without the latch every re-render refuses again.
-  const refusedRef = useRef(false);
   useEffect(() => {
-    if (swapDestination !== null || refusedRef.current) return;
-    refusedRef.current = true;
-    onError?.(new Error('capabilities.swapDestination must be a token address'), standardErrorCodes.rpc.invalidParams);
-  }, [swapDestination, onError]);
+    if (swapDestination === null) refuse('capabilities.swapDestination must be a token address');
+  }, [swapDestination, refuse]);
 
   // Token info for spend tokens, the swap destination, and any call target that turns out to be a token.
   useEffect(() => {
