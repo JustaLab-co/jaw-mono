@@ -36,6 +36,18 @@ import {
 /** The permission manager's NATIVE_TOKEN: the one spend address it charges a call's ETH to. */
 const PERMISSION_NATIVE_TOKEN = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 
+/** What bounds the grant, and how to undo it. The network fees are a second permission. */
+function grantFooter(swaps: boolean, feeRefill: boolean): string {
+  if (swaps) {
+    return `Spend limits and allowed calls are enforced onchain, the swap token is not. ${
+      feeRefill ? 'Limits add up. Revoke each one anytime.' : 'Revoke anytime, one tap.'
+    }`;
+  }
+  return feeRefill
+    ? 'Limits are enforced onchain and add up. Revoke each one anytime.'
+    : 'Limits are enforced onchain. Revoke anytime, one tap.';
+}
+
 export const PermissionDialog = ({
   open,
   onOpenChange,
@@ -385,9 +397,7 @@ export const PermissionDialog = ({
             {!nothingToRevoke && (
               <p className="text-muted-foreground text-body-sm">
                 {isGrant
-                  ? showSwapDestination
-                    ? 'Spend limits and allowed calls are enforced onchain, the swap token is not. Revoke anytime, one tap.'
-                    : 'Limits are enforced onchain. Revoke anytime, one tap.'
+                  ? grantFooter(showSwapDestination, !!feeRefill)
                   : 'Revoking is onchain and immediate. This spender loses all access above.'}
               </p>
             )}

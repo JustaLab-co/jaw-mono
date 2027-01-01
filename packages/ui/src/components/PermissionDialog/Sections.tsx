@@ -265,7 +265,7 @@ export function SpendLimits({
 }) {
   return (
     <div className="flex flex-col gap-2">
-      <SectionHeading label="Spend limit" count={spends.length} />
+      <SectionHeading label="Spend limit" count={spends.length + (feeRefill ? 1 : 0)} />
       <div className="border-border rounded-box overflow-hidden border">
         {spends.map((spend, i) => (
           <SpendRow key={i} spend={spend} chainId={chainId} nativeSymbol={nativeSymbol} isLoading={isLoading} />

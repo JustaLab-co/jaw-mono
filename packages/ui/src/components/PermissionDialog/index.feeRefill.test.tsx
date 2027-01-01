@@ -7,7 +7,7 @@ vi.mock('../../hooks', () => ({ useChainIconURI: () => undefined, useFeeTokenPri
 vi.mock('../ShellDialog', () => ({ ShellDialog: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('../../hooks/useAddressIdentities', () => ({ useAddressIdentities: () => ({}) }));
 
-import { PermissionDialog, type SpendPermission } from './index';
+import { PermissionDialog, type CallPermission, type SpendPermission } from './index';
 
 const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
 const usdc = (amount: string): SpendPermission => ({
@@ -18,8 +18,24 @@ const usdc = (amount: string): SpendPermission => ({
   limit: `${amount} USDC`,
 });
 
+const TRANSFER: CallPermission = {
+  target: USDC,
+  selector: '0xa9059cbb',
+  functionSignature: 'transfer(address,uint256)',
+};
+// The swap token shows only on a grant that lets the spender swap.
+const SWAP: CallPermission = {
+  target: '0x3333333333333333333333333333333333333333',
+  selector: '0x5ae401dc',
+  functionSignature: 'multicall(uint256,bytes[])',
+};
+
 /** The text of the screen, with what each element says separated by a space. */
-function screen(feeRefill?: SpendPermission, mode: 'grant' | 'revoke' = 'grant'): string {
+function screen(
+  feeRefill?: SpendPermission,
+  mode: 'grant' | 'revoke' = 'grant',
+  calls: CallPermission[] = [TRANSFER]
+): string {
   const html = renderToStaticMarkup(
     <PermissionDialog
       open
@@ -29,7 +45,8 @@ function screen(feeRefill?: SpendPermission, mode: 'grant' | 'revoke' = 'grant')
       origin="https://dapp.example"
       spends={[usdc('500')]}
       feeRefill={feeRefill}
-      calls={[{ target: USDC, selector: '0xa9059cbb', functionSignature: 'transfer(address,uint256)' }]}
+      swapDestination={USDC}
+      calls={calls}
       expiryDate="11/19/2026"
       networkName="Base Sepolia"
       chainId={84532}
@@ -62,8 +79,34 @@ describe('the grant screen and the monthly network fees', () => {
     expect(screen(usdc('1'))).toContain('Stays active if you revoke the permission above.');
   });
 
+  it('counts them as one more spend limit', () => {
+    expect(screen(usdc('1'))).toContain('Spend limit 2 ');
+    expect(screen()).toContain('Spend limit 1 ');
+  });
+
+  it('says that the two limits add up and are revoked one by one', () => {
+    const text = screen(usdc('1'));
+
+    expect(text).toContain('Limits are enforced onchain and add up. Revoke each one anytime.');
+    expect(text).not.toContain('one tap');
+  });
+
+  it('says it next to the swap token that is not enforced', () => {
+    const text = screen(usdc('1'), 'grant', [SWAP]);
+
+    expect(text).toContain(
+      'Spend limits and allowed calls are enforced onchain, the swap token is not. Limits add up. Revoke each one anytime.'
+    );
+    expect(text).not.toContain('one tap');
+  });
+
   it('keeps the screen as it was without them', () => {
     const text = screen();
+
+    expect(text).toContain('Limits are enforced onchain. Revoke anytime, one tap.');
+    expect(screen(undefined, 'grant', [SWAP])).toContain(
+      'Spend limits and allowed calls are enforced onchain, the swap token is not. Revoke anytime, one tap.'
+    );
 
     expect(text).not.toMatch(/network fees/i);
     expect(text).not.toContain('Stays active');
