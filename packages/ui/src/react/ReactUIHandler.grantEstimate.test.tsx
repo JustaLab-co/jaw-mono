@@ -65,10 +65,15 @@ vi.mock('../components/PermissionDialog', () => ({
 
 const { ReactUIHandler } = await import('./ReactUIHandler');
 
-/** A node where every contract has code and every balance is 1,000 USDC. */
+/** A node where every contract has code and every balance is 1,000 USDC, and a paymaster that takes USDC. */
 async function node(_url: unknown, init?: RequestInit) {
   const { id, method } = JSON.parse(String(init?.body));
-  const result = method === 'eth_getCode' ? '0x6080' : `0x${(1_000_000_000).toString(16).padStart(64, '0')}`;
+  const word = `0x${(1_000_000_000).toString(16).padStart(64, '0')}`;
+  const answers: Record<string, unknown> = {
+    eth_getCode: '0x6080',
+    jaw_getTokenQuotes: { quotes: [{ token: USDC, postOpGas: '0x1', exchangeRate: '0x1', paymaster: USDC }] },
+  };
+  const result = answers[method] ?? word;
   return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), {
     headers: { 'content-type': 'application/json' },
   });
