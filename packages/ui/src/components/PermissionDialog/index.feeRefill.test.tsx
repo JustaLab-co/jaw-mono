@@ -87,7 +87,7 @@ describe('the grant screen and the monthly network fees', () => {
   it('says that the two limits add up and are revoked one by one', () => {
     const text = screen(usdc('1'));
 
-    expect(text).toContain('Limits are enforced onchain and add up. Revoke each one anytime.');
+    expect(text).toContain('Limits are enforced onchain and add up. Revoke each permission anytime.');
     expect(text).not.toContain('one tap');
   });
 
@@ -95,7 +95,7 @@ describe('the grant screen and the monthly network fees', () => {
     const text = screen(usdc('1'), 'grant', [SWAP]);
 
     expect(text).toContain(
-      'Spend limits and allowed calls are enforced onchain, the swap token is not. Limits add up. Revoke each one anytime.'
+      'Spend limits and allowed calls are enforced onchain, the swap token is not. Limits add up. Revoke each permission anytime.'
     );
     expect(text).not.toContain('one tap');
   });

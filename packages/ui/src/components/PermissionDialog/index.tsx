@@ -40,11 +40,11 @@ const PERMISSION_NATIVE_TOKEN = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 function grantFooter(swaps: boolean, feeRefill: boolean): string {
   if (swaps) {
     return `Spend limits and allowed calls are enforced onchain, the swap token is not. ${
-      feeRefill ? 'Limits add up. Revoke each one anytime.' : 'Revoke anytime, one tap.'
+      feeRefill ? 'Limits add up. Revoke each permission anytime.' : 'Revoke anytime, one tap.'
     }`;
   }
   return feeRefill
-    ? 'Limits are enforced onchain and add up. Revoke each one anytime.'
+    ? 'Limits are enforced onchain and add up. Revoke each permission anytime.'
     : 'Limits are enforced onchain. Revoke anytime, one tap.';
 }
 
