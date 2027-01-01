@@ -21,6 +21,8 @@ import {
     type PermissionsDetail,
 } from '../rpc/permissions.js';
 import { Account } from './Account.js';
+import { buildGrantCalls } from './grantCalls.js';
+import { spenderPrefundCall } from './spenderPrefund.js';
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 vi.mock('viem', async (original) => ({
@@ -361,6 +363,20 @@ describe('Given a grant that asks for a fee permission', () => {
             { at: 0, rule },
             { at: 1, rule: onlyTo(SPENDER) },
         ]);
+    });
+
+    it('When a host builds the calls with a prefund, Then it goes first, then the rule and both approvals', () => {
+        const prefund = { token: TOKEN, spender: SPENDER, amount: 5n } as const;
+
+        const calls = buildGrantCalls(ACCOUNT, SPENDER, END, ASKED, { prefund, feeRefill: { monthlyLimit: '1' } });
+
+        expect(calls[0]).toEqual(spenderPrefundCall(prefund));
+        expect(calls.slice(1).map(({ to }) => to)).toEqual([
+            CALL_RULES_ADDRESS,
+            PERMISSIONS_MANAGER_ADDRESS,
+            PERMISSIONS_MANAGER_ADDRESS,
+        ]);
+        expect(approvals(calls)[0].permission.spends).toMatchObject([{ allowance: 500_000_000n }]);
     });
 
     it('When granted with any valid limit, spender, end and spends, Then the rest follows the asked one', async () => {

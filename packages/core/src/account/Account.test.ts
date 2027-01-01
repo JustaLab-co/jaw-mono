@@ -1643,7 +1643,9 @@ describe('Account — ERC-20 paymaster approval', () => {
             { prefund }
         );
 
-        expect(prepareUserOperation.mock.calls[0][0].calls).toContainEqual(spenderPrefundCall(prefund));
+        const estimated = prepareUserOperation.mock.calls[0][0].calls;
+        expect(estimated).toHaveLength(3);
+        expect(estimated[1]).toEqual(spenderPrefundCall(prefund));
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
@@ -2539,7 +2541,10 @@ describe('Account — prefunding the spender in the grant', () => {
         ['a negative amount', { amount: -1n }, /larger than the permission allows/],
         ['a malformed address', { spender: '0x12' as `0x${string}` }, /not to the spender/],
     ])('fails the grant with its own error when the prefund has %s', async (_, change, message) => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
         await expect(grant(await makeAccount(), { prefund: { ...PREFUND, ...change } })).rejects.toThrow(message);
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
     });
 
     it('fails the grant when the prefund is addressed to someone else', async () => {
