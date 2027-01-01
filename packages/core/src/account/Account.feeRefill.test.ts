@@ -7,18 +7,23 @@ import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPublicClient, decodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
-import { createBundlerClient } from 'viem/account-abstraction';
+import { createBundlerClient, WaitForUserOperationReceiptTimeoutError } from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
-import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS } from '../constants.js';
+import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS, jawPaymasterUrl } from '../constants.js';
+import { serializeError } from '../errors/index.js';
 import {
+    ANY_TARGET,
     NATIVE_TOKEN,
     SPEND_PERMISSIONS_MANAGER_ABI,
     buildRevokePermissionCall,
     checkGrantPermissionsParams,
+    feeRefillPermissions,
     type PermissionsDetail,
 } from '../rpc/permissions.js';
 import { Account } from './Account.js';
+import { buildGrantCalls } from './grantCalls.js';
+import { spenderPrefundCall } from './spenderPrefund.js';
 
 vi.mock('../api/index.js', () => ({ restCall: vi.fn() }));
 vi.mock('viem', async (original) => ({
@@ -45,6 +50,7 @@ const ACCOUNT = '0x1111111111111111111111111111111111111111';
 const SPENDER = '0x2222222222222222222222222222222222222222';
 const TOKEN = '0x3333333333333333333333333333333333333333';
 const OTHER_TOKEN = '0x4444444444444444444444444444444444444444';
+const UNQUOTED = '0x6666666666666666666666666666666666666666';
 const PAYEE = '0x5555555555555555555555555555555555555555';
 const ZERO = '0x0000000000000000000000000000000000000000';
 const TX: Hex = `0x${'fe'.repeat(32)}`;
@@ -66,6 +72,14 @@ const relay = new Map<string, Record<string, unknown>>();
 /** Which saves the relay refuses, by their place in the batch. */
 let refused: ('asked' | 'fees')[];
 let withoutApproval: boolean;
+/** The paymaster's answer to a request for quotes. */
+const paymaster = vi.fn<typeof fetch>();
+const quotesFor = (tokens: Address[]) =>
+    Response.json({
+        result: {
+            quotes: tokens.map((token) => ({ token, postOpGas: '0x1', exchangeRate: '0x1', paymaster: PAYEE })),
+        },
+    });
 
 type Sent = { to: Address; data: Hex }[];
 const UNITS = ['minute', 'hour', 'day', 'week', 'month', 'forever'] as const;
@@ -138,6 +152,12 @@ async function grant(options?: Options, permissions = ASKED, spender: Address = 
     return (await Promise.race([settled, 'still waiting'])) as Awaited<ReturnType<Account['grantPermissions']>>;
 }
 
+const receiptFails = (error: Error) =>
+    vi.mocked(createBundlerClient).mockReturnValue({
+        sendUserOperation: send,
+        waitForUserOperationReceipt: () => Promise.reject(error),
+    } as never);
+
 const fees = (monthlyLimit: unknown) => ({ feeRefill: { monthlyLimit } }) as never as Options;
 
 beforeEach(() => {
@@ -150,6 +170,8 @@ beforeEach(() => {
     relay.clear();
     refused = [];
     withoutApproval = false;
+    vi.stubGlobal('fetch', paymaster);
+    paymaster.mockImplementation(async () => quotesFor([TOKEN, OTHER_TOKEN]));
     vi.mocked(restCall).mockImplementation(answer as never);
     vi.mocked(createPublicClient).mockReturnValue({ getCode: vi.fn(async () => '0x6080') } as never);
     send.mockResolvedValue(`0x${'0b'.repeat(32)}`);
@@ -166,12 +188,14 @@ beforeEach(() => {
 afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
 });
 
 describe('Given a grant without a fee permission', () => {
     it('When granted, Then the batch, the saved record and the answer stay as they were', async () => {
         const result = await grant({ note: 'rent' });
 
+        expect(paymaster).not.toHaveBeenCalled();
         expect(sentCalls()).toMatchInlineSnapshot(`
           [
             {
@@ -213,6 +237,12 @@ describe('Given a grant without a fee permission', () => {
         expect(JSON.stringify(result)).toMatchInlineSnapshot(
             `"{"account":"0x1111111111111111111111111111111111111111","spender":"0x2222222222222222222222222222222222222222","start":1700000000,"end":1800000000,"salt":"0xaaabbbbbbccccccddddddeeeeeeffffff0000000111111222222333333444444","calls":[{"target":"0x3333333333333333333333333333333333333333","selector":"0xa9059cbb","checker":"0x0000000000000000000000000000000000000000"}],"spends":[{"token":"0x3333333333333333333333333333333333333333","allowance":"0x1dcd6500","unit":"month","multiplier":1}],"permissionId":"0x659ed7c8514e3f0249b2df68cbf7412b9e6fe205fd8923ba35e445b0298cd628","chainId":"0x14a34","note":"rent"}"`
         );
+    });
+
+    it('When a host builds the calls with no options, Then there is only the approval asked for', () => {
+        expect(buildGrantCalls(ACCOUNT, SPENDER, END, ASKED).map(({ to }) => to)).toEqual([
+            PERMISSIONS_MANAGER_ADDRESS,
+        ]);
     });
 });
 
@@ -282,6 +312,7 @@ describe('Given a grant that asks for a fee permission', () => {
         });
         expect([...relay.keys()]).toEqual([first.id, second.id]);
         expect(relay.get(second.id)).toEqual(feeRefill?.permission);
+        expect(console.warn).not.toHaveBeenCalled();
     });
 
     it('When only the second is not saved, Then it is not ready and its id is given', async () => {
@@ -315,14 +346,22 @@ describe('Given a grant that asks for a fee permission', () => {
         const [first, second] = approvals();
         expect(result.feeRefill).toMatchObject({ ready: false, permission: { permissionId: second.id } });
         expect([...relay.keys()]).toEqual([first.id]);
-        expect(warn.mock.calls.flat().map(String).join(' ')).toContain(`no approval of permission ${second.id}`);
+        const warned = warn.mock.calls.flat().map(String).join(' ');
+        expect(warned).toContain('The permission for network fees is not ready:');
+        expect(warned).toContain(`no approval of permission ${second.id}`);
     });
 
-    it.each<[string, () => void]>([
-        ['the first is not saved', () => (refused = ['asked'])],
-        ['neither is saved', () => (refused = ['asked', 'fees'])],
-        ['the receipt has no approval', () => (withoutApproval = true)],
-    ])('When %s, Then the grant fails and names both ids', async (_, arrange) => {
+    it.each<[string, boolean, () => void]>([
+        ['the first is not saved', true, () => (refused = ['asked'])],
+        ['neither is saved', false, () => (refused = ['asked', 'fees'])],
+        ['the receipt has no approval', false, () => (withoutApproval = true)],
+        [
+            'the wait for the receipt times out',
+            false,
+            () => receiptFails(new WaitForUserOperationReceiptTimeoutError({ hash: TX })),
+        ],
+        ['neither the bundler nor the chain has the receipt', false, () => receiptFails(new Error('no receipt'))],
+    ])('When %s, Then the grant fails with what it takes to revoke the second', async (_, ready, arrange) => {
         arrange();
 
         const error = await grant(fees('1000000'));
@@ -330,6 +369,21 @@ describe('Given a grant that asks for a fee permission', () => {
         const [first, second] = approvals();
         expect(error).toMatchObject({ code: -32603, message: expect.stringContaining(first.id) });
         expect(error).toMatchObject({ message: expect.stringContaining(second.id) });
+
+        // Read after JSON, in the form the provider hands to an app.
+        const { data } = JSON.parse(JSON.stringify(serializeError(error)));
+        expect(data.feeRefill).toMatchObject({ ready, permission: { permissionId: second.id } });
+        const revoke = buildRevokePermissionCall(data.feeRefill.permission);
+        const { functionName, args } = decodeFunctionData({ abi: SPEND_PERMISSIONS_MANAGER_ABI, data: revoke.data });
+        expect(functionName).toBe('revoke');
+        expect(args![0]).toEqual(second.permission);
+    });
+
+    it('When the send is refused, Then the error is the one of the send', async () => {
+        const refusal = new Error('refused by the bundler');
+        send.mockRejectedValue(refusal);
+
+        expect(await grant(fees('1000000'))).toBe(refusal);
     });
 
     it('When the asked call has the same rule, Then the rule is made once', async () => {
@@ -356,6 +410,20 @@ describe('Given a grant that asks for a fee permission', () => {
             { at: 0, rule },
             { at: 1, rule: onlyTo(SPENDER) },
         ]);
+    });
+
+    it('When a host builds the calls with a prefund, Then it goes first, then the rule and both approvals', () => {
+        const prefund = { token: TOKEN, spender: SPENDER, amount: 5n } as const;
+
+        const calls = buildGrantCalls(ACCOUNT, SPENDER, END, ASKED, { prefund, feeRefill: { monthlyLimit: '1' } });
+
+        expect(calls[0]).toEqual(spenderPrefundCall(prefund));
+        expect(calls.slice(1).map(({ to }) => to)).toEqual([
+            CALL_RULES_ADDRESS,
+            PERMISSIONS_MANAGER_ADDRESS,
+            PERMISSIONS_MANAGER_ADDRESS,
+        ]);
+        expect(approvals(calls)[0].permission.spends).toMatchObject([{ allowance: 500_000_000n }]);
     });
 
     it('When granted with any valid limit, spender, end and spends, Then the rest follows the asked one', async () => {
@@ -418,12 +486,26 @@ describe('Given a grant that asks for a fee permission', () => {
         ['a number', 1_000_000],
         ['left out', undefined],
         ['one over the maximum', (MAX_UINT160 + 1n).toString()],
+        ['longer than a uint256, though worth 1', '1'.padStart(67, '0')],
     ])('When the limit is %s, Then it is refused before anything is sent', async (_, limit) => {
         expect(await grant(fees(limit))).toMatchObject({
             code: -32602,
             message: expect.stringContaining('capabilities.feeRefill.monthlyLimit'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When the limit is refused, Then the error names what it got', () => {
+        expect(() => feeRefillPermissions(SPENDER, ASKED, { monthlyLimit: '1.5' })).toThrow(/got .*1\.5/);
+    });
+
+    it('When the refused limit is very long, Then the error shows only its first 80 characters', () => {
+        expect(() => feeRefillPermissions(SPENDER, ASKED, { monthlyLimit: 'x'.repeat(500) })).toThrow(/got "x{79}$/);
+    });
+
+    it('When the limit is as long as a uint256 in hex, in capitals, Then it is granted', async () => {
+        await grant(fees(`0x${'F4240'.padStart(64, '0')}`));
+        expect(send).toHaveBeenCalledTimes(1);
     });
 
     it.each<[string, unknown]>([
@@ -446,12 +528,34 @@ describe('Given a grant that asks for a fee permission', () => {
         ['none', undefined],
         ['an empty list', []],
         ['only the native coin', [{ token: NATIVE_TOKEN, allowance: '1', unit: 'day' }]],
+        ['only the value for any contract', [{ token: ANY_TARGET, allowance: '1', unit: 'day' }]],
+        ['not a list', { token: OTHER_TOKEN } as never],
     ])('When the spends are %s, Then it is refused before anything is sent', async (_, spends) => {
         expect(await grant(fees('1'), { ...ASKED, spends })).toMatchObject({
             code: -32602,
             message: expect.stringContaining('ERC-20'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When there are no permissions to read, Then it is refused as having no ERC-20', () => {
+        expect(() => feeRefillPermissions(SPENDER, undefined as never, { monthlyLimit: '1' })).toThrow(/ERC-20/);
+    });
+
+    it('When an entry of the spends is empty, Then the next ERC-20 pays the fees', () => {
+        const spends = [null, { token: OTHER_TOKEN, allowance: '1', unit: 'day' }] as never;
+        const { calls } = feeRefillPermissions(SPENDER, { ...ASKED, spends }, { monthlyLimit: '1' });
+        expect(calls).toMatchObject([{ target: OTHER_TOKEN }]);
+    });
+
+    it('When an ERC-20 comes after the value for any contract, Then the fees are paid in it', () => {
+        const spends = ([ANY_TARGET, OTHER_TOKEN] as Address[]).map((token) => ({
+            token,
+            allowance: '1',
+            unit: 'day' as const,
+        }));
+        const { calls } = feeRefillPermissions(SPENDER, { ...ASKED, spends }, { monthlyLimit: '1' });
+        expect(calls).toMatchObject([{ target: OTHER_TOKEN }]);
     });
 
     it('When the token of the spends is not a string, Then the request is refused before a screen opens', () => {
@@ -473,5 +577,46 @@ describe('Given a grant that asks for a fee permission', () => {
 
         expect(await grant(fees('1'))).toMatchObject({ code });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    const spending = (...tokens: Address[]): PermissionsDetail => ({
+        ...ASKED,
+        spends: tokens.map((token) => ({ token, allowance: '7', unit: 'day' })),
+    });
+
+    it('When the paymaster does not quote the first ERC-20, Then it is refused before anything is sent', async () => {
+        expect(await grant(fees('1000000'), spending(UNQUOTED, TOKEN))).toMatchObject({
+            code: -32602,
+            message: expect.stringContaining(UNQUOTED),
+        });
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When only a later ERC-20 has no quote, Then the fees are paid in the first', async () => {
+        const result = await grant(fees('1000000'), spending(TOKEN, UNQUOTED));
+
+        expect(result.feeRefill).toMatchObject({ ready: true, permission: { spends: [{ token: TOKEN }] } });
+    });
+
+    it('When the quotes cannot be read, Then it is refused without showing the api key', async () => {
+        paymaster.mockRejectedValue(new Error('down: https://paymaster.test/?chainId=1&api-key=test'));
+
+        const error = await grant(fees('1000000'));
+
+        expect(error).toMatchObject({ code: -32603, message: expect.stringContaining('down') });
+        expect(error).toMatchObject({ message: expect.not.stringContaining('api-key=test') });
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When the request names its own paymaster, Then the quote still comes from JAW', async () => {
+        const account = await Account.fromLocalAccount(
+            { chainId: 84532, apiKey: 'test', paymasterUrl: 'https://paymaster.test' } as never,
+            { address: '0xabcdef1234567890abcdef1234567890abcdef12', type: 'local', sign: vi.fn() } as never
+        );
+        const settled = account.grantPermissions(END, SPENDER, ASKED, undefined, undefined, undefined, fees('1'));
+        await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+        await settled;
+
+        expect(paymaster.mock.calls.map(([url]) => String(url))).toEqual([jawPaymasterUrl(84532, 'test')]);
     });
 });

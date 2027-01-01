@@ -18,6 +18,7 @@ import { getTransactionReceipt } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
 import { getBundlerClient, sendForReceipt, sendTransaction } from '../account/smartAccount.js';
+import { isOperationPending } from '../account/userOperationReceipt.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -218,7 +219,10 @@ export type RequestCapabilities = {
     /**
      * On `wallet_grantPermissions`, also grant the spender a second permission in the same
      * transaction, which can only send it up to this much a month for its network fees. The token,
-     * the recipient and the end come from the permission asked for. See `feeRefillPermissions`.
+     * the recipient and the end come from the permission asked for, and the grant is refused when the
+     * paymaster does not take that token. See `feeRefillPermissions`. An
+     * answer without `feeRefill` comes from a wallet that does not know this and granted only the
+     * permission asked for.
      */
     feeRefill?: FeeRefillCapability;
     /** Additional capabilities can be added here */
@@ -333,7 +337,8 @@ export type WalletGrantPermissionsResponse = {
 
 /**
  * The permission for network fees granted next to the one asked for. Each is revoked on its own:
- * revoking the one asked for leaves this one active.
+ * revoking the one asked for leaves this one active. When the grant fails after it was sent
+ * and this one may be active, the error carries it in `data.feeRefill`.
  */
 export type GrantedFeeRefill = {
     /**
@@ -625,6 +630,7 @@ function assertRuleForSelector(rule: Hex | undefined, selector: Hex, index: numb
 
 const TRANSFER = 'transfer(address,uint256)';
 const MAX_ALLOWANCE = 2n ** 160n - 1n;
+const NOT_TOKENS: string[] = [NATIVE_TOKEN.toLowerCase(), ANY_TARGET];
 
 /**
  * The permission for network fees that goes with the one asked for: up to `monthlyLimit` a month of
@@ -646,10 +652,12 @@ export function feeRefillPermissions(
         throw refuse(`${field} takes only monthlyLimit`);
     }
     const { monthlyLimit } = feeRefill;
-    const isWhole = typeof monthlyLimit === 'string' && /^(\d+|0x[\da-f]+)$/i.test(monthlyLimit);
+    // No longer than a uint256 in hex, so a huge string is refused before it is parsed.
+    const isShort = typeof monthlyLimit === 'string' && monthlyLimit.length <= 66;
+    const isWhole = isShort && /^(\d+|0x[\da-f]+)$/i.test(monthlyLimit);
     if (!isWhole || BigInt(monthlyLimit) === 0n || BigInt(monthlyLimit) > MAX_ALLOWANCE) {
         throw refuse(
-            `${field}.monthlyLimit must be a whole number from 1 to ${MAX_ALLOWANCE}, as a decimal or hex string, got ${describeValue(monthlyLimit)}`
+            `${field}.monthlyLimit must be a whole number from 1 to ${MAX_ALLOWANCE}, as a decimal or hex string of at most 66 characters, got ${describeValue(monthlyLimit).slice(0, 80)}`
         );
     }
 
@@ -657,7 +665,7 @@ export function feeRefillPermissions(
     const token = spends
         .map((spend) => spend?.token)
         .map((each) => (typeof each === 'string' ? each.trim() : each))
-        .find((each) => each && String(each).toLowerCase() !== NATIVE_TOKEN.toLowerCase());
+        .find((each) => each && !NOT_TOKENS.includes(String(each).toLowerCase()));
     if (!token) throw refuse(`${field} needs an ERC-20 in permissions.spends to pay the fees in`);
 
     const recipient = requireHexAddress(spender, GRANT_METHOD, 'spender').toLowerCase() as Address;
@@ -794,7 +802,13 @@ export async function grantPermissions(
         paymasterUrlOverride,
         paymasterContextOverride,
         apiKey
-    );
+    ).catch((error: unknown) => {
+        if (!refill || !refillId || !isOperationPending(error)) throw error;
+        throw standardErrors.rpc.internal({
+            message: `Permissions ${permissionId} and ${refillId} may still become active. ${error.message}`,
+            data: { feeRefill: { ready: false, permission: grantedDetails(refill, refillId, chainId) } },
+        });
+    });
 
     const save = (id: Hex, granted: Permission, note?: string) =>
         savePermission(receipt.transactionHash, id, apiKey, () =>
@@ -811,18 +825,20 @@ export async function grantPermissions(
         confirmApproval(receipt, permissionId, chain).then(() => save(permissionId, permission, storedNote)),
         confirmApproval(receipt, refillId, chain).then(() => save(refillId, refill)),
     ]);
+    const feeRefill: GrantedFeeRefill = {
+        ready: fees.status === 'fulfilled',
+        permission: grantedDetails(refill, refillId, chainId),
+    };
     if (asked.status === 'rejected') {
-        throw standardErrors.rpc.internal(
-            `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`
-        );
+        throw standardErrors.rpc.internal({
+            message: `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`,
+            data: { feeRefill },
+        });
     }
     if (fees.status === 'rejected') {
         console.warn('The permission for network fees is not ready:', withoutApiKey(fees.reason));
     }
-    return {
-        ...grantedDetails(permission, permissionId, chainId, asked.value),
-        feeRefill: { ready: fees.status === 'fulfilled', permission: grantedDetails(refill, refillId, chainId) },
-    };
+    return { ...grantedDetails(permission, permissionId, chainId, asked.value), feeRefill };
 }
 
 /**
