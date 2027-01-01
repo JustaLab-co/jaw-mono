@@ -52,8 +52,10 @@ describe('the grant screen and the monthly network fees', () => {
     const text = screen(usdc('1'));
 
     expect(text).toContain('500 /month');
-    expect(text).toContain('Network fees 1 USDC /month Separate limit, only to this app, until the same end date.');
-    expect(text.indexOf('500 /month')).toBeLessThan(text.indexOf('Network fees'));
+    expect(text).toContain(
+      'Future network fees 1 USDC /month Separate limit, only to this app, until the same end date.'
+    );
+    expect(text.indexOf('500 /month')).toBeLessThan(text.indexOf('Future network fees'));
   });
 
   it('says that revoking the permission leaves them active', () => {
@@ -74,13 +76,13 @@ describe('the grant screen and the monthly network fees', () => {
   it('names the token by its address when its symbol is too long to fit beside the limit', () => {
     const text = screen({ ...usdc('1'), token: 'A'.repeat(17) });
 
-    expect(text).toMatch(/Network fees 1 0x036C\S+ \/month/);
+    expect(text).toMatch(/Future network fees 1 0x036C\S+ \/month/);
     expect(screen({ ...usdc('1'), token: 'A'.repeat(16) })).toContain(`1 ${'A'.repeat(16)} /month`);
   });
 
   it('names the token by its address and the limit in base units when its decimals are unknown', () => {
     const text = screen({ ...usdc('1000000'), token: '', decimalsUnknown: true });
 
-    expect(text).toMatch(/Network fees decimals unknown 1000000 base units 0x036C\S+ \/month/);
+    expect(text).toMatch(/Future network fees decimals unknown 1000000 base units 0x036C\S+ \/month/);
   });
 });

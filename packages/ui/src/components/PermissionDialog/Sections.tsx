@@ -273,7 +273,7 @@ export function SpendLimits({
         {feeRefill && (
           <SpendRow
             spend={feeRefill}
-            title="Network fees"
+            title="Future network fees"
             details={[
               'Separate limit, only to this app, until the same end date.',
               'Stays active if you revoke the permission above.',
