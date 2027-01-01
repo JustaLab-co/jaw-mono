@@ -217,6 +217,17 @@ describe('a note on Grant', () => {
         expect(response).not.toHaveProperty('note');
     });
 
+    it('returns no note when the relay kept an empty one', async () => {
+        vi.mocked(restCall).mockImplementation(
+            async (_route, _method, body) => ({ ...(body as object), note: '' }) as never
+        );
+
+        const response = await grant('Daily DCA into ETH');
+
+        expect(relayBody().note).toBe('Daily DCA into ETH');
+        expect(response).not.toHaveProperty('note');
+    });
+
     it('leaves the note out of the relay body and the response when the app sends none', async () => {
         const response = await grant(undefined);
 

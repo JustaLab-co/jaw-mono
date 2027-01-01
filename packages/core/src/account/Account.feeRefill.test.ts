@@ -239,6 +239,13 @@ describe('Given a grant without a fee permission', () => {
         );
     });
 
+    it('When the wait for the receipt times out, Then the error is the one of the bundler', async () => {
+        const timeout = new WaitForUserOperationReceiptTimeoutError({ hash: TX });
+        receiptFails(timeout);
+
+        expect(await grant()).toBe(timeout);
+    });
+
     it('When a host builds the calls with no options, Then there is only the approval asked for', () => {
         expect(buildGrantCalls(ACCOUNT, SPENDER, END, ASKED).map(({ to }) => to)).toEqual([
             PERMISSIONS_MANAGER_ADDRESS,
