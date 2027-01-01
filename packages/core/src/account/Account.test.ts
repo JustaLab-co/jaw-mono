@@ -2535,6 +2535,13 @@ describe('Account — prefunding the spender in the grant', () => {
         expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['a negative amount', { amount: -1n }, /larger than the permission allows/],
+        ['a malformed address', { spender: '0x12' as `0x${string}` }, /not to the spender/],
+    ])('fails the grant with its own error when the prefund has %s', async (_, change, message) => {
+        await expect(grant(await makeAccount(), { prefund: { ...PREFUND, ...change } })).rejects.toThrow(message);
+    });
+
     it('fails the grant when the prefund is addressed to someone else', async () => {
         const { grantPermissions } = await import('../rpc/permissions.js');
         const elsewhere = { ...PREFUND, spender: '0x3333333333333333333333333333333333333333' as `0x${string}` };

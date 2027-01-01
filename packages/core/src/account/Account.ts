@@ -69,7 +69,7 @@ import {
 } from '../rpc/permissions.js';
 import { assertCallRulesDeployed } from '../callRules/grant.js';
 import { buildGrantCalls } from './grantCalls.js';
-import { CALL_RULES_ADDRESS, JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
+import { JAW_RPC_URL, JAW_PAYMASTER_URL, jawPaymasterUrl } from '../constants.js';
 import { type Chain, chains as chainStore, dropChainClients } from '../store/index.js';
 import { logAccountIssuance } from '../analytics/index.js';
 
@@ -1238,17 +1238,20 @@ export class Account {
     ): Promise<WalletGrantPermissionsResponse> {
         const smartAccount = await this.resolveSmartAccount(address);
 
-        const calls = buildGrantCalls(smartAccount.address, spender, expiry, permissions, options);
+        // Without the prefund, which is added below once it has been checked.
+        const granted = buildGrantCalls(smartAccount.address, spender, expiry, permissions, {
+            feeRefill: options?.feeRefill,
+        });
         const feeRefill =
             options?.feeRefill != null ? feeRefillPermissions(spender, permissions, options.feeRefill) : undefined;
         // The grant adds the approvals itself, with the salt and start it saves.
-        const aheadOfApprovals = calls.slice(0, feeRefill ? -2 : -1);
+        const creates = granted.slice(0, feeRefill ? -2 : -1);
 
         const paymaster = this.resolveEffectivePaymaster(paymasterUrlOverride, paymasterContextOverride);
 
         // The checker for each call's rule is made in this same batch, ahead of the approval that
         // names it, so the user still signs once. Checked here, before the prefund's reads.
-        if (aheadOfApprovals.some((call) => call.to === CALL_RULES_ADDRESS)) {
+        if (creates.length > 0) {
             const publicClient = createPublicClient({
                 chain: { id: this._chain.id } as Parameters<typeof createPublicClient>[0]['chain'],
                 transport: jawHttp(this._chain.rpcUrl),
@@ -1259,16 +1262,18 @@ export class Account {
         // Ahead of the approval sizing, so the ceiling covers the transfer too.
         // Checked rather than priced: the amount is the one the screen showed,
         // and a grant that cannot send exactly that fails here, before signing.
-        if (options?.prefund) {
-            await checkSpenderPrefund({
-                prefund: options.prefund,
-                account: smartAccount.address,
-                spender,
-                permissions,
-                paymasterContext: paymaster.context,
-                read: this.prefundReader(),
-            });
-        }
+        const prefund = options?.prefund
+            ? [
+                  await checkSpenderPrefund({
+                      prefund: options.prefund,
+                      account: smartAccount.address,
+                      spender,
+                      permissions,
+                      paymasterContext: paymaster.context,
+                      read: this.prefundReader(),
+                  }),
+              ]
+            : [];
 
         // Check if we need an ERC-20 approval for the paymaster. A `gas` in the
         // context was sized by the caller over this same batch, transfer and
@@ -1277,7 +1282,7 @@ export class Account {
             const approvalCall = await this.createErc20ApprovalCall(
                 paymaster.url,
                 paymaster.context,
-                calls,
+                [...prefund, ...granted],
                 smartAccount
             );
 
@@ -1290,7 +1295,7 @@ export class Account {
                 this._apiKey,
                 paymaster.url,
                 paymaster.context,
-                [...(approvalCall ? [approvalCall] : []), ...aheadOfApprovals],
+                [...(approvalCall ? [approvalCall] : []), ...prefund, ...creates],
                 { note: options?.note, ...(feeRefill && { feeRefill }) }
             );
         } catch (error) {

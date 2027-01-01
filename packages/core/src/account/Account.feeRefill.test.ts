@@ -284,6 +284,7 @@ describe('Given a grant that asks for a fee permission', () => {
         });
         expect([...relay.keys()]).toEqual([first.id, second.id]);
         expect(relay.get(second.id)).toEqual(feeRefill?.permission);
+        expect(console.warn).not.toHaveBeenCalled();
     });
 
     it('When only the second is not saved, Then it is not ready and its id is given', async () => {
@@ -317,7 +318,9 @@ describe('Given a grant that asks for a fee permission', () => {
         const [first, second] = approvals();
         expect(result.feeRefill).toMatchObject({ ready: false, permission: { permissionId: second.id } });
         expect([...relay.keys()]).toEqual([first.id]);
-        expect(warn.mock.calls.flat().map(String).join(' ')).toContain(`no approval of permission ${second.id}`);
+        const warned = warn.mock.calls.flat().map(String).join(' ');
+        expect(warned).toContain('The permission for network fees is not ready:');
+        expect(warned).toContain(`no approval of permission ${second.id}`);
     });
 
     it.each<[string, () => void]>([
@@ -429,6 +432,10 @@ describe('Given a grant that asks for a fee permission', () => {
         expect(send).not.toHaveBeenCalled();
     });
 
+    it('When the limit is refused, Then the error names what it got', () => {
+        expect(() => feeRefillPermissions(SPENDER, ASKED, { monthlyLimit: '1.5' })).toThrow(/got .*1\.5/);
+    });
+
     it('When the limit is as long as a uint256 in hex, in capitals, Then it is granted', async () => {
         await grant(fees(`0x${'F4240'.padStart(64, '0')}`));
         expect(send).toHaveBeenCalledTimes(1);
@@ -462,6 +469,16 @@ describe('Given a grant that asks for a fee permission', () => {
             message: expect.stringContaining('ERC-20'),
         });
         expect(send).not.toHaveBeenCalled();
+    });
+
+    it('When there are no permissions to read, Then it is refused as having no ERC-20', () => {
+        expect(() => feeRefillPermissions(SPENDER, undefined as never, { monthlyLimit: '1' })).toThrow(/ERC-20/);
+    });
+
+    it('When an entry of the spends is empty, Then the next ERC-20 pays the fees', () => {
+        const spends = [null, { token: OTHER_TOKEN, allowance: '1', unit: 'day' }] as never;
+        const { calls } = feeRefillPermissions(SPENDER, { ...ASKED, spends }, { monthlyLimit: '1' });
+        expect(calls).toMatchObject([{ target: OTHER_TOKEN }]);
     });
 
     it('When an ERC-20 comes after the value for any contract, Then the fees are paid in it', () => {
