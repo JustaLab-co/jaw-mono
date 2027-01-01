@@ -1,6 +1,7 @@
 import {
   normalizePermissionNote,
   type FeeRefillCapability,
+  type GrantedFeeRefill,
   type GrantPermissionsOptions,
   type SpenderPrefund,
 } from '@jaw.id/core';
@@ -26,4 +27,13 @@ export function grantOptions(
 ): GrantPermissionsOptions | undefined {
   if (!prefund && !note && !feeRefill) return undefined;
   return { ...(prefund ? { prefund } : {}), ...(note ? { note } : {}), ...(feeRefill ? { feeRefill } : {}) };
+}
+
+/**
+ * What the app needs to revoke the fee permission a failed grant may have left active, or undefined
+ * when there is none. Nothing else in the error's data reaches the app.
+ */
+export function feeRefillData(error: unknown): { feeRefill: GrantedFeeRefill } | undefined {
+  const feeRefill = (error as { data?: { feeRefill?: GrantedFeeRefill } } | null)?.data?.feeRefill;
+  return feeRefill && { feeRefill };
 }

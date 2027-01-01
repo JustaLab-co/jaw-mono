@@ -48,7 +48,7 @@ import { TransactionDialog } from '../components/TransactionDialog';
 import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
-import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
+import { feeRefillData, grantOptions, storedPermissionNote } from '../utils/permissionNote';
 import { useGrantNote } from '../hooks/useGrantNote';
 import { useGrantFeeRefill } from '../hooks/useGrantFeeRefill';
 import { useRefuseOnce } from '../hooks/useRefuseOnce';
@@ -3011,7 +3011,9 @@ function PermissionDialogWrapper({
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
-        onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
+        const data = feeRefillData(error);
+        const rejection = new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message);
+        onReject(data ? Object.assign(rejection, { data }) : rejection);
       }
     } finally {
       // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight

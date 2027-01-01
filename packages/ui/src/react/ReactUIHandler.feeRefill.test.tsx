@@ -150,4 +150,37 @@ describe('ReactUIHandler and the monthly network fees of a grant', () => {
     await expect(response).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
     expect(dialogProps.onConfirm).toBeUndefined();
   });
+
+  const left = { ready: false, permission: { permissionId: '0xfee' } };
+  const failWith = (data: object) =>
+    grantPermissions.mockRejectedValue(Object.assign(new Error('not saved'), { code: -32603, data }));
+
+  it('answers with the fee permission as the account gave it', async () => {
+    const granted = { permissionId: '0xabc', feeRefill: left };
+    grantPermissions.mockResolvedValue(granted);
+    const { response } = await openGrant({ feeRefill: { monthlyLimit: '1000000' } });
+    await act(async () => dialogProps.onConfirm?.());
+    await act(async () => handler.dismiss());
+
+    await expect(response).resolves.toMatchObject({ approved: true, data: granted });
+  });
+
+  it('rejects a failed grant with the fee permission left to revoke, and no other data', async () => {
+    failWith({ feeRefill: left, other: 'internal' });
+    const { response } = await openGrant({ feeRefill: { monthlyLimit: '1000000' } });
+    await act(async () => dialogProps.onConfirm?.());
+
+    const { error } = (await response) as { error: { code: number; message: string; data?: unknown } };
+    expect(error).toMatchObject({ code: -32603, message: 'not saved' });
+    expect(error.data).toEqual({ feeRefill: left });
+  });
+
+  it('rejects a failed grant without data when there is nothing left to revoke', async () => {
+    failWith({ other: 'internal' });
+    const { response } = await openGrant();
+    await act(async () => dialogProps.onConfirm?.());
+
+    const { error } = (await response) as { error: object };
+    expect(error).not.toHaveProperty('data');
+  });
 });

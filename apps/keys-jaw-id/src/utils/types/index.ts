@@ -51,5 +51,5 @@ export interface PendingRequest {
       }
     | undefined;
   onApprove: (result: unknown) => Promise<void>;
-  onReject: (error: string, errorCode?: number) => Promise<void>;
+  onReject: (error: string, errorCode?: number, data?: unknown) => Promise<void>;
 }

@@ -5,7 +5,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import type { Chain } from '@jaw.id/core';
+import {
+  decryptContent,
+  deriveSharedSecret,
+  exportKeyToHexString,
+  generateKeyPair,
+  importKeyFromHexString,
+  standardErrors,
+  type Chain,
+} from '@jaw.id/core';
+import { CryptoHandler } from '../../lib/crypto-handler';
+import { SDKRequestType } from '../../lib/sdk-types';
+import { recordKeysAndConsole } from '../../testing/printed-keys';
 import { refusingAccount } from '../../testing/refusing-account';
 
 const revokePermission = vi.fn();
@@ -85,6 +96,7 @@ vi.mock('../../hooks', () => ({
 }));
 
 const { PermissionModal } = await import('./index');
+const { RequestModals } = await import('../RequestModals');
 
 const CHAIN = { id: 8453, rpcUrl: 'https://rpc.example' } as Chain;
 const REQUEST = {
@@ -638,6 +650,109 @@ describe('PermissionModal and the monthly network fees', () => {
       expect(dialogProps.onConfirm).toBeUndefined();
     }
   );
+});
+
+describe('The answer the app gets to a grant with monthly network fees', () => {
+  const ORIGIN = 'https://app.example';
+  const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const feeRefill = { ready: false, permission: { permissionId: '0xfee' } };
+  const params = [
+    {
+      expiry: 1_900_000_000,
+      spender: '0x2222222222222222222222222222222222222222',
+      permissions: { calls: [], spends: [{ token: USDC, allowance: '500000000', unit: 'day' }] },
+      capabilities: { feeRefill: { monthlyLimit: '1000000' } },
+    },
+  ];
+
+  /** Confirms the grant in the popup and returns its answer as the app decrypts it. */
+  async function grant() {
+    const app = await generateKeyPair();
+    const popup = new CryptoHandler();
+    await popup.ensureSession(ORIGIN, await exportKeyToHexString('public', app.publicKey));
+    let answer: ReturnType<CryptoHandler['createEncryptedResponse']> | undefined;
+    await act(async () => {
+      root.render(
+        <RequestModals
+          pendingRequest={{
+            origin: ORIGIN,
+            type: SDKRequestType.GRANT_PERMISSIONS,
+            requestId: 'req-1',
+            correlationId: 'corr-1',
+            metadata: null,
+            method: 'wallet_grantPermissions',
+            params,
+            chain: { id: CHAIN.id, rpcUrl: 'https://rpc.example' },
+            onApprove: async (result) => {
+              answer = popup.createEncryptedResponse('req-1' as never, 'corr-1', result);
+              await answer;
+            },
+            onReject: async (message, code, data) => {
+              answer = popup.createEncryptedErrorResponse('req-1' as never, 'corr-1', code!, message, data);
+              await answer;
+            },
+          }}
+          communicator={{ requestClose: () => undefined } as never}
+          apiKey="test-key"
+          currentOrigin={ORIGIN}
+          txData={null}
+          setPhase={() => undefined}
+          setError={() => undefined}
+          scheduleClose={() => undefined}
+          finishDeliveredFlow={() => undefined}
+          closeDelayMs={0}
+          signDelivered={false}
+          connectedAccount={{ address: '0x1111111111111111111111111111111111111111', name: null }}
+        />
+      );
+    });
+    await act(async () => dialogProps.onConfirm?.());
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    const { sender, content } = await answer!;
+    const secret = await deriveSharedSecret(app.privateKey, await importKeyFromHexString('public', sender));
+    if (!('encrypted' in content)) throw new Error('The popup answered in the clear');
+    const { iv, cipherText } = content.encrypted;
+    // jsdom hands out ArrayBuffers of its own realm, which WebCrypto refuses; a Buffer is accepted.
+    const encrypted = { iv, cipherText: Buffer.from(new Uint8Array(cipherText)) as unknown as ArrayBuffer };
+    return ((await decryptContent(encrypted, secret)) as { result: unknown }).result;
+  }
+
+  it('carries the fee permission as the account gave it', async () => {
+    grantPermissions.mockResolvedValue({ permissionId: '0xabc', feeRefill });
+
+    expect(await grant()).toEqual({ value: { permissionId: '0xabc', feeRefill } });
+  });
+
+  it('carries the fee permission left to revoke when the grant failed, and no other data', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill, other: 'internal' } })
+    );
+
+    expect(await grant()).toEqual({ error: { code: -32603, message: 'not saved', data: { feeRefill } } });
+  });
+
+  it('carries no data when the grant failed with nothing left to revoke', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'reverted', data: { other: 'internal' } })
+    );
+
+    expect(await grant()).toEqual({ error: { code: -32603, message: 'reverted' } });
+  });
+
+  it('keeps the private keys and the session key out of the console when the grant failed', async () => {
+    const recorded = recordKeysAndConsole();
+    grantPermissions.mockRejectedValue(standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill } }));
+
+    await grant();
+
+    const output = recorded.output();
+    const keys = await recorded.keys();
+    recorded.restore();
+    expect(output).toContain('not saved');
+    expect(keys.privateKeys).toBeGreaterThan(0);
+    expect(keys.sessionKeys).toBeGreaterThan(0);
+    for (const key of keys.forms) expect(output).not.toContain(key);
+  });
 });
 
 describe('PermissionModal success tick', () => {
