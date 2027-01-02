@@ -26,6 +26,9 @@ export { createSmartAccountForAddress } from './smartAccount.js';
 // EIP-7702 delegation utilities
 export { isDelegatedToImplementation } from './delegation.js';
 
+// The batch a grant sends, for a host to estimate its fee over
+export { buildGrantCalls } from './grantCalls.js';
+
 // Options for the grant, and the spender prefund a grant screen shows before it
 export {
     spenderPrefundCall,

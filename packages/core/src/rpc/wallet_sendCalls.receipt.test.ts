@@ -2,6 +2,7 @@
 // dApp is attributed by the forwarded origin. And one waiter per hash, because
 // `wallet_getCallsStatus` starts another on every poll while the op is pending.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WaitForUserOperationReceiptTimeoutError } from 'viem/account-abstraction';
 
 const waitForUserOperationReceipt = vi.fn();
 const chain = {
@@ -178,6 +179,19 @@ describe('waitForReceiptInBackground when the bundler returns no receipt', () =>
         expect(chain.getLogs).toHaveBeenCalledTimes(20);
         expect(getCallStatus(USER_OP_HASH)).toMatchObject({ status: 'pending' });
         expect(notifyMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps an operation pending when the bundler times out, without reading the chain', async () => {
+        waitForUserOperationReceipt.mockRejectedValue(
+            new WaitForUserOperationReceiptTimeoutError({ hash: USER_OP_HASH as `0x${string}` })
+        );
+        chain.getLogs.mockResolvedValue([{ transactionHash: TX_HASH, args: { success: true } }]);
+
+        await waitForReceiptInBackground(USER_OP_HASH, 1);
+
+        expect(chain.getBlockNumber).not.toHaveBeenCalled();
+        expect(chain.getLogs).not.toHaveBeenCalled();
+        expect(getCallStatus(USER_OP_HASH)).toMatchObject({ status: 'pending' });
     });
 });
 

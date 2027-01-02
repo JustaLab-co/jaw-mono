@@ -28,7 +28,7 @@ import {
 } from './toJustanAccount.js';
 import { isDelegatedToImplementation } from './delegation.js';
 import { type AccountRecord, accountRecordFactoryData } from './accountRecord.js';
-import { waitForOperationReceipt } from './userOperationReceipt.js';
+import { OperationPendingError, waitForOperationReceipt } from './userOperationReceipt.js';
 import { createPaymasterFunctions } from './paymaster.js';
 import {
     BundlerClient,
@@ -395,7 +395,7 @@ export async function sendForReceipt(
 
     const receipt = await waitForOperationReceipt(bundlerClient, userOpHash);
     if (!receipt) {
-        throw new Error(`User operation ${userOpHash} was sent but is not on chain yet`);
+        throw new OperationPendingError(`User operation ${userOpHash} was sent but is not on chain yet`);
     }
 
     // Fire-and-forget notification to proxy, keyless callers included.

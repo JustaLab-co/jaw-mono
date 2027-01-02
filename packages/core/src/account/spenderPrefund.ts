@@ -1,6 +1,6 @@
 import { encodeFunctionData, erc20Abi, type Address, type Hex } from 'viem';
 import { NATIVE_TOKEN } from '../rpc/permissions.js';
-import type { PermissionsDetail } from '../rpc/permissions.js';
+import type { FeeRefillCapability, PermissionsDetail } from '../rpc/permissions.js';
 import { withApprovalMargin } from './erc20Paymaster.js';
 
 /**
@@ -149,9 +149,8 @@ export interface GrantPermissionsOptions {
      * permission and the account's balance before anything is sent, and the
      * grant fails rather than send something other than this.
      *
-     * The paymaster `gas` passed with it has to be sized over a batch that
-     * includes `spenderPrefundCall(prefund)`: the transfer is part of what the
-     * transaction costs.
+     * The paymaster `gas` passed with it has to be sized over `buildGrantCalls`
+     * with this prefund: the transfer is part of what the transaction costs.
      */
     prefund?: SpenderPrefund;
     /**
@@ -159,6 +158,12 @@ export interface GrantPermissionsOptions {
      * and stored next to the permission; never signed. See `normalizePermissionNote`.
      */
     note?: string;
+    /**
+     * The request's `capabilities.feeRefill`: also grants the spender a permission for its network
+     * fees, in the same transaction. The paymaster `gas` passed with it has to be sized over
+     * `buildGrantCalls` with this option. See `feeRefillPermissions`.
+     */
+    feeRefill?: FeeRefillCapability;
 }
 
 /** Reads this needs, injected so the caller owns the client and the caching. */

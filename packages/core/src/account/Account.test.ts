@@ -110,7 +110,8 @@ vi.mock('viem', async () => {
     };
 });
 
-vi.mock('viem/account-abstraction', () => ({
+vi.mock('viem/account-abstraction', async (original) => ({
+    ...(await original<typeof import('viem/account-abstraction')>()),
     toWebAuthnAccount: vi.fn().mockReturnValue({
         type: 'webAuthn',
         publicKey: '0x04abc123',
@@ -1643,7 +1644,9 @@ describe('Account — ERC-20 paymaster approval', () => {
             { prefund }
         );
 
-        expect(prepareUserOperation.mock.calls[0][0].calls).toContainEqual(spenderPrefundCall(prefund));
+        const estimated = prepareUserOperation.mock.calls[0][0].calls;
+        expect(estimated).toHaveLength(3);
+        expect(estimated[1]).toEqual(spenderPrefundCall(prefund));
         // Arg 8 carries the approval and the transfer, the transfer exactly as quoted.
         const prepended = vi.mocked(grantPermissions).mock.calls.at(-1)?.[8] as Array<unknown>;
         expect(prepended).toEqual([expectedApproval(), spenderPrefundCall(prefund)]);
@@ -1673,6 +1676,31 @@ describe('Account — ERC-20 paymaster approval', () => {
         // `approve(Permission)` on the permission manager, the selector `cast sig` gives for the
         // Solidity signature (vectors/permission-calls.json): it comes after the create.
         expect(estimated.findIndex((c) => c.data?.startsWith('0x4afa25af'))).toBeGreaterThan(createAt);
+    });
+
+    it('sizes the approval over both permissions when the grant asks for a fee permission', async () => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+        vi.mocked(grantPermissions).mockResolvedValue({ permissionId: '0xperm' } as never);
+        vi.mocked(createPublicClient).mockReturnValue({
+            readContract: vi.fn().mockResolvedValue(0n),
+            getCode: vi.fn().mockResolvedValue('0x6080604052'),
+        } as never);
+        const account = await makeAccount(84532);
+
+        await account.grantPermissions(
+            9999999999,
+            '0x2222222222222222222222222222222222222222',
+            { spends: [{ token: USDC, allowance: '10000000', unit: 'day' }] },
+            undefined,
+            undefined,
+            undefined,
+            { feeRefill: { monthlyLimit: '1000000' } }
+        );
+
+        const estimated = prepareUserOperation.mock.calls[0][0].calls as Array<{ to: string; data?: string }>;
+        const approves = estimated.filter((c) => c.data?.startsWith('0x4afa25af'));
+        expect(approves).toHaveLength(2);
+        expect(estimated.slice(-3).map((c) => c.to)).toEqual([CALL_RULES_ADDRESS, approves[0].to, approves[1].to]);
     });
 
     it('sizes a permission send over the permission-manager call, not the raw calls', async () => {
@@ -2507,6 +2535,16 @@ describe('Account — prefunding the spender in the grant', () => {
         await expect(grant(await makeAccount({ balance: 1n }), { prefund: PREFUND })).rejects.toThrow(
             /Nothing was sent/
         );
+        expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['a negative amount', { amount: -1n }, /larger than the permission allows/],
+        ['a malformed address', { spender: '0x12' as `0x${string}` }, /not to the spender/],
+    ])('fails the grant with its own error when the prefund has %s', async (_, change, message) => {
+        const { grantPermissions } = await import('../rpc/permissions.js');
+
+        await expect(grant(await makeAccount(), { prefund: { ...PREFUND, ...change } })).rejects.toThrow(message);
         expect(vi.mocked(grantPermissions)).not.toHaveBeenCalled();
     });
 

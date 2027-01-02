@@ -184,6 +184,13 @@ export function buildErc20PaymasterContext(estimate: TokenEstimate): {
 };
 
 // @public
+export function buildGrantCalls(account: Address_2, spender: Address_2, expiry: number, permissions: PermissionsDetail, options?: Pick<GrantPermissionsOptions, 'prefund' | 'feeRefill'>): Array<{
+    to: Address_2;
+    value?: bigint;
+    data: Hex;
+}>;
+
+// @public
 export function buildGrantPermissionCall(account: Address_2, spender: Address_2, expiry: number, permissions: PermissionsDetail): {
     to: Address_2;
     data: Hex;
@@ -613,6 +620,14 @@ export type FeeAfterCalls = {
 };
 
 // @public
+export type FeeRefillCapability = {
+    monthlyLimit: string;
+};
+
+// @public
+export function feeRefillPermissions(spender: Address_2, permissions: PermissionsDetail, feeRefill: FeeRefillCapability): PermissionsDetail;
+
+// @public
 export type FeeToken = {
     uid: string;
     symbol: string;
@@ -659,7 +674,14 @@ export function getPermissionFromRelay(permissionHash: Hex, apiKey?: string): Pr
 export function getSupportedChains(showTestnets?: boolean): readonly Chain_2[];
 
 // @public
+export type GrantedFeeRefill = {
+    ready: boolean;
+    permission: StorePermissionApiResponse;
+};
+
+// @public
 export interface GrantPermissionsOptions {
+    feeRefill?: FeeRefillCapability;
     note?: string;
     prefund?: SpenderPrefund;
 }
@@ -1223,6 +1245,7 @@ export type RequestCapabilities = {
     paymasterService?: PaymasterServiceCapability;
     permissions?: PermissionsCapability;
     prefundSpender?: boolean;
+    feeRefill?: FeeRefillCapability;
     [key: string]: unknown;
 };
 
@@ -1918,6 +1941,7 @@ export type WalletGrantPermissionsResponse = {
     permissionId: Hex;
     chainId: Hex;
     note?: string;
+    feeRefill?: GrantedFeeRefill;
 };
 
 // @public

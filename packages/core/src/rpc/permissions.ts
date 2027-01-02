@@ -18,6 +18,7 @@ import { getTransactionReceipt } from 'viem/actions';
 import { isAxiosError } from 'axios';
 import { PERMISSIONS_MANAGER_ADDRESS, JAW_RPC_URL, JAW_PROXY_URL } from '../constants.js';
 import { getBundlerClient, sendForReceipt, sendTransaction } from '../account/smartAccount.js';
+import { isOperationPending } from '../account/userOperationReceipt.js';
 import { SmartAccount } from 'viem/account-abstraction';
 import { Chain } from '../store/index.js';
 import { standardErrors } from '../errors/errors.js';
@@ -30,9 +31,11 @@ import {
     isRecord,
     optionalChainId,
     optionalHexAddress,
+    requireHexAddress,
     requireHexBytes32,
     requireParamsObject,
 } from './paramUtils.js';
+import { encodeRule } from '../callRules/encode.js';
 import { optionalCallRule } from '../callRules/grant.js';
 
 /**
@@ -188,6 +191,15 @@ export type PermissionsCapability = {
     id: `0x${string}`;
 };
 
+/** What `wallet_grantPermissions` takes to also grant a permission for the spender's network fees. */
+export type FeeRefillCapability = {
+    /**
+     * The most the spender may take in a month, in the token's smallest unit: a whole number above 0,
+     * as a decimal or hex string.
+     */
+    monthlyLimit: string;
+};
+
 /**
  * Request capabilities for wallet methods
  * Used in wallet_sendCalls, wallet_grantPermissions, wallet_revokePermissions
@@ -204,6 +216,16 @@ export type RequestCapabilities = {
      * grant screen before the user confirms; the request only asks.
      */
     prefundSpender?: boolean;
+    /**
+     * On `wallet_grantPermissions`, also grant the spender a second permission in the same
+     * transaction, which can only send it up to this much a month for its network fees. The token,
+     * the recipient and the end come from the permission asked for. The grant is refused with -32602
+     * when the paymaster has no quote for that token, which can be temporary: it also leaves out a
+     * token it takes while it has no usable price for it. See `feeRefillPermissions`. An answer
+     * without `feeRefill` comes from a wallet that does not know this and granted only the
+     * permission asked for.
+     */
+    feeRefill?: FeeRefillCapability;
     /** Additional capabilities can be added here */
     [key: string]: unknown;
 };
@@ -310,6 +332,24 @@ export type WalletGrantPermissionsResponse = {
     chainId: Hex;
     /** The note as the relay stored it. Left out when there is none, or the relay did not keep it. */
     note?: string;
+    /** The permission for network fees. Only on a grant that asked for it with `capabilities.feeRefill`. */
+    feeRefill?: GrantedFeeRefill;
+};
+
+/**
+ * The permission for network fees granted next to the one asked for. Each is revoked on its own:
+ * revoking the one asked for leaves this one active. When the grant fails after it was sent,
+ * or the answer to the send is lost, and this one may be active, the error carries it in
+ * `data.feeRefill`.
+ */
+export type GrantedFeeRefill = {
+    /**
+     * Whether it was approved and saved. When false it may still be active on-chain without a
+     * record in the relay, where a revoke by id does not find it. Do not use it, and revoke it by
+     * sending `buildRevokePermissionCall(permission)`.
+     */
+    ready: boolean;
+    permission: StorePermissionApiResponse;
 };
 
 /**
@@ -556,8 +596,11 @@ export function normalizePermissionNote(note: unknown): string | undefined {
  * it, estimated a fee without it and failed only on Confirm.
  */
 export function checkGrantPermissionsParams(params: unknown): void {
-    const request = (params as Array<{ note?: unknown; permissions?: { calls?: unknown } }> | undefined)?.[0];
+    const request = (params as NormalizedGrantPermissionsParams[] | undefined)?.[0];
     normalizePermissionNote(request?.note);
+    if (request?.capabilities?.feeRefill != null) {
+        feeRefillPermissions(request.spender, request.permissions, request.capabilities.feeRefill);
+    }
     const calls = request?.permissions?.calls;
     if (!Array.isArray(calls)) return;
     calls.forEach((call, index) => {
@@ -587,6 +630,59 @@ function assertRuleForSelector(rule: Hex | undefined, selector: Hex, index: numb
     }
 }
 
+const TRANSFER = 'transfer(address,uint256)';
+const MAX_ALLOWANCE = 2n ** 160n - 1n;
+const NOT_TOKENS: string[] = [NATIVE_TOKEN.toLowerCase(), ANY_TARGET];
+
+/**
+ * The permission for network fees that goes with the one asked for: up to `monthlyLimit` a month of
+ * the first ERC-20 it spends, and only in transfers to the spender itself. Grant it with the same
+ * spender and end. A host shows and estimates from this, so it is what gets signed.
+ *
+ * @throws -32602 for a limit that is not a whole number from 1 to the most the contract holds, for
+ * any other field, and when the permission asked for spends no ERC-20.
+ */
+export function feeRefillPermissions(
+    spender: Address,
+    permissions: PermissionsDetail,
+    feeRefill: FeeRefillCapability
+): PermissionsDetail {
+    const field = 'capabilities.feeRefill';
+    const refuse = (reason: string) => standardErrors.rpc.invalidParams(`${GRANT_METHOD}: ${reason}`);
+
+    if (!isRecord(feeRefill) || Object.keys(feeRefill).some((key) => key !== 'monthlyLimit')) {
+        throw refuse(`${field} takes only monthlyLimit`);
+    }
+    const { monthlyLimit } = feeRefill;
+    // No longer than a uint256 in hex, so a huge string is refused before it is parsed.
+    const isShort = typeof monthlyLimit === 'string' && monthlyLimit.length <= 66;
+    const isWhole = isShort && /^(\d+|0x[\da-f]+)$/i.test(monthlyLimit);
+    if (!isWhole || BigInt(monthlyLimit) === 0n || BigInt(monthlyLimit) > MAX_ALLOWANCE) {
+        throw refuse(
+            `${field}.monthlyLimit must be a whole number from 1 to ${MAX_ALLOWANCE}, as a decimal or hex string of at most 66 characters, got ${describeValue(monthlyLimit).slice(0, 80)}`
+        );
+    }
+
+    const spends = Array.isArray(permissions?.spends) ? permissions.spends : [];
+    const token = spends
+        .map((spend) => spend?.token)
+        .map((each) => (typeof each === 'string' ? each.trim() : each))
+        .find((each) => each && !NOT_TOKENS.includes(String(each).toLowerCase()));
+    if (!token) throw refuse(`${field} needs an ERC-20 in permissions.spends to pay the fees in`);
+
+    const recipient = requireHexAddress(spender, GRANT_METHOD, 'spender').toLowerCase() as Address;
+    return {
+        calls: [
+            {
+                target: requireHexAddress(token, GRANT_METHOD, 'the token of permissions.spends'),
+                functionSignature: TRANSFER,
+                rule: encodeRule({ function: TRANSFER, all: [{ arg: 0, oneOf: [recipient] }] }),
+            },
+        ],
+        spends: [{ token: token as Address, allowance: monthlyLimit, unit: 'month', multiplier: 1 }],
+    };
+}
+
 /** A grant request after `normalizeGrantPermissionsParams`: each call with a rule names its checker. */
 export type NormalizedGrantPermissionsParams = WalletGrantPermissionsRequest['params'][0];
 
@@ -595,7 +691,8 @@ export type NormalizedGrantPermissionsParams = WalletGrantPermissionsRequest['pa
  * rule written in, so the request that leaves the SDK already names what the batch will make. A
  * wallet that does not know `rule` then signs the rule's checker, and its grant reverts instead
  * of passing as an unchecked call; and the grant screen shows the checker it signs. Undefined
- * when no call has a rule, so every other grant is forwarded exactly as the dapp sent it.
+ * when no call has a rule and no fee permission is asked for, which has a rule of its own, so every
+ * other grant is forwarded exactly as the dapp sent it.
  *
  * Its `chainId` is hex, as wallet_sendCalls' is. The signer checks the rule's chain from this
  * request and forwards the same one, and the popup reads a `chainId` only as a string: a number
@@ -605,20 +702,21 @@ export function normalizeGrantPermissionsParams(params: unknown): NormalizedGran
     checkGrantPermissionsParams(params);
     const request = (params as NormalizedGrantPermissionsParams[] | undefined)?.[0];
     const calls = request?.permissions?.calls;
-    if (!request || !Array.isArray(calls) || !calls.some((call) => isRecord(call) && call.rule != null)) {
-        return undefined;
-    }
+    const hasRule = Array.isArray(calls) && calls.some((call) => isRecord(call) && call.rule != null);
+    if (!request || (!hasRule && request.capabilities?.feeRefill == null)) return undefined;
     const chainId = optionalChainId(request.chainId, GRANT_METHOD);
     return {
         ...request,
         ...(chainId !== undefined && { chainId }),
-        permissions: {
-            ...request.permissions,
-            calls: calls.map((call, index) => {
-                const ruled = optionalCallRule(call, index);
-                return ruled && call.checker == null ? { ...call, checker: ruled.checker } : call;
-            }),
-        },
+        ...(hasRule && {
+            permissions: {
+                ...request.permissions,
+                calls: calls.map((call, index) => {
+                    const ruled = optionalCallRule(call, index);
+                    return ruled && call.checker == null ? { ...call, checker: ruled.checker } : call;
+                }),
+            },
+        }),
     };
 }
 
@@ -664,6 +762,8 @@ export function normalizeRevokePermissionsParams(params: unknown): NormalizedRev
  * is the shape this parameter had when it only ever carried the ERC-20 approval.
  * @param options.note - What the app says the permission is for. Checked before anything is sent,
  * stored next to the permission in the relay and returned, but never signed.
+ * @param options.feeRefill - The permission from `feeRefillPermissions`, approved right after the one
+ * asked for in the same transaction. Its rule's create call belongs in `prependCalls`.
  */
 export async function grantPermissions(
     smartAccount: SmartAccount,
@@ -675,7 +775,7 @@ export async function grantPermissions(
     paymasterUrlOverride?: string,
     paymasterContextOverride?: Record<string, unknown>,
     prependCalls?: { to: Address; value?: bigint; data?: Hex } | Array<{ to: Address; value?: bigint; data?: Hex }>,
-    options: { note?: string } = {}
+    options: { note?: string; feeRefill?: PermissionsDetail } = {}
 ): Promise<WalletGrantPermissionsResponse> {
     // Checked again here, so keys.jaw.id refuses a note from an SDK without the signer's check.
     const storedNote = normalizePermissionNote(options.note);
@@ -684,15 +784,18 @@ export async function grantPermissions(
     const account = smartAccount.address;
     const chainId = `0x${chain.id.toString(16)}` as Hex;
 
+    // The ids are computed before anything is sent, so a permission that cannot be hashed is never granted.
     const permission = apiPermissionsToPermission(account, spender, expiry, permissions);
-
-    const approveCallData = encodeApprovePermission(permission);
-    // Computed before anything is sent, so a permission that cannot be hashed is never granted.
     const permissionId = hashPermission(permission, chain.id);
+    const refill = options.feeRefill && apiPermissionsToPermission(account, spender, expiry, options.feeRefill);
+    const refillId = refill && hashPermission(refill, chain.id);
 
-    const permissionCall = { to: PERMISSIONS_MANAGER_ADDRESS as Address, data: approveCallData };
+    const approveCalls = [permission, ...(refill ? [refill] : [])].map((each) => ({
+        to: PERMISSIONS_MANAGER_ADDRESS as Address,
+        data: encodeApprovePermission(each),
+    }));
     const prepend = prependCalls ? (Array.isArray(prependCalls) ? prependCalls : [prependCalls]) : [];
-    const calls: Array<{ to: Address; value?: bigint; data?: Hex }> = [...prepend, permissionCall];
+    const calls: Array<{ to: Address; value?: bigint; data?: Hex }> = [...prepend, ...approveCalls];
 
     const receipt = await sendForReceipt(
         smartAccount,
@@ -701,41 +804,76 @@ export async function grantPermissions(
         paymasterUrlOverride,
         paymasterContextOverride,
         apiKey
-    );
+    ).catch((error: unknown) => {
+        if (!refill || !refillId || !isOperationPending(error)) throw error;
+        throw standardErrors.rpc.internal({
+            message: `Permissions ${permissionId} and ${refillId} may still become active. ${withoutApiKey(error)}`,
+            data: { feeRefill: { ready: false, permission: grantedDetails(refill, refillId, chainId) } },
+        });
+    });
 
-    await confirmApproval(receipt, permissionId, chain);
+    const save = (id: Hex, granted: Permission, note?: string) =>
+        savePermission(receipt.transactionHash, id, apiKey, () =>
+            storePermissionInRelay(id, granted, chainId, apiKey, note)
+        );
 
-    // The note comes back as the relay kept it: a proxy from before notes drops the field, and the
-    // dapp must not be told of a note wallet_getPermissions will never return.
-    const stored = await savePermission(receipt.transactionHash, permissionId, apiKey, () =>
-        storePermissionInRelay(permissionId, permission, chainId, apiKey, storedNote)
-    );
+    if (!refill || !refillId) {
+        await confirmApproval(receipt, permissionId, chain);
+        return grantedDetails(permission, permissionId, chainId, await save(permissionId, permission, storedNote));
+    }
+
+    // Both settle before this answers, so the page is not closed over a save still on its way.
+    const [asked, fees] = await Promise.allSettled([
+        confirmApproval(receipt, permissionId, chain).then(() => save(permissionId, permission, storedNote)),
+        confirmApproval(receipt, refillId, chain).then(() => save(refillId, refill)),
+    ]);
+    const feeRefill: GrantedFeeRefill = {
+        ready: fees.status === 'fulfilled',
+        permission: grantedDetails(refill, refillId, chainId),
+    };
+    if (asked.status === 'rejected') {
+        throw standardErrors.rpc.internal({
+            message: `${asked.reason.message} Permission ${refillId}, for network fees, may be active too.`,
+            data: { feeRefill },
+        });
+    }
+    if (fees.status === 'rejected') {
+        console.warn('The permission for network fees is not ready:', withoutApiKey(fees.reason));
+    }
+    return { ...grantedDetails(permission, permissionId, chainId, asked.value), feeRefill };
+}
+
+/**
+ * A granted permission as the dapp gets it, in JSON-serializable types. The note comes back as the
+ * relay kept it: a proxy from before notes drops the field, and the dapp must not be told of a note
+ * wallet_getPermissions will never return.
+ */
+function grantedDetails(
+    permission: Permission,
+    permissionId: Hex,
+    chainId: Hex,
+    stored?: StorePermissionApiResponse
+): WalletGrantPermissionsResponse & StorePermissionApiResponse {
     const keptNote = typeof stored?.note === 'string' && stored.note !== '' ? stored.note : undefined;
-
-    // Convert internal Permission to JSON-serializable response format
-    const responseCalls: CallPermissionDetail[] = permission.calls.map((call) => ({
-        target: call.target,
-        selector: call.selector,
-        checker: call.checker,
-    }));
-
-    const responseSpends: SpendPermissionDetail[] = permission.spends.map((spend) => ({
-        token: spend.token,
-        allowance: `0x${spend.allowance.toString(16)}`,
-        unit: spend.unit,
-        multiplier: spend.multiplier,
-    }));
-
     return {
-        account,
-        spender,
+        account: permission.account,
+        spender: permission.spender,
         start: permission.start,
         end: permission.end,
         salt: `0x${permission.salt.toString(16)}` as Hex,
-        calls: responseCalls,
-        spends: responseSpends,
+        calls: permission.calls.map((call) => ({
+            target: call.target,
+            selector: call.selector,
+            checker: call.checker,
+        })),
+        spends: permission.spends.map((spend) => ({
+            token: spend.token,
+            allowance: `0x${spend.allowance.toString(16)}`,
+            unit: spend.unit,
+            multiplier: spend.multiplier,
+        })),
         permissionId,
-        chainId: chainId as Hex,
+        chainId,
         ...(keptNote ? { note: keptNote } : {}),
     };
 }

@@ -1,4 +1,4 @@
-import { getAbiItem, type Hex } from 'viem';
+import { BaseError, getAbiItem, HttpRequestError, TimeoutError, type Hex } from 'viem';
 import { getBlockNumber, getLogs, getTransactionReceipt } from 'viem/actions';
 import {
     entryPoint08Abi,
@@ -23,6 +23,30 @@ const CHAIN_LOOKUP_BLOCKS = 100n;
 
 const userOperationEvent = getAbiItem({ abi: entryPoint08Abi, name: 'UserOperationEvent' });
 
+/** The operation was sent and has no receipt yet, so it can still get on chain. */
+export class OperationPendingError extends Error {}
+
+const isBundlerTimeout = (error: unknown) =>
+    error instanceof Error && error.name === 'WaitForUserOperationReceiptTimeoutError';
+
+/**
+ * Whether the bundler's answer to the send was lost, so it may have taken the operation. viem wraps
+ * a failed estimate the same way, and only the request body in the message tells them apart.
+ */
+function isSendUnanswered(error: unknown): boolean {
+    if (!(error instanceof BaseError)) return false;
+    const failure = error.walk((cause) => cause instanceof TimeoutError || cause instanceof HttpRequestError);
+    if (!failure?.message.includes('eth_sendUserOperation')) return false;
+
+    // A 4xx is a refusal. A 5xx can come from a gateway after the bundler took the operation.
+    const status = failure instanceof HttpRequestError ? failure.status : undefined;
+    return status === undefined || status < 400 || status >= 500;
+}
+
+/** Whether a send failed in a way that leaves the operation able to get on chain. */
+export const isOperationPending = (error: unknown): error is Error =>
+    error instanceof OperationPendingError || isBundlerTimeout(error) || isSendUnanswered(error);
+
 /**
  * Waits for a user operation's receipt, reading the chain when the bundler fails
  * to return it. Some bundlers fail the lookup for an operation they did bundle:
@@ -39,7 +63,7 @@ export async function waitForOperationReceipt(
     try {
         return await bundlerClient.waitForUserOperationReceipt({ hash });
     } catch (error) {
-        if (error instanceof Error && error.name === 'WaitForUserOperationReceiptTimeoutError') throw error;
+        if (isBundlerTimeout(error)) throw error;
         console.warn(`The bundler returned no receipt for ${hash}, reading it from the chain:`, withoutApiKey(error));
     }
 
