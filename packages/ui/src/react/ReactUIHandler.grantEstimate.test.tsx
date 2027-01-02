@@ -87,8 +87,7 @@ async function grant(permissions: object, capabilities: object) {
   const data = { address: OWNER, chainId: 84532, expiry: 1_900_000_000, spender: SPENDER, permissions, capabilities };
   const request = { id: 'req', type: 'wallet_grantPermissions', timestamp: 0, data };
   await act(async () => {
-    // eslint-disable-next-line ci-checks/no-swallowed-errors -- the faked send always fails
-    void handler.request(request as Parameters<ReactUIHandler['request']>[0]).catch(() => undefined);
+    void handler.request(request as Parameters<ReactUIHandler['request']>[0]);
   });
   await act(async () => confirm?.());
   await vi.waitFor(() => expect(sent).not.toEqual([]));

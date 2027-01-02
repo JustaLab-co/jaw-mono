@@ -97,10 +97,7 @@ async function openGrant(chainId: number, spend: object, call: object = TRANSFER
     },
   };
   await act(async () => {
-    void handler
-      .request(request as Parameters<ReactUIHandler['request']>[0])
-      // eslint-disable-next-line ci-checks/no-swallowed-errors -- the request settles only when the user acts
-      .catch(() => undefined);
+    void handler.request(request as Parameters<ReactUIHandler['request']>[0]);
   });
 }
 
