@@ -70,7 +70,7 @@ describe('the grant screen and the monthly network fees', () => {
 
     expect(text).toContain('500 /month');
     expect(text).toContain(
-      'Future network fees 1 USDC /month Separate limit, only to this app, until the same end date.'
+      'Future network fees 1 USDC /month Separate limit, only to the spender above, until the same end date.'
     );
     expect(text.indexOf('500 /month')).toBeLessThan(text.indexOf('Future network fees'));
   });

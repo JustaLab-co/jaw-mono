@@ -275,7 +275,7 @@ export function SpendLimits({
             spend={feeRefill}
             title="Future network fees"
             details={[
-              'Separate limit, only to this app, until the same end date.',
+              'Separate limit, only to the spender above, until the same end date.',
               'Stays active if you revoke the permission above.',
             ]}
             chainId={chainId}
