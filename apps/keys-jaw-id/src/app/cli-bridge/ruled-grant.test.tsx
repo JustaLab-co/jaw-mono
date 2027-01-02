@@ -13,7 +13,7 @@ import {
   parseAbi,
   toFunctionSelector,
 } from 'viem';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const OWNER = '0x1111111111111111111111111111111111111111';
 const grantPermissions = vi.fn();
@@ -48,7 +48,8 @@ vi.mock('../../../../../packages/ui/src/hooks/useGasEstimation', () => ({
   },
 }));
 
-import { Account } from '@jaw.id/core';
+import { Account, standardErrors } from '@jaw.id/core';
+import { recordKeysAndConsole } from '../../testing/printed-keys';
 import { answers, deliver, setUp, start, tearDown } from './test-harness';
 
 const DECIMALS = toFunctionSelector('decimals()');
@@ -186,4 +187,64 @@ it('shows the success tick to its end when the server ends the session on the an
 
   await vi.waitFor(() => expect(tickAtClose).toHaveBeenCalledOnce(), { timeout: 2_000 });
   expect(tickAtClose).toHaveBeenCalledWith(null);
+});
+
+describe('a grant that also asks for the monthly network fees', () => {
+  const frame = frameIn('rpc-request-mcp-grant-rule.json');
+  const asked = {
+    ...frame,
+    params: [{ ...frame.params[0], capabilities: { feeRefill: { monthlyLimit: '1000000' } } }],
+  };
+  const feeRefill = { ready: false, permission: { permissionId: '0xfee', spender: frame.params[0].spender } };
+
+  async function grant() {
+    const ws = await start();
+    await deliver(ws, { type: 'init', chainId: 8453, apiKey: 'k' });
+    await deliver(ws, asked);
+    const ready = await grantButton();
+    await act(async () => ready.click());
+    await vi.waitFor(async () => expect(await answers(ws, frame.id)).toHaveLength(1));
+    const [answer] = await answers(ws, frame.id);
+    await act(() =>
+      vi.waitFor(() => expect(document.querySelector('[data-jaw-modal-container]')).toBeNull(), { timeout: 2_000 })
+    );
+    return answer;
+  }
+
+  it('answers with the fee permission as the account gave it', async () => {
+    grantPermissions.mockResolvedValue({ permissionId: '0xabc', feeRefill });
+
+    expect(await grant()).toMatchObject({ success: true, data: { permissionId: '0xabc', feeRefill } });
+  });
+
+  it('answers a failed grant with the fee permission left to revoke, and no other data', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill, other: 'internal' } })
+    );
+
+    expect((await grant()).error).toEqual({ code: -32603, message: 'not saved', data: { feeRefill } });
+  });
+
+  it('answers a failed grant without data when there is nothing left to revoke', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'reverted', data: { other: 'internal' } })
+    );
+
+    expect((await grant()).error).toEqual({ code: -32603, message: 'reverted' });
+  });
+
+  it('keeps the private keys and the session key of the page out of the console', async () => {
+    const recorded = recordKeysAndConsole();
+    grantPermissions.mockRejectedValue(standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill } }));
+
+    await grant();
+
+    const output = recorded.output();
+    const keys = await recorded.keys();
+    recorded.restore();
+    expect(output).toContain('not saved');
+    expect(keys.privateKeys).toBeGreaterThan(0);
+    expect(keys.sessionKeys).toBeGreaterThan(0);
+    for (const key of keys.forms) expect(output).not.toContain(key);
+  });
 });

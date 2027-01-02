@@ -882,7 +882,8 @@ function KeysJawIdAppContent({
             request.id || '',
             request.correlationId || '',
             standardErrorCodes.rpc.invalidParams,
-            extractErr instanceof Error ? extractErr.message : 'Invalid transaction parameters'
+            extractErr instanceof Error ? extractErr.message : 'Invalid transaction parameters',
+            undefined
           );
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           communicator.sendMessage(failure as any);
@@ -912,7 +913,7 @@ function KeysJawIdAppContent({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           communicator.sendMessage(response as any);
         },
-        onReject: async (error: string, errorCode?: number) => {
+        onReject: async (error: string, errorCode?: number, data?: unknown) => {
           flowLock.release();
           // Send standard error response (default: EIP-1193 code 4001)
           try {
@@ -920,7 +921,8 @@ function KeysJawIdAppContent({
               request.id || '',
               request.correlationId || '',
               errorCode ?? standardErrorCodes.provider.userRejectedRequest, // Default to user rejected request (EIP-1193 standard)
-              error || 'User rejected the request'
+              error || 'User rejected the request',
+              data
             );
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             communicator.sendMessage(errorResponse as any);

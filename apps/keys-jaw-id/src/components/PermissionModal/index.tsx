@@ -17,6 +17,7 @@ import {
   storedPermissionNote,
   useGrantNote,
   grantOptions,
+  useGrantFeeRefill,
   isPasskeyCancel,
 } from '@jaw.id/ui';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -30,13 +31,11 @@ import {
   type WalletGrantPermissionsResponse,
   type RevokePermissionApiResponse,
   type SpendPeriod,
-  buildGrantPermissionCall,
+  buildGrantCalls,
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   standardErrorCodes,
   jawPaymasterUrl,
-  spenderPrefundCall,
-  ruleCreateCalls,
   JAW_RPC_URL,
   SUPPORTED_CHAINS,
   handleGetCapabilitiesRequest,
@@ -217,14 +216,21 @@ export const PermissionModal = ({
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
 
+  // The request gets one answer, however many of its fields are refused, and no refusal after a cancel.
+  const answeredRef = useRef(false);
+  const refuse = useCallback(
+    (reason: string) => {
+      if (answeredRef.current) return;
+      answeredRef.current = true;
+      onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams);
+    },
+    [onError]
+  );
+
   // Grant only: the note as the grant will store it; a note that breaks the rule is refused on
   // open, since an SDK from before notes does not check it first.
   const requestedNote = (permissionRequest?.params as WalletGrantPermissionsRequest['params'] | undefined)?.[0]?.note;
-  const grantNote = useGrantNote(
-    requestedNote,
-    (reason) => onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams),
-    mode === 'grant' && !!permissionRequest
-  );
+  const grantNote = useGrantNote(requestedNote, refuse, mode === 'grant' && !!permissionRequest);
 
   // Extract permission details from request (needed before gas estimation for address override)
   const permissionDetails = useMemo(() => {
@@ -249,6 +255,7 @@ export const PermissionModal = ({
         // permission does not bring it back.
         prefundSpender: grantParams.capabilities?.prefundSpender === true,
         swapDestination: swapDestinationOf(grantParams.capabilities?.swapDestination),
+        feeRefill: grantParams.capabilities?.feeRefill,
       };
     } else {
       const params = permissionRequest.params as WalletRevokePermissionsRequest['params'];
@@ -291,6 +298,17 @@ export const PermissionModal = ({
         : undefined,
     [permissionDetails]
   );
+  const feeRefillRequest =
+    permissionDetails && 'feeRefill' in permissionDetails ? permissionDetails.feeRefill : undefined;
+  const feeRefill = useGrantFeeRefill(
+    permissionDetails && 'spender' in permissionDetails ? permissionDetails.spender : undefined,
+    grantPermissionsDetail,
+    feeRefillRequest,
+    refuse,
+    chain?.id,
+    extractedApiKey
+  );
+
   const { quote: prefundQuote, loading: prefundLoading } = useSpenderPrefund({
     account,
     enabled:
@@ -321,20 +339,14 @@ export const PermissionModal = ({
       if (!targetAddress || !permissionRequest) return [];
 
       try {
-        const permissionCall = buildGrantPermissionCall(
+        // The fee is estimated over the batch the grant sends.
+        return buildGrantCalls(
           targetAddress as Address,
           grantParams!.spender as Address,
           grantParams!.expiry,
-          grantParams!.permissions
+          grantParams!.permissions,
+          { prefund: prefund ?? undefined, feeRefill: grantParams!.capabilities?.feeRefill }
         );
-        // The fee is estimated over the batch Account.grantPermissions sends: the prefund transfer,
-        // a CallRules.create(rule) per rule, then the approve. Without the creates, an approve that
-        // names a checker not made yet reverts in estimation (CheckerHasNoCode), and Confirm waits.
-        return [
-          ...(prefund ? [spenderPrefundCall(prefund)] : []),
-          ...ruleCreateCalls(grantParams!.permissions),
-          permissionCall,
-        ];
       } catch (error) {
         console.warn('[PermissionModal] Failed to build permission grant call:', error);
         return [];
@@ -444,8 +456,8 @@ export const PermissionModal = ({
   }, [mode, fetchedPermissionData, permissionDetails]);
 
   // Format spend permissions with token info
-  const formattedSpends = useMemo(() => {
-    return spendsData.map((spend: any) => {
+  const [formattedSpends, formattedFeeRefill] = useMemo(() => {
+    const format = (spend: any) => {
       const tokenAddress = spend.token;
       // No symbol until it resolves — a placeholder here would label every token "ETH". Only a
       // native token has decimals knowable without a read.
@@ -475,8 +487,9 @@ export const PermissionModal = ({
         duration,
         limit,
       };
-    });
-  }, [spendsData, tokenInfoMap, mode]);
+    };
+    return [spendsData.map(format), feeRefill.spend && format(feeRefill.spend)];
+  }, [spendsData, feeRefill.spend, tokenInfoMap, mode]);
 
   // Format call permissions
   // Signatures resolve asynchronously — an unresolved selector renders as raw hex, then upgrades.
@@ -614,13 +627,9 @@ export const PermissionModal = ({
   const swapDestination =
     permissionDetails && 'swapDestination' in permissionDetails ? permissionDetails.swapDestination : undefined;
 
-  // RequestModals passes onError inline, so without the latch every re-render refuses again.
-  const refusedRef = useRef(false);
   useEffect(() => {
-    if (swapDestination !== null || refusedRef.current) return;
-    refusedRef.current = true;
-    onError?.(new Error('capabilities.swapDestination must be a token address'), standardErrorCodes.rpc.invalidParams);
-  }, [swapDestination, onError]);
+    if (swapDestination === null) refuse('capabilities.swapDestination must be a token address');
+  }, [swapDestination, refuse]);
 
   // Token info for spend tokens, the swap destination, and any call target that turns out to be a token.
   useEffect(() => {
@@ -747,7 +756,7 @@ export const PermissionModal = ({
           computedPaymasterUrl,
           computedPaymasterContext,
           permissionDetails.address,
-          grantOptions(prefund, grantNote.note)
+          grantOptions(prefund, grantNote.note, permissionDetails.feeRefill)
         );
 
         console.log('Permissions granted:', result);
@@ -815,6 +824,7 @@ export const PermissionModal = ({
     if (submittingRef.current) return;
     if (!isProcessing) {
       console.log('❌ User cancelled permission request');
+      answeredRef.current = true;
       // User rejected request (EIP-1193 code 4001)
       onError?.(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
       setStatus('');
@@ -825,7 +835,7 @@ export const PermissionModal = ({
   }, [isProcessing, onError, setSelectedFeeToken]);
 
   // Refused on open above; nothing to show.
-  if (grantNote.refusal !== undefined) return null;
+  if (grantNote.refusal !== undefined || feeRefill.refusal !== undefined) return null;
 
   // Don't render if no permission details
   if (!permissionDetails || swapDestination === null) {
@@ -853,6 +863,7 @@ export const PermissionModal = ({
       spends={formattedSpends}
       prefund={mode === 'grant' ? prefundDisplay : undefined}
       prefundLoading={mode === 'grant' && prefundLoading}
+      feeRefill={formattedFeeRefill}
       swapDestination={swapDestination ?? undefined}
       tokenMeta={tokenInfoMap}
       calls={formattedCalls}
@@ -865,7 +876,7 @@ export const PermissionModal = ({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       status={status}
-      isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
+      isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading || feeRefill.loading}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}

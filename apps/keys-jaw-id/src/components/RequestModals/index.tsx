@@ -6,7 +6,7 @@ import { standardErrorCodes, type Chain as chain } from '@jaw.id/core';
 import { TransactionModal, type TransactionResult, type TransactionRequestData } from '../TransactionModal';
 import { SignatureModal } from '../SignatureModal';
 import { SiweModal } from '../SiweModal';
-import { isSiweMessage, getSiweOriginWarningFromMessage } from '@jaw.id/ui';
+import { feeRefillData, isSiweMessage, getSiweOriginWarningFromMessage } from '@jaw.id/ui';
 import { Eip712Modal } from '../Eip712Modal';
 import { PermissionModal, type PermissionRequestData } from '../PermissionModal';
 import { AddFundsModal } from '../AddFundsModal';
@@ -363,7 +363,11 @@ function RequestModal({
         onError={async (error, errorCode) => {
           try {
             // Forward error and code directly from modal
-            await pendingRequest.onReject(error.message, errorCode ?? standardErrorCodes.provider.userRejectedRequest);
+            await pendingRequest.onReject(
+              error.message,
+              errorCode ?? standardErrorCodes.provider.userRejectedRequest,
+              feeRefillData(error)
+            );
             communicator.requestClose();
           } catch (err) {
             console.error('❌ Failed to reject:', err);

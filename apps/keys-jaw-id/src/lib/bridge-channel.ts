@@ -96,10 +96,17 @@ export async function ask(
     }
     return { type: 'rpc_response', id, success: true, data: result, ...(address ? { address } : {}) };
   } catch (err) {
-    const errObj = err as { code?: number; message?: string };
+    const errObj = err as { code?: number; message?: string; data?: { feeRefill?: unknown } };
     const code = errObj?.code ?? -32000;
     const message = errObj?.message ?? (err instanceof Error ? err.message : String(err));
-    return { type: 'rpc_response', id, success: false, error: { code, message } };
+    // The permission a failed grant may have left active, so the client can revoke it.
+    const feeRefill = errObj?.data?.feeRefill;
+    return {
+      type: 'rpc_response',
+      id,
+      success: false,
+      error: { code, message, ...(feeRefill ? { data: { feeRefill } } : {}) },
+    };
   }
 }
 

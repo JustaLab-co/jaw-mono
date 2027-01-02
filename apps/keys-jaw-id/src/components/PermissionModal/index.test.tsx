@@ -5,7 +5,18 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
-import type { Chain } from '@jaw.id/core';
+import {
+  decryptContent,
+  deriveSharedSecret,
+  exportKeyToHexString,
+  generateKeyPair,
+  importKeyFromHexString,
+  standardErrors,
+  type Chain,
+} from '@jaw.id/core';
+import { CryptoHandler } from '../../lib/crypto-handler';
+import { SDKRequestType } from '../../lib/sdk-types';
+import { recordKeysAndConsole } from '../../testing/printed-keys';
 import { refusingAccount } from '../../testing/refusing-account';
 
 const revokePermission = vi.fn();
@@ -13,10 +24,14 @@ const grantPermissions = vi.fn();
 let account: object;
 
 type DialogProps = {
+  isLoadingTokenInfo?: boolean;
+  onCancel?: () => void;
   onConfirm?: () => void;
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
   swapDestination?: string;
+  spends?: object[];
+  feeRefill?: object;
   spenderAddress?: string;
   isSuccess?: boolean;
 };
@@ -24,10 +39,18 @@ let dialogProps: DialogProps = {};
 let storedPermission: unknown = null;
 /** The calls the screen last estimated the fee over. */
 let estimatedCalls: Array<{ to: string; data?: string }> = [];
+/** What a token contract answers, or null when it can't be read. */
+let tokenReads: Record<string, unknown> | null = null;
 vi.mock('@jaw.id/ui', async (importActual) => {
   const actual = await importActual<typeof import('@jaw.id/ui')>();
   return {
     ...actual,
+    getPublicClient: () => ({
+      readContract: async ({ functionName }: { functionName: string }) => {
+        if (!tokenReads) throw new Error('offline');
+        return tokenReads[functionName];
+      },
+    }),
     PermissionDialog: (props: DialogProps) => {
       dialogProps = props;
       return null;
@@ -75,6 +98,7 @@ vi.mock('../../hooks', () => ({
 }));
 
 const { PermissionModal } = await import('./index');
+const { RequestModals } = await import('../RequestModals');
 
 const CHAIN = { id: 8453, rpcUrl: 'https://rpc.example' } as Chain;
 const REQUEST = {
@@ -114,6 +138,7 @@ beforeEach(() => {
   account = { revokePermission, grantPermissions };
   dialogProps = {};
   storedPermission = null;
+  tokenReads = null;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -549,6 +574,245 @@ describe('PermissionModal and the note of a permission', () => {
     await open(REQUEST);
 
     expect(dialogProps.note).toBe('Daily DCA into ETH');
+  });
+});
+
+describe('PermissionModal and the monthly network fees', () => {
+  const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const SPENDER = '0x2222222222222222222222222222222222222222';
+  const permissions = {
+    calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)' }],
+    spends: [{ token: USDC, allowance: '500000000', unit: 'day' }],
+  };
+  const render = async (capabilities?: Record<string, unknown>, note?: string) => {
+    const onError = vi.fn();
+    const params = [{ expiry: 1_900_000_000, spender: SPENDER, permissions, capabilities, note }];
+    await act(async () => {
+      root.render(
+        <PermissionModal
+          permissionRequest={{ method: 'wallet_grantPermissions', params } as never}
+          chain={CHAIN}
+          apiKey="test-key"
+          onSuccess={vi.fn()}
+          onError={onError}
+        />
+      );
+    });
+    return onError;
+  };
+
+  beforeEach(() => {
+    tokenReads = { decimals: 6, symbol: 'USDC' };
+  });
+
+  it.each([
+    ['1000000', '1'],
+    ['1234567', '1.234567'],
+    ['0xf4240', '1'],
+  ])('shows a limit of %s as %s USDC a month, and grants it', async (monthlyLimit, amount) => {
+    await render({ feeRefill: { monthlyLimit } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount, token: 'USDC', tokenAddress: USDC, duration: '1 Month' });
+    expect(dialogProps.spends).toMatchObject([{ amount: '500', duration: '1 Day' }]);
+
+    await act(async () => dialogProps.onConfirm?.());
+    expect(grantPermissions.mock.calls[0][2]).toEqual(permissions);
+    expect(grantPermissions.mock.calls[0][6]).toEqual({ feeRefill: { monthlyLimit } });
+  });
+
+  it('shows the limit in the decimals of the token', async () => {
+    tokenReads = { decimals: 18, symbol: 'USDC' };
+    await render({ feeRefill: { monthlyLimit: '1500000000000000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1.5' });
+  });
+
+  it('shows the limit in base units when the decimals cannot be read', async () => {
+    tokenReads = null;
+    await render({ feeRefill: { monthlyLimit: '1000000' } });
+
+    expect(dialogProps.feeRefill).toMatchObject({ amount: '1000000', decimalsUnknown: true });
+  });
+
+  it('shows none and grants none when the request asks for none', async () => {
+    await render();
+    await act(async () => dialogProps.onConfirm?.());
+
+    expect(dialogProps.spends).toHaveLength(1);
+    expect(dialogProps.feeRefill).toBeUndefined();
+    expect(grantPermissions.mock.calls[0][6]).toBeUndefined();
+  });
+
+  it.each([[{ monthlyLimit: '1.5' }], [{ monthlyLimit: '0' }], [false]])(
+    'refuses %j with -32602 before it shows anything',
+    async (feeRefill) => {
+      const onError = await render({ feeRefill });
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+      expect(dialogProps.onConfirm).toBeUndefined();
+    }
+  );
+
+  const quotes = (...tokens: string[]) =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { quotes: tokens.map((token) => ({ token, postOpGas: '0x1', exchangeRate: '0x1', paymaster: token })) },
+      })
+    );
+  /** Holds the answer of the paymaster until the test gives it. */
+  const holdPaymaster = () => {
+    let answer: (response: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => (answer = resolve));
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) =>
+      String(init?.body).includes('jaw_getTokenQuotes') ? held : Promise.reject(new Error('offline'))
+    );
+    return (response: Response) => act(async () => answer(response));
+  };
+
+  it('refuses a token the paymaster does not take once with -32602, without a confirm', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    expect(dialogProps.isLoadingTokenInfo).toBe(true);
+    await answer(quotes());
+
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining(`does not take ${USDC}`) }),
+      -32602
+    );
+    expect(grantPermissions).not.toHaveBeenCalled();
+  });
+
+  it('answers a cancel once, whatever the paymaster says after it', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    await act(async () => dialogProps.onCancel?.());
+    await answer(quotes());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), 4001);
+  });
+
+  it('can be confirmed once the paymaster takes the token', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    await answer(quotes(USDC));
+
+    await vi.waitFor(() => expect(dialogProps.isLoadingTokenInfo).toBe(false));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('answers once when the note, the limit and the swap token are all refused', async () => {
+    const onError = await render({ feeRefill: { monthlyLimit: '0' }, swapDestination: 'nope' }, 'x'.repeat(10_000));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), -32602);
+  });
+});
+
+describe('The answer the app gets to a grant with monthly network fees', () => {
+  const ORIGIN = 'https://app.example';
+  const USDC = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';
+  const feeRefill = { ready: false, permission: { permissionId: '0xfee' } };
+  const params = [
+    {
+      expiry: 1_900_000_000,
+      spender: '0x2222222222222222222222222222222222222222',
+      permissions: { calls: [], spends: [{ token: USDC, allowance: '500000000', unit: 'day' }] },
+      capabilities: { feeRefill: { monthlyLimit: '1000000' } },
+    },
+  ];
+
+  /** Confirms the grant in the popup and returns its answer as the app decrypts it. */
+  async function grant() {
+    const app = await generateKeyPair();
+    const popup = new CryptoHandler();
+    await popup.ensureSession(ORIGIN, await exportKeyToHexString('public', app.publicKey));
+    let answer: ReturnType<CryptoHandler['createEncryptedResponse']> | undefined;
+    await act(async () => {
+      root.render(
+        <RequestModals
+          pendingRequest={{
+            origin: ORIGIN,
+            type: SDKRequestType.GRANT_PERMISSIONS,
+            requestId: 'req-1',
+            correlationId: 'corr-1',
+            metadata: null,
+            method: 'wallet_grantPermissions',
+            params,
+            chain: { id: CHAIN.id, rpcUrl: 'https://rpc.example' },
+            onApprove: async (result) => {
+              answer = popup.createEncryptedResponse('req-1' as never, 'corr-1', result);
+              await answer;
+            },
+            onReject: async (message, code, data) => {
+              answer = popup.createEncryptedErrorResponse('req-1' as never, 'corr-1', code!, message, data);
+              await answer;
+            },
+          }}
+          communicator={{ requestClose: () => undefined } as never}
+          apiKey="test-key"
+          currentOrigin={ORIGIN}
+          txData={null}
+          setPhase={() => undefined}
+          setError={() => undefined}
+          scheduleClose={() => undefined}
+          finishDeliveredFlow={() => undefined}
+          closeDelayMs={0}
+          signDelivered={false}
+          connectedAccount={{ address: '0x1111111111111111111111111111111111111111', name: null }}
+        />
+      );
+    });
+    await act(async () => dialogProps.onConfirm?.());
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    const { sender, content } = await answer!;
+    const secret = await deriveSharedSecret(app.privateKey, await importKeyFromHexString('public', sender));
+    if (!('encrypted' in content)) throw new Error('The popup answered in the clear');
+    const { iv, cipherText } = content.encrypted;
+    // jsdom hands out ArrayBuffers of its own realm, which WebCrypto refuses; a Buffer is accepted.
+    const encrypted = { iv, cipherText: Buffer.from(new Uint8Array(cipherText)) as unknown as ArrayBuffer };
+    return ((await decryptContent(encrypted, secret)) as { result: unknown }).result;
+  }
+
+  it('carries the fee permission as the account gave it', async () => {
+    grantPermissions.mockResolvedValue({ permissionId: '0xabc', feeRefill });
+
+    expect(await grant()).toEqual({ value: { permissionId: '0xabc', feeRefill } });
+  });
+
+  it('carries the fee permission left to revoke when the grant failed, and no other data', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill, other: 'internal' } })
+    );
+
+    expect(await grant()).toEqual({ error: { code: -32603, message: 'not saved', data: { feeRefill } } });
+  });
+
+  it('carries no data when the grant failed with nothing left to revoke', async () => {
+    grantPermissions.mockRejectedValue(
+      standardErrors.rpc.internal({ message: 'reverted', data: { other: 'internal' } })
+    );
+
+    expect(await grant()).toEqual({ error: { code: -32603, message: 'reverted' } });
+  });
+
+  it('keeps the private keys and the session key out of the console when the grant failed', async () => {
+    const recorded = recordKeysAndConsole();
+    grantPermissions.mockRejectedValue(standardErrors.rpc.internal({ message: 'not saved', data: { feeRefill } }));
+
+    await grant();
+
+    const output = recorded.output();
+    const keys = await recorded.keys();
+    recorded.restore();
+    expect(output).toContain('not saved');
+    expect(keys.privateKeys).toBeGreaterThan(0);
+    expect(keys.sessionKeys).toBeGreaterThan(0);
+    for (const key of keys.forms) expect(output).not.toContain(key);
   });
 });
 

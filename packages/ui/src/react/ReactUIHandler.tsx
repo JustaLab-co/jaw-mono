@@ -22,11 +22,9 @@ import {
   SUPPORTED_CHAINS,
   JAW_RPC_URL,
   jawPaymasterUrl,
-  spenderPrefundCall,
   SubnameTextRecordCapabilityRequest,
   handleGetCapabilitiesRequest,
-  buildGrantPermissionCall,
-  ruleCreateCalls,
+  buildGrantCalls,
   buildRevokePermissionCall,
   buildErc20PaymasterContext,
   type Chain,
@@ -50,8 +48,9 @@ import { TransactionDialog } from '../components/TransactionDialog';
 import { PermissionDialog } from '../components/PermissionDialog';
 import { isWildcard } from '../components/PermissionDialog/Sections';
 import { toDialogCalls } from '../components/PermissionDialog/calls';
-import { storedPermissionNote, grantOptions } from '../utils/permissionNote';
+import { feeRefillData, grantOptions, storedPermissionNote } from '../utils/permissionNote';
 import { useGrantNote } from '../hooks/useGrantNote';
+import { useGrantFeeRefill } from '../hooks/useGrantFeeRefill';
 import { useRefuseOnce } from '../hooks/useRefuseOnce';
 import { swapDestinationOf } from '../utils/swapDestination';
 import { ConnectDialog } from '../components/ConnectDialog';
@@ -2622,6 +2621,15 @@ function PermissionDialogWrapper({
     typeof requestChainId === 'string'
       ? parseInt(requestChainId, requestChainId.startsWith('0x') ? 16 : 10)
       : requestChainId || defaultChainId || 1;
+  const feeRefill = useGrantFeeRefill(
+    request.data.spender,
+    request.data.permissions,
+    request.data.capabilities?.feeRefill,
+    (reason) => onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason)),
+    chainId,
+    apiKey
+  );
+
   const viemChain = SUPPORTED_CHAINS.find((c) => c.id === chainId);
   const networkName = viemChain?.name || 'Unknown Network';
 
@@ -2667,32 +2675,31 @@ function PermissionDialogWrapper({
     [prefundQuote]
   );
 
-  // Build the actual permission grant call for gas estimation
-  // This uses the real approve() call data to PERMISSIONS_MANAGER_ADDRESS
   const transactionCalls = useMemo(() => {
     // Need account address to build the call - will be empty until account is initialized
     if (!request.data.address) return [];
 
     try {
-      const permissionCall = buildGrantPermissionCall(
+      // The fee is estimated over the batch the grant sends.
+      return buildGrantCalls(
         request.data.address as Address,
         request.data.spender as Address,
         request.data.expiry,
-        request.data.permissions
+        request.data.permissions,
+        { prefund: prefund ?? undefined, feeRefill: request.data.capabilities?.feeRefill }
       );
-      // The transfer and the CallRules.create of each rule are part of what this transaction
-      // costs, so the fee is estimated over the batch the grant sends, in its order. Without the
-      // creates, the approve names a checker with no code yet and the estimate fails.
-      return [
-        ...(prefund ? [spenderPrefundCall(prefund)] : []),
-        ...ruleCreateCalls(request.data.permissions),
-        permissionCall,
-      ];
     } catch (error) {
       console.warn('[PermissionDialogWrapper] Failed to build permission grant call:', error);
       return [];
     }
-  }, [request.data.address, request.data.spender, request.data.expiry, request.data.permissions, prefund]);
+  }, [
+    request.data.address,
+    request.data.spender,
+    request.data.expiry,
+    request.data.permissions,
+    request.data.capabilities?.feeRefill,
+    prefund,
+  ]);
 
   // Use the gas estimation hook for both ETH and ERC-20 cost estimation
   const {
@@ -2912,37 +2919,36 @@ function PermissionDialogWrapper({
   // Note: Gas estimation is now handled by useGasEstimation hook
 
   // Convert to SpendPermission array format expected by PermissionDialog
-  const spends = useMemo(
-    () =>
-      spendsData.map((spend) => {
-        const tokenInfo =
-          tokenInfoMap[spend.token] ||
-          (isNativeToken(spend.token)
-            ? {
-                decimals: viemChain?.nativeCurrency?.decimals ?? 18,
-                symbol: nativeSymbol,
-              }
-            : { decimals: null, symbol: '' });
+  const [spends, feeRefillSpend] = useMemo(() => {
+    const format = (spend: (typeof spendsData)[number]) => {
+      const tokenInfo =
+        tokenInfoMap[spend.token] ||
+        (isNativeToken(spend.token)
+          ? {
+              decimals: viemChain?.nativeCurrency?.decimals ?? 18,
+              symbol: nativeSymbol,
+            }
+          : { decimals: null, symbol: '' });
 
-        const allowance = BigInt(spend.allowance);
-        const { amount, decimalsUnknown } = formatSpendAmount(allowance, tokenInfo.decimals);
-        const limit = decimalsUnknown ? `${amount} base units` : `${amount} ${tokenInfo.symbol}`;
+      const allowance = BigInt(spend.allowance);
+      const { amount, decimalsUnknown } = formatSpendAmount(allowance, tokenInfo.decimals);
+      const limit = decimalsUnknown ? `${amount} base units` : `${amount} ${tokenInfo.symbol}`;
 
-        // Format duration with multiplier (defaults to 1 if not provided)
-        const multiplier = spend.multiplier ?? 1;
-        const duration = `${multiplier} ${spend.unit}${multiplier > 1 ? 's' : ''}`;
+      // Format duration with multiplier (defaults to 1 if not provided)
+      const multiplier = spend.multiplier ?? 1;
+      const duration = `${multiplier} ${spend.unit}${multiplier > 1 ? 's' : ''}`;
 
-        return {
-          amount,
-          decimalsUnknown,
-          token: isNativeToken(spend.token) ? `Native (${nativeSymbol})` : tokenInfo.symbol,
-          tokenAddress: spend.token,
-          duration,
-          limit,
-        };
-      }),
-    [spendsData, tokenInfoMap, viemChain, nativeSymbol]
-  );
+      return {
+        amount,
+        decimalsUnknown,
+        token: isNativeToken(spend.token) ? `Native (${nativeSymbol})` : tokenInfo.symbol,
+        tokenAddress: spend.token,
+        duration,
+        limit,
+      };
+    };
+    return [spendsData.map(format), feeRefill.spend && format(feeRefill.spend)];
+  }, [spendsData, feeRefill.spend, tokenInfoMap, viemChain, nativeSymbol]);
 
   // Format call permissions. Signatures resolve asynchronously — a selector with no signature yet
   // renders as its raw hex and upgrades in place.
@@ -2988,7 +2994,7 @@ function PermissionDialogWrapper({
         computedPaymasterUrl,
         computedPaymasterContext,
         request.data.address,
-        grantOptions(prefund, grantNote.note)
+        grantOptions(prefund, grantNote.note, request.data.capabilities?.feeRefill)
       );
 
       setStatus('Permissions granted successfully!');
@@ -3007,7 +3013,9 @@ function PermissionDialogWrapper({
         onReject(UIError.userRejected('User cancelled the passkey prompt'));
       } else {
         // Internal error
-        onReject(new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message));
+        const data = feeRefillData(error);
+        const rejection = new UIError(standardErrorCodes.rpc.internal as UIErrorCode, errorObj.message);
+        onReject(data ? Object.assign(rejection, { data }) : rejection);
       }
     } finally {
       // Order matters: onApprove/onReject recorded the outcome above, so clearing the in-flight
@@ -3027,7 +3035,7 @@ function PermissionDialogWrapper({
   };
 
   // Refused on open above; nothing to show.
-  if (grantNote.refusal !== undefined || swapDestination === null) return null;
+  if (grantNote.refusal !== undefined || feeRefill.refusal !== undefined || swapDestination === null) return null;
 
   if (needsPasskey) {
     return (
@@ -3052,6 +3060,7 @@ function PermissionDialogWrapper({
       }}
       mode="grant"
       note={grantNote.note}
+      feeRefill={feeRefillSpend}
       swapDestination={swapDestination}
       spenderAddress={request.data.spender}
       accountAddress={request.data.address}
@@ -3072,7 +3081,7 @@ function PermissionDialogWrapper({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       status={status}
-      isLoadingTokenInfo={isLoadingTokenInfo}
+      isLoadingTokenInfo={isLoadingTokenInfo || feeRefill.loading}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}

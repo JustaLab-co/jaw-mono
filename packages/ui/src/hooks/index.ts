@@ -18,6 +18,7 @@ export * from './useFeeTokenPrice';
 export * from './useGasEstimation';
 export * from './useSpenderPrefund';
 export * from './useGrantNote';
+export * from './useGrantFeeRefill';
 export * from './useAssetPreview';
 export * from './usePermissionExecution';
 export * from './usePermissionRevocation';

@@ -445,13 +445,15 @@ export class CryptoHandler {
    * @param correlationId - The correlation ID for tracking
    * @param errorCode - The error code (EIP-1193 standard codes)
    * @param errorMessage - The error message
+   * @param data - What the dApp needs to act on the error, undefined when there is nothing
    * @returns The encrypted error response message
    */
   async createEncryptedErrorResponse(
     requestId: MessageID,
     correlationId: string,
     errorCode: number,
-    errorMessage: string
+    errorMessage: string,
+    data: unknown
   ): Promise<RPCResponseMessage> {
     const sharedSecret = await this.getSharedSecret();
     if (!sharedSecret) {
@@ -473,6 +475,7 @@ export class CryptoHandler {
         error: {
           code: errorCode,
           message: errorMessage,
+          ...(data !== undefined && { data }),
         },
       },
     };
