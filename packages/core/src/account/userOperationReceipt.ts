@@ -1,4 +1,4 @@
-import { getAbiItem, type Hex } from 'viem';
+import { BaseError, getAbiItem, HttpRequestError, TimeoutError, type Hex } from 'viem';
 import { getBlockNumber, getLogs, getTransactionReceipt } from 'viem/actions';
 import {
     entryPoint08Abi,
@@ -29,9 +29,23 @@ export class OperationPendingError extends Error {}
 const isBundlerTimeout = (error: unknown) =>
     error instanceof Error && error.name === 'WaitForUserOperationReceiptTimeoutError';
 
-/** Whether a send failed only in waiting for the receipt. */
+/**
+ * Whether the bundler's answer to the send was lost, so it may have taken the operation. viem wraps
+ * a failed estimate the same way, and only the request body in the message tells them apart.
+ */
+function isSendUnanswered(error: unknown): boolean {
+    if (!(error instanceof BaseError)) return false;
+    const failure = error.walk((cause) => cause instanceof TimeoutError || cause instanceof HttpRequestError);
+    if (!failure?.message.includes('eth_sendUserOperation')) return false;
+
+    // A 4xx is a refusal. A 5xx can come from a gateway after the bundler took the operation.
+    const status = failure instanceof HttpRequestError ? failure.status : undefined;
+    return status === undefined || status < 400 || status >= 500;
+}
+
+/** Whether a send failed in a way that leaves the operation able to get on chain. */
 export const isOperationPending = (error: unknown): error is Error =>
-    error instanceof OperationPendingError || isBundlerTimeout(error);
+    error instanceof OperationPendingError || isBundlerTimeout(error) || isSendUnanswered(error);
 
 /**
  * Waits for a user operation's receipt, reading the chain when the bundler fails

@@ -1329,7 +1329,7 @@ export class Account {
         });
     }
 
-    /** The JAW paymaster's quote for `token`, or undefined when it does not take it. */
+    /** The JAW paymaster's quote for `token`, or undefined when it has none. */
     private async jawQuote(token: Address) {
         const { fetchTokenQuotes } = await import('./erc20Paymaster.js');
         const quotes = await fetchTokenQuotes(jawPaymasterUrl(this._chain.id, this._apiKey), this._chain.id, [token]);
@@ -1339,7 +1339,8 @@ export class Account {
     /**
      * Refuses a fee permission in a token the spender could not pay a fee with.
      *
-     * @throws -32602 when the JAW paymaster does not quote the token; -32603 when it cannot be asked.
+     * @throws -32602 when the JAW paymaster has no quote for the token, which can be temporary;
+     * -32603 when it cannot be asked.
      */
     private async assertPaysFees(token: Address): Promise<void> {
         let quote: Awaited<ReturnType<Account['jawQuote']>>;
@@ -1352,7 +1353,7 @@ export class Account {
         }
         if (!quote) {
             throw standardErrors.rpc.invalidParams(
-                `wallet_grantPermissions: capabilities.feeRefill pays the fees in the first ERC-20 of permissions.spends, and the paymaster does not take ${token}`
+                `wallet_grantPermissions: capabilities.feeRefill pays the fees in the first ERC-20 of permissions.spends, and the paymaster has no quote for ${token} right now`
             );
         }
     }

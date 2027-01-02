@@ -5,9 +5,15 @@
  */
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPublicClient, decodeFunctionData, parseAbi, type Address, type Hex } from 'viem';
+import { createClient, createPublicClient, decodeFunctionData, http, parseAbi, type Address, type Hex } from 'viem';
 import { getTransactionReceipt } from 'viem/actions';
-import { createBundlerClient, WaitForUserOperationReceiptTimeoutError } from 'viem/account-abstraction';
+import {
+    createBundlerClient,
+    entryPoint08Address,
+    estimateUserOperationGas,
+    sendUserOperation,
+    WaitForUserOperationReceiptTimeoutError,
+} from 'viem/account-abstraction';
 import { approvalLog, contractId, type Granted } from '../../testing/permissionId.js';
 import { restCall } from '../api/index.js';
 import { CALL_RULES_ADDRESS, PERMISSIONS_MANAGER_ADDRESS, jawPaymasterUrl } from '../constants.js';
@@ -157,6 +163,35 @@ const receiptFails = (error: Error) =>
         sendUserOperation: send,
         waitForUserOperationReceipt: () => Promise.reject(error),
     } as never);
+
+/** Sends through viem's own client, with the bundler answering as given, so its errors are the real ones. */
+const bundlerAnswers = (answer: typeof fetch, action: 'send' | 'estimate' = 'send') => {
+    const client = createClient({
+        transport: http('https://bundler.test/?api-key=test', { fetchFn: answer, retryCount: 0 }),
+    });
+    const operation = {
+        sender: ACCOUNT,
+        nonce: 0n,
+        callData: '0x',
+        callGasLimit: 1n,
+        verificationGasLimit: 1n,
+        preVerificationGas: 1n,
+        maxFeePerGas: 1n,
+        maxPriorityFeePerGas: 1n,
+        signature: '0x',
+        entryPointAddress: entryPoint08Address,
+    } as const;
+    send.mockImplementation(() =>
+        action === 'send'
+            ? sendUserOperation(client, operation as never)
+            : estimateUserOperationGas(client, operation as never)
+    );
+};
+/** Never answers, so the request ends when viem gives up on it. */
+const noAnswer: typeof fetch = (_, init) =>
+    new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    });
 
 const fees = (monthlyLimit: unknown) => ({ feeRefill: { monthlyLimit } }) as never as Options;
 
@@ -368,6 +403,13 @@ describe('Given a grant that asks for a fee permission', () => {
             () => receiptFails(new WaitForUserOperationReceiptTimeoutError({ hash: TX })),
         ],
         ['neither the bundler nor the chain has the receipt', false, () => receiptFails(new Error('no receipt'))],
+        ['the send gets no answer in time', false, () => bundlerAnswers(noAnswer)],
+        ['the connection drops during the send', false, () => bundlerAnswers(() => Promise.reject(new Error('reset')))],
+        [
+            'a gateway answers the send for the bundler',
+            false,
+            () => bundlerAnswers(async () => new Response('', { status: 504 })),
+        ],
     ])('When %s, Then the grant fails with what it takes to revoke the second', async (_, ready, arrange) => {
         arrange();
 
@@ -376,6 +418,7 @@ describe('Given a grant that asks for a fee permission', () => {
         const [first, second] = approvals();
         expect(error).toMatchObject({ code: -32603, message: expect.stringContaining(first.id) });
         expect(error).toMatchObject({ message: expect.stringContaining(second.id) });
+        expect(error).toMatchObject({ message: expect.not.stringContaining('api-key=test') });
 
         // Read after JSON, in the form the provider hands to an app.
         const { data } = JSON.parse(JSON.stringify(serializeError(error)));
@@ -391,6 +434,23 @@ describe('Given a grant that asks for a fee permission', () => {
         send.mockRejectedValue(refusal);
 
         expect(await grant(fees('1000000'))).toBe(refusal);
+    });
+
+    it.each<[string, () => void]>([
+        [
+            'the bundler refuses the operation',
+            () =>
+                bundlerAnswers(async () => Response.json({ error: { code: -32500, message: 'AA24 signature error' } })),
+        ],
+        ['the send is refused with a 401', () => bundlerAnswers(async () => new Response('', { status: 401 }))],
+        ['the estimate before the send gets no answer', () => bundlerAnswers(noAnswer, 'estimate')],
+    ])('When %s, Then the error is the one of viem', async (_, arrange) => {
+        arrange();
+
+        const error = await grant(fees('1000000'));
+
+        expect(error).toMatchObject({ name: 'UserOperationExecutionError' });
+        expect(error).toBe(await send.mock.results[0].value.catch((thrown: unknown) => thrown));
     });
 
     it('When the asked call has the same rule, Then the rule is made once', async () => {
@@ -594,7 +654,7 @@ describe('Given a grant that asks for a fee permission', () => {
     it('When the paymaster does not quote the first ERC-20, Then it is refused before anything is sent', async () => {
         expect(await grant(fees('1000000'), spending(UNQUOTED, TOKEN))).toMatchObject({
             code: -32602,
-            message: expect.stringContaining(UNQUOTED),
+            message: expect.stringContaining(`the paymaster has no quote for ${UNQUOTED} right now`),
         });
         expect(send).not.toHaveBeenCalled();
     });

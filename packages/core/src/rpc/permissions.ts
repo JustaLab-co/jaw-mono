@@ -219,9 +219,10 @@ export type RequestCapabilities = {
     /**
      * On `wallet_grantPermissions`, also grant the spender a second permission in the same
      * transaction, which can only send it up to this much a month for its network fees. The token,
-     * the recipient and the end come from the permission asked for, and the grant is refused when the
-     * paymaster does not take that token. See `feeRefillPermissions`. An
-     * answer without `feeRefill` comes from a wallet that does not know this and granted only the
+     * the recipient and the end come from the permission asked for. The grant is refused with -32602
+     * when the paymaster has no quote for that token, which can be temporary: it also leaves out a
+     * token it takes while it has no usable price for it. See `feeRefillPermissions`. An answer
+     * without `feeRefill` comes from a wallet that does not know this and granted only the
      * permission asked for.
      */
     feeRefill?: FeeRefillCapability;
@@ -337,8 +338,9 @@ export type WalletGrantPermissionsResponse = {
 
 /**
  * The permission for network fees granted next to the one asked for. Each is revoked on its own:
- * revoking the one asked for leaves this one active. When the grant fails after it was sent
- * and this one may be active, the error carries it in `data.feeRefill`.
+ * revoking the one asked for leaves this one active. When the grant fails after it was sent,
+ * or the answer to the send is lost, and this one may be active, the error carries it in
+ * `data.feeRefill`.
  */
 export type GrantedFeeRefill = {
     /**
@@ -805,7 +807,7 @@ export async function grantPermissions(
     ).catch((error: unknown) => {
         if (!refill || !refillId || !isOperationPending(error)) throw error;
         throw standardErrors.rpc.internal({
-            message: `Permissions ${permissionId} and ${refillId} may still become active. ${error.message}`,
+            message: `Permissions ${permissionId} and ${refillId} may still become active. ${withoutApiKey(error)}`,
             data: { feeRefill: { ready: false, permission: grantedDetails(refill, refillId, chainId) } },
         });
     });
