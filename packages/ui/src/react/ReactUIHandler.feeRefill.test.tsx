@@ -42,7 +42,7 @@ vi.mock('../utils/publicClient', async (importActual) => ({
   }),
 }));
 
-type DialogProps = { onConfirm?: () => void; spends?: object[]; feeRefill?: object };
+type DialogProps = { isLoadingTokenInfo?: boolean; onConfirm?: () => void; spends?: object[]; feeRefill?: object };
 let dialogProps: DialogProps = {};
 vi.mock('../components/PermissionDialog', async (importActual) => ({
   ...(await importActual<typeof import('../components/PermissionDialog')>()),
@@ -59,6 +59,15 @@ const permissions = {
   calls: [{ target: USDC, functionSignature: 'transfer(address,uint256)' }],
   spends: [{ token: USDC, allowance: '500000000', unit: 'day' }],
 };
+
+/** The JAW paymaster, quoting the tokens it takes. Nothing else answers. */
+const paymasterTaking = (...tokens: string[]) =>
+  vi.fn(async (_url: string, init?: RequestInit) => {
+    const { method } = JSON.parse(String(init?.body ?? '{}'));
+    if (method !== 'jaw_getTokenQuotes') throw new Error('offline');
+    const quotes = tokens.map((token) => ({ token, postOpGas: '0x1', exchangeRate: '0x1', paymaster: token }));
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { quotes } }));
+  });
 
 let handler: InstanceType<typeof ReactUIHandler>;
 
@@ -94,6 +103,7 @@ beforeEach(() => {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
   }));
+  vi.stubGlobal('fetch', paymasterTaking(USDC));
   grantPermissions.mockReset().mockResolvedValue({ permissionId: '0xabc' });
   dialogProps = {};
   decimals = 6;
@@ -149,6 +159,29 @@ describe('ReactUIHandler and the monthly network fees of a grant', () => {
 
     await expect(response).resolves.toMatchObject({ approved: false, error: { code: -32602 } });
     expect(dialogProps.onConfirm).toBeUndefined();
+  });
+
+  it('refuses a token the paymaster does not take with -32602, without a confirm', async () => {
+    vi.stubGlobal('fetch', paymasterTaking());
+    const { response } = await openGrant({ feeRefill: { monthlyLimit: '1000000' } });
+
+    await expect(response).resolves.toMatchObject({
+      approved: false,
+      error: { code: -32602, message: expect.stringContaining(`does not take ${USDC}`) },
+    });
+    expect(grantPermissions).not.toHaveBeenCalled();
+  });
+
+  it('cannot be confirmed until the paymaster has answered', async () => {
+    let answer: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    const quote = paymasterTaking(USDC);
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => held.then(() => quote(url, init)));
+    await openGrant({ feeRefill: { monthlyLimit: '1000000' } });
+    expect(dialogProps.isLoadingTokenInfo).toBe(true);
+
+    await act(async () => answer());
+    await vi.waitFor(() => expect(dialogProps.isLoadingTokenInfo).toBe(false));
   });
 
   const left = { ready: false, permission: { permissionId: '0xfee' } };

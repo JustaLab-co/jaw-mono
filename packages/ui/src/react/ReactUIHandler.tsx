@@ -2607,13 +2607,6 @@ function PermissionDialogWrapper({
     onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
   );
 
-  const feeRefill = useGrantFeeRefill(
-    request.data.spender,
-    request.data.permissions,
-    request.data.capabilities?.feeRefill,
-    (reason) => onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason))
-  );
-
   // The token swaps under the grant may buy, shown only. One that is not an address is refused on
   // open, as the keys popup does.
   const swapDestination = swapDestinationOf(request.data.capabilities?.swapDestination);
@@ -2628,6 +2621,15 @@ function PermissionDialogWrapper({
     typeof requestChainId === 'string'
       ? parseInt(requestChainId, requestChainId.startsWith('0x') ? 16 : 10)
       : requestChainId || defaultChainId || 1;
+  const feeRefill = useGrantFeeRefill(
+    request.data.spender,
+    request.data.permissions,
+    request.data.capabilities?.feeRefill,
+    (reason) => onReject(new UIError(standardErrorCodes.rpc.invalidParams as UIErrorCode, reason)),
+    chainId,
+    apiKey
+  );
+
   const viemChain = SUPPORTED_CHAINS.find((c) => c.id === chainId);
   const networkName = viemChain?.name || 'Unknown Network';
 
@@ -3079,7 +3081,7 @@ function PermissionDialogWrapper({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       status={status}
-      isLoadingTokenInfo={isLoadingTokenInfo}
+      isLoadingTokenInfo={isLoadingTokenInfo || feeRefill.loading}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}

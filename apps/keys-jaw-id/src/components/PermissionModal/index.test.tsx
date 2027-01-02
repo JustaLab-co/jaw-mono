@@ -24,6 +24,8 @@ const grantPermissions = vi.fn();
 let account: object;
 
 type DialogProps = {
+  isLoadingTokenInfo?: boolean;
+  onCancel?: () => void;
   onConfirm?: () => void;
   calls?: Array<{ checker?: string; rule?: string }>;
   note?: string;
@@ -651,6 +653,57 @@ describe('PermissionModal and the monthly network fees', () => {
       expect(dialogProps.onConfirm).toBeUndefined();
     }
   );
+
+  const quotes = (...tokens: string[]) =>
+    new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { quotes: tokens.map((token) => ({ token, postOpGas: '0x1', exchangeRate: '0x1', paymaster: token })) },
+      })
+    );
+  /** Holds the answer of the paymaster until the test gives it. */
+  const holdPaymaster = () => {
+    let answer: (response: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => (answer = resolve));
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) =>
+      String(init?.body).includes('jaw_getTokenQuotes') ? held : Promise.reject(new Error('offline'))
+    );
+    return (response: Response) => act(async () => answer(response));
+  };
+
+  it('refuses a token the paymaster does not take once with -32602, without a confirm', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    expect(dialogProps.isLoadingTokenInfo).toBe(true);
+    await answer(quotes());
+
+    await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringContaining(`does not take ${USDC}`) }),
+      -32602
+    );
+    expect(grantPermissions).not.toHaveBeenCalled();
+  });
+
+  it('answers a cancel once, whatever the paymaster says after it', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    await act(async () => dialogProps.onCancel?.());
+    await answer(quotes());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(Error), 4001);
+  });
+
+  it('can be confirmed once the paymaster takes the token', async () => {
+    const answer = holdPaymaster();
+    const onError = await render({ feeRefill: { monthlyLimit: '1000000' } });
+    await answer(quotes(USDC));
+
+    await vi.waitFor(() => expect(dialogProps.isLoadingTokenInfo).toBe(false));
+    expect(onError).not.toHaveBeenCalled();
+  });
 
   it('answers once when the note, the limit and the swap token are all refused', async () => {
     const onError = await render({ feeRefill: { monthlyLimit: '0' }, swapDestination: 'nope' }, 'x'.repeat(10_000));

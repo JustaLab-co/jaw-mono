@@ -216,12 +216,12 @@ export const PermissionModal = ({
   // Check if this is a sponsored transaction (paymaster provided)
   const isSponsored = !!effectivePaymasterUrl;
 
-  // The request gets one answer, however many of its fields are refused.
-  const refusedRef = useRef(false);
+  // The request gets one answer, however many of its fields are refused, and no refusal after a cancel.
+  const answeredRef = useRef(false);
   const refuse = useCallback(
     (reason: string) => {
-      if (refusedRef.current) return;
-      refusedRef.current = true;
+      if (answeredRef.current) return;
+      answeredRef.current = true;
       onError?.(new Error(reason), standardErrorCodes.rpc.invalidParams);
     },
     [onError]
@@ -304,7 +304,9 @@ export const PermissionModal = ({
     permissionDetails && 'spender' in permissionDetails ? permissionDetails.spender : undefined,
     grantPermissionsDetail,
     feeRefillRequest,
-    refuse
+    refuse,
+    chain?.id,
+    extractedApiKey
   );
 
   const { quote: prefundQuote, loading: prefundLoading } = useSpenderPrefund({
@@ -822,6 +824,7 @@ export const PermissionModal = ({
     if (submittingRef.current) return;
     if (!isProcessing) {
       console.log('❌ User cancelled permission request');
+      answeredRef.current = true;
       // User rejected request (EIP-1193 code 4001)
       onError?.(new Error('User rejected the request'), standardErrorCodes.provider.userRejectedRequest);
       setStatus('');
@@ -873,7 +876,7 @@ export const PermissionModal = ({
       isProcessing={isProcessing}
       isSuccess={isSuccess}
       status={status}
-      isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading}
+      isLoadingTokenInfo={isLoadingTokenInfo || isLoadingPermissionDetails || isAccountLoading || feeRefill.loading}
       gasFee={gasFee}
       gasFeeLoading={gasFeeLoading}
       gasEstimationError={gasEstimationError}
